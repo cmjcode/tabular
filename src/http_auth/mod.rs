@@ -1,0 +1,548 @@
+//! Autentikasi request HTTP client (headless).
+//!
+//! Field lama (`bearer_token`, `basic_user`, `basic_pass`, `api_key_*`) tetap
+//! ada di `HttpClientState`/`SavedRequest`; field untuk jenis auth lain
+//! dikumpulkan di [`HttpAuthExtra`] supaya cukup satu field baru yang ikut
+//! disalin, disimpan, dan disinkronkan.
+//!
+//! Digest dan NTLM memakai ulang `basic_user`/`basic_pass` sebagai kredensial,
+//! sehingga berpindah jenis auth tidak menghapus isian user.
+
+pub mod digest;
+pub mod ntlm;
+pub mod oauth2;
+pub mod sign;
+
+use crate::http_send::RequestSpec;
+use crate::models::structs::HttpAuthType;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+
+/// Nama header bawaan untuk auth X-Internal-Token.
+pub const DEFAULT_INTERNAL_HEADER: &str = "X-Internal-Token";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum JwtAlgorithm {
+    #[default]
+    HS256,
+    HS384,
+    HS512,
+}
+
+impl JwtAlgorithm {
+    pub const ALL: [JwtAlgorithm; 3] = [Self::HS256, Self::HS384, Self::HS512];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::HS256 => "HS256",
+            Self::HS384 => "HS384",
+            Self::HS512 => "HS512",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum OAuth1Method {
+    #[default]
+    HmacSha1,
+    HmacSha256,
+    Plaintext,
+}
+
+impl OAuth1Method {
+    pub const ALL: [OAuth1Method; 3] = [Self::HmacSha1, Self::HmacSha256, Self::Plaintext];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::HmacSha1 => "HMAC-SHA1",
+            Self::HmacSha256 => "HMAC-SHA256",
+            Self::Plaintext => "PLAINTEXT",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum OAuth2Grant {
+    /// Access token diisi manual (atau hasil "Get token" di tool lain).
+    #[default]
+    Manual,
+    ClientCredentials,
+    Password,
+}
+
+impl OAuth2Grant {
+    pub const ALL: [OAuth2Grant; 3] = [Self::Manual, Self::ClientCredentials, Self::Password];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "Access token (manual)",
+            Self::ClientCredentials => "Client Credentials",
+            Self::Password => "Password Credentials",
+        }
+    }
+}
+
+/// Konfigurasi auth di luar Bearer/Basic/API Key.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct HttpAuthExtra {
+    // ── X-Internal-Token ──────────────────────────────────────────────────
+    /// Nama header; kosong berarti [`DEFAULT_INTERNAL_HEADER`].
+    pub internal_header: String,
+    pub internal_token: String,
+
+    // ── JWT Bearer ────────────────────────────────────────────────────────
+    pub jwt_algorithm: JwtAlgorithm,
+    /// Secret HMAC. Kosong berarti `bearer_token` dikirim apa adanya.
+    pub jwt_secret: String,
+    pub jwt_secret_base64: bool,
+    /// Payload JSON yang ditandatangani.
+    pub jwt_payload: String,
+    /// Prefix header Authorization; kosong berarti `Bearer`.
+    pub jwt_prefix: String,
+
+    // ── OAuth 1.0 ─────────────────────────────────────────────────────────
+    pub oauth1_consumer_key: String,
+    pub oauth1_consumer_secret: String,
+    pub oauth1_token: String,
+    pub oauth1_token_secret: String,
+    pub oauth1_method: OAuth1Method,
+    pub oauth1_realm: String,
+
+    // ── OAuth 2.0 ─────────────────────────────────────────────────────────
+    pub oauth2_grant: OAuth2Grant,
+    pub oauth2_access_token: String,
+    /// Prefix header Authorization; kosong berarti `Bearer`.
+    pub oauth2_prefix: String,
+    pub oauth2_token_url: String,
+    pub oauth2_client_id: String,
+    pub oauth2_client_secret: String,
+    pub oauth2_username: String,
+    pub oauth2_password: String,
+    pub oauth2_scope: String,
+    /// true = client id/secret dikirim di body, false = header Basic.
+    pub oauth2_client_auth_in_body: bool,
+
+    // ── AWS Signature v4 ──────────────────────────────────────────────────
+    pub aws_access_key: String,
+    pub aws_secret_key: String,
+    pub aws_session_token: String,
+    pub aws_region: String,
+    pub aws_service: String,
+
+    // ── NTLM (user/password memakai basic_user/basic_pass) ────────────────
+    pub ntlm_domain: String,
+    pub ntlm_workstation: String,
+}
+
+impl HttpAuthExtra {
+    /// Field rahasia beserta nama stabilnya untuk keychain.
+    pub fn secret_fields_mut(&mut self) -> [(&'static str, &mut String); 9] {
+        [
+            ("internal_token", &mut self.internal_token),
+            ("jwt_secret", &mut self.jwt_secret),
+            ("oauth1_consumer_secret", &mut self.oauth1_consumer_secret),
+            ("oauth1_token_secret", &mut self.oauth1_token_secret),
+            ("oauth2_access_token", &mut self.oauth2_access_token),
+            ("oauth2_client_secret", &mut self.oauth2_client_secret),
+            ("oauth2_password", &mut self.oauth2_password),
+            ("aws_secret_key", &mut self.aws_secret_key),
+            ("aws_session_token", &mut self.aws_session_token),
+        ]
+    }
+
+    /// Nama field rahasia (untuk menghapus secret saat koneksi dihapus).
+    pub const SECRET_FIELD_NAMES: [&'static str; 9] = [
+        "internal_token",
+        "jwt_secret",
+        "oauth1_consumer_secret",
+        "oauth1_token_secret",
+        "oauth2_access_token",
+        "oauth2_client_secret",
+        "oauth2_password",
+        "aws_secret_key",
+        "aws_session_token",
+    ];
+
+    /// Terapkan `f` (substitusi `{{var}}`) ke semua field teks.
+    pub fn map_text(&mut self, f: impl Fn(&str) -> String) {
+        for s in [
+            &mut self.internal_header,
+            &mut self.internal_token,
+            &mut self.jwt_secret,
+            &mut self.jwt_payload,
+            &mut self.jwt_prefix,
+            &mut self.oauth1_consumer_key,
+            &mut self.oauth1_consumer_secret,
+            &mut self.oauth1_token,
+            &mut self.oauth1_token_secret,
+            &mut self.oauth1_realm,
+            &mut self.oauth2_access_token,
+            &mut self.oauth2_prefix,
+            &mut self.oauth2_token_url,
+            &mut self.oauth2_client_id,
+            &mut self.oauth2_client_secret,
+            &mut self.oauth2_username,
+            &mut self.oauth2_password,
+            &mut self.oauth2_scope,
+            &mut self.aws_access_key,
+            &mut self.aws_secret_key,
+            &mut self.aws_session_token,
+            &mut self.aws_region,
+            &mut self.aws_service,
+            &mut self.ntlm_domain,
+            &mut self.ntlm_workstation,
+        ] {
+            *s = f(s);
+        }
+    }
+
+    pub fn internal_header_name(&self) -> &str {
+        let h = self.internal_header.trim();
+        if h.is_empty() {
+            DEFAULT_INTERNAL_HEADER
+        } else {
+            h
+        }
+    }
+}
+
+fn prefix_or_bearer(prefix: &str) -> &str {
+    let p = prefix.trim();
+    if p.is_empty() { "Bearer" } else { p }
+}
+
+/// Gabungkan prefix dan token; prefix kosong berarti `Bearer` (perilaku lama).
+fn authorization(prefix: &str, token: &str) -> String {
+    format!("{} {}", prefix_or_bearer(prefix), token.trim())
+}
+
+/// Header auth yang tidak butuh request lain atau isi request final:
+/// Bearer, JWT, Basic, API Key (header), X-Internal-Token, dan OAuth 2.0
+/// dengan access token yang sudah ada.
+pub fn static_headers(spec: &RequestSpec) -> Result<Vec<(String, String)>, String> {
+    let a = &spec.auth;
+    let headers = match spec.auth_type {
+        HttpAuthType::BearerToken => {
+            vec![(
+                "Authorization".into(),
+                authorization("", &spec.bearer_token),
+            )]
+        }
+        HttpAuthType::JwtBearer => {
+            let token = if a.jwt_secret.is_empty() {
+                spec.bearer_token.trim().to_string()
+            } else {
+                sign::jwt_hs(
+                    a.jwt_algorithm,
+                    &a.jwt_secret,
+                    a.jwt_secret_base64,
+                    &a.jwt_payload,
+                )?
+            };
+            vec![("Authorization".into(), authorization(&a.jwt_prefix, &token))]
+        }
+        HttpAuthType::BasicAuth => {
+            let raw = format!("{}:{}", spec.basic_user, spec.basic_pass);
+            let enc = base64::engine::general_purpose::STANDARD.encode(raw);
+            vec![("Authorization".into(), format!("Basic {enc}"))]
+        }
+        HttpAuthType::ApiKey if spec.api_key_in_header && !spec.api_key_name.is_empty() => {
+            vec![(spec.api_key_name.clone(), spec.api_key_value.clone())]
+        }
+        HttpAuthType::InternalToken => vec![(
+            a.internal_header_name().to_string(),
+            a.internal_token.trim().to_string(),
+        )],
+        HttpAuthType::OAuth2 if !a.oauth2_access_token.trim().is_empty() => vec![(
+            "Authorization".into(),
+            authorization(&a.oauth2_prefix, &a.oauth2_access_token),
+        )],
+        _ => Vec::new(),
+    };
+    Ok(headers)
+}
+
+/// Kirim request dengan auth yang dipilih. Jenis yang butuh handshake
+/// (Digest, NTLM) atau token dari server (OAuth 2.0) ditangani di sini;
+/// yang lain cukup header statis atau tanda tangan atas request final.
+pub async fn execute(
+    client: &reqwest::Client,
+    spec: &RequestSpec,
+) -> Result<reqwest::Response, String> {
+    use crate::http_send::build_request;
+    let map_err = |e: reqwest::Error| e.to_string();
+    match spec.auth_type {
+        HttpAuthType::OAuth2 if spec.auth.oauth2_access_token.trim().is_empty() => {
+            let token = oauth2::access_token(client, &spec.auth).await?;
+            let header = (
+                "Authorization".to_string(),
+                authorization(&spec.auth.oauth2_prefix, &token),
+            );
+            let req = build_request(client, spec, &[header])?;
+            client.execute(req).await.map_err(map_err)
+        }
+        HttpAuthType::OAuth1 => {
+            let mut req = build_request(client, spec, &[])?;
+            let form = if matches!(
+                spec.body_type,
+                crate::models::structs::HttpBodyType::UrlEncoded
+            ) {
+                spec.form_data.clone()
+            } else {
+                Vec::new()
+            };
+            let header = sign::oauth1_header(
+                &spec.auth,
+                req.method().as_str(),
+                req.url(),
+                &form,
+                &sign::OAuth1Nonce::fresh(),
+            );
+            insert_header(&mut req, "Authorization", &header)?;
+            client.execute(req).await.map_err(map_err)
+        }
+        HttpAuthType::AwsSignature => {
+            let mut req = build_request(client, spec, &[])?;
+            let body = req.body().map(|b| b.as_bytes());
+            let body = match body {
+                Some(Some(bytes)) => Some(bytes.to_vec()),
+                Some(None) => None, // stream (multipart): UNSIGNED-PAYLOAD
+                None => Some(Vec::new()),
+            };
+            let headers = sign::aws_sigv4(
+                &spec.auth,
+                req.method().as_str(),
+                req.url(),
+                body.as_deref(),
+                chrono::Utc::now(),
+            )?;
+            for (k, v) in headers {
+                insert_header(&mut req, &k, &v)?;
+            }
+            client.execute(req).await.map_err(map_err)
+        }
+        HttpAuthType::DigestAuth => digest::execute(client, spec).await,
+        HttpAuthType::NtlmAuth => ntlm::execute(spec).await,
+        _ => {
+            let req = build_request(client, spec, &[])?;
+            client.execute(req).await.map_err(map_err)
+        }
+    }
+}
+
+pub(crate) fn insert_header(req: &mut reqwest::Request, k: &str, v: &str) -> Result<(), String> {
+    let name = reqwest::header::HeaderName::from_bytes(k.as_bytes())
+        .map_err(|e| format!("Invalid header name '{k}': {e}"))?;
+    let value = reqwest::header::HeaderValue::from_str(v)
+        .map_err(|e| format!("Invalid value for header '{k}': {e}"))?;
+    req.headers_mut().insert(name, value);
+    Ok(())
+}
+
+/// Ringkasan auth untuk teks yang keluar dari aplikasi (AI, daftar endpoint):
+/// tidak pernah memuat nilai rahasia.
+pub fn redacted_summary(
+    auth_type: &HttpAuthType,
+    extra: &HttpAuthExtra,
+    redacted: &str,
+) -> Option<String> {
+    Some(match auth_type {
+        HttpAuthType::InternalToken => {
+            format!("Header `{}` ({redacted})", extra.internal_header_name())
+        }
+        HttpAuthType::DigestAuth => format!("Digest auth (user and password {redacted})"),
+        HttpAuthType::JwtBearer if !extra.jwt_secret.is_empty() => format!(
+            "JWT signed with {} ({redacted})",
+            extra.jwt_algorithm.label()
+        ),
+        HttpAuthType::OAuth1 => format!("OAuth 1.0 {} ({redacted})", extra.oauth1_method.label()),
+        HttpAuthType::OAuth2 => format!("OAuth 2.0 {} ({redacted})", extra.oauth2_grant.label()),
+        HttpAuthType::AwsSignature => format!(
+            "AWS Signature v4, region `{}`, service `{}` ({redacted})",
+            extra.aws_region, extra.aws_service
+        ),
+        HttpAuthType::NtlmAuth => format!("NTLM (user and password {redacted})"),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(auth_type: HttpAuthType) -> RequestSpec {
+        RequestSpec {
+            url: "http://h/x".into(),
+            auth_type,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn internal_token_uses_default_header() {
+        let mut s = spec(HttpAuthType::InternalToken);
+        s.auth.internal_token = " abc ".into();
+        assert_eq!(
+            static_headers(&s).unwrap(),
+            vec![("X-Internal-Token".to_string(), "abc".to_string())]
+        );
+        s.auth.internal_header = "X-Service-Token".into();
+        assert_eq!(static_headers(&s).unwrap()[0].0, "X-Service-Token");
+    }
+
+    #[test]
+    fn jwt_without_secret_falls_back_to_token() {
+        let mut s = spec(HttpAuthType::JwtBearer);
+        s.bearer_token = "pre.made.jwt".into();
+        assert_eq!(static_headers(&s).unwrap()[0].1, "Bearer pre.made.jwt");
+    }
+
+    #[test]
+    fn oauth2_manual_token_uses_prefix() {
+        let mut s = spec(HttpAuthType::OAuth2);
+        s.auth.oauth2_access_token = "tok".into();
+        s.auth.oauth2_prefix = "Token".into();
+        assert_eq!(static_headers(&s).unwrap()[0].1, "Token tok");
+    }
+
+    #[test]
+    fn basic_header_is_base64() {
+        let mut s = spec(HttpAuthType::BasicAuth);
+        s.basic_user = "Aladdin".into();
+        s.basic_pass = "open sesame".into();
+        assert_eq!(
+            static_headers(&s).unwrap()[0].1,
+            "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ=="
+        );
+    }
+
+    /// Server HTTP mini: tiap koneksi dilayani `script` yang menerima header
+    /// request mentah dan mengembalikan response; mengirim semua request yang
+    /// diterima (beserta nomor koneksinya) lewat channel.
+    fn serve(replies: Vec<&'static str>) -> (String, std::sync::mpsc::Receiver<(usize, String)>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/res?q=1", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut replies = replies.into_iter();
+            for (conn_no, stream) in listener.incoming().enumerate() {
+                let Ok(mut stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut head = String::new();
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            break;
+                        }
+                        if line == "\r\n" {
+                            break;
+                        }
+                        head.push_str(&line);
+                    }
+                    if head.is_empty() {
+                        break;
+                    }
+                    let _ = tx.send((conn_no, head));
+                    let Some(reply) = replies.next() else { return };
+                    let _ = stream.write_all(reply.as_bytes());
+                }
+            }
+        });
+        (url, rx)
+    }
+
+    fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+        head.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case(name).then(|| v.trim())
+        })
+    }
+
+    const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+
+    #[test]
+    fn sends_internal_token_header() {
+        let (url, rx) = serve(vec![OK]);
+        let mut s = spec(HttpAuthType::InternalToken);
+        s.url = url;
+        s.auth.internal_token = "svc-secret".into();
+        let resp = crate::http_send::send_blocking(s);
+        assert_eq!(resp.status, 200, "{:?}", resp.error);
+        let (_, head) = rx.recv().unwrap();
+        assert_eq!(header(&head, "x-internal-token"), Some("svc-secret"));
+    }
+
+    #[test]
+    fn digest_retries_with_challenge_response() {
+        let challenge = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"r\", nonce=\"abc\", qop=\"auth\"\r\nContent-Length: 0\r\n\r\n";
+        let (url, rx) = serve(vec![challenge, OK]);
+        let mut s = spec(HttpAuthType::DigestAuth);
+        s.url = url;
+        s.basic_user = "u".into();
+        s.basic_pass = "p".into();
+        let resp = crate::http_send::send_blocking(s);
+        assert_eq!(resp.status, 200, "{:?}", resp.error);
+        let (_, first) = rx.recv().unwrap();
+        assert!(header(&first, "authorization").is_none());
+        let (_, second) = rx.recv().unwrap();
+        let auth = header(&second, "authorization").unwrap();
+        assert!(
+            auth.starts_with("Digest username=\"u\", realm=\"r\""),
+            "{auth}"
+        );
+        assert!(auth.contains("uri=\"/res?q=1\""), "{auth}");
+    }
+
+    #[test]
+    fn ntlm_handshake_stays_on_one_connection() {
+        // Type 2 minimal: signature, type 2, target name kosong, flags, challenge.
+        let mut t2 = Vec::new();
+        t2.extend_from_slice(b"NTLMSSP\0");
+        t2.extend_from_slice(&2u32.to_le_bytes());
+        t2.extend_from_slice(&[0u8; 8]);
+        t2.extend_from_slice(&0x0008_8205u32.to_le_bytes());
+        t2.extend_from_slice(&[7u8; 8]);
+        t2.extend_from_slice(&[0u8; 16]);
+        let challenge = format!(
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: NTLM {}\r\nContent-Length: 0\r\n\r\n",
+            base64::engine::general_purpose::STANDARD.encode(&t2)
+        );
+        let (url, rx) = serve(vec![Box::leak(challenge.into_boxed_str()), OK]);
+        let mut s = spec(HttpAuthType::NtlmAuth);
+        s.url = url;
+        s.basic_user = "CORP\\alice".into();
+        s.basic_pass = "pw".into();
+        let resp = crate::http_send::send_blocking(s);
+        assert_eq!(resp.status, 200, "{:?}", resp.error);
+        let (c1, first) = rx.recv().unwrap();
+        assert!(
+            header(&first, "authorization")
+                .unwrap()
+                .starts_with("NTLM ")
+        );
+        let (c2, second) = rx.recv().unwrap();
+        assert_eq!(c1, c2, "NTLM Type 3 must reuse the connection");
+        let tok = header(&second, "authorization")
+            .unwrap()
+            .strip_prefix("NTLM ")
+            .unwrap();
+        let msg = base64::engine::general_purpose::STANDARD
+            .decode(tok)
+            .unwrap();
+        assert_eq!(&msg[..12], b"NTLMSSP\0\x03\0\0\0");
+    }
+
+    #[test]
+    fn old_json_without_extra_still_parses() {
+        let extra: HttpAuthExtra = serde_json::from_str("{}").unwrap();
+        assert_eq!(extra, HttpAuthExtra::default());
+        let mut e = HttpAuthExtra::default();
+        assert_eq!(
+            e.secret_fields_mut().map(|(n, _)| n),
+            HttpAuthExtra::SECRET_FIELD_NAMES
+        );
+    }
+}

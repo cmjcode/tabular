@@ -54,6 +54,9 @@ pub struct SavedRequest {
     pub api_key_value: String,
     #[serde(default)]
     pub api_key_in_header: bool,
+    /// Konfigurasi jenis auth lain (X-Internal-Token, Digest, OAuth, AWS, NTLM).
+    #[serde(default, skip_serializing_if = "is_default_auth")]
+    pub auth: crate::http_auth::HttpAuthExtra,
     #[serde(default)]
     pub description: String,
     /// Tabel database yang dibaca/ditulis endpoint ini (hasil generate dari
@@ -67,6 +70,10 @@ pub struct SavedRequest {
     /// repository; `url` bisa berisi contoh nilai parameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
+}
+
+fn is_default_auth(a: &crate::http_auth::HttpAuthExtra) -> bool {
+    *a == crate::http_auth::HttpAuthExtra::default()
 }
 
 /// Extracts the endpoint path from a URL (e.g. "https://api.example.com/v1/users?a=1" -> "/v1/users").
@@ -736,6 +743,7 @@ pub fn apply_saved_request(saved: &SavedRequest, state: &mut HttpClientState) {
     state.api_key_name = saved.api_key_name.clone();
     state.api_key_value = saved.api_key_value.clone();
     state.api_key_in_header = saved.api_key_in_header;
+    state.auth = saved.auth.clone();
 
     // Track original saved request metadata for direct updates
     state.saved_request_id = Some(saved.id.clone());
@@ -776,6 +784,7 @@ pub fn snapshot_from_state(state: &HttpClientState, name: &str) -> SavedRequest 
         api_key_name: state.api_key_name.clone(),
         api_key_value: state.api_key_value.clone(),
         api_key_in_header: state.api_key_in_header,
+        auth: state.auth.clone(),
         description: String::new(),
         tables: Vec::new(),
         source: None,
@@ -1114,6 +1123,7 @@ fn parse_yaak_request(row: &sqlite_raw::Stmt, _warnings: &mut Vec<String>) -> Sa
         api_key_name,
         api_key_value,
         api_key_in_header,
+        auth: Default::default(),
         description,
         tables: Vec::new(),
         source: None,
@@ -1503,6 +1513,7 @@ fn parse_postman_request(
             api_key_name: String::new(),
             api_key_value: String::new(),
             api_key_in_header: true,
+            auth: Default::default(),
             description: String::new(),
             tables: Vec::new(),
             source: None,
@@ -1520,14 +1531,25 @@ fn parse_postman_request(
     let headers = parse_postman_headers(req_val.get("header"));
     let (body_type, body_text, form_data) = parse_postman_body(req_val.get("body"));
     let (
-        auth_type,
+        mut auth_type,
         bearer_token,
-        basic_user,
-        basic_pass,
+        mut basic_user,
+        mut basic_pass,
         api_key_name,
         api_key_value,
         api_key_in_header,
     ) = parse_postman_auth(req_val.get("auth"));
+    let mut auth = crate::http_auth::HttpAuthExtra::default();
+    if auth_type == HttpAuthType::NoAuth {
+        if let Some(extra) = parse_postman_auth_extra(req_val.get("auth")) {
+            auth_type = extra.auth_type;
+            auth = extra.auth;
+            if !extra.user.is_empty() || !extra.pass.is_empty() {
+                basic_user = extra.user;
+                basic_pass = extra.pass;
+            }
+        }
+    }
 
     let description = req_val
         .get("description")
@@ -1561,6 +1583,7 @@ fn parse_postman_request(
         api_key_name,
         api_key_value,
         api_key_in_header,
+        auth,
         description,
         tables: Vec::new(),
         source: None,
@@ -1853,6 +1876,111 @@ fn parse_postman_auth(
     }
 }
 
+/// Jenis auth Postman di luar bearer/basic/apikey.
+struct PostmanAuthExtra {
+    auth_type: HttpAuthType,
+    auth: crate::http_auth::HttpAuthExtra,
+    user: String,
+    pass: String,
+}
+
+fn parse_postman_auth_extra(auth_val: Option<&serde_json::Value>) -> Option<PostmanAuthExtra> {
+    use crate::http_auth::{HttpAuthExtra, JwtAlgorithm, OAuth1Method, OAuth2Grant};
+    let val = auth_val?;
+    let kind = val.get("type").and_then(|t| t.as_str())?;
+    // Postman menyimpan tiap jenis sebagai array {key, value}.
+    let fields: std::collections::HashMap<String, serde_json::Value> = val
+        .get(kind)
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|it| {
+                    Some((
+                        it.get("key")?.as_str()?.to_string(),
+                        it.get("value").cloned().unwrap_or_default(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let get = |k: &str| -> String {
+        match fields.get(k) {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(serde_json::Value::Null) | None => String::new(),
+            Some(other) => other.to_string(),
+        }
+    };
+    let flag =
+        |k: &str| matches!(fields.get(k), Some(serde_json::Value::Bool(true))) || get(k) == "true";
+    let mut out = PostmanAuthExtra {
+        auth_type: HttpAuthType::NoAuth,
+        auth: HttpAuthExtra::default(),
+        user: get("username"),
+        pass: get("password"),
+    };
+    let a = &mut out.auth;
+    match kind {
+        "digest" => out.auth_type = HttpAuthType::DigestAuth,
+        "ntlm" => {
+            out.auth_type = HttpAuthType::NtlmAuth;
+            a.ntlm_domain = get("domain");
+            a.ntlm_workstation = get("workstation");
+        }
+        "jwt" => {
+            out.auth_type = HttpAuthType::JwtBearer;
+            a.jwt_algorithm = match get("algorithm").as_str() {
+                "HS384" => JwtAlgorithm::HS384,
+                "HS512" => JwtAlgorithm::HS512,
+                _ => JwtAlgorithm::HS256,
+            };
+            a.jwt_secret = get("secret");
+            a.jwt_secret_base64 = flag("isSecretBase64Encoded");
+            a.jwt_payload = get("payload");
+            a.jwt_prefix = get("headerPrefix");
+        }
+        "oauth1" => {
+            out.auth_type = HttpAuthType::OAuth1;
+            a.oauth1_consumer_key = get("consumerKey");
+            a.oauth1_consumer_secret = get("consumerSecret");
+            a.oauth1_token = get("token");
+            a.oauth1_token_secret = get("tokenSecret");
+            a.oauth1_realm = get("realm");
+            a.oauth1_method = match get("signatureMethod").as_str() {
+                "HMAC-SHA256" => OAuth1Method::HmacSha256,
+                "PLAINTEXT" => OAuth1Method::Plaintext,
+                _ => OAuth1Method::HmacSha1,
+            };
+        }
+        "oauth2" => {
+            out.auth_type = HttpAuthType::OAuth2;
+            a.oauth2_access_token = get("accessToken");
+            a.oauth2_prefix = get("headerPrefix");
+            a.oauth2_token_url = get("accessTokenUrl");
+            a.oauth2_client_id = get("clientId");
+            a.oauth2_client_secret = get("clientSecret");
+            a.oauth2_scope = get("scope");
+            a.oauth2_username = std::mem::take(&mut out.user);
+            a.oauth2_password = std::mem::take(&mut out.pass);
+            a.oauth2_client_auth_in_body = get("client_authentication") == "body";
+            a.oauth2_grant = match get("grant_type").as_str() {
+                "client_credentials" => OAuth2Grant::ClientCredentials,
+                "password_credentials" | "password" => OAuth2Grant::Password,
+                _ => OAuth2Grant::Manual,
+            };
+        }
+        "awsv4" => {
+            out.auth_type = HttpAuthType::AwsSignature;
+            a.aws_access_key = get("accessKey");
+            a.aws_secret_key = get("secretKey");
+            a.aws_region = get("region");
+            a.aws_service = get("service");
+            a.aws_session_token = get("sessionToken");
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
 #[allow(clippy::ptr_arg)]
 fn parse_postman_environment(
     val: &serde_json::Value,
@@ -2024,6 +2152,36 @@ mod tests {
         assert_eq!(get_req.name, "Get Users");
         assert_eq!(get_req.method, HttpMethod::GET);
         assert_eq!(get_req.url, "https://api.example.com/users?page=1");
+    }
+
+    #[test]
+    fn postman_extra_auth_types_are_imported() {
+        let auth = serde_json::json!({
+            "type": "awsv4",
+            "awsv4": [
+                { "key": "accessKey", "value": "AK" },
+                { "key": "secretKey", "value": "SK" },
+                { "key": "region", "value": "ap-southeast-1" },
+                { "key": "service", "value": "execute-api" }
+            ]
+        });
+        let e = parse_postman_auth_extra(Some(&auth)).unwrap();
+        assert_eq!(e.auth_type, HttpAuthType::AwsSignature);
+        assert_eq!(e.auth.aws_region, "ap-southeast-1");
+        let ntlm = serde_json::json!({
+            "type": "ntlm",
+            "ntlm": [
+                { "key": "username", "value": "u" },
+                { "key": "password", "value": "p" },
+                { "key": "domain", "value": "CORP" }
+            ]
+        });
+        let e = parse_postman_auth_extra(Some(&ntlm)).unwrap();
+        assert_eq!(
+            (e.user.as_str(), e.auth.ntlm_domain.as_str()),
+            ("u", "CORP")
+        );
+        assert!(parse_postman_auth_extra(Some(&serde_json::json!({"type": "noauth"}))).is_none());
     }
 
     #[test]

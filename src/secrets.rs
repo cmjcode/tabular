@@ -45,7 +45,10 @@ pub fn http_secret_name(connection_id: i64, field: &str) -> String {
 
 /// Remove all HTTP auth secrets for a connection (call when deleting a connection).
 pub fn delete_http_secrets(connection_id: i64) {
-    for field in ["bearer_token", "basic_pass", "api_key_value"] {
+    for field in ["bearer_token", "basic_pass", "api_key_value"]
+        .into_iter()
+        .chain(crate::http_auth::HttpAuthExtra::SECRET_FIELD_NAMES)
+    {
         delete_secret(&http_secret_name(connection_id, field));
     }
 }

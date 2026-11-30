@@ -54,6 +54,9 @@ pub enum HttpAuthType {
     AwsSignature,
     BasicAuth,
     BearerToken,
+    /// Token di header kustom, bawaan `X-Internal-Token` (layanan internal).
+    InternalToken,
+    DigestAuth,
     JwtBearer,
     OAuth1,
     OAuth2,
@@ -163,6 +166,9 @@ pub struct HttpClientState {
     pub api_key_name: String,
     pub api_key_value: String,
     pub api_key_in_header: bool, // true = Header, false = Query Param
+    /// Konfigurasi jenis auth lain (X-Internal-Token, Digest, OAuth, AWS, NTLM).
+    #[serde(default)]
+    pub auth: crate::http_auth::HttpAuthExtra,
 
     // Response
     pub response_status: Option<u16>,
@@ -260,6 +266,7 @@ impl Default for HttpClientState {
             api_key_name: String::new(),
             api_key_value: String::new(),
             api_key_in_header: true,
+            auth: Default::default(),
             response_status: None,
             response_status_text: String::new(),
             response_body: String::new(),

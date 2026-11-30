@@ -303,6 +303,15 @@ pub fn apply_to_state(state: &mut HttpClientState, raw: &str) -> Result<Vec<Stri
         let (_, v, _) = state.headers.remove(idx);
         state.auth_type = HttpAuthType::BearerToken;
         state.bearer_token = v[7..].trim().to_string();
+    } else if let Some(idx) = state
+        .headers
+        .iter()
+        .position(|(k, _, _)| k.eq_ignore_ascii_case(crate::http_auth::DEFAULT_INTERNAL_HEADER))
+    {
+        let (_, v, _) = state.headers.remove(idx);
+        state.auth_type = HttpAuthType::InternalToken;
+        state.auth.internal_header = String::new();
+        state.auth.internal_token = v.trim().to_string();
     } else {
         state.auth_type = HttpAuthType::NoAuth;
     }

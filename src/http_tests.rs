@@ -3556,6 +3556,7 @@ fn parse_step(v: &Value, catalogs: &[FolderCatalog]) -> Option<HttpTestStep> {
         "bearer" => req.auth_type = HttpAuthType::BearerToken,
         "basic" => req.auth_type = HttpAuthType::BasicAuth,
         "api_key" => req.auth_type = HttpAuthType::ApiKey,
+        "internal_token" | "x-internal-token" => req.auth_type = HttpAuthType::InternalToken,
         "none" => req.auth_type = HttpAuthType::NoAuth,
         _ => {}
     }
@@ -3573,6 +3574,12 @@ fn parse_step(v: &Value, catalogs: &[FolderCatalog]) -> Option<HttpTestStep> {
                 req.api_key_in_header = true;
             }
             req.api_key_value = "{{api_key}}".into();
+        }
+        HttpAuthType::InternalToken => {
+            if let Some(b) = &base {
+                req.auth.internal_header = b.auth.internal_header.clone();
+            }
+            req.auth.internal_token = "{{internal_token}}".into();
         }
         _ => {}
     }

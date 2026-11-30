@@ -434,6 +434,7 @@ fn pack_request_details(
         "api_key_name": req.api_key_name,
         "api_key_value": req.api_key_value,
         "api_key_in_header": req.api_key_in_header,
+        "auth": req.auth,
     });
 
     Ok((
@@ -484,6 +485,7 @@ fn unpack_remote_request_with(
         api_key_name: String::new(),
         api_key_value: String::new(),
         api_key_in_header: true,
+        auth: Default::default(),
         description: String::new(),
         tables: Vec::new(),
         source: None,
@@ -551,6 +553,11 @@ fn unpack_remote_request_with(
         }
         if let Some(kh) = val.get("api_key_in_header").and_then(|v| v.as_bool()) {
             req.api_key_in_header = kh;
+        }
+        if let Some(extra) = val.get("auth") {
+            if let Ok(a) = serde_json::from_value(extra.clone()) {
+                req.auth = a;
+            }
         }
     }
 

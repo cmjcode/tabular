@@ -90,6 +90,7 @@ pub mod flexurio_import;
 pub mod geo_map;
 pub mod git;
 pub mod http_ai;
+pub mod http_auth;
 pub mod http_client;
 pub mod http_client_widgets;
 pub mod http_code_export;

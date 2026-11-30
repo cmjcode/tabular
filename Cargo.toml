@@ -169,6 +169,12 @@ tokio-tungstenite = { version = "0.30", features = [
 # builds to a plaintext/base64 no-op — see SECURITY.md.
 aes-gcm = { version = "0.11" } # symmetric encryption of synced payloads
 sha2 = { version = "0.11" } # hashing (checksums, KDF glue)
+# Tanda tangan auth HTTP client (OAuth 1.0, AWS SigV4, JWT HS*, Digest, NTLMv2);
+# semuanya sudah ada di tree lewat dependensi lain.
+hmac = "0.13"
+sha1 = "0.11"
+md_5 = { package = "md-5", version = "0.11" }
+percent-encoding = "2.3"
 base64 = "0.23"
 rand = { version = "0.10" } # AES-GCM nonce generation
 argon2 = { version = "0.6", features = [

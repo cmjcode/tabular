@@ -180,6 +180,9 @@ fn kv_lines(rows: &[(String, String, bool)]) -> String {
 }
 
 fn auth_summary(state: &HttpClientState) -> String {
+    if let Some(s) = crate::http_auth::redacted_summary(&state.auth_type, &state.auth, REDACTED) {
+        return s;
+    }
     match state.auth_type {
         HttpAuthType::NoAuth => "none".to_string(),
         HttpAuthType::InheritParent => "inherited from collection".to_string(),

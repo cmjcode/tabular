@@ -336,7 +336,7 @@ pub fn build_repair_prompts(
          Reply with ONLY one JSON object, no prose and no markdown fence:\n\
          {\"steps\":[{\"id\":\"s1\",\"name\":\"…\",\"phase\":\"setup|test|cleanup\",\"group\":\"…\",\
          \"cleanup_for\":\"…\",\"method\":\"POST\",\"url\":\"{{base_url_x}}/path\",\"headers\":{},\
-         \"query\":{},\"auth\":\"bearer|basic|api_key|none\",\"body\":{},\"extract\":{\"var\":\"json:$.id\"},\
+         \"query\":{},\"auth\":\"bearer|basic|api_key|internal_token|none\",\"body\":{},\"extract\":{\"var\":\"json:$.id\"},\
          \"assert\":[{\"target\":\"status\",\"op\":\"equals\",\"value\":\"201\"}]}],\
          \"variables\":{},\"notes\":\"…\"}\n\
          Return each changed step completely, with the same id. Omit steps you do not change.\n",

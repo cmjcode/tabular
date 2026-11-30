@@ -27,6 +27,12 @@ pub fn save_http_state(connection_id: i64, state: &HttpClientState) {
         &crate::secrets::http_secret_name(connection_id, "api_key_value"),
         &state.api_key_value,
     );
+    for (field, value) in persisted.auth.secret_fields_mut() {
+        *value = crate::secrets::store_or_keep(
+            &crate::secrets::http_secret_name(connection_id, field),
+            value,
+        );
+    }
 
     let path = dir.join(format!("{}.json", connection_id));
     let result = serde_json::to_string_pretty(&persisted)
@@ -70,8 +76,18 @@ pub fn load_http_state(connection_id: i64) -> Option<HttpClientState> {
     );
     state.api_key_value = akv;
 
+    let mut extra_rewrite = false;
+    for (field, value) in state.auth.secret_fields_mut() {
+        let (resolved, rewrite) = crate::secrets::resolve_stored(
+            &crate::secrets::http_secret_name(connection_id, field),
+            value,
+        );
+        *value = resolved;
+        extra_rewrite |= rewrite.is_some();
+    }
+
     // If any field was legacy plaintext, rewrite the JSON file with sentinels.
-    if bt_rewrite.is_some() || bp_rewrite.is_some() || akv_rewrite.is_some() {
+    if bt_rewrite.is_some() || bp_rewrite.is_some() || akv_rewrite.is_some() || extra_rewrite {
         save_http_state(connection_id, &state);
     }
 
@@ -1016,6 +1032,7 @@ fn render_save_dialog(
             api_key_name: state.api_key_name.clone(),
             api_key_value: state.api_key_value.clone(),
             api_key_in_header: state.api_key_in_header,
+            auth: state.auth.clone(),
             description: String::new(),
             tables: Vec::new(),
             source: None,
@@ -1203,6 +1220,7 @@ pub fn save_or_update_http_tab(
             req.api_key_name = state.api_key_name.clone();
             req.api_key_value = state.api_key_value.clone();
             req.api_key_in_header = state.api_key_in_header;
+            req.auth = state.auth.clone();
             if !state.save_dialog_name.trim().is_empty() {
                 req.name = state.save_dialog_name.trim().to_string();
             }
@@ -1680,12 +1698,30 @@ fn beautify_request_body(
 
 // ─── Auth panel ─────────────────────────────────────────────────────────────
 
+/// Urutan jenis auth di dropdown.
+const AUTH_TYPES: [HttpAuthType; 12] = [
+    HttpAuthType::NoAuth,
+    HttpAuthType::InheritParent,
+    HttpAuthType::BearerToken,
+    HttpAuthType::InternalToken,
+    HttpAuthType::BasicAuth,
+    HttpAuthType::DigestAuth,
+    HttpAuthType::ApiKey,
+    HttpAuthType::JwtBearer,
+    HttpAuthType::OAuth1,
+    HttpAuthType::OAuth2,
+    HttpAuthType::AwsSignature,
+    HttpAuthType::NtlmAuth,
+];
+
 fn auth_label(auth: &HttpAuthType) -> &'static str {
     match auth {
         HttpAuthType::NoAuth => "No Auth",
         HttpAuthType::InheritParent => "Inherit from Parent",
         HttpAuthType::BearerToken => "Bearer Token",
+        HttpAuthType::InternalToken => "X-Internal-Token",
         HttpAuthType::BasicAuth => "Basic Auth",
+        HttpAuthType::DigestAuth => "Digest Auth",
         HttpAuthType::ApiKey => "API Key",
         HttpAuthType::JwtBearer => "JWT Bearer",
         HttpAuthType::OAuth1 => "OAuth 1.0",
@@ -1701,17 +1737,38 @@ fn auth_description(auth: &HttpAuthType) -> &'static str {
         HttpAuthType::InheritParent => {
             "Auth settings will be inherited from the parent collection."
         }
-        HttpAuthType::BearerToken | HttpAuthType::JwtBearer => {
-            "Sent as the header  Authorization: Bearer <token>"
+        HttpAuthType::BearerToken => "Sent as the header  Authorization: Bearer <token>",
+        HttpAuthType::InternalToken => {
+            "Service-to-service token sent as the header  X-Internal-Token: <token>. \
+             The header name can be changed."
         }
         HttpAuthType::BasicAuth => {
             "Username and password are sent Base64-encoded in the Authorization header."
         }
+        HttpAuthType::DigestAuth => {
+            "Sends the request, reads the server's Digest challenge from the 401 response, \
+             then resends it with a hashed response (MD5 or SHA-256)."
+        }
         HttpAuthType::ApiKey => "The key is sent as a custom header or as a query parameter.",
-        HttpAuthType::OAuth1
-        | HttpAuthType::OAuth2
-        | HttpAuthType::AwsSignature
-        | HttpAuthType::NtlmAuth => "This authentication type is not implemented yet.",
+        HttpAuthType::JwtBearer => {
+            "Signs the JSON payload with an HMAC secret on every send. \
+             Leave the secret empty to send a ready-made token instead."
+        }
+        HttpAuthType::OAuth1 => {
+            "Signs the request (RFC 5849) and sends the OAuth parameters in the \
+             Authorization header."
+        }
+        HttpAuthType::OAuth2 => {
+            "Uses the access token if set. Otherwise a token is requested from the token URL \
+             before the request and reused until it expires."
+        }
+        HttpAuthType::AwsSignature => {
+            "Signs the request with AWS Signature Version 4 (API Gateway, S3, Lambda URLs, ...)."
+        }
+        HttpAuthType::NtlmAuth => {
+            "NTLMv2 handshake on one connection, for Windows / IIS endpoints. \
+             The username may be written as DOMAIN\\user."
+        }
     }
 }
 
@@ -1749,11 +1806,65 @@ fn secret_field(ui: &mut egui::Ui, id: &str, value: &mut String, hint: &str, wid
     });
 }
 
+/// Label kecil + field teks biasa.
+fn auth_text_field(ui: &mut egui::Ui, title: &str, value: &mut String, hint: &str, width: f32) {
+    let muted = crate::window_egui::style::nav_text_muted(ui.ctx());
+    ui.label(egui::RichText::new(title).size(12.0).color(muted));
+    ui.add_space(4.0);
+    crate::window_egui::style::render_text_field(
+        ui,
+        egui::TextEdit::singleline(value).hint_text(hint),
+        width - 32.0,
+        None,
+    );
+    ui.add_space(10.0);
+}
+
+/// Label kecil + field rahasia dengan tombol tampil/sembunyi.
+fn auth_secret_field(
+    ui: &mut egui::Ui,
+    title: &str,
+    id: &str,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+) {
+    let muted = crate::window_egui::style::nav_text_muted(ui.ctx());
+    ui.label(egui::RichText::new(title).size(12.0).color(muted));
+    ui.add_space(4.0);
+    secret_field(ui, id, value, hint, width);
+    ui.add_space(10.0);
+}
+
+/// Label kecil + dropdown pilihan enum.
+fn auth_combo<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    title: &str,
+    id: &str,
+    value: &mut T,
+    options: &[T],
+    label: fn(T) -> &'static str,
+) {
+    let muted = crate::window_egui::style::nav_text_muted(ui.ctx());
+    ui.label(egui::RichText::new(title).size(12.0).color(muted));
+    ui.add_space(4.0);
+    egui::ComboBox::from_id_salt(id)
+        .width(220.0)
+        .selected_text(label(*value))
+        .show_ui(ui, |ui| {
+            for opt in options {
+                ui.selectable_value(value, *opt, label(*opt));
+            }
+        });
+    ui.add_space(10.0);
+}
+
 fn render_auth_panel(ui: &mut egui::Ui, state: &mut HttpClientState) {
+    use crate::http_auth::{JwtAlgorithm, OAuth1Method, OAuth2Grant};
     use crate::window_egui::style;
     let ctx = ui.ctx().clone();
     let muted = style::nav_text_muted(&ctx);
-    let field_w = ui.available_width().min(460.0);
+    let w = ui.available_width().min(460.0);
     let label = |text: &str| egui::RichText::new(text).size(12.0).color(muted);
 
     ui.horizontal(|ui| {
@@ -1763,18 +1874,7 @@ fn render_auth_panel(ui: &mut egui::Ui, state: &mut HttpClientState) {
             .width(220.0)
             .selected_text(auth_label(&state.auth_type))
             .show_ui(ui, |ui| {
-                for auth in [
-                    HttpAuthType::NoAuth,
-                    HttpAuthType::InheritParent,
-                    HttpAuthType::BearerToken,
-                    HttpAuthType::BasicAuth,
-                    HttpAuthType::ApiKey,
-                    HttpAuthType::JwtBearer,
-                    HttpAuthType::OAuth1,
-                    HttpAuthType::OAuth2,
-                    HttpAuthType::AwsSignature,
-                    HttpAuthType::NtlmAuth,
-                ] {
+                for auth in AUTH_TYPES {
                     let text = auth_label(&auth);
                     ui.selectable_value(&mut state.auth_type, auth, text);
                 }
@@ -1784,58 +1884,65 @@ fn render_auth_panel(ui: &mut egui::Ui, state: &mut HttpClientState) {
     ui.label(label(auth_description(&state.auth_type)).size(11.5));
     ui.add_space(12.0);
 
+    let a = &mut state.auth;
     match state.auth_type {
-        HttpAuthType::BearerToken | HttpAuthType::JwtBearer => {
-            ui.label(label("Token"));
-            ui.add_space(4.0);
-            secret_field(
+        HttpAuthType::BearerToken => {
+            auth_secret_field(
                 ui,
+                "Token",
                 "http_auth_bearer",
                 &mut state.bearer_token,
-                "Bearer token or JWT",
-                field_w,
+                "Bearer token",
+                w,
             );
         }
-        HttpAuthType::BasicAuth => {
-            ui.label(label("Username"));
-            ui.add_space(4.0);
-            style::render_text_field(
+        HttpAuthType::InternalToken => {
+            auth_text_field(
                 ui,
-                egui::TextEdit::singleline(&mut state.basic_user).hint_text("username"),
-                field_w - 32.0,
-                None,
+                "Header name",
+                &mut a.internal_header,
+                crate::http_auth::DEFAULT_INTERNAL_HEADER,
+                w,
             );
-            ui.add_space(10.0);
-            ui.label(label("Password"));
-            ui.add_space(4.0);
-            secret_field(
+            auth_secret_field(
                 ui,
+                "Token",
+                "http_auth_internal",
+                &mut a.internal_token,
+                "internal service token or {{INTERNAL_TOKEN}}",
+                w,
+            );
+        }
+        HttpAuthType::BasicAuth | HttpAuthType::DigestAuth | HttpAuthType::NtlmAuth => {
+            let user_hint = if state.auth_type == HttpAuthType::NtlmAuth {
+                "username or DOMAIN\\username"
+            } else {
+                "username"
+            };
+            auth_text_field(ui, "Username", &mut state.basic_user, user_hint, w);
+            auth_secret_field(
+                ui,
+                "Password",
                 "http_auth_basic_pass",
                 &mut state.basic_pass,
                 "password",
-                field_w,
+                w,
             );
+            if state.auth_type == HttpAuthType::NtlmAuth {
+                auth_text_field(ui, "Domain", &mut a.ntlm_domain, "optional", w);
+                auth_text_field(ui, "Workstation", &mut a.ntlm_workstation, "optional", w);
+            }
         }
         HttpAuthType::ApiKey => {
-            ui.label(label("Key name"));
-            ui.add_space(4.0);
-            style::render_text_field(
+            auth_text_field(ui, "Key name", &mut state.api_key_name, "X-API-Key", w);
+            auth_secret_field(
                 ui,
-                egui::TextEdit::singleline(&mut state.api_key_name).hint_text("X-API-Key"),
-                field_w - 32.0,
-                None,
-            );
-            ui.add_space(10.0);
-            ui.label(label("Key value"));
-            ui.add_space(4.0);
-            secret_field(
-                ui,
+                "Key value",
                 "http_auth_api_key",
                 &mut state.api_key_value,
                 "your-api-key",
-                field_w,
+                w,
             );
-            ui.add_space(10.0);
             ui.label(label("Add to"));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -1843,7 +1950,176 @@ fn render_auth_panel(ui: &mut egui::Ui, state: &mut HttpClientState) {
                 ui.radio_value(&mut state.api_key_in_header, false, "Query param");
             });
         }
-        _ => {}
+        HttpAuthType::JwtBearer => {
+            auth_combo(
+                ui,
+                "Algorithm",
+                "http_auth_jwt_alg",
+                &mut a.jwt_algorithm,
+                &JwtAlgorithm::ALL,
+                JwtAlgorithm::label,
+            );
+            auth_secret_field(
+                ui,
+                "Secret",
+                "http_auth_jwt_secret",
+                &mut a.jwt_secret,
+                "HMAC secret (empty = send the token below as-is)",
+                w,
+            );
+            ui.checkbox(&mut a.jwt_secret_base64, "Secret is Base64 encoded");
+            ui.add_space(10.0);
+            ui.label(label("Payload (JSON)"));
+            ui.add_space(4.0);
+            style::render_text_field(
+                ui,
+                egui::TextEdit::multiline(&mut a.jwt_payload)
+                    .desired_rows(4)
+                    .code_editor()
+                    .hint_text("{\"sub\": \"1234\", \"role\": \"admin\"}"),
+                w - 32.0,
+                None,
+            );
+            ui.add_space(10.0);
+            auth_text_field(ui, "Header prefix", &mut a.jwt_prefix, "Bearer", w);
+            if a.jwt_secret.is_empty() {
+                auth_secret_field(
+                    ui,
+                    "Token",
+                    "http_auth_bearer",
+                    &mut state.bearer_token,
+                    "ready-made JWT",
+                    w,
+                );
+            } else if let Err(e) = crate::http_auth::sign::jwt_hs(
+                a.jwt_algorithm,
+                &a.jwt_secret,
+                a.jwt_secret_base64,
+                &a.jwt_payload,
+            ) {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+        }
+        HttpAuthType::OAuth1 => {
+            auth_combo(
+                ui,
+                "Signature method",
+                "http_auth_oauth1_method",
+                &mut a.oauth1_method,
+                &OAuth1Method::ALL,
+                OAuth1Method::label,
+            );
+            auth_text_field(
+                ui,
+                "Consumer key",
+                &mut a.oauth1_consumer_key,
+                "consumer key",
+                w,
+            );
+            auth_secret_field(
+                ui,
+                "Consumer secret",
+                "http_auth_oauth1_cs",
+                &mut a.oauth1_consumer_secret,
+                "consumer secret",
+                w,
+            );
+            auth_text_field(ui, "Access token", &mut a.oauth1_token, "optional", w);
+            auth_secret_field(
+                ui,
+                "Token secret",
+                "http_auth_oauth1_ts",
+                &mut a.oauth1_token_secret,
+                "optional",
+                w,
+            );
+            auth_text_field(ui, "Realm", &mut a.oauth1_realm, "optional", w);
+        }
+        HttpAuthType::OAuth2 => {
+            auth_secret_field(
+                ui,
+                "Access token",
+                "http_auth_oauth2_token",
+                &mut a.oauth2_access_token,
+                "leave empty to request one from the token URL",
+                w,
+            );
+            auth_text_field(ui, "Header prefix", &mut a.oauth2_prefix, "Bearer", w);
+            auth_combo(
+                ui,
+                "Grant type",
+                "http_auth_oauth2_grant",
+                &mut a.oauth2_grant,
+                &OAuth2Grant::ALL,
+                OAuth2Grant::label,
+            );
+            if a.oauth2_grant != OAuth2Grant::Manual {
+                auth_text_field(
+                    ui,
+                    "Token URL",
+                    &mut a.oauth2_token_url,
+                    "https://auth.example.com/oauth/token",
+                    w,
+                );
+                auth_text_field(ui, "Client ID", &mut a.oauth2_client_id, "client id", w);
+                auth_secret_field(
+                    ui,
+                    "Client secret",
+                    "http_auth_oauth2_cs",
+                    &mut a.oauth2_client_secret,
+                    "client secret",
+                    w,
+                );
+                if a.oauth2_grant == OAuth2Grant::Password {
+                    auth_text_field(ui, "Username", &mut a.oauth2_username, "username", w);
+                    auth_secret_field(
+                        ui,
+                        "Password",
+                        "http_auth_oauth2_pass",
+                        &mut a.oauth2_password,
+                        "password",
+                        w,
+                    );
+                }
+                auth_text_field(ui, "Scope", &mut a.oauth2_scope, "read write", w);
+                ui.label(label("Client authentication"));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.radio_value(
+                        &mut a.oauth2_client_auth_in_body,
+                        false,
+                        "Basic auth header",
+                    );
+                    ui.radio_value(&mut a.oauth2_client_auth_in_body, true, "In request body");
+                });
+                ui.add_space(10.0);
+                if ui.button("Clear cached tokens").clicked() {
+                    crate::http_auth::oauth2::clear_cache();
+                }
+            }
+        }
+        HttpAuthType::AwsSignature => {
+            auth_text_field(ui, "Access key", &mut a.aws_access_key, "AKIA...", w);
+            auth_secret_field(
+                ui,
+                "Secret key",
+                "http_auth_aws_secret",
+                &mut a.aws_secret_key,
+                "secret access key",
+                w,
+            );
+            auth_text_field(ui, "Region", &mut a.aws_region, "us-east-1", w);
+            auth_text_field(ui, "Service name", &mut a.aws_service, "execute-api", w);
+            auth_secret_field(
+                ui,
+                "Session token",
+                "http_auth_aws_session",
+                &mut a.aws_session_token,
+                "optional (temporary credentials)",
+                w,
+            );
+        }
+        HttpAuthType::NoAuth | HttpAuthType::InheritParent => {}
     }
 }
 

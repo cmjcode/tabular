@@ -26,6 +26,8 @@ pub struct RequestSpec {
     pub api_key_name: String,
     pub api_key_value: String,
     pub api_key_in_header: bool,
+    /// Konfigurasi jenis auth lain (X-Internal-Token, OAuth, AWS, ...).
+    pub auth: crate::http_auth::HttpAuthExtra,
 }
 
 fn enabled(rows: &[(String, String, bool)]) -> Vec<(String, String)> {
@@ -52,6 +54,7 @@ impl RequestSpec {
             api_key_name: state.api_key_name.clone(),
             api_key_value: state.api_key_value.clone(),
             api_key_in_header: state.api_key_in_header,
+            auth: state.auth.clone(),
         }
     }
 
@@ -71,6 +74,7 @@ impl RequestSpec {
             api_key_name: req.api_key_name.clone(),
             api_key_value: req.api_key_value.clone(),
             api_key_in_header: req.api_key_in_header,
+            auth: req.auth.clone(),
         }
     }
 
@@ -94,6 +98,7 @@ impl RequestSpec {
         self.basic_pass = sub(&self.basic_pass);
         self.api_key_name = sub(&self.api_key_name);
         self.api_key_value = sub(&self.api_key_value);
+        self.auth.map_text(sub);
         self
     }
 
@@ -132,12 +137,15 @@ fn failed(error: String, time_ms: u128) -> HttpClientResponse {
     }
 }
 
-/// Kirim satu request. Tidak pernah panic; kegagalan jaringan menjadi
-/// `HttpClientResponse::error`.
-pub async fn send(client: &reqwest::Client, spec: RequestSpec) -> HttpClientResponse {
-    let start = std::time::Instant::now();
+/// Susun `reqwest::Request` dari spec: method, URL, header, body, dan header
+/// auth statis, ditambah `extra_headers` (mis. hasil handshake). Bisa dipanggil
+/// berulang untuk auth yang butuh lebih dari satu kali kirim.
+pub(crate) fn build_request(
+    client: &reqwest::Client,
+    spec: &RequestSpec,
+    extra_headers: &[(String, String)],
+) -> Result<reqwest::Request, String> {
     let full_url = spec.full_url();
-
     let mut req_builder = match spec.method {
         HttpMethod::GET => client.get(&full_url),
         HttpMethod::POST => client.post(&full_url),
@@ -151,20 +159,11 @@ pub async fn send(client: &reqwest::Client, spec: RequestSpec) -> HttpClientResp
     for (k, v) in &spec.headers {
         req_builder = req_builder.header(k.as_str(), v.as_str());
     }
-
-    match spec.auth_type {
-        HttpAuthType::BearerToken | HttpAuthType::JwtBearer => {
-            req_builder =
-                req_builder.header("Authorization", format!("Bearer {}", spec.bearer_token));
-        }
-        HttpAuthType::BasicAuth => {
-            req_builder = req_builder.basic_auth(&spec.basic_user, Some(&spec.basic_pass));
-        }
-        HttpAuthType::ApiKey if spec.api_key_in_header && !spec.api_key_name.is_empty() => {
-            req_builder =
-                req_builder.header(spec.api_key_name.as_str(), spec.api_key_value.as_str());
-        }
-        _ => {}
+    for (k, v) in crate::http_auth::static_headers(spec)? {
+        req_builder = req_builder.header(k.as_str(), v.as_str());
+    }
+    for (k, v) in extra_headers {
+        req_builder = req_builder.header(k.as_str(), v.as_str());
     }
 
     req_builder = match &spec.body_type {
@@ -178,15 +177,21 @@ pub async fn send(client: &reqwest::Client, spec: RequestSpec) -> HttpClientResp
         HttpBodyType::UrlEncoded => req_builder.form(&spec.form_data),
         HttpBodyType::MultiPart => {
             let mut form = reqwest::multipart::Form::new();
-            for (k, v) in spec.form_data {
+            for (k, v) in spec.form_data.iter().cloned() {
                 form = form.text(k, v);
             }
             req_builder.multipart(form)
         }
         HttpBodyType::NoBody | HttpBodyType::BinaryFile => req_builder,
     };
+    req_builder.build().map_err(|e| e.to_string())
+}
 
-    match req_builder.send().await {
+/// Kirim satu request. Tidak pernah panic; kegagalan jaringan menjadi
+/// `HttpClientResponse::error`.
+pub async fn send(client: &reqwest::Client, spec: RequestSpec) -> HttpClientResponse {
+    let start = std::time::Instant::now();
+    match crate::http_auth::execute(client, &spec).await {
         Ok(response) => {
             let status = response.status().as_u16();
             let status_text = response
@@ -210,7 +215,7 @@ pub async fn send(client: &reqwest::Client, spec: RequestSpec) -> HttpClientResp
                 error: None,
             }
         }
-        Err(e) => failed(e.to_string(), start.elapsed().as_millis()),
+        Err(e) => failed(e, start.elapsed().as_millis()),
     }
 }
 

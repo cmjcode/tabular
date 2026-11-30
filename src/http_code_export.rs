@@ -72,12 +72,23 @@ fn build_export(state: &HttpClientState) -> ReqExport {
     let mut unsupported_auth_note = None;
 
     match &state.auth_type {
-        HttpAuthType::BearerToken | HttpAuthType::JwtBearer => {
+        HttpAuthType::BearerToken => {
             headers.push((
                 "Authorization".to_string(),
                 format!("Bearer {}", state.bearer_token),
             ));
         }
+        // Header yang sama dengan yang dikirim aplikasi (JWT ditandatangani
+        // sekarang, OAuth 2.0 dengan access token yang sudah ada).
+        HttpAuthType::JwtBearer | HttpAuthType::InternalToken | HttpAuthType::OAuth2 => {
+            let spec = crate::http_send::RequestSpec::from_state(state);
+            match crate::http_auth::static_headers(&spec) {
+                Ok(h) if !h.is_empty() => headers.extend(h),
+                Ok(_) => unsupported_auth_note = Some("OAuth 2.0"),
+                Err(_) => unsupported_auth_note = Some("JWT Bearer"),
+            }
+        }
+        HttpAuthType::DigestAuth => unsupported_auth_note = Some("Digest"),
         HttpAuthType::BasicAuth => {
             basic_auth = Some((state.basic_user.clone(), state.basic_pass.clone()));
         }
@@ -91,7 +102,6 @@ fn build_export(state: &HttpClientState) -> ReqExport {
             }
         }
         HttpAuthType::OAuth1 => unsupported_auth_note = Some("OAuth 1.0"),
-        HttpAuthType::OAuth2 => unsupported_auth_note = Some("OAuth 2.0"),
         HttpAuthType::AwsSignature => unsupported_auth_note = Some("AWS Signature"),
         HttpAuthType::NtlmAuth => unsupported_auth_note = Some("NTLM"),
         HttpAuthType::InheritParent | HttpAuthType::NoAuth => {}
@@ -897,6 +907,19 @@ mod tests {
                 code.contains("not yet supported"),
                 "{lang:?} missing unsupported-body note"
             );
+        }
+    }
+
+    #[test]
+    fn internal_token_becomes_header_in_every_lang() {
+        let mut s = fresh();
+        s.url = "https://api.example.com/x".to_string();
+        s.auth_type = HttpAuthType::InternalToken;
+        s.auth.internal_token = "svc-123".to_string();
+        for lang in CodeLang::all() {
+            let code = generate(&lang, &s);
+            assert!(code.contains("X-Internal-Token"), "{lang:?}: {code}");
+            assert!(code.contains("svc-123"), "{lang:?}: {code}");
         }
     }
 

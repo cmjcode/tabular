@@ -1553,8 +1553,9 @@ fn common_rules(tables: &[String]) -> String {
          - Fill `path_params`, `query_params`, `headers`, `form_fields` and `body_example` from \
            the handler, validators, DTOs, schemas, models and middleware, with realistic example \
            values. `body_type` is json, form, multipart, xml, text, graphql or none.\n\
-         - `auth` is bearer, basic, api_key or none, based on middleware/guards; set `auth_name` \
-           to the header or query name for api_key.\n\
+         - `auth` is bearer, basic, api_key, internal_token or none, based on middleware/guards \
+           (internal_token = a service token in a header such as X-Internal-Token); set \
+           `auth_name` to the header or query name for api_key and internal_token.\n\
          - `response_example` shows the success response shape; `status_codes` lists the codes \
            the handler can return.\n\
          - `tables` lists the database tables the endpoint reads or writes, following calls into \
@@ -2330,8 +2331,17 @@ pub fn to_saved_request(ep: &GeneratedEndpoint, base_url: &str) -> SavedRequest 
                 ep.auth_name.clone()
             },
         ),
+        "internal_token" | "x-internal-token" => (HttpAuthType::InternalToken, String::new()),
         _ => (HttpAuthType::NoAuth, String::new()),
     };
+    let mut auth = crate::http_auth::HttpAuthExtra::default();
+    if auth_type == HttpAuthType::InternalToken
+        && !ep
+            .auth_name
+            .eq_ignore_ascii_case(crate::http_auth::DEFAULT_INTERNAL_HEADER)
+    {
+        auth.internal_header = ep.auth_name.trim().to_string();
+    }
     let mut form_data = kv(&ep.form_fields, true);
     if form_data.is_empty() {
         form_data.push((String::new(), String::new(), true));
@@ -2355,6 +2365,7 @@ pub fn to_saved_request(ep: &GeneratedEndpoint, base_url: &str) -> SavedRequest 
         auth_type,
         api_key_name,
         api_key_in_header: true,
+        auth,
         description: markdown_description(ep),
         tables: ep.tables.clone(),
         source: (!ep.source.is_empty()).then(|| ep.source.clone()),
@@ -2437,6 +2448,7 @@ pub fn add_endpoints_to_folder(
             req.basic_user = std::mem::take(&mut existing.basic_user);
             req.basic_pass = std::mem::take(&mut existing.basic_pass);
             req.api_key_value = std::mem::take(&mut existing.api_key_value);
+            req.auth = std::mem::take(&mut existing.auth);
             *existing = req.clone();
             stats.updated += 1;
             stats.requests.push(req);
