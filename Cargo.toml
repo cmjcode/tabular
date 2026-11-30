@@ -1,6 +1,6 @@
 [package]
 name = "tabular"
-version = "1.9.0"
+version = "1.10.0"
 edition = "2024"
 
 [lib]
@@ -47,6 +47,11 @@ sqlx = { version = "0.9", default-features = false, features = [
        "tls-native-tls",
        "sqlite",
        "mysql",
+       # Login MySQL 8 `caching_sha2_password` tanpa TLS: saat cache auth server
+       # kosong (mis. setelah restart), server meminta "full auth" dan klien harus
+       # mengenkripsi password dengan kunci publik RSA server. Tanpa fitur ini sqlx
+       # gagal dengan "RSA auth backend disabled".
+       "mysql-rsa",
        "postgres",
        "chrono",
        "rust_decimal",
