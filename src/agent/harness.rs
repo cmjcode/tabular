@@ -1961,6 +1961,66 @@ pub fn register_mcp(cfg: &CliAgentConfig) -> Result<String, String> {
     Ok(out.trim().to_string())
 }
 
+/// Satu model yang dilaporkan CLI: id untuk `--model` dan label tampilan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliModel {
+    pub id: String,
+    pub label: String,
+}
+
+/// Apakah CLI bisa mendaftar modelnya sendiri (`agy models`).
+pub fn supports_model_listing(kind: CliAgentKind) -> bool {
+    matches!(kind, CliAgentKind::Antigravity)
+}
+
+/// Ambil daftar model langsung dari CLI (`agy models`), jadi tidak ada daftar
+/// model yang di-hardcode di aplikasi.
+pub fn list_models(cfg: &CliAgentConfig) -> Result<Vec<CliModel>, String> {
+    if !supports_model_listing(cfg.kind) {
+        return Err("This CLI cannot list its models.".to_string());
+    }
+    let bin = resolve_binary(&cfg.effective_bin())
+        .ok_or_else(|| format!("CLI `{}` not found", cfg.effective_bin()))?;
+    let out = run_capture(&bin, &["models"], std::time::Duration::from_secs(30))?;
+    let models = parse_model_list(&out);
+    if models.is_empty() {
+        return Err(format!(
+            "`{} models` returned no models: {}",
+            bin.display(),
+            tail(&out, 300)
+        ));
+    }
+    Ok(models)
+}
+
+/// Parse output `agy models`: tiap baris `<id>\t<label>`. Baris tanpa tab hanya
+/// diterima bila berupa satu token (id saja); baris status seperti
+/// "Fetching available models..." dilewati.
+pub fn parse_model_list(output: &str) -> Vec<CliModel> {
+    let mut seen = std::collections::HashSet::new();
+    output
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() {
+                return None;
+            }
+            let (id, label) = match line.split_once('\t') {
+                Some((id, label)) => (id.trim(), label.trim()),
+                None if !line.contains(char::is_whitespace) && !line.ends_with("...") => (line, ""),
+                None => return None,
+            };
+            if id.is_empty() || id.contains(char::is_whitespace) || !seen.insert(id.to_string()) {
+                return None;
+            }
+            Some(CliModel {
+                id: id.to_string(),
+                label: if label.is_empty() { id } else { label }.to_string(),
+            })
+        })
+        .collect()
+}
+
 /// Uji cepat: binary ada, versi bisa dibaca, dan satu prompt kecil dijawab.
 pub fn test_connection(cfg: &CliAgentConfig) -> Result<String, String> {
     let bin = resolve_binary(&cfg.effective_bin()).ok_or_else(|| {
@@ -2020,6 +2080,24 @@ pub fn test_connection(cfg: &CliAgentConfig) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_model_list_reads_agy_output() {
+        let out = "Fetching available models...\n\
+                   gemini-4-neon-high\tGemini 4 Neon (High)\n\
+                   claude-opus-5-5-low\tClaude Opus 5.5 (Low)\n\
+                   \n\
+                   bare-model\n\
+                   gemini-4-neon-high\tDuplicate\n";
+        let models = parse_model_list(out);
+        let ids: Vec<_> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["gemini-4-neon-high", "claude-opus-5-5-low", "bare-model"]
+        );
+        assert_eq!(models[0].label, "Gemini 4 Neon (High)");
+        assert_eq!(models[2].label, "bare-model");
+    }
 
     fn req() -> AgentRequest {
         AgentRequest {

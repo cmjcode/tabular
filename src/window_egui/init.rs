@@ -677,6 +677,7 @@ impl super::Tabular {
             ai_history: Default::default(),
             ai_settings_cli_tab: crate::config::CliAgentKind::Antigravity,
             ai_cli_mcp: std::collections::HashMap::new(),
+            ai_cli_models: std::collections::HashMap::new(),
             ai_cli_auto_apply_edits: true,
             ai_settings_api_key_input: String::new(),
             ai_settings_model_input: String::new(),

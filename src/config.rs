@@ -411,13 +411,8 @@ impl CliAgentKind {
     /// Model kosong berarti biarkan CLI memakai default akunnya sendiri.
     pub fn preset_models(self) -> &'static [&'static str] {
         match self {
-            CliAgentKind::Antigravity => &[
-                "gemini-3.8-flash-medium",
-                "gemini-3.8-flash-high",
-                "gemini-3.1-pro-high",
-                "claude-sonnet-4-6",
-                "claude-opus-4-6-thinking",
-            ],
+            // Daftar model agy diambil langsung dari `agy models` (Settings).
+            CliAgentKind::Antigravity => &[],
             CliAgentKind::ClaudeCode => &["sonnet", "opus", "haiku"],
             CliAgentKind::GeminiCli => &["gemini-2.5-pro", "gemini-2.5-flash"],
             CliAgentKind::Custom => &[],

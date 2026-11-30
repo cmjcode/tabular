@@ -824,6 +824,9 @@ pub struct Tabular {
     /// Status registrasi MCP global per agent (agy, gemini).
     pub ai_cli_mcp:
         std::collections::HashMap<crate::config::CliAgentKind, models::structs::McpStatus>,
+    /// Daftar model per agent yang diambil langsung dari CLI (agy).
+    pub ai_cli_models:
+        std::collections::HashMap<crate::config::CliAgentKind, models::structs::CliModelsStatus>,
     pub ai_cli_auto_apply_edits: bool,
     // Temp buffers for settings UI
     pub ai_settings_api_key_input: String,

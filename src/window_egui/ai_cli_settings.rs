@@ -126,6 +126,25 @@ impl Tabular {
         status.receiver = Some(rx);
     }
 
+    /// Ambil daftar model dari CLI (`agy models`) di thread latar. `force` = ambil
+    /// ulang walau sudah ada hasil (tombol Refresh, binary berubah).
+    pub(crate) fn ensure_ai_cli_models(&mut self, kind: CliAgentKind, force: bool) {
+        if !cli_backend_available() || !harness::supports_model_listing(kind) {
+            return;
+        }
+        if let Some(status) = self.ai_cli_models.get(&kind) {
+            if status.receiver.is_some() || (!force && status.models.is_some()) {
+                return;
+            }
+        }
+        let cfg = self.ai_cli_config_for(kind);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(harness::list_models(&cfg));
+        });
+        self.ai_cli_models.entry(kind).or_default().receiver = Some(rx);
+    }
+
     fn start_ai_cli_test(&mut self, kind: CliAgentKind) {
         let cfg = self.ai_cli_config_for(kind);
         let (tx, rx) = mpsc::channel();
@@ -179,6 +198,27 @@ impl Tabular {
                     Err(mpsc::TryRecvError::Disconnected) => {
                         mcp_status.registered = Some(false);
                         mcp_status.receiver = None;
+                    }
+                }
+            }
+        }
+        for (kind, models) in &mut self.ai_cli_models {
+            if let Some(rx) = &models.receiver {
+                match rx.try_recv() {
+                    Ok(result) => {
+                        if let Err(e) = &result {
+                            log::warn!("[AGENT] listing models failed for {kind:?}: {e}");
+                        }
+                        models.models = Some(result);
+                        models.receiver = None;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        models.models =
+                            Some(Err("Model listing stopped unexpectedly.".to_string()));
+                        models.receiver = None;
                     }
                 }
             }
@@ -258,6 +298,114 @@ impl Tabular {
                 self.render_ai_cli_mcp_status(ui, tab)
             });
             section(ui, "Connection Test", |ui| self.render_ai_cli_test(ui, tab));
+        }
+    }
+
+    /// Model sebagai teks bebas (+ preset) untuk CLI yang tidak bisa mendaftar modelnya.
+    fn render_ai_cli_model_text(&mut self, ui: &mut egui::Ui, tab: CliAgentKind) {
+        let model_hint: Option<&str> = None;
+        let mut model_changed = false;
+        let mut clear_model = false;
+        row(ui, "Model", model_hint, |ui| {
+            let buttons_w = 140.0;
+            let spacing = 6.0;
+            let field_w = (ui.available_width() - buttons_w - spacing).clamp(160.0, 320.0);
+            let profile = self.cli_profile_mut(tab);
+            let resp = style::render_text_field(
+                ui,
+                egui::TextEdit::singleline(&mut profile.model).hint_text("(CLI default)"),
+                field_w,
+                None,
+            );
+            ui.add_space(spacing);
+            if resp.lost_focus() || ui.add(style::btn_field_action(ui, "Apply")).clicked() {
+                model_changed = true;
+            }
+            ui.add_space(spacing);
+            if ui
+                .add(style::btn_field_action(ui, "Default"))
+                .on_hover_text("Let the CLI pick its own default model")
+                .clicked()
+            {
+                clear_model = true;
+            }
+        });
+        if clear_model {
+            self.cli_profile_mut(tab).model.clear();
+            self.save_ai_prefs();
+        } else if model_changed {
+            self.save_ai_prefs();
+        }
+        if let Some(m) = quick_pick(ui, tab.preset_models(), &self.cli_profile(tab).model) {
+            self.cli_profile_mut(tab).model = m.to_string();
+            self.save_ai_prefs();
+        }
+    }
+
+    /// Model sebagai combobox yang isinya diambil dari CLI (`agy models`).
+    fn render_ai_cli_model_combo(&mut self, ui: &mut egui::Ui, tab: CliAgentKind) {
+        self.ensure_ai_cli_models(tab, false);
+        let loading = self
+            .ai_cli_models
+            .get(&tab)
+            .is_some_and(|s| s.receiver.is_some());
+        let (models, error) = match self.ai_cli_models.get(&tab).and_then(|s| s.models.as_ref()) {
+            Some(Ok(list)) => (list.clone(), None),
+            Some(Err(e)) => (Vec::new(), Some(e.clone())),
+            None => (Vec::new(), None),
+        };
+        let model_hint = "Models are read from `agy models`. Gemini models carry their effort \
+             level in the name (…-low/-medium/-high); the effort setting is then ignored.";
+        let before = self.cli_profile(tab).model.clone();
+        let mut current = before.clone();
+        let mut refresh = false;
+        row(ui, "Model", Some(model_hint), |ui| {
+            let selected_text = if current.is_empty() {
+                "(CLI default)".to_string()
+            } else {
+                models
+                    .iter()
+                    .find(|m| m.id == current)
+                    .map(|m| m.label.clone())
+                    .unwrap_or_else(|| current.clone())
+            };
+            let combo_w = (ui.available_width() - 70.0 - 6.0).clamp(160.0, 320.0);
+            egui::ComboBox::from_id_salt(format!("ai_cli_model_{tab:?}"))
+                .selected_text(selected_text)
+                .width(combo_w)
+                .height(360.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut current, String::new(), "(CLI default)");
+                    // Model tersimpan yang tidak ada (lagi) di daftar tetap bisa dilihat.
+                    if !current.is_empty() && !models.iter().any(|m| m.id == current) {
+                        let saved = current.clone();
+                        ui.selectable_value(&mut current, saved.clone(), saved);
+                    }
+                    for m in &models {
+                        ui.selectable_value(&mut current, m.id.clone(), &m.label)
+                            .on_hover_text(&m.id);
+                    }
+                });
+            ui.add_space(6.0);
+            if loading {
+                ui.spinner();
+            } else if ui
+                .add(style::btn_field_action(ui, "Refresh"))
+                .on_hover_text("Reload the model list from `agy models`")
+                .clicked()
+            {
+                refresh = true;
+            }
+        });
+        if let Some(e) = error {
+            status(ui, Tone::Danger, format!("Could not load models: {e}"));
+        }
+        if current != before {
+            self.cli_profile_mut(tab).model = current;
+            self.save_ai_prefs();
+        }
+        if refresh {
+            self.ensure_ai_cli_models(tab, true);
         }
     }
 
@@ -341,54 +489,21 @@ impl Tabular {
             }
             self.save_ai_prefs();
             self.toasts.success(format!("Found {p}"));
+            self.ensure_ai_cli_models(tab, true);
         } else if bin_changed {
             if let Some(status) = self.ai_cli_mcp.get_mut(&tab) {
                 status.registered = None;
             }
             self.save_ai_prefs();
+            self.ensure_ai_cli_models(tab, true);
         }
         divider(ui);
 
         // ── Model ───────────────────────────────────────────────────────
-        let model_hint = (tab == CliAgentKind::Antigravity).then_some(
-            "Run `agy models` for the full list. Gemini models carry their effort level in the name \
-             (…-low/-medium/-high); the effort setting is then ignored.",
-        );
-        let mut model_changed = false;
-        let mut clear_model = false;
-        row(ui, "Model", model_hint, |ui| {
-            let buttons_w = 140.0;
-            let spacing = 6.0;
-            let field_w = (ui.available_width() - buttons_w - spacing).clamp(160.0, 320.0);
-            let profile = self.cli_profile_mut(tab);
-            let resp = style::render_text_field(
-                ui,
-                egui::TextEdit::singleline(&mut profile.model).hint_text("(CLI default)"),
-                field_w,
-                None,
-            );
-            ui.add_space(spacing);
-            if resp.lost_focus() || ui.add(style::btn_field_action(ui, "Apply")).clicked() {
-                model_changed = true;
-            }
-            ui.add_space(spacing);
-            if ui
-                .add(style::btn_field_action(ui, "Default"))
-                .on_hover_text("Let the CLI pick its own default model")
-                .clicked()
-            {
-                clear_model = true;
-            }
-        });
-        if clear_model {
-            self.cli_profile_mut(tab).model.clear();
-            self.save_ai_prefs();
-        } else if model_changed {
-            self.save_ai_prefs();
-        }
-        if let Some(m) = quick_pick(ui, tab.preset_models(), &self.cli_profile(tab).model) {
-            self.cli_profile_mut(tab).model = m.to_string();
-            self.save_ai_prefs();
+        if harness::supports_model_listing(tab) {
+            self.render_ai_cli_model_combo(ui, tab);
+        } else {
+            self.render_ai_cli_model_text(ui, tab);
         }
 
         // ── Effort ──────────────────────────────────────────────────────

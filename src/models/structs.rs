@@ -2039,6 +2039,15 @@ pub struct McpStatus {
     pub receiver: Option<std::sync::mpsc::Receiver<Result<bool, String>>>,
 }
 
+/// Daftar model yang diambil dari CLI (`agy models`) untuk combobox Settings.
+#[derive(Default)]
+pub struct CliModelsStatus {
+    /// None = belum diambil; Some(Err) = gagal (pesan ditampilkan di Settings).
+    pub models: Option<Result<Vec<crate::agent::harness::CliModel>, String>>,
+    pub receiver:
+        Option<std::sync::mpsc::Receiver<Result<Vec<crate::agent::harness::CliModel>, String>>>,
+}
+
 /// Cache badge skema di header panel AI. Sumbernya query SQLite yang blocking,
 /// jadi hanya dihitung ulang saat koneksi/database berubah atau cache kedaluwarsa.
 #[derive(Clone, Debug)]
