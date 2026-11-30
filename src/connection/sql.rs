@@ -449,8 +449,34 @@ fn select_has_alias_or_multiple_tables(raw_tokens: &[&str], normalized_tokens: &
     false
 }
 
+/// Pisahkan `*` yang menempel pada `SELECT`/`FROM` (`SELECT* FROM t`,
+/// `SELECT *FROM t`, `SELECT*FROM t`) supaya tokenisasi per spasi tetap
+/// menghasilkan `SELECT * FROM t`. Tanpa ini query semacam itu dianggap tidak
+/// sederhana, auto-paginasi mati, dan seluruh isi tabel diambil tanpa LIMIT.
+fn space_out_select_star(stmt: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = stmt.trim_start();
+    if !starts_with_ascii_ci(trimmed, "SELECT") {
+        return std::borrow::Cow::Borrowed(stmt);
+    }
+    let rest = &trimmed["SELECT".len()..];
+    let after_ws = rest.trim_start();
+    let Some(after_star) = after_ws.strip_prefix('*') else {
+        return std::borrow::Cow::Borrowed(stmt);
+    };
+    let star_glued_left = rest.len() == after_ws.len();
+    let star_glued_right = after_star
+        .chars()
+        .next()
+        .is_some_and(|c| !c.is_whitespace());
+    if !star_glued_left && !star_glued_right {
+        return std::borrow::Cow::Borrowed(stmt);
+    }
+    std::borrow::Cow::Owned(format!("SELECT * {}", after_star.trim_start()))
+}
+
 pub(crate) fn is_simple_select_statement(stmt: &str) -> bool {
-    let raw_tokens: Vec<&str> = stmt.split_whitespace().collect();
+    let spaced = space_out_select_star(stmt);
+    let raw_tokens: Vec<&str> = spaced.split_whitespace().collect();
     if raw_tokens.is_empty() {
         return false;
     }
@@ -1515,6 +1541,25 @@ mod tests {
         assert!(should_enable_auto_pagination(
             "SELECT * FROM schema.table_name"
         ));
+    }
+
+    #[test]
+    fn select_star_without_spaces_still_auto_paginates() {
+        // Regresi: `SELECT*` tanpa spasi dulu dianggap tidak sederhana sehingga
+        // seluruh tabel diambil tanpa LIMIT.
+        for sql in [
+            "SELECT* FROM users",
+            "select *FROM users",
+            "SELECT*FROM users;",
+            "  SELECT*\nFROM users",
+        ] {
+            assert!(should_enable_auto_pagination(sql), "{sql}");
+        }
+        assert!(!should_enable_auto_pagination("SELECT* FROM users u"));
+        assert!(!should_enable_auto_pagination(
+            "SELECT*FROM users WHERE id = 1"
+        ));
+        assert!(!should_enable_auto_pagination("SELECT COUNT(*) FROM users"));
     }
 
     #[test]
