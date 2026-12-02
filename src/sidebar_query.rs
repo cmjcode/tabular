@@ -584,6 +584,10 @@ pub(crate) fn open_query_file(
 
     // Filter tab sebelumnya dititipkan ke tab itu sendiri; tab baru mulai tanpa filter.
     crate::editor::stash_active_tab_filter(tabular);
+    // Job yang baru dimulai dicatat ke tab asalnya sebelum tab aktif berganti.
+    tabular.sync_job_tabs();
+    // Hasil tab sebelumnya disimpan ke tab itu; tab file baru mulai bersih.
+    crate::editor::store_view_into_active_tab(tabular);
     tabular.query_tabs.push(new_tab);
     let new_index = tabular.query_tabs.len() - 1;
     tabular.active_tab_index = new_index;
@@ -591,7 +595,7 @@ pub(crate) fn open_query_file(
     tabular.highlight_cache.clear();
     tabular.last_highlight_hash = None;
     tabular.sql_semantic_snapshot = None;
-    tabular.current_object_ddl = None;
+    crate::editor::clear_result_view(tabular);
 
     // If the file specified a connection, set it for active tab and eagerly create the pool
     if let Some(conn_id) = effective_connection_id {

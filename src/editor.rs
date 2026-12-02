@@ -115,6 +115,9 @@ pub(crate) fn create_new_tab(
         .query_tabs
         .get(tabular.active_tab_index)
         .map(|t| t.id);
+    // Hasil tab sebelumnya disimpan ke tab itu sendiri, bukan dibuang, supaya
+    // muncul lagi saat user kembali (atau saat tab baru ini ditutup).
+    store_view_into_active_tab(tabular);
     tabular.query_tabs.push(new_tab);
     let new_index = tabular.query_tabs.len() - 1;
     tabular.active_tab_index = new_index;
@@ -124,14 +127,8 @@ pub(crate) fn create_new_tab(
     tabular.highlight_cache.clear();
     tabular.last_highlight_hash = None;
     tabular.sql_semantic_snapshot = None;
-    // Clear global result state so a fresh tab starts clean (no lingering table below)
-    tabular.current_table_headers.clear();
-    tabular.current_table_data.clear();
-    tabular.all_table_data.clear();
-    tabular.current_table_name.clear();
-    tabular.total_rows = 0;
-    tabular.is_table_browse_mode = false;
-    tabular.current_object_ddl = None;
+    // Tab baru mulai bersih (tanpa tabel sisa di bawah editor).
+    clear_result_view(tabular);
 
     tab_id
 }
@@ -466,23 +463,44 @@ pub(crate) fn close_tab(tabular: &mut window_egui::Tabular, tab_index: usize) {
             tabular.active_tab_index -= 1;
         }
 
-        // Filter tab yang ditutup tidak boleh nyangkut ke tab yang kini aktif.
+        let mut need_connect = None;
         if closing_active {
+            // Filter tab yang ditutup tidak boleh nyangkut ke tab yang kini aktif.
             restore_active_tab_filter(tabular);
+            // Tampilan global masih memegang hasil tab yang ditutup: buang, lalu
+            // muat hasil milik tab yang kini aktif (kosong bila belum pernah run).
+            clear_result_view(tabular);
+            need_connect = load_tab_state_into_view(tabular, tabular.active_tab_index);
         }
-
-        // Update editor with active tab content
-        if let Some(active_tab) = tabular.query_tabs.get(tabular.active_tab_index) {
-            tabular.editor.set_text(active_tab.content.clone());
-            tabular.highlight_cache.clear();
-            tabular.last_highlight_hash = None;
-            tabular.sql_semantic_snapshot = None;
-        }
-        tabular.current_object_ddl = None;
+        // Menutup tab non-aktif tidak mengubah tampilan: state global tetap
+        // milik tab aktif.
         // Query milik tab yang ditutup tidak boleh terus berjalan dan
         // hasilnya jatuh ke tab lain.
         tabular.cancel_jobs_of_closed_tabs();
+        if let Some(conn_id) = need_connect {
+            crate::connection::ensure_background_pool_creation(tabular, conn_id);
+        }
     }
+}
+
+/// Mengosongkan state hasil di tampilan global (grid, paginasi, pesan) tanpa
+/// menyentuh data tab mana pun.
+pub(crate) fn clear_result_view(tabular: &mut window_egui::Tabular) {
+    tabular.current_table_headers.clear();
+    tabular.current_table_data.clear();
+    tabular.all_table_data.clear();
+    tabular.current_table_name.clear();
+    tabular.total_rows = 0;
+    tabular.is_table_browse_mode = false;
+    tabular.current_page = 0;
+    tabular.current_base_query.clear();
+    tabular.current_object_ddl = None;
+    tabular.pinned_columns.clear();
+    tabular.query_message.clear();
+    tabular.query_message_is_error = false;
+    tabular.show_message_panel = false;
+    tabular.last_executed_sql.clear();
+    tabular.last_affected_rows = None;
 }
 
 /// Move a tab from `from` index to `to` index directly.
@@ -850,108 +868,12 @@ pub(crate) fn switch_to_tab(tabular: &mut window_egui::Tabular, tab_index: usize
         // Job yang baru dimulai dicatat ke tab asalnya sebelum tab aktif berganti.
         tabular.sync_job_tabs();
         stash_active_tab_filter(tabular);
-        // Save current tab content
-        if let Some(current_tab) = tabular.query_tabs.get_mut(tabular.active_tab_index) {
-            if current_tab.content != tabular.editor.text {
-                current_tab.content = tabular.editor.text.clone();
-                current_tab.is_modified = true;
-            }
-            // Persist current global result state into the tab before switching (swap to avoid clones)
-            std::mem::swap(
-                &mut current_tab.result_headers,
-                &mut tabular.current_table_headers,
-            );
-            std::mem::swap(
-                &mut current_tab.result_rows,
-                &mut tabular.current_table_data,
-            );
-            std::mem::swap(
-                &mut current_tab.result_all_rows,
-                &mut tabular.all_table_data,
-            );
-            std::mem::swap(
-                &mut current_tab.result_table_name,
-                &mut tabular.current_table_name,
-            );
-            current_tab.is_table_browse_mode = tabular.is_table_browse_mode;
-            current_tab.current_page = tabular.current_page;
-            current_tab.page_size = tabular.page_size;
-            current_tab.total_rows = tabular.total_rows;
-            std::mem::swap(&mut current_tab.base_query, &mut tabular.current_base_query);
-            debug!(
-                "💾 Saving tab {} state (swap): base_query='{}'",
-                tabular.active_tab_index, current_tab.base_query
-            );
-            std::mem::swap(&mut current_tab.object_ddl, &mut tabular.current_object_ddl);
-            std::mem::swap(&mut current_tab.pinned_columns, &mut tabular.pinned_columns);
-            // Save query message and execution state
-            current_tab.query_message = tabular.query_message.clone();
-            current_tab.query_message_is_error = tabular.query_message_is_error;
-            current_tab.last_executed_sql = tabular.last_executed_sql.clone();
-            current_tab.last_statement_type = tabular.last_statement_type;
-            current_tab.last_affected_rows = tabular.last_affected_rows;
-            // dba_special_mode already resides on current_tab; no action required here
-        }
+        store_view_into_active_tab(tabular);
 
         // Switch to new tab
         tabular.active_tab_index = tab_index;
         restore_active_tab_filter(tabular);
-        if let Some(new_tab) = tabular.query_tabs.get_mut(tab_index) {
-            tabular.editor.set_text(new_tab.content.clone());
-            tabular.highlight_cache.clear();
-            tabular.last_highlight_hash = None;
-            tabular.sql_semantic_snapshot = None;
-            // Restore per-tab result state into global display (swap to avoid clones)
-            std::mem::swap(
-                &mut tabular.current_table_headers,
-                &mut new_tab.result_headers,
-            );
-            std::mem::swap(&mut tabular.current_table_data, &mut new_tab.result_rows);
-            std::mem::swap(&mut tabular.all_table_data, &mut new_tab.result_all_rows);
-            std::mem::swap(
-                &mut tabular.current_table_name,
-                &mut new_tab.result_table_name,
-            );
-            tabular.is_table_browse_mode = new_tab.is_table_browse_mode;
-            tabular.current_page = new_tab.current_page;
-            tabular.page_size = new_tab.page_size;
-            tabular.total_rows = new_tab.total_rows;
-            std::mem::swap(&mut tabular.current_base_query, &mut new_tab.base_query);
-            debug!(
-                "📂 Restoring tab {} state (swap): base_query='{}', connection_id={:?}",
-                tab_index, tabular.current_base_query, new_tab.connection_id
-            );
-            std::mem::swap(&mut tabular.current_object_ddl, &mut new_tab.object_ddl);
-            std::mem::swap(&mut tabular.pinned_columns, &mut new_tab.pinned_columns);
-            // IMPORTANT: kembalikan connection id aktif sesuai tab baru
-            tabular.current_connection_id = new_tab.connection_id;
-            // Restore query message and execution state
-            tabular.query_message = new_tab.query_message.clone();
-            tabular.query_message_is_error = new_tab.query_message_is_error;
-            tabular.show_message_panel = !tabular.query_message.is_empty();
-            tabular.last_executed_sql = new_tab.last_executed_sql.clone();
-            tabular.last_statement_type = new_tab.last_statement_type;
-            tabular.last_affected_rows = new_tab.last_affected_rows;
-            // dba_special_mode automatically follows with new_tab
-
-            // Auto-connect restoration: jika tab memiliki connection_id dan pool belum siap, trigger creation
-            if let Some(conn_id) = new_tab.connection_id {
-                let has_pool = tabular.connection_pools.contains_key(&conn_id)
-                    || crate::connection::pool::lock_or_recover(&tabular.shared_connection_pools)
-                        .contains_key(&conn_id);
-                if !has_pool {
-                    need_connect = Some(conn_id);
-                }
-            }
-
-            // Jika user sedang berada di tampilan Structure dan tab tujuan adalah tab Table, reload struktur tabel tsb.
-            if tabular.table_bottom_view == models::structs::TableBottomView::Structure
-                && (new_tab.title.starts_with("Table:") || new_tab.title.starts_with("View:"))
-            {
-                // load_structure_info_for_current_table adalah metode pada Tabular (dibuat pub(crate))
-                data_table::load_structure_info_for_current_table(tabular);
-            }
-        }
+        need_connect = load_tab_state_into_view(tabular, tab_index);
     }
     // Deferred connection attempt after borrows released: trigger background creation without blocking UI
     if let Some(conn_id) = need_connect {
@@ -962,6 +884,120 @@ pub(crate) fn switch_to_tab(tabular: &mut window_egui::Tabular, tab_index: usize
         crate::connection::ensure_background_pool_creation(tabular, conn_id);
         // Optionally, we can set a friendly status indicator here if needed.
     }
+}
+
+/// Menyimpan teks editor dan state hasil di tampilan global ke tab aktif
+/// (swap, tanpa clone). Setelah ini tampilan global berisi sisa data yang
+/// tidak boleh ditampilkan lagi; pemanggil wajib memuat atau mengosongkannya.
+pub(crate) fn store_view_into_active_tab(tabular: &mut window_egui::Tabular) {
+    // Save current tab content
+    if let Some(current_tab) = tabular.query_tabs.get_mut(tabular.active_tab_index) {
+        if current_tab.content != tabular.editor.text {
+            current_tab.content = tabular.editor.text.clone();
+            current_tab.is_modified = true;
+        }
+        // Persist current global result state into the tab before switching (swap to avoid clones)
+        std::mem::swap(
+            &mut current_tab.result_headers,
+            &mut tabular.current_table_headers,
+        );
+        std::mem::swap(
+            &mut current_tab.result_rows,
+            &mut tabular.current_table_data,
+        );
+        std::mem::swap(
+            &mut current_tab.result_all_rows,
+            &mut tabular.all_table_data,
+        );
+        std::mem::swap(
+            &mut current_tab.result_table_name,
+            &mut tabular.current_table_name,
+        );
+        current_tab.is_table_browse_mode = tabular.is_table_browse_mode;
+        current_tab.current_page = tabular.current_page;
+        current_tab.page_size = tabular.page_size;
+        current_tab.total_rows = tabular.total_rows;
+        std::mem::swap(&mut current_tab.base_query, &mut tabular.current_base_query);
+        debug!(
+            "💾 Saving tab {} state (swap): base_query='{}'",
+            tabular.active_tab_index, current_tab.base_query
+        );
+        std::mem::swap(&mut current_tab.object_ddl, &mut tabular.current_object_ddl);
+        std::mem::swap(&mut current_tab.pinned_columns, &mut tabular.pinned_columns);
+        // Save query message and execution state
+        current_tab.query_message = tabular.query_message.clone();
+        current_tab.query_message_is_error = tabular.query_message_is_error;
+        current_tab.last_executed_sql = tabular.last_executed_sql.clone();
+        current_tab.last_statement_type = tabular.last_statement_type;
+        current_tab.last_affected_rows = tabular.last_affected_rows;
+        // dba_special_mode already resides on current_tab; no action required here
+    }
+}
+
+/// Memuat state hasil milik tab `tab_index` (grid, paginasi, pesan, koneksi)
+/// ke tampilan global. State global sebelumnya ditukar ke tab tersebut, jadi
+/// pemanggil harus sudah menyimpan state tab lama (atau sengaja membuangnya,
+/// misalnya saat tab aktif ditutup). Mengembalikan id koneksi yang pool-nya
+/// belum siap supaya pemanggil bisa memicu pembuatan pool di latar belakang.
+fn load_tab_state_into_view(tabular: &mut window_egui::Tabular, tab_index: usize) -> Option<i64> {
+    let mut need_connect: Option<i64> = None;
+    if let Some(new_tab) = tabular.query_tabs.get_mut(tab_index) {
+        tabular.editor.set_text(new_tab.content.clone());
+        tabular.highlight_cache.clear();
+        tabular.last_highlight_hash = None;
+        tabular.sql_semantic_snapshot = None;
+        // Restore per-tab result state into global display (swap to avoid clones)
+        std::mem::swap(
+            &mut tabular.current_table_headers,
+            &mut new_tab.result_headers,
+        );
+        std::mem::swap(&mut tabular.current_table_data, &mut new_tab.result_rows);
+        std::mem::swap(&mut tabular.all_table_data, &mut new_tab.result_all_rows);
+        std::mem::swap(
+            &mut tabular.current_table_name,
+            &mut new_tab.result_table_name,
+        );
+        tabular.is_table_browse_mode = new_tab.is_table_browse_mode;
+        tabular.current_page = new_tab.current_page;
+        tabular.page_size = new_tab.page_size;
+        tabular.total_rows = new_tab.total_rows;
+        std::mem::swap(&mut tabular.current_base_query, &mut new_tab.base_query);
+        debug!(
+            "📂 Restoring tab {} state (swap): base_query='{}', connection_id={:?}",
+            tab_index, tabular.current_base_query, new_tab.connection_id
+        );
+        std::mem::swap(&mut tabular.current_object_ddl, &mut new_tab.object_ddl);
+        std::mem::swap(&mut tabular.pinned_columns, &mut new_tab.pinned_columns);
+        // IMPORTANT: kembalikan connection id aktif sesuai tab baru
+        tabular.current_connection_id = new_tab.connection_id;
+        // Restore query message and execution state
+        tabular.query_message = new_tab.query_message.clone();
+        tabular.query_message_is_error = new_tab.query_message_is_error;
+        tabular.show_message_panel = !tabular.query_message.is_empty();
+        tabular.last_executed_sql = new_tab.last_executed_sql.clone();
+        tabular.last_statement_type = new_tab.last_statement_type;
+        tabular.last_affected_rows = new_tab.last_affected_rows;
+        // dba_special_mode automatically follows with new_tab
+
+        // Auto-connect restoration: jika tab memiliki connection_id dan pool belum siap, trigger creation
+        if let Some(conn_id) = new_tab.connection_id {
+            let has_pool = tabular.connection_pools.contains_key(&conn_id)
+                || crate::connection::pool::lock_or_recover(&tabular.shared_connection_pools)
+                    .contains_key(&conn_id);
+            if !has_pool {
+                need_connect = Some(conn_id);
+            }
+        }
+
+        // Jika user sedang berada di tampilan Structure dan tab tujuan adalah tab Table, reload struktur tabel tsb.
+        if tabular.table_bottom_view == models::structs::TableBottomView::Structure
+            && (new_tab.title.starts_with("Table:") || new_tab.title.starts_with("View:"))
+        {
+            // load_structure_info_for_current_table adalah metode pada Tabular (dibuat pub(crate))
+            data_table::load_structure_info_for_current_table(tabular);
+        }
+    }
+    need_connect
 }
 
 pub(crate) fn save_current_tab(tabular: &mut window_egui::Tabular) -> Result<(), String> {
@@ -11639,6 +11675,74 @@ mod tests {
         tabular.handle_query_result_message(result_message(job_b, Some(tab_b), 3));
         assert_eq!(tabular.current_table_data, vec![vec!["keep".to_string()]]);
         assert!(tabular.query_tabs[0].results.is_empty());
+    }
+
+    #[test]
+    fn closing_active_tab_shows_result_of_next_active_tab() {
+        let mut tabular = crate::window_egui::Tabular::new();
+        tabular.query_tabs.clear();
+        create_new_tab(&mut tabular, "A".to_string(), "".to_string());
+        tabular.query_tabs[0].connection_id = Some(11);
+        tabular.current_connection_id = Some(11);
+        tabular.current_table_headers = vec!["a_col".to_string()];
+        tabular.current_table_data = vec![vec!["a".to_string()]];
+        tabular.query_message = "A done".to_string();
+
+        create_new_tab(&mut tabular, "B".to_string(), "".to_string());
+        // Hasil tab B (aktif) ada di tampilan global.
+        tabular.query_tabs[1].connection_id = Some(22);
+        tabular.current_connection_id = Some(22);
+        tabular.current_table_headers = vec!["bw_betina_gr".to_string()];
+        tabular.current_table_data = vec![vec!["1".to_string()]];
+        tabular.all_table_data = vec![vec!["1".to_string()]];
+        tabular.total_rows = 1;
+        tabular.query_message = "B done".to_string();
+
+        close_tab(&mut tabular, 1);
+
+        assert_eq!(tabular.active_tab_index, 0);
+        assert_eq!(tabular.current_table_headers, vec!["a_col".to_string()]);
+        assert_eq!(tabular.current_table_data, vec![vec!["a".to_string()]]);
+        assert_eq!(tabular.current_connection_id, Some(11));
+        assert_eq!(tabular.query_message, "A done");
+    }
+
+    #[test]
+    fn closing_active_tab_into_never_run_tab_shows_empty_result() {
+        let mut tabular = crate::window_egui::Tabular::new();
+        tabular.query_tabs.clear();
+        create_new_tab(&mut tabular, "A".to_string(), "".to_string());
+        create_new_tab(&mut tabular, "B".to_string(), "".to_string());
+        tabular.current_table_headers = vec!["bw_jantan_gr".to_string()];
+        tabular.current_table_data = vec![vec!["2".to_string()]];
+        tabular.all_table_data = vec![vec!["2".to_string()]];
+        tabular.total_rows = 1;
+        tabular.query_message = "B done".to_string();
+
+        close_tab(&mut tabular, 1);
+
+        assert!(tabular.current_table_headers.is_empty());
+        assert!(tabular.current_table_data.is_empty());
+        assert!(tabular.all_table_data.is_empty());
+        assert_eq!(tabular.total_rows, 0);
+        assert!(tabular.query_message.is_empty());
+    }
+
+    #[test]
+    fn closing_background_tab_keeps_active_result() {
+        let mut tabular = crate::window_egui::Tabular::new();
+        tabular.query_tabs.clear();
+        create_new_tab(&mut tabular, "A".to_string(), "".to_string());
+        create_new_tab(&mut tabular, "B".to_string(), "".to_string());
+        tabular.current_table_headers = vec!["b_col".to_string()];
+        tabular.current_table_data = vec![vec!["b".to_string()]];
+
+        close_tab(&mut tabular, 0);
+
+        assert_eq!(tabular.active_tab_index, 0);
+        assert_eq!(tabular.query_tabs[0].title, "B");
+        assert_eq!(tabular.current_table_headers, vec!["b_col".to_string()]);
+        assert_eq!(tabular.current_table_data, vec![vec!["b".to_string()]]);
     }
 
     #[test]
