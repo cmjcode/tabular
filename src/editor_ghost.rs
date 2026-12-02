@@ -118,10 +118,7 @@ pub fn is_trigger_eligible(
     // Jangan ganggu blok inline `--AI … --` yang punya alurnya sendiri.
     let line_start = before.rfind('\n').map(|p| p + 1).unwrap_or(0);
     let line = before[line_start..].trim_start();
-    if line.starts_with("--AI") || line.starts_with("-- AI") {
-        return false;
-    }
-    true
+    !(line.starts_with("--AI") || line.starts_with("-- AI"))
 }
 
 /// Potong konteks: maksimal [`MAX_PREFIX_BYTES`] sebelum kursor dan

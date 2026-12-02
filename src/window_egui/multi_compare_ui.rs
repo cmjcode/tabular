@@ -1725,7 +1725,7 @@ fn render_results(ui: &mut egui::Ui, st: &mut MultiCompareTabState) -> Option<Re
                             }
                             ui.label(egui::RichText::new("Status").strong().size(12.0));
                             for col in &result.columns {
-                                for s in 0..sources {
+                                for (s, label) in result.labels.iter().enumerate().take(sources) {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
                                         source_badge(ui, s, 14.0);
@@ -1737,7 +1737,7 @@ fn render_results(ui: &mut egui::Ui, st: &mut MultiCompareTabState) -> Option<Re
                                         );
                                     })
                                     .response
-                                    .on_hover_text(format!("{col} in {}", result.labels[s]));
+                                    .on_hover_text(format!("{col} in {label}"));
                                 }
                             }
                             ui.end_row();

@@ -580,7 +580,6 @@ pub(crate) fn fetch_and_cache_connection_data(
 
     // Fetch databases from server
     #[allow(deprecated)]
-    #[allow(deprecated)]
     let databases_result =
         connection::fetch_databases_from_connection_blocking(tabular, connection_id);
 

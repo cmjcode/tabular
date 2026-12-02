@@ -83,10 +83,8 @@ impl super::Tabular {
     pub fn get_diagram_path(&self, conn_id: i64, db_name: &str) -> Option<std::path::PathBuf> {
         let mut path = if !self.data_directory.is_empty() {
             std::path::PathBuf::from(&self.data_directory).join("diagrams")
-        } else if let Some(config_dir) = dirs::data_local_dir() {
-            config_dir.join("tabular").join("diagrams")
         } else {
-            return None;
+            dirs::data_local_dir()?.join("tabular").join("diagrams")
         };
 
         let _ = std::fs::create_dir_all(&path);

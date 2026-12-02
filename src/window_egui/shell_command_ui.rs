@@ -291,6 +291,18 @@ pub(crate) fn render(t: &mut Tabular, ui: &mut egui::Ui) {
             ("tabular", "Open Tabular"),
             ("tabular open <url>", "Open a connection URL in Tabular"),
             ("tabular connections", "List saved connections"),
+            (
+                "tabular query --conn <name> \"SELECT ...\"",
+                "Run SQL on a saved connection",
+            ),
+            (
+                "tabular schema --conn <name>",
+                "List tables, or describe one with --table",
+            ),
+            (
+                "tabular export --conn <name> --sql ... --out f.csv",
+                "Export a query or table to a file",
+            ),
             ("tabular mcp", "Run the MCP server for AI agents"),
             ("tabular test", "Run integration test suites"),
             ("tabular check", "Run data checks"),

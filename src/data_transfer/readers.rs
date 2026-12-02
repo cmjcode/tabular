@@ -330,7 +330,7 @@ fn decompress(
 pub fn sniff_delimiter(text: &str) -> u8 {
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     let mut counts = [0usize; 4];
-    let candidates = [b',', b';', b'\t', b'|'];
+    let candidates = *b",;\t|";
     let mut quoted = false;
     for b in line.bytes() {
         if b == b'"' {

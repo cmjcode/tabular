@@ -15,7 +15,7 @@ fn format_query_for_sidebar(query: &str, _connection_name: &str) -> String {
     // Truncate if too long, with ellipsis
     let max_length = 55;
     if cleaned_query.len() > max_length {
-        format!("{}...", &cleaned_query[0..max_length].trim())
+        format!("{}...", cleaned_query[0..max_length].trim())
     } else {
         cleaned_query
     }

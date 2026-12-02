@@ -4303,8 +4303,13 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
                     );
                 }
 
-                for row_idx in min_layout.row..=max_layout.row {
-                    let placed_row = &galley.rows[row_idx];
+                for (row_idx, placed_row) in galley
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .take(max_layout.row + 1)
+                    .skip(min_layout.row)
+                {
                     let row = &placed_row.row;
 
                     let left_local = if row_idx == min_layout.row {
@@ -10653,7 +10658,7 @@ pub(crate) fn process_query_result(
         debug!("Headers received: {} - {:?}", headers.len(), headers);
         debug!("Data rows received: {}", data.len());
         if !data.is_empty() {
-            debug!("First row sample: {:?}", &data[0]);
+            debug!("First row sample: {:?}", data[0]);
         }
 
         tabular.current_table_headers = headers;
@@ -10696,7 +10701,7 @@ pub(crate) fn process_query_result(
                 if let Some(semicolon_pos) = clean_query[limit_pos..].find(';') {
                     clean_query = format!(
                         "{}{}",
-                        &clean_query[..limit_pos].trim(),
+                        clean_query[..limit_pos].trim(),
                         &clean_query[limit_pos + semicolon_pos..]
                     );
                 } else {

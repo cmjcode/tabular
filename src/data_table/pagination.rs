@@ -516,7 +516,7 @@ pub fn update_pagination_data(tabular: &mut window_egui::Tabular, all_data: Vec<
     debug!("=== UPDATE_PAGINATION_DATA DEBUG ===");
     debug!("Received data rows: {}", all_data.len());
     if !all_data.is_empty() {
-        debug!("First row sample: {:?}", &all_data[0]);
+        debug!("First row sample: {:?}", all_data[0]);
     }
 
     tabular.all_table_data = all_data;
