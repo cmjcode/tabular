@@ -242,6 +242,14 @@ resource / prompt, connection, statement kind, outcome (`ok`, `refused`, `denied
 `approved`, `error`) and duration. Statements are stored as a SHA-256 digest, not as text; the
 text of what actually ran is in Query History. Entries are kept 90 days (at most 20,000).
 
+**Terminal (`tabular query`, `tabular schema`, `tabular export`).** These commands follow the
+same rules under the client name `tabular-cli`: blocked connections and connections whose
+allowlist leaves out `tabular-cli` are hidden, writes follow the level above and the
+connection's Safety mode, and approvals go through the same Tabular dialog. Without a running
+Tabular window, a statement that needs approval is refused after 8 seconds. There is no
+`--yes` flag. Every command is written to the Activity Log with the category `cli`. See
+[PLATFORM_INTEGRATION.md](PLATFORM_INTEGRATION.md#query-schema-and-export-from-the-terminal).
+
 These settings are stored in `connections.db` (`agent_connection_access`, `agent_clients`,
 `agent_approvals`, `agent_activity`) on this machine only; they are not synced.
 

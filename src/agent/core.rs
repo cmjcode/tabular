@@ -324,6 +324,10 @@ pub struct HeadlessSession {
     pools: Mutex<HashMap<i64, DatabasePool>>,
     next_job_id: AtomicU64,
     pub limits: AgentLimits,
+    /// `true` = sel SQL NULL dibiarkan sebagai penanda `NULL_CELL` (dipakai
+    /// `tabular query/export` agar JSON/CSV bisa membedakan NULL dari teks
+    /// `NULL`). Bawaan `false`: agent MCP menerima teks `NULL` seperti grid.
+    pub raw_null_cells: bool,
     /// Folder data Tabular (`~/.tabular` atau `TABULAR_DATA_DIR`): tempat
     /// file diagram dan `diagram_repo_paths.json`.
     app_dir: PathBuf,
@@ -377,6 +381,7 @@ impl HeadlessSession {
             pools: Mutex::new(HashMap::new()),
             next_job_id: AtomicU64::new(1),
             limits: AgentLimits::default(),
+            raw_null_cells: false,
             app_dir: crate::config::get_data_dir(),
         }
     }
@@ -968,7 +973,7 @@ impl HeadlessSession {
                 .map(|row| {
                     row.into_iter()
                         .map(|cell| {
-                            if crate::models::structs::is_null_cell(&cell) {
+                            if !self.raw_null_cells && crate::models::structs::is_null_cell(&cell) {
                                 crate::models::structs::NULL_DISPLAY.to_string()
                             } else {
                                 cell

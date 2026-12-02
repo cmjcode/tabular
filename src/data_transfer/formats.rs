@@ -158,7 +158,12 @@ pub fn build_delimited(data: &TableData, delimiter: u8) -> Result<String, String
         .map_err(|e| e.to_string())?;
     for r in 0..data.rows.len() {
         writer
-            .write_record((0..data.headers.len()).map(|c| data.cell(r, c)))
+            // SQL NULL ditulis `NULL` seperti ekspor CSV lama (`export.rs`),
+            // bukan penanda internal berawalan byte NUL.
+            .write_record((0..data.headers.len()).map(|c| {
+                data.value(r, c)
+                    .unwrap_or(crate::models::structs::NULL_DISPLAY)
+            }))
             .map_err(|e| e.to_string())?;
     }
     let bytes = writer.into_inner().map_err(|e| e.to_string())?;

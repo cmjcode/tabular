@@ -9,6 +9,8 @@
 //!   query, analisis statement, pemakaian tabel di repository).
 //! - [`mcp`]: server Model Context Protocol lewat stdio (`tabular mcp`).
 //! - [`cli`]: parsing argumen baris perintah sebelum GUI dijalankan.
+//! - [`query_cli`]: `tabular query/schema/export` dengan gerbang akses yang
+//!   sama seperti MCP (klien `tabular-cli`).
 //! - [`harness`]: arah sebaliknya — Tabular menjalankan CLI agent (`agy`,
 //!   `claude`, `gemini`) sebagai backend panel AI Assistant.
 //! - [`projects`]: konteks project (environment, koneksi, memory agent).
@@ -38,3 +40,5 @@ pub mod cli;
 pub mod mcp;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod mcp_resources;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod query_cli;

@@ -2582,7 +2582,7 @@ pub async fn serve_stdio(session: Arc<HeadlessSession>) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -3114,7 +3114,7 @@ mod tests {
 
     /// Cache Tabular lengkap di file sementara + database SQLite sungguhan,
     /// supaya tool berat (refresh, describe, explain) menghasilkan data nyata.
-    async fn sqlite_fixture() -> (Arc<HeadlessSession>, std::path::PathBuf) {
+    pub(in crate::agent) async fn sqlite_fixture() -> (Arc<HeadlessSession>, std::path::PathBuf) {
         // Seperti saat startup aplikasi: pencarian riwayat butuh sqlite-vec.
         crate::vector_index::register_sqlite_vec();
         let dir = std::env::temp_dir().join(format!(

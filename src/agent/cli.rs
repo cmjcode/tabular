@@ -9,6 +9,8 @@
 //! - `tabular connections [--json]`→ daftar koneksi tersimpan tanpa rahasia.
 //! - `tabular test list|run …`     → integration test HTTP (lihat `http_test_cli`).
 //! - `tabular check list|run|seed` → data check read-only (lihat `data_check_cli`).
+//! - `tabular query|schema|export` → query, skema, dan ekspor lewat koneksi
+//!   tersimpan (lihat `query_cli`).
 //! - `tabular tabular://...`       → sama dengan `open` (dipakai handler skema
 //!   URL di Linux/Windows).
 //! - `tabular --help` / `--version`.
@@ -27,6 +29,12 @@ USAGE:
   tabular open <url>           open a tabular:// link or a database URL in the running app
                                (e.g. tabular open postgres://user@localhost:5432/app)
   tabular connections [--json] list saved connections (never includes passwords)
+  tabular query --conn <name|id> \"SELECT ...\" [--format table|json|csv|...]
+                               run SQL on a saved connection (see `tabular query --help`)
+  tabular schema --conn <name|id> [--table <t>]
+                               list tables, or show a table's columns, keys and indexes
+  tabular export --conn <name|id> --sql \"...\" --out file.csv
+                               export a query or table to CSV/JSON/XLSX/Parquet/SQL/...
   tabular test list            list integration test suites
   tabular test run <suite>     run a suite (add --group, --junit, --report; see `tabular test --help`)
   tabular check run --project <p> [--env <e>]
@@ -54,6 +62,18 @@ pub fn try_run_from_args() -> Option<Result<(), String>> {
         Some("check") => {
             init_headless_data_dir();
             Some(crate::data_check_cli::run(&args[1..]))
+        }
+        Some("query") => {
+            init_headless_data_dir();
+            Some(super::query_cli::run_query(&args[1..]))
+        }
+        Some("schema") => {
+            init_headless_data_dir();
+            Some(super::query_cli::run_schema(&args[1..]))
+        }
+        Some("export") => {
+            init_headless_data_dir();
+            Some(super::query_cli::run_export(&args[1..]))
         }
         // Handler skema URL OS memanggil `tabular "tabular://..."`.
         Some(url) if url.to_ascii_lowercase().starts_with("tabular:") => run_open(Some(url)),

@@ -34,6 +34,52 @@ tabular connections --json   # id, name, type, host, port, database, folder, env
 
 `tabular connections` never prints passwords.
 
+### Query, schema and export from the terminal
+
+These commands use your saved connections, so credentials stay in the OS keychain. They
+start no GUI and no MCP session.
+
+```bash
+tabular query --conn "SuperHub" "SELECT count(*) FROM notifications" --format json
+tabular query --conn "Voltunes Breeding - ITB" --file ./report.sql --format csv
+echo "SELECT 1" | tabular query --conn 12 -           # SQL from stdin
+tabular query --conn Prod/SuperHub --db analytics "SELECT ..." --limit 50 --timeout 10 -q
+
+tabular schema --conn "SuperHub"                       # tables and views
+tabular schema --conn "SuperHub" --table notifications  # columns, FKs, indexes, referenced by
+tabular schema --conn "SuperHub" --table notifications --ddl
+tabular schema --conn "SuperHub" --databases --format json
+
+tabular export --conn "SuperHub" --sql "SELECT * FROM notifications LIMIT 100" --out notifications.csv
+tabular export --conn "SuperHub" --table notifications --out notifications.parquet
+tabular export --conn "SuperHub" --file report.sql --out - --format ndjson | jq .
+```
+
+- `--conn` takes an id, a name (exact, then case-insensitive, then a unique substring), or
+  `folder/name`. If more than one connection matches, the command lists them and stops.
+- `query --format`: `table` (default), `json`, `ndjson`, `csv`, `tsv`, `markdown`. In JSON,
+  SQL NULL is `null`, and the text `'NULL'` stays a string. Write statements print the number
+  of affected rows (`{"affected_rows": n}` in JSON).
+- `export --format`: `csv`, `tsv`, `json`, `ndjson`, `markdown`, `html`, `xml`, `xlsx`,
+  `parquet`, `sql` (INSERT statements). When you leave it out, the format comes from the
+  `--out` extension. An existing file is only overwritten with `--force`.
+- Limits: `query` fetches at most 1,000 rows by default and `export` 100,000 (`--limit`, up to
+  1,000,000). The statement timeout is 60 s for `query` and 300 s for `export` (`--timeout`). A
+  cut-off result prints a warning on stderr.
+- Results go to stdout. Notices and warnings go to stderr. `-q` drops the row-count footer and
+  the export summary. The exit code is 1 on any error or refusal.
+
+**Access rules.** The CLI is treated as an agent client named `tabular-cli` (see
+[MCP.md](MCP.md#agent-access-per-connection)):
+
+- Reads always run read-only.
+- Writes follow the connection's agent access level (default **Read only**, which refuses
+  them) and its Safety mode (a **Read-only** connection blocks them).
+- When a statement needs approval, the command waits for you to approve it in the Tabular
+  window. Without a running window, it is refused.
+- `export` only runs statements that read data.
+- Every command is recorded in the agent Activity Log.
+
 On macOS, when you run `open` from the binary inside the `.app`, it launches the bundle through LaunchServices instead of tying the GUI to the terminal.
 
 ### ddev
