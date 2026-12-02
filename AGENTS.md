@@ -86,8 +86,8 @@ locally). Windows failures do not block yet.
 
 ## Things that bite
 
-- `libsqlite3-sys` is pinned to 0.37 with `bundled`; `sqlite-vec` links against it. Do not
-  add a second SQLite.
+- `libsqlite3-sys` is 0.40 with `bundled` (must stay in sqlx-sqlite's accepted range, <0.41 for
+  sqlx 0.9.1); `sqlite-vec` links against it. Do not add a second SQLite.
 - `mssql-client` is pre-1.0 and pinned to 0.20.x. Its TLS is rustls (TLS 1.2+ only), so legacy
   SQL Server needs `MssqlEncryption::Disabled` (`no_tls`). MsSQL options live in `plugin_options`
   (`DatabaseType::has_stored_options`); every `connect_mssql`/`mssql_config` call must pass

@@ -1,0 +1,11 @@
+# Konfigurasi `cargo audit` (CI: job "cargo audit"). Daftar ini harus sejalan
+# dengan [advisories].ignore di deny.toml; cargo-audit tidak membaca deny.toml.
+
+[advisories]
+ignore = [
+    # curve25519-dalek 4.1.3 via crypto_box 0.9: bug hanya di backend AVX-512,
+    # yang di 4.1.x hanya aktif pada build nightly. CI dan rilis memakai
+    # stable; crypto_box memakai X25519 x-only (tidak terdampak). Hapus setelah
+    # crypto_box stabil memakai curve25519-dalek >= 5.1.
+    "RUSTSEC-2026-0620",
+]

@@ -59,9 +59,10 @@ sqlx = { version = "0.9", default-features = false, features = [
 ] }
 # Force bundled SQLite to avoid missing runtime symbols (e.g., sqlite3_db_config) in
 # Arch build chroot; ensures libsqlite3-sys builds its own recent SQLite.
-# NOTE: capped at 0.37 — sqlx-sqlite 0.9 requires libsqlite3-sys <0.38 and the
+# NOTE: must stay inside the range sqlx-sqlite accepts (0.9.1: <0.41); the
 # `links = "sqlite3"` constraint allows only one version in the tree.
-libsqlite3-sys = { version = "0.37", features = ["bundled"] }
+# 0.40 includes the fix for RUSTSEC-2026-0459 (bundled SQLite CVE).
+libsqlite3-sys = { version = "0.40", features = ["bundled"] }
 # Vector search (vec_distance_cosine, dll.) untuk retrieval skema AI & history.
 # Dikompilasi dengan SQLITE_CORE, jadi memakai SQLite bundled di atas — tanpa
 # library SQLite kedua; jalan di desktop, iOS, dan Android.
@@ -93,7 +94,7 @@ unicode-segmentation = "1.13"
 csv = "1.4"
 rust_xlsxwriter = "0.101"     # Pure-Rust xlsx writer (no libclang/C toolchain)
 # Import/Data Files (H1/H4): pembaca XLSX murni Rust.
-calamine = "0.37"
+calamine = "0.39"
 # Parquet native (H1/H2) lewat API record/kolom, tanpa fitur `arrow` supaya
 # Arrow/DataFusion tidak ikut ditarik.
 parquet = { version = "60", default-features = false, features = [

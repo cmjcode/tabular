@@ -20,6 +20,13 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant: via keyring's Linux Secret Service backend (zbus)" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names: via keyring's Linux Secret Service backend (zbus)" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: via keyring's Linux Secret Service backend (zbus)" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained, no fixed release; pulled in by sqlx, mssql-client, parquet, rmcp, schemars" },
+    # Kerentanan (bukan unmaintained), diterima karena tidak terjangkau: di
+    # curve25519-dalek 4.1.x backend AVX-512 hanya aktif bila dikompilasi
+    # dengan nightly, sedangkan CI dan rilis memakai stable; crypto_box memakai
+    # X25519 x-only yang disebut tidak terdampak. Hapus setelah crypto_box
+    # stabil memakai curve25519-dalek >= 5.1. Juga ada di .cargo/audit.toml.
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 via crypto_box 0.9: AVX-512 backend needs a nightly build; we build with stable" },
 ]
 
 [bans]
