@@ -20,9 +20,18 @@ static INSTALL_EXE: OnceLock<Option<PathBuf>> = OnceLock::new();
 /// Di Linux `current_exe()` membaca `/proc/self/exe`; setelah binary diganti
 /// hasilnya menjadi `.../tabular (deleted)` (atau path `.old`), sehingga restart
 /// gagal. Karena itu path dicatat saat updater dibuat (startup) dan di-cache.
+///
+/// Di macOS `current_exe()` mengembalikan path pemanggilan apa adanya; bila
+/// Tabular dijalankan lewat symlink di PATH (`/opt/homebrew/bin/tabular`),
+/// path itu di-resolve ke binary di dalam `.app` agar bundle tetap ditemukan.
 pub fn install_exe_path() -> Option<PathBuf> {
     INSTALL_EXE
-        .get_or_init(|| std::env::current_exe().ok().map(strip_deleted_suffix))
+        .get_or_init(|| {
+            let exe = std::env::current_exe().ok().map(strip_deleted_suffix)?;
+            #[cfg(target_os = "macos")]
+            let exe = fs::canonicalize(&exe).unwrap_or(exe);
+            Some(exe)
+        })
         .clone()
 }
 
@@ -384,7 +393,7 @@ impl AutoUpdater {
         let dmg_path = self.temp_dir.join(asset_name);
         fs::write(&dmg_path, content)?;
 
-        let current_exe = std::env::current_exe()?;
+        let current_exe = install_exe_path().map_or_else(std::env::current_exe, Ok)?;
         let exe_str = current_exe.to_string_lossy();
 
         // Determine the current .app bundle path (if running from inside a .app)

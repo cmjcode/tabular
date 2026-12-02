@@ -147,6 +147,7 @@ pub mod secrets;
 pub mod self_update;
 pub mod server_metrics;
 pub mod session_restore;
+pub mod shell_command;
 pub mod sidebar_collection;
 pub mod sidebar_database;
 pub mod sidebar_history;

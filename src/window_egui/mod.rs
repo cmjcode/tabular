@@ -72,6 +72,7 @@ pub mod schema_menus;
 pub mod search;
 pub mod searchable_picker;
 pub mod settings;
+pub(crate) mod shell_command_ui;
 pub mod sidebar_tree;
 pub mod style;
 pub mod sync_tick;
@@ -638,6 +639,8 @@ pub struct Tabular {
     pub update_install_receiver: Option<std::sync::mpsc::Receiver<bool>>, // receive success flag
     pub update_stage: crate::auto_updater::UpdateStage,
     pub update_stage_receiver: Option<std::sync::mpsc::Receiver<crate::auto_updater::UpdateStage>>,
+    /// State perintah `tabular` di PATH (Settings > Command Line).
+    pub(crate) shell_command_ui: shell_command_ui::ShellCommandUi,
     /// macOS only: path to the staged update helper shell script.
     /// Populated when `UpdateStage::Completed(Some(path))` is received;
     /// passed to `restart_app()` on "Restart Now".
@@ -1145,6 +1148,7 @@ pub enum PrefTab {
     Performance,
     DataDirectory,
     Update,
+    CommandLine,
     AiAssistant,
     Sync,
     Privacy,

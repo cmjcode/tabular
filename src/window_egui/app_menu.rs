@@ -108,6 +108,9 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Engram Memory…", "Tools: Engram Memory", None),
         Item("Decrypt Exported File…", "Data: Decrypt Exported File", None),
         Separator,
+        Item("Install 'tabular' Command in PATH", "Shell Command: Install 'tabular' Command in PATH", None),
+        Item("Uninstall 'tabular' Command from PATH", "Shell Command: Uninstall 'tabular' Command from PATH", None),
+        Separator,
         Item("Open Logs Folder", "Tools: Open Logs Folder", None),
         Item("Copy Diagnostics", "Tools: Copy Diagnostics", None),
     ]),
@@ -184,6 +187,14 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Tools: Engram Memory",
         "Connect the AI assistant to Engram and choose what Tabular records there",
+    ),
+    (
+        "Shell Command: Install 'tabular' Command in PATH",
+        "Run Tabular from a terminal: link the 'tabular' command into /opt/homebrew/bin, /usr/local/bin or ~/.local/bin",
+    ),
+    (
+        "Shell Command: Uninstall 'tabular' Command from PATH",
+        "Remove the 'tabular' command link created by Tabular",
     ),
     ("Tools: Open Logs Folder", "Show Tabular's log files"),
     (
@@ -497,6 +508,12 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "Tools: Engram Memory" => {
             t.settings_active_pref_tab = super::PrefTab::AiAssistant;
             t.show_settings_window = true;
+        }
+        "Shell Command: Install 'tabular' Command in PATH" => {
+            super::shell_command_ui::start_install(t);
+        }
+        "Shell Command: Uninstall 'tabular' Command from PATH" => {
+            super::shell_command_ui::start_uninstall(t);
         }
         "Tools: Open Logs Folder" => {
             let dir = crate::app_logging::logs_dir();

@@ -5752,6 +5752,7 @@ impl App for Tabular {
         crate::session_restore::render_quit_dialog(self, ctx);
         crate::session_restore::tick(self, ctx);
         crate::window_egui::git_jobs::poll(self, ctx);
+        crate::window_egui::shell_command_ui::tick(self, ctx);
         crate::window_egui::repo_setup_jobs::tick(self, ctx);
         crate::window_egui::multi_compare_jobs::tick(self, ctx);
         crate::window_egui::integration_test_jobs::tick(self, ctx);

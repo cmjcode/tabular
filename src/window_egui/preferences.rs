@@ -28,6 +28,9 @@ impl PrefTab {
         if crate::self_update::SELF_UPDATE_SUPPORTED {
             tabs.push(PrefTab::Update);
         }
+        if crate::shell_command::SUPPORTED {
+            tabs.push(PrefTab::CommandLine);
+        }
         tabs.extend([
             PrefTab::AiAssistant,
             PrefTab::Sync,
@@ -45,6 +48,7 @@ impl PrefTab {
             PrefTab::Performance => "Performance",
             PrefTab::DataDirectory => "Data & App Export",
             PrefTab::Update => "Updates",
+            PrefTab::CommandLine => "Command Line",
             PrefTab::AiAssistant => "AI Assistant",
             PrefTab::Sync => "Cloud Sync",
             PrefTab::Privacy => "Privacy",
@@ -61,6 +65,7 @@ impl PrefTab {
             PrefTab::Performance => i::ICON_SPEED.codepoint,
             PrefTab::DataDirectory => i::ICON_FOLDER.codepoint,
             PrefTab::Update => i::ICON_SYSTEM_UPDATE.codepoint,
+            PrefTab::CommandLine => i::ICON_TERMINAL.codepoint,
             PrefTab::AiAssistant => i::ICON_AUTO_AWESOME.codepoint,
             PrefTab::Sync => i::ICON_CLOUD_SYNC.codepoint,
             PrefTab::Privacy => i::ICON_PRIVACY_TIP.codepoint,
@@ -695,6 +700,7 @@ impl Tabular {
             PrefTab::Performance => self.render_pref_performance(ui),
             PrefTab::DataDirectory => self.render_pref_data(ui),
             PrefTab::Update => self.render_pref_updates(ui),
+            PrefTab::CommandLine => super::shell_command_ui::render(self, ui),
             PrefTab::AiAssistant => self.render_pref_ai(ui),
             PrefTab::Sync => crate::sync::ui_login::render_sync_panel(self, ui),
             PrefTab::Privacy => self.render_pref_privacy(ui),
@@ -1957,6 +1963,10 @@ mod tests {
         assert_eq!(
             tabs.contains(&PrefTab::Update),
             crate::self_update::SELF_UPDATE_SUPPORTED
+        );
+        assert_eq!(
+            tabs.contains(&PrefTab::CommandLine),
+            crate::shell_command::SUPPORTED
         );
     }
 }

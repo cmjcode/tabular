@@ -48,6 +48,13 @@ On macOS the binary lives inside the bundle:
 `/Applications/Tabular.app/Contents/MacOS/tabular`. On Linux and Windows point at the
 installed `tabular` executable. The server speaks MCP over stdio; it opens no network port.
 
+To run `tabular` from a terminal, use **Tools > Install 'tabular' Command in PATH** (also in
+the command palette and **Settings > Command Line**). On macOS it links the bundled binary
+into `/opt/homebrew/bin` when that folder exists and is writable, otherwise into
+`/usr/local/bin` (asks for an administrator password). On Linux it links into
+`~/.local/bin`. Only links Tabular created are replaced or removed; a link left behind
+after moving `Tabular.app` is repointed on the next start.
+
 ## Tools
 
 | Tool | Purpose |

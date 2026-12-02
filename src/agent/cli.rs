@@ -110,7 +110,8 @@ fn run_open(url: Option<&str>) -> Option<Result<(), String>> {
 /// mengirim URL lewat Apple Event, supaya aplikasi tidak terikat ke terminal.
 #[cfg(target_os = "macos")]
 fn open_via_launch_services(url: &str) -> Option<Result<(), String>> {
-    let exe = std::env::current_exe().ok()?;
+    // Lewat symlink di PATH, current_exe() adalah path symlink-nya.
+    let exe = crate::auto_updater::install_exe_path()?;
     let exe = exe.to_string_lossy().to_string();
     let bundle = &exe[..exe.find(".app/Contents/MacOS/")? + 4];
     // DSN mentah dibungkus agar sampai sebagai `tabular://import` (lengkap

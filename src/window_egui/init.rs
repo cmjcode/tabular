@@ -552,6 +552,7 @@ impl super::Tabular {
             update_install_receiver: None,
             update_stage: crate::auto_updater::UpdateStage::Idle,
             update_stage_receiver: None,
+            shell_command_ui: Default::default(),
             staged_update_script: None,
             enable_debug_logging: false, // Default to false
             query_timeout_secs: 0,
