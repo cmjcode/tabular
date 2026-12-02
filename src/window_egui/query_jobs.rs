@@ -188,6 +188,13 @@ impl super::Tabular {
         if was_paginated && message.success {
             let rows = std::mem::take(&mut message.rows);
             self.apply_paginated_rows(message.headers.clone(), rows);
+            // Status eksekusi wajib dimatikan di sini juga: tanpa ini SELECT
+            // tanpa LIMIT (auto-paginasi) tertahan di "Executing query..."
+            // padahal halaman sudah diterapkan, dan baru tampil setelah Cancel.
+            if self.jobs.active.is_empty() {
+                self.query_execution_in_progress = false;
+                self.extend_query_icon_hold();
+            }
             return;
         }
 
