@@ -2244,7 +2244,14 @@ impl super::Tabular {
                                 .color(super::style::theme_danger(ctx)),
                         );
                         ui.add_space(4.0);
-                        ui.label("Are you sure you want to clear all query history?");
+                        let clear_msg = match super::project_ui::active(self) {
+                            Some(p) => format!(
+                                "Are you sure you want to clear all query history for project \"{}\"?",
+                                p.name
+                            ),
+                            None => "Are you sure you want to clear all query history?".to_string(),
+                        };
+                        ui.label(clear_msg);
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new("This action cannot be undone.")

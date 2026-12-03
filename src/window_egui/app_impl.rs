@@ -4461,7 +4461,11 @@ impl App for Tabular {
                 }
                 self.connection_last_synced = res.connection_last_synced;
                 crate::sidebar_database::refresh_connections_tree(self);
-                crate::sidebar_history::refresh_history_tree(self);
+                if self.projects.ui.active_id.is_some() {
+                    crate::sidebar_history::load_query_history(self);
+                } else {
+                    crate::sidebar_history::refresh_history_tree(self);
+                }
                 self.db_init_receiver = None;
                 crate::log_startup_step("async background database & connections init completed");
             }
@@ -5762,6 +5766,7 @@ impl App for Tabular {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         self.render_agent_access(ctx);
         super::ai_fix::render_ai_fix_window(self, ctx);
+        super::history_harness_ui::render(self, ctx);
 
         // Centralized, non-blocking toast notifications. Rendered last so they
         // stack above all panels and dialogs.

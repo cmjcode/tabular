@@ -48,6 +48,7 @@ pub(crate) mod git_prefs;
 pub mod git_review_view;
 pub mod git_sidebar;
 pub mod git_view;
+pub mod history_harness_ui;
 pub mod history_panel;
 pub mod init;
 pub mod integration_test_jobs;
@@ -776,6 +777,8 @@ pub struct Tabular {
     pub query_insight_width: f32,
     /// Jendela "Fix with AI" untuk query yang gagal (lihat `ai_fix`).
     pub ai_fix: Option<ai_fix::AiFixState>,
+    /// Jendela "Harness History": query sering dijalankan jadi file terdokumentasi.
+    pub history_harness: Option<history_harness_ui::HistoryHarnessState>,
     pub ai_input: String,
     pub ai_is_loading: bool,
     pub ai_error: Option<String>,

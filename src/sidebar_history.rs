@@ -45,38 +45,70 @@ fn format_date_for_display(date_str: &str) -> String {
 
 pub(crate) fn load_query_history(tabular: &mut window_egui::Tabular) {
     crate::log_startup_step("sidebar_history::load_query_history started");
+    let allowed_ids = window_egui::project_ui::project_connection_ids(
+        tabular,
+        tabular.projects.ui.active_id.as_deref(),
+    );
+    if let Some(ids) = &allowed_ids
+        && ids.is_empty()
+    {
+        tabular.history_items.clear();
+        refresh_history_tree(tabular);
+        crate::log_startup_step("sidebar_history::load_query_history finished (empty project)");
+        return;
+    }
+
     let rt = tabular.get_runtime();
     if let Some(pool) = &tabular.db_pool {
         let result = rt.block_on(async {
-                match sqlx::query_as::<_, (i64, String, i64, String, String)>(
-                    "SELECT id, query_text, connection_id, connection_name, executed_at FROM query_history ORDER BY executed_at DESC LIMIT 100"
-                )
-                .fetch_all(pool.as_ref())
-                .await
-                {
-                    Ok(rows) => {
-                        let mut history_items = Vec::new();
-                        for row in rows {
-                            history_items.push(models::structs::HistoryItem {
-                                id: Some(row.0),
-                                query: row.1,
-                                connection_id: row.2,
-                                connection_name: row.3,
-                                executed_at: row.4,
-                            });
-                        }
-                        Some(history_items)
+            let query_res: Result<Vec<(i64, String, i64, String, String)>, sqlx::Error> =
+                if let Some(ids) = &allowed_ids {
+                    let mut sorted: Vec<i64> = ids.iter().copied().collect();
+                    sorted.sort_unstable();
+                    let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> = sqlx::QueryBuilder::new(
+                        "SELECT id, query_text, connection_id, connection_name, executed_at \
+                         FROM query_history WHERE connection_id IN (",
+                    );
+                    let mut sep = qb.separated(", ");
+                    for id in sorted {
+                        sep.push_bind(id);
                     }
-                    Err(e) => {
-                        if sidebar_database::is_sqlite_corrupt(&e) {
-                            warn!("⚠️ [load_query_history] SQLite corruption detected when loading history");
-                        } else {
-                            debug!("Failed to load query history: {}", e);
-                        }
-                        None
+                    qb.push(") ORDER BY executed_at DESC LIMIT 100");
+                    qb.build_query_as().fetch_all(pool.as_ref()).await
+                } else {
+                    sqlx::query_as::<_, (i64, String, i64, String, String)>(
+                        "SELECT id, query_text, connection_id, connection_name, executed_at FROM query_history ORDER BY executed_at DESC LIMIT 100",
+                    )
+                    .fetch_all(pool.as_ref())
+                    .await
+                };
+
+            match query_res {
+                Ok(rows) => {
+                    let mut history_items = Vec::new();
+                    for row in rows {
+                        history_items.push(models::structs::HistoryItem {
+                            id: Some(row.0),
+                            query: row.1,
+                            connection_id: row.2,
+                            connection_name: row.3,
+                            executed_at: row.4,
+                        });
                     }
+                    Some(history_items)
                 }
-            });
+                Err(e) => {
+                    if sidebar_database::is_sqlite_corrupt(&e) {
+                        warn!(
+                            "⚠️ [load_query_history] SQLite corruption detected when loading history"
+                        );
+                    } else {
+                        debug!("Failed to load query history: {}", e);
+                    }
+                    None
+                }
+            }
+        });
 
         if let Some(items) = result {
             tabular.history_items = items;
@@ -231,12 +263,19 @@ async fn upsert_history_row(
     .execute(pool)
     .await?;
 
-    // Clean up old entries beyond the 150 limit
+    // Pangkas entri lama per koneksi (maks 150 per koneksi) supaya aktivitas di
+    // satu project/koneksi tidak menghapus riwayat milik project lain.
     let _ = sqlx::query(
-        "DELETE FROM query_history WHERE id NOT IN (
-            SELECT id FROM query_history ORDER BY executed_at DESC LIMIT 150
-        )",
+        "DELETE FROM query_history
+         WHERE connection_id = ?
+           AND id NOT IN (
+               SELECT id FROM query_history
+               WHERE connection_id = ?
+               ORDER BY executed_at DESC LIMIT 150
+           )",
     )
+    .bind(connection_id)
+    .bind(connection_id)
     .execute(pool)
     .await;
     Ok(("inserted", inserted.rows_affected()))
@@ -245,11 +284,23 @@ async fn upsert_history_row(
 pub(crate) fn refresh_history_tree(tabular: &mut window_egui::Tabular) {
     tabular.history_tree.clear();
 
-    // Kelompokkan berdasarkan tanggal (YYYY-MM-DD) dari field executed_at
+    // Kelompokkan berdasarkan tanggal (YYYY-MM-DD) dari field executed_at.
+    // Bila ada project aktif, hanya tampilkan riwayat milik koneksi project tersebut.
     use std::collections::BTreeMap; // BTreeMap agar urutan tanggal terjaga (desc nanti kita balik)
     let mut grouped: BTreeMap<String, Vec<&models::structs::HistoryItem>> = BTreeMap::new();
+    let active_project = window_egui::project_ui::active(tabular);
 
     for item in &tabular.history_items {
+        if let Some(project) = active_project
+            && !window_egui::project_ui::history_item_in_project(
+                tabular,
+                project,
+                item.connection_id,
+                &item.connection_name,
+            )
+        {
+            continue;
+        }
         // Ambil 10 pertama (YYYY-MM-DD) jika format standar (2025-08-11T12:34:56Z / 2025-08-11 12:34:56 ...)
         let date_key = if item.executed_at.len() >= 10 {
             &item.executed_at[0..10]
@@ -344,14 +395,38 @@ pub(crate) fn filter_history_tree(tabular: &mut window_egui::Tabular) {
     }
 }
 
-/// Delete all saved query history rows and reset the in-memory/UI state.
+/// Hapus riwayat query untuk project aktif (atau semua riwayat bila mode
+/// "All projects") dan segarkan state UI.
 pub(crate) fn clear_query_history(tabular: &mut window_egui::Tabular) {
+    let active_project = window_egui::project_ui::active(tabular).cloned();
+    let allowed_ids = window_egui::project_ui::project_connection_ids(
+        tabular,
+        active_project.as_ref().map(|p| p.id.as_str()),
+    );
+
     let rt = tabular.get_runtime();
     if let Some(pool) = &tabular.db_pool {
         let result = rt.block_on(async {
-            sqlx::query("DELETE FROM query_history")
-                .execute(pool.as_ref())
-                .await
+            if let Some(ids) = &allowed_ids {
+                if ids.is_empty() {
+                    return Ok(());
+                }
+                let mut sorted: Vec<i64> = ids.iter().copied().collect();
+                sorted.sort_unstable();
+                let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> =
+                    sqlx::QueryBuilder::new("DELETE FROM query_history WHERE connection_id IN (");
+                let mut sep = qb.separated(", ");
+                for id in sorted {
+                    sep.push_bind(id);
+                }
+                qb.push(")");
+                qb.build().execute(pool.as_ref()).await.map(|_| ())
+            } else {
+                sqlx::query("DELETE FROM query_history")
+                    .execute(pool.as_ref())
+                    .await
+                    .map(|_| ())
+            }
         });
 
         if let Err(e) = result {
@@ -363,11 +438,24 @@ pub(crate) fn clear_query_history(tabular: &mut window_egui::Tabular) {
         }
     }
 
-    tabular.history_items.clear();
-    tabular.history_tree.clear();
-    tabular.filtered_history_tree.clear();
-    tabular.history_search_text.clear();
-    tabular.toasts.success("Query history cleared".to_string());
+    if let Some(project) = active_project {
+        let ids = allowed_ids.unwrap_or_default();
+        tabular
+            .history_items
+            .retain(|item| !ids.contains(&item.connection_id));
+        tabular.history_search_text.clear();
+        refresh_history_tree(tabular);
+        tabular.toasts.success(format!(
+            "Query history cleared for project {}",
+            project.name
+        ));
+    } else {
+        tabular.history_items.clear();
+        tabular.history_tree.clear();
+        tabular.filtered_history_tree.clear();
+        tabular.history_search_text.clear();
+        tabular.toasts.success("Query history cleared".to_string());
+    }
 }
 
 #[cfg(test)]
@@ -487,5 +575,59 @@ mod tests {
         assert_eq!(rows[0].2, "renamed");
         assert_eq!(rows[0].3, "2026-01-02 11:00:00");
         assert_eq!(rows[1].1, 8);
+    }
+
+    #[test]
+    fn refresh_history_tree_isolates_active_project() {
+        let mut tabular = window_egui::Tabular::default();
+        let mut proj_a = crate::project::Project::new("voltunes");
+        proj_a.id = "prj_voltunes".to_string();
+        proj_a.connection_folder = "voltunes".to_string();
+
+        let mut proj_b = crate::project::Project::new("other");
+        proj_b.id = "prj_other".to_string();
+        proj_b.connection_folder = "other".to_string();
+
+        let conn_a = crate::models::structs::ConnectionConfig {
+            id: Some(1),
+            name: "voltunes-db".to_string(),
+            folder: Some("voltunes".to_string()),
+            ..Default::default()
+        };
+
+        let conn_b = crate::models::structs::ConnectionConfig {
+            id: Some(2),
+            name: "other-db".to_string(),
+            folder: Some("other".to_string()),
+            ..Default::default()
+        };
+
+        tabular.connections = vec![conn_a, conn_b];
+        tabular.projects.list = vec![proj_a, proj_b];
+        tabular.projects.ui.active_id = Some("prj_voltunes".to_string());
+        tabular.history_items = vec![
+            models::structs::HistoryItem {
+                id: Some(1),
+                query: "SELECT * FROM tracks".to_string(),
+                connection_id: 1,
+                connection_name: "voltunes-db".to_string(),
+                executed_at: "2026-12-03 10:00:00".to_string(),
+            },
+            models::structs::HistoryItem {
+                id: Some(2),
+                query: "SELECT * FROM other_secret_table".to_string(),
+                connection_id: 2,
+                connection_name: "other-db".to_string(),
+                executed_at: "2026-12-03 10:01:00".to_string(),
+            },
+        ];
+
+        refresh_history_tree(&mut tabular);
+        let visible_queries: Vec<&str> = tabular
+            .history_tree
+            .iter()
+            .flat_map(|folder| folder.children.iter().map(|n| n.name.as_str()))
+            .collect();
+        assert_eq!(visible_queries, vec!["SELECT * FROM tracks"]);
     }
 }

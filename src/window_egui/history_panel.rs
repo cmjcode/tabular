@@ -102,12 +102,24 @@ fn render_body(t: &mut Tabular, ui: &mut egui::Ui) {
                 .color(style::theme_accent(&ctx)),
         );
         ui.label(egui::RichText::new("Query History").strong().size(13.5));
+        if let Some(p) = super::project_ui::active(t) {
+            ui.label(egui::RichText::new(format!("· {}", p.name)).small().weak());
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             if style::ai_icon_button(ui, icons::ICON_CLOSE.codepoint, "Close history (Esc)")
                 .clicked()
             {
                 t.show_history_panel = false;
+            }
+            if style::ai_icon_button(
+                ui,
+                icons::ICON_AUTO_AWESOME.codepoint,
+                "Harness History: turn frequent queries into documented query files",
+            )
+            .clicked()
+            {
+                super::history_harness_ui::open(t);
             }
             if !t.history_tree.is_empty()
                 && style::ai_icon_button(ui, icons::ICON_DELETE.codepoint, "Clear History")

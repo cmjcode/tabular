@@ -874,8 +874,19 @@ pub fn load_all_quick_open_items(tabular: &mut Tabular) -> Vec<QuickOpenItem> {
         }
     }
 
-    // 4. QUERY HISTORY (From RAM or SQLite)
+    // 4. QUERY HISTORY (From RAM or SQLite) — disaring sesuai project aktif.
+    let active_project = crate::window_egui::project_ui::active(tabular).cloned();
     for hist in &tabular.history_items {
+        if let Some(project) = active_project.as_ref()
+            && !crate::window_egui::project_ui::history_item_in_project(
+                tabular,
+                project,
+                hist.connection_id,
+                &hist.connection_name,
+            )
+        {
+            continue;
+        }
         let clean_sql = hist
             .query
             .lines()
@@ -924,6 +935,13 @@ pub fn load_all_quick_open_items(tabular: &mut Tabular) -> Vec<QuickOpenItem> {
         });
 
         for (_hid, q_text, conn_id, conn_name, exec_at) in history_rows {
+            if let Some(project) = active_project.as_ref()
+                && !crate::window_egui::project_ui::history_item_in_project(
+                    tabular, project, conn_id, &conn_name,
+                )
+            {
+                continue;
+            }
             let clean_sql = q_text
                 .lines()
                 .map(|l| l.trim())

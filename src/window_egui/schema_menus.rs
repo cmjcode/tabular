@@ -152,6 +152,24 @@ pub(crate) fn table_menu_items(ui: &mut egui::Ui, node: &TreeNode, db_type: Opti
     };
     let name = object_name(node);
     let database = node.database_name.clone();
+    if crate::query_diagram::supports_database(db_type)
+        && ui
+            .button(format!(
+                "{} Recommend Queries…",
+                egui_icons::icons::ICON_LIGHTBULB.codepoint
+            ))
+            .on_hover_text("Ask the AI for useful queries on this table (View > Harness History)")
+            .clicked()
+    {
+        push(
+            ui,
+            SchemaAction::RecommendQueries {
+                conn_id,
+                database: database.clone(),
+                table: name.clone(),
+            },
+        );
+    }
     if sql::supports_rename(db_type, RenameTarget::Table) && ui.button("✏️ Rename Table…").clicked()
     {
         push(

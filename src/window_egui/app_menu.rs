@@ -64,6 +64,8 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Toggle Query History", "View: Toggle Query History", None),
         Item("Toggle Auto-Hide Menu Bar", "View: Toggle Auto-Hide Menu Bar", None),
         Item("Query Insights", "Query: Insights (Most Run / Slowest)", None),
+        Item("Harness History…", "History: Harness History", None),
+        Item("Recommend Queries…", "History: Recommend Queries", None),
         Separator,
         Item("Next Tab", "Tabs: Next Tab", Some(Action::NextTab)),
         Item("Previous Tab", "Tabs: Previous Tab", Some(Action::PrevTab)),
@@ -209,6 +211,14 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "View: Toggle Query History",
         "Show or hide the Query History panel on the right of the editor",
+    ),
+    (
+        "History: Harness History",
+        "Turn the queries you run most often into documented query files, grouped by table",
+    ),
+    (
+        "History: Recommend Queries",
+        "Ask the AI for useful queries from a table, the active project or the linked Git code",
     ),
     (
         "View: Toggle Auto-Hide Menu Bar",
@@ -549,6 +559,18 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         }
         "View: Toggle Query History" => {
             super::history_panel::toggle(t);
+        }
+        "History: Harness History" => {
+            super::history_harness_ui::open(t);
+        }
+        "History: Recommend Queries" => {
+            let target = t.menu_target();
+            super::history_harness_ui::open_recommend(
+                t,
+                target.as_ref().map(|(id, _)| *id),
+                target.map(|(_, db)| db).filter(|db| !db.is_empty()),
+                None,
+            );
         }
         "View: Command Palette" => {
             t.show_command_palette = true;

@@ -87,6 +87,11 @@ pub fn ensure_loaded(t: &mut Tabular) {
     {
         t.projects.ui.active_id = None;
     }
+    if t.db_pool.is_some() {
+        crate::sidebar_history::load_query_history(t);
+    } else if !t.history_items.is_empty() {
+        crate::sidebar_history::refresh_history_tree(t);
+    }
 }
 
 fn save_ui_state(t: &Tabular) {
@@ -98,6 +103,59 @@ fn save_ui_state(t: &Tabular) {
 pub fn active(t: &Tabular) -> Option<&Project> {
     let id = t.projects.ui.active_id.as_deref()?;
     t.projects.list.iter().find(|p| p.id == id)
+}
+
+/// Daftar koneksi yang termasuk cakupan `project_id`.
+/// - `Some(pid)`: hanya koneksi milik project tersebut (kosong bila project tidak ditemukan).
+/// - `None`: semua koneksi (mode "All projects").
+pub fn scoped_connections<'a>(
+    t: &'a Tabular,
+    project_id: Option<&str>,
+) -> Vec<&'a ConnectionConfig> {
+    let Some(pid) = project_id else {
+        return t.connections.iter().collect();
+    };
+    let Some(p) = t.projects.list.iter().find(|p| p.id == pid) else {
+        return Vec::new();
+    };
+    p.member_connections(&t.connections)
+}
+
+/// Kumpulan ID koneksi milik `project_id`, atau `None` saat mode "All projects".
+/// Bila `project_id` ada tapi tidak ditemukan, mengembalikan set kosong agar tidak
+/// pernah jatuh kembali ke semua koneksi.
+pub fn project_connection_ids(
+    t: &Tabular,
+    project_id: Option<&str>,
+) -> Option<std::collections::HashSet<i64>> {
+    let pid = project_id?;
+    Some(
+        scoped_connections(t, Some(pid))
+            .into_iter()
+            .filter_map(|c| c.id)
+            .collect(),
+    )
+}
+
+/// Apakah satu entri riwayat (`connection_id`, `connection_name`) milik `project`.
+pub fn history_item_in_project(
+    t: &Tabular,
+    project: &Project,
+    connection_id: i64,
+    connection_name: &str,
+) -> bool {
+    if let Some(conn) = t.connections.iter().find(|c| c.id == Some(connection_id)) {
+        return project.owns_connection(conn);
+    }
+    // Fallback khusus entri hasil sync lama yang tidak memiliki connection_id lokal (id == 0).
+    if connection_id == 0 {
+        return t
+            .connections
+            .iter()
+            .find(|c| c.name == connection_name)
+            .is_some_and(|c| project.owns_connection(c));
+    }
+    false
 }
 
 /// Project pemilik koneksi `conn`. Bila koneksi dipakai oleh beberapa
@@ -212,6 +270,12 @@ fn persist(t: &mut Tabular, p: &Project) -> bool {
 pub fn set_active(t: &mut Tabular, id: Option<String>) {
     t.projects.ui.active_id = id;
     save_ui_state(t);
+    if t.db_pool.is_some() {
+        crate::sidebar_history::load_query_history(t);
+    } else {
+        crate::sidebar_history::refresh_history_tree(t);
+    }
+    super::history_harness_ui::on_project_changed(t);
 }
 
 /// Ganti environment aktif project, perbarui tanda warna koneksi, dan

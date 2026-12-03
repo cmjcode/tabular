@@ -102,6 +102,12 @@ pub enum SchemaAction {
         sql: String,
         destructive: bool,
     },
+    /// Buka Harness History tab Recommendations untuk tabel ini.
+    RecommendQueries {
+        conn_id: i64,
+        database: Option<String>,
+        table: String,
+    },
 }
 
 const QUEUE_ID: &str = "tabular_schema_object_actions";
@@ -698,6 +704,18 @@ impl Tabular {
                     name,
                 });
             }
+            SchemaAction::RecommendQueries {
+                conn_id,
+                database,
+                table,
+            } => {
+                super::history_harness_ui::open_recommend(
+                    self,
+                    Some(conn_id),
+                    database,
+                    Some(table),
+                );
+            }
             SchemaAction::ToggleSystemObjects => {
                 let show = !self.show_system_objects;
                 self.apply_show_system_objects(show);
@@ -737,7 +755,7 @@ impl Tabular {
             | SchemaAction::RunSql {
                 conn_id, database, ..
             } => (*conn_id, database.clone()),
-            SchemaAction::ToggleSystemObjects => return,
+            SchemaAction::ToggleSystemObjects | SchemaAction::RecommendQueries { .. } => return,
         };
         let Some(db_type) = self.connection_type_of(conn_id) else {
             return;
@@ -889,7 +907,8 @@ impl Tabular {
             },
             SchemaAction::ViewSource { .. }
             | SchemaAction::ExecuteRoutine { .. }
-            | SchemaAction::ToggleSystemObjects => return,
+            | SchemaAction::ToggleSystemObjects
+            | SchemaAction::RecommendQueries { .. } => return,
         };
 
         let prepare =

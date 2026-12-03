@@ -330,6 +330,22 @@ pub struct SearchHistoryArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct FrequentQueriesArgs {
+    /// Only queries run on this connection.
+    #[serde(default)]
+    pub connection_id: Option<i64>,
+    /// How many days back to look (default 30, max 365).
+    #[serde(default)]
+    pub days: Option<i64>,
+    /// Minimum number of runs for a query to count as frequent (default 2).
+    #[serde(default)]
+    pub min_runs: Option<usize>,
+    /// Maximum number of table groups (default 10, max 50).
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct AnalyzeQueryArgs {
     /// A single SQL statement (SELECT, INSERT, UPDATE or DELETE). It is parsed, never executed.
     pub sql: String,
@@ -1679,6 +1695,27 @@ impl TabularMcp {
     }
 
     #[tool(
+        title = "List frequent queries",
+        description = "The queries the user runs most often, grouped per cluster of related tables (a JOIN puts its tables in one group, so a group can span several tables), with run counts, failures, average duration and the last run. Same analysis as Tabular's Harness History. Use it to learn the user's usual access paths before writing a query, or to propose documentation for them. Passwords are masked; queries run by agents are excluded. Read-only.",
+        annotations(title = "List frequent queries", read_only_hint = true, open_world_hint = false),
+        output_schema = out::<super::frequent_queries::FrequentQueriesResult>()
+    )]
+    async fn list_frequent_queries(
+        &self,
+        Parameters(p): Parameters<FrequentQueriesArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let client = self.client_name();
+        self.guard(
+            "list_frequent_queries",
+            p.connection_id,
+            None,
+            self.session
+                .frequent_queries(&client, p.connection_id, p.days, p.min_runs, p.limit),
+        )
+        .await
+    }
+
+    #[tool(
         title = "Analyze query",
         description = "Explain one SQL statement without executing it: statement type, source and target tables, joins, filter, output columns with their source columns, GROUP BY / ORDER BY / LIMIT, heuristic optimization hints, and join or filter columns that no cached index starts with. Pass connection_id so cached columns resolve unqualified names and SELECT *.",
         annotations(title = "Analyze query", read_only_hint = true, open_world_hint = false),
@@ -2615,6 +2652,7 @@ pub(super) mod tests {
                 "list_connections",
                 "list_data_checks",
                 "list_databases",
+                "list_frequent_queries",
                 "list_projects",
                 "list_running_queries",
                 "list_tables",
@@ -2853,7 +2891,7 @@ pub(super) mod tests {
 
         // tools/list
         let tools = client.list_all_tools().await.expect("tools/list");
-        assert_eq!(tools.len(), 36);
+        assert_eq!(tools.len(), 37);
         let tool = |name: &str| {
             tools
                 .iter()

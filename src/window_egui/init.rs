@@ -660,6 +660,7 @@ impl super::Tabular {
             query_insights: std::collections::HashMap::new(),
             query_insight_width: super::query_insight::DEFAULT_PANEL_W,
             ai_fix: None,
+            history_harness: None,
             ai_schema_badge: None,
             ai_confirm_clear_until: None,
             ai_api_key: String::new(),
@@ -1026,7 +1027,11 @@ impl super::Tabular {
                     }
                     self.connection_last_synced = res.connection_last_synced;
                     crate::sidebar_database::refresh_connections_tree(self);
-                    crate::sidebar_history::refresh_history_tree(self);
+                    if self.projects.ui.active_id.is_some() {
+                        crate::sidebar_history::load_query_history(self);
+                    } else {
+                        crate::sidebar_history::refresh_history_tree(self);
+                    }
                     crate::log_startup_step(
                         "async background database & connections init completed via ensure_db_pool",
                     );

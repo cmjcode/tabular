@@ -27,6 +27,7 @@ pub mod bound_query;
 pub mod classify;
 pub mod context;
 pub mod core;
+pub mod frequent_queries;
 pub mod harness;
 pub mod knowledge;
 pub mod live_edit;

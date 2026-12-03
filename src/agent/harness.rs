@@ -922,6 +922,7 @@ fn is_tabular_tool(name: &str) -> bool {
             | "search_notes"
             | "describe_diagram"
             | "search_query_history"
+            | "list_frequent_queries"
             | "analyze_query"
             | "find_table_usages"
             | "table_context"
@@ -1027,6 +1028,7 @@ fn format_tabular_mcp_tool(
                 q,
             )
         }
+        "list_frequent_queries" => ("List frequently run queries".to_string(), None),
         "analyze_query" => (
             "Analyze query".to_string(),
             args_ref.get("sql").and_then(clean_arg_str),

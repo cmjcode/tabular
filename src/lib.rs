@@ -89,6 +89,7 @@ pub mod file_viewer;
 pub mod flexurio_import;
 pub mod geo_map;
 pub mod git;
+pub mod history_harness;
 pub mod http_ai;
 pub mod http_auth;
 pub mod http_client;

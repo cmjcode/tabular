@@ -25,6 +25,7 @@ pub enum TaskOwner {
     RepoSetup,
     Compare,
     IntegrationTest,
+    HistoryHarness,
     /// Job database dari worker latar (`db_jobs`): tanpa jendela progress
     /// dan tidak bisa dibatalkan dari panel.
     Database,
