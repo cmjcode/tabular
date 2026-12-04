@@ -1053,7 +1053,64 @@ impl Tabular {
                     }
                 },
             );
+            divider(ui);
+            if toggle_row(
+                ui,
+                &mut self.live_lints,
+                "Suggest style and performance improvements",
+                Some(
+                    "Point out SELECT *, DELETE or UPDATE without WHERE, DROP without IF EXISTS, \
+                     joins without a condition and columns that need an index.",
+                ),
+            ) {
+                self.diagnostics.needs_merge = true;
+                self.save_prefs_now();
+            }
+            divider(ui);
+            self.render_hidden_rules(ui);
         });
+    }
+
+    /// Daftar aturan yang disembunyikan lewat "Hide this rule" di kartu
+    /// diagnostik, dengan tombol untuk menampilkannya lagi.
+    fn render_hidden_rules(&mut self, ui: &mut egui::Ui) {
+        let mut hidden: Vec<String> = self.diagnostics_disabled_codes.iter().cloned().collect();
+        hidden.sort();
+        let mut show_again: Option<String> = None;
+        row(
+            ui,
+            "Hidden rules",
+            Some("Rules hidden with \"Hide this rule\" on a problem card."),
+            |ui| {
+                if hidden.is_empty() {
+                    ui.weak("None");
+                    return;
+                }
+                ui.vertical(|ui| {
+                    for id in &hidden {
+                        ui.horizontal(|ui| {
+                            let title = crate::query_diagnostics::explain::find_by_id(id)
+                                .map(|c| c.title())
+                                .unwrap_or("Unknown rule");
+                            ui.label(
+                                egui::RichText::new(id.as_str())
+                                    .family(egui::FontFamily::Monospace)
+                                    .weak(),
+                            );
+                            ui.label(title);
+                            if ui.small_button("Show again").clicked() {
+                                show_again = Some(id.clone());
+                            }
+                        });
+                    }
+                });
+            },
+        );
+        if let Some(id) = show_again {
+            self.diagnostics_disabled_codes.remove(&id);
+            self.diagnostics.needs_merge = true;
+            self.save_prefs_now();
+        }
     }
 
     /// Dropdown font kode + tombol pilih file. Perubahan langsung disimpan;

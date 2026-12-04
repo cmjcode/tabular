@@ -114,9 +114,27 @@ pub fn render_http_client(
     toasts: &mut Toasts,
     connection_id: Option<i64>,
     ai: &AiBackend,
+    env_store: &mut crate::http_env::HttpEnvStore,
+    env_scope: &crate::http_env::HttpEnvScopeInfo,
 ) -> bool {
     ui.style_mut().visuals.selection.bg_fill = crate::window_egui::style::theme_accent(ui.ctx());
     ui.style_mut().visuals.selection.stroke.color = egui::Color32::WHITE;
+
+    // Resolusi environment host aktif (Folder → Workspace → Global).
+    state.resolved_env = env_store.resolve(env_scope);
+    if let Some(res) = &state.resolved_env {
+        let host = res.normalized_host();
+        if !host.is_empty() {
+            state
+                .env_vars
+                .entry("base_url".to_string())
+                .or_insert_with(|| host.clone());
+            state
+                .env_vars
+                .entry("host".to_string())
+                .or_insert(host);
+        }
+    }
 
     // Poll background thread for a completed response
     if state.is_loading {
@@ -146,10 +164,11 @@ pub fn render_http_client(
     // Cmd/Ctrl+Enter mengirim request dari mana pun di panel ini.
     if !state.show_save_dialog
         && !state.show_code_dialog
+        && !state.pending_prod_confirm
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter))
         && can_send(state)
     {
-        execute_request(state);
+        trigger_send(state);
     }
 
     // Tab langkah integration test: variabel suite/run ikut dipakai saat kirim.
@@ -168,9 +187,10 @@ pub fn render_http_client(
                 render_test_step_banner(ui, state, toasts);
                 ui.add_space(8.0);
             }
-            if render_url_bar(ui, state, toasts, connection_id) {
+            if render_url_bar(ui, state, toasts, connection_id, env_store, env_scope) {
                 workspaces_saved = true;
             }
+            render_env_url_preview(ui, state, toasts);
             if state.ai.bar_open {
                 ui.add_space(8.0);
                 render_ai_bar(ui, state, ai);
@@ -186,6 +206,9 @@ pub fn render_http_client(
 
     // Render the "Copy as Code" dialog (outside the Frame so it can float as a Window)
     render_code_dialog(ui, state, toasts);
+
+    // Konfirmasi keamanan untuk write request ke Production.
+    render_prod_confirm_dialog(ui, state);
 
     workspaces_saved
 }
@@ -630,6 +653,8 @@ fn render_url_bar(
     state: &mut HttpClientState,
     toasts: &mut crate::window_egui::notifications::ToastManager,
     connection_id: Option<i64>,
+    env_store: &mut crate::http_env::HttpEnvStore,
+    env_scope: &crate::http_env::HttpEnvScopeInfo,
 ) -> bool {
     use crate::window_egui::style;
 
@@ -642,18 +667,23 @@ fn render_url_bar(
     );
     let bar_h = if metrics.is_touch { 40.0 } else { 34.0 };
     let method_w = if metrics.is_touch { 108.0 } else { 96.0 };
+    let env_w = if metrics.is_touch { 104.0 } else { 92.0 };
     // Send, Save, Code sengaja berukuran sama.
     let btn_w = if metrics.is_touch { 96.0 } else { 84.0 };
     let font_sz = if metrics.is_touch { 14.5 } else { 13.0 };
     let gap = 6.0;
     let muted = style::nav_text_muted(&ctx);
+    let is_prod_active = state
+        .resolved_env
+        .as_ref()
+        .is_some_and(|r| r.is_production());
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
 
-        // ── Field gabungan: [METHOD ▾ | URL] ──
+        // ── Field gabungan: [METHOD ▾ | ENV ▾ | URL] ──
         // Empat tombol berukuran sama: Send, Save, Code, AI.
-        let field_w = (ui.available_width() - btn_w * 4.0 - gap * 4.0).max(200.0);
+        let field_w = (ui.available_width() - btn_w * 4.0 - gap * 4.0).max(260.0);
         let (field_rect, _) =
             ui.allocate_exact_size(egui::vec2(field_w, bar_h), egui::Sense::hover());
         let visuals = ui.visuals().clone();
@@ -710,8 +740,91 @@ fn render_url_bar(
                 }
             });
 
+        // ── Segmen pemilih Environment: [● DEV ▾] / [Env ▾] ──
+        let env_rect = egui::Rect::from_min_size(
+            egui::pos2(method_rect.right(), field_rect.top()),
+            egui::vec2(env_w, bar_h),
+        );
+        let env_tooltip = match &state.resolved_env {
+            Some(res) => {
+                let host = res.normalized_host();
+                if host.is_empty() {
+                    format!(
+                        "{} ({}) — host not set yet\nClick to configure host",
+                        res.env.name, res.scope_label
+                    )
+                } else {
+                    format!(
+                        "{} ({}) — {}\nClick to switch or edit environment hosts",
+                        res.env.name, res.scope_label, host
+                    )
+                }
+            }
+            None => "API Environment (Off)\nClick to set Development / Production host".to_string(),
+        };
+        let env_resp = ui
+            .interact(
+                env_rect,
+                ui.id().with("http_env_picker"),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(env_tooltip);
+
+        if let Some(res) = &state.resolved_env {
+            let env_color = res.env.color();
+            let tint = if env_resp.hovered() { 0.22 } else { 0.14 };
+            painter.rect_filled(env_rect.shrink(3.0), 4.0, env_color.gamma_multiply(tint));
+            painter.circle_filled(
+                env_rect.left_center() + egui::vec2(12.0, 0.0),
+                3.8,
+                env_color,
+            );
+            painter.text(
+                env_rect.left_center() + egui::vec2(21.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                res.env.short_badge(),
+                egui::FontId::proportional(font_sz - 1.0),
+                env_color,
+            );
+        } else {
+            if env_resp.hovered() {
+                painter.rect_filled(
+                    env_rect.shrink(3.0),
+                    4.0,
+                    style::nav_raised(&ctx).gamma_multiply(0.6),
+                );
+            }
+            painter.text(
+                env_rect.left_center() + egui::vec2(10.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                format!("{} Env", egui_icons::icons::ICON_DNS.codepoint),
+                egui::FontId::proportional(font_sz - 0.5),
+                muted,
+            );
+        }
+        painter.text(
+            env_rect.right_center() - egui::vec2(6.0, 0.0),
+            egui::Align2::RIGHT_CENTER,
+            egui_icons::icons::ICON_EXPAND_MORE.codepoint,
+            egui::FontId::proportional(15.0),
+            muted,
+        );
+        painter.vline(
+            env_rect.right(),
+            egui::Rangef::new(env_rect.top() + 7.0, env_rect.bottom() - 7.0),
+            egui::Stroke::new(1.0, style::nav_border(&ctx)),
+        );
+
+        egui::Popup::menu(&env_resp)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .width(410.0)
+            .show(|ui| {
+                render_env_popover(ui, state, env_store, env_scope, toasts);
+            });
+
         let url_rect = egui::Rect::from_min_max(
-            egui::pos2(method_rect.right() + 10.0, field_rect.top()),
+            egui::pos2(env_rect.right() + 10.0, field_rect.top()),
             egui::pos2(field_rect.right() - 10.0, field_rect.bottom()),
         );
         // Pakai child UI agar kursor layout tidak mundur ke url_rect; `ui.put`
@@ -731,13 +844,20 @@ fn render_url_bar(
                 .desired_width(f32::INFINITY)
                 .hint_text(
                     egui::RichText::new(
-                        "https://api.example.com/endpoint  or paste a cURL command",
+                        "https://api.example.com/endpoint, /path, or paste cURL",
                     )
                     .color(muted),
                 ),
         );
 
-        let border = if url_resp.has_focus() {
+        let border = if is_prod_active {
+            let prod_red = crate::connection_env::Environment::Production.color();
+            if url_resp.has_focus() {
+                prod_red
+            } else {
+                prod_red.gamma_multiply(0.75)
+            }
+        } else if url_resp.has_focus() {
             visuals.widgets.active.bg_stroke.color
         } else if ui.rect_contains_pointer(field_rect) {
             visuals.widgets.hovered.bg_stroke.color
@@ -747,7 +867,7 @@ fn render_url_bar(
         painter.rect_stroke(
             field_rect,
             6.0,
-            egui::Stroke::new(1.0, border),
+            egui::Stroke::new(if is_prod_active { 1.5 } else { 1.0 }, border),
             egui::StrokeKind::Inside,
         );
 
@@ -804,7 +924,7 @@ fn render_url_bar(
                 .inner
                 .on_hover_text(format!("Send request ({}Enter)", mod_key()));
             if send_resp.clicked() {
-                execute_request(state);
+                trigger_send(state);
             }
         }
 
@@ -864,11 +984,526 @@ fn render_url_bar(
         // Allow pressing Enter in the URL field to send
         if url_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_send(state)
         {
-            execute_request(state);
+            trigger_send(state);
         }
     });
 
     workspaces_saved
+}
+
+/// Hitung URL akhir setelah substitusi variabel dan penerapan host environment.
+fn effective_resolved_url(state: &HttpClientState) -> String {
+    let substituted = if state.env_vars.is_empty() {
+        state.url.trim().to_string()
+    } else {
+        crate::http_tests::substitute(state.url.trim(), &state.env_vars)
+    };
+    match state.resolved_env.as_ref() {
+        Some(res) => crate::http_env::apply_host_to_url(&substituted, &res.env.host),
+        None => substituted,
+    }
+}
+
+/// Popover cepat untuk memilih & mengedit host environment (Folder / Workspace / Global).
+fn render_env_popover(
+    ui: &mut egui::Ui,
+    state: &mut HttpClientState,
+    env_store: &mut crate::http_env::HttpEnvStore,
+    env_scope: &crate::http_env::HttpEnvScopeInfo,
+    toasts: &mut crate::window_egui::notifications::ToastManager,
+) {
+    use crate::connection_env::Environment;
+    use crate::http_env::EnvScopeKind;
+    use crate::window_egui::style;
+
+    let ctx = ui.ctx().clone();
+    let muted = style::nav_text_muted(&ctx);
+    let strong = style::nav_text_strong(&ctx);
+    let available = env_scope.available_scopes();
+
+    // Tentukan scope yang sedang diedit di popover.
+    let selected_scope = match state.env_popover_scope {
+        Some(s) if available.contains(&s) => s,
+        _ => state
+            .resolved_env
+            .as_ref()
+            .map(|r| r.scope)
+            .filter(|s| available.contains(s))
+            .unwrap_or_else(|| *available.first().unwrap_or(&EnvScopeKind::Global)),
+    };
+    state.env_popover_scope = Some(selected_scope);
+
+    let mut dirty = false;
+
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("API Environment").strong().color(strong));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                egui::RichText::new("Click a badge to switch; edits save automatically")
+                    .small()
+                    .color(muted),
+            );
+        });
+    });
+
+    // Tab switcher scope (hanya tampil bila tab punya Workspace/Folder).
+    if available.len() > 1 {
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for &scope_kind in &available {
+                let is_sel = scope_kind == selected_scope;
+                let active_in_scope = env_store.scope_active_env(scope_kind, env_scope);
+                let name = env_scope.scope_display_name(scope_kind);
+                let text = match scope_kind {
+                    EnvScopeKind::Global => "Global".to_string(),
+                    _ => format!("{}: {}", scope_kind.label(), name),
+                };
+                let fill = if is_sel {
+                    style::theme_accent(&ctx).gamma_multiply(0.18)
+                } else {
+                    style::nav_raised(&ctx)
+                };
+                let stroke = if is_sel {
+                    egui::Stroke::new(1.0, style::theme_accent(&ctx))
+                } else {
+                    egui::Stroke::new(1.0, style::nav_border(&ctx))
+                };
+                let label = if let Some(active) = active_in_scope {
+                    let mut job = egui::text::LayoutJob::default();
+                    job.append(
+                        "● ",
+                        0.0,
+                        egui::TextFormat::simple(egui::FontId::proportional(11.0), active.color()),
+                    );
+                    job.append(
+                        &text,
+                        0.0,
+                        egui::TextFormat::simple(
+                            egui::FontId::proportional(12.0),
+                            if is_sel { strong } else { muted },
+                        ),
+                    );
+                    egui::WidgetText::LayoutJob(std::sync::Arc::new(job))
+                } else {
+                    egui::RichText::new(text)
+                        .size(12.0)
+                        .color(if is_sel { strong } else { muted })
+                        .into()
+                };
+                let btn = egui::Button::new(label)
+                    .fill(fill)
+                    .stroke(stroke)
+                    .corner_radius(5.0);
+                if ui.add(btn).clicked() {
+                    state.env_popover_scope = Some(scope_kind);
+                    state.env_adding_custom = false;
+                }
+            }
+        });
+    }
+
+    ui.add_space(6.0);
+    ui.separator();
+    ui.add_space(4.0);
+
+    // Cari info fallback bila scope ini Off tapi scope induknya aktif.
+    let inherited_hint = state
+        .resolved_env
+        .as_ref()
+        .filter(|r| r.scope != selected_scope)
+        .map(|r| format!("inherits {} from {}", r.env.short_badge(), r.scope_label));
+
+    let current_origin = crate::http_env::extract_origin(&state.url);
+
+    if let Some(cfg) = env_store.scope_config_mut(selected_scope, env_scope) {
+        // Baris 0: Off (gunakan URL apa adanya / warisi scope atas).
+        let is_off = cfg.active_env_id.is_none();
+        ui.horizontal(|ui| {
+            let check = if is_off {
+                egui_icons::icons::ICON_CHECK.codepoint
+            } else {
+                "  "
+            };
+            let off_label = if selected_scope == EnvScopeKind::Global {
+                format!("{check}  Off (use URL as-is)")
+            } else {
+                format!("{check}  Off for this {}", selected_scope.label().to_lowercase())
+            };
+            if ui
+                .selectable_label(is_off, egui::RichText::new(off_label).size(12.5))
+                .clicked()
+                && !is_off
+            {
+                cfg.active_env_id = None;
+                dirty = true;
+            }
+            if is_off
+                && let Some(hint) = &inherited_hint
+            {
+                ui.label(egui::RichText::new(format!("({hint})")).small().color(muted));
+            }
+        });
+
+        ui.add_space(4.0);
+
+        let env_count = cfg.environments.len();
+        let mut to_activate: Option<String> = None;
+        let mut to_remove: Option<String> = None;
+
+        for env in &mut cfg.environments {
+            let is_active = cfg.active_env_id.as_deref() == Some(env.id.as_str());
+            let env_color = env.color();
+            let hint = match env.environment() {
+                Some(Environment::Development | Environment::Local) => "http://localhost:8080",
+                _ => "https://api.example.com",
+            };
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+
+                // Tombol badge nama environment: 1 klik untuk mengaktifkan.
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    "● ",
+                    0.0,
+                    egui::TextFormat::simple(egui::FontId::proportional(11.0), env_color),
+                );
+                job.append(
+                    &env.name,
+                    0.0,
+                    egui::TextFormat::simple(
+                        egui::FontId::proportional(12.5),
+                        if is_active { env_color } else { strong },
+                    ),
+                );
+                let fill = if is_active {
+                    env_color.gamma_multiply(0.18)
+                } else {
+                    style::nav_raised(&ctx)
+                };
+                let stroke = if is_active {
+                    egui::Stroke::new(1.0, env_color)
+                } else {
+                    egui::Stroke::new(1.0, style::nav_border(&ctx))
+                };
+                let pick_btn = egui::Button::new(job)
+                    .fill(fill)
+                    .stroke(stroke)
+                    .corner_radius(5.0);
+                if ui
+                    .add_sized([114.0, 26.0], pick_btn)
+                    .on_hover_text(format!("Switch to {}", env.name))
+                    .clicked()
+                {
+                    to_activate = Some(env.id.clone());
+                }
+
+                // Input host inline — langsung tersimpan saat diketik.
+                let show_use_current =
+                    env.host.trim().is_empty() && current_origin.is_some();
+                let show_delete = env_count > 1;
+                let right_buttons_w = (if show_use_current { 28.0 } else { 0.0 })
+                    + (if show_delete { 26.0 } else { 0.0 });
+                let input_w = (ui.available_width() - right_buttons_w).max(120.0);
+
+                let resp = ui.add_sized(
+                    [input_w, 26.0],
+                    egui::TextEdit::singleline(&mut env.host)
+                        .id_salt(("http_env_host", &env.id))
+                        .font(egui::FontId::monospace(12.0))
+                        .hint_text(egui::RichText::new(hint).color(muted)),
+                );
+                if resp.changed() {
+                    dirty = true;
+                }
+
+                // Tombol 1-klik ambil host dari URL yang sedang dibuka.
+                if show_use_current
+                    && let Some(origin) = &current_origin
+                    && ui
+                        .add_sized(
+                            [24.0, 24.0],
+                            egui::Button::new(
+                                egui::RichText::new(egui_icons::icons::ICON_LINK.codepoint)
+                                    .size(14.0)
+                                    .color(muted),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text(format!("Use current host ({origin})"))
+                        .clicked()
+                {
+                    env.host = origin.clone();
+                    dirty = true;
+                }
+
+                if show_delete
+                    && ui
+                        .add_sized(
+                            [22.0, 24.0],
+                            egui::Button::new(
+                                egui::RichText::new(egui_icons::icons::ICON_CLOSE.codepoint)
+                                    .size(13.0)
+                                    .color(muted),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text(format!("Remove {}", env.name))
+                        .clicked()
+                {
+                    to_remove = Some(env.id.clone());
+                }
+            });
+            ui.add_space(3.0);
+        }
+
+        if let Some(id) = to_activate {
+            cfg.active_env_id = Some(id);
+            dirty = true;
+        }
+        if let Some(id) = to_remove {
+            cfg.remove_env(&id);
+            dirty = true;
+        }
+
+        // Footer quick-add (+ Staging, + Local, + Custom).
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        let has_staging = cfg
+            .environments
+            .iter()
+            .any(|e| e.environment() == Some(Environment::Staging));
+        let has_local = cfg
+            .environments
+            .iter()
+            .any(|e| e.environment() == Some(Environment::Local));
+
+        if state.env_adding_custom {
+            ui.horizontal(|ui| {
+                let resp = ui.add_sized(
+                    [ui.available_width() - 108.0, 24.0],
+                    egui::TextEdit::singleline(&mut state.env_new_name)
+                        .id_salt("http_env_custom_name")
+                        .hint_text("Environment name (e.g. QA, UAT)"),
+                );
+                let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let name_ok = !state.env_new_name.trim().is_empty();
+                if (submit || ui.add_enabled(name_ok, egui::Button::new("Add")).clicked())
+                    && name_ok
+                {
+                    let new_name = state.env_new_name.trim().to_string();
+                    let kind = crate::connection_env::detect_from_name(&new_name);
+                    let id = cfg.add_env(&new_name, "", kind);
+                    cfg.active_env_id = Some(id);
+                    state.env_new_name.clear();
+                    state.env_adding_custom = false;
+                    dirty = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    state.env_new_name.clear();
+                    state.env_adding_custom = false;
+                }
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if !has_staging
+                    && ui
+                        .small_button(format!(
+                            "{} Staging",
+                            egui_icons::icons::ICON_ADD.codepoint
+                        ))
+                        .clicked()
+                {
+                    cfg.add_env("Staging", "", Some(Environment::Staging));
+                    dirty = true;
+                }
+                if !has_local
+                    && ui
+                        .small_button(format!(
+                            "{} Local",
+                            egui_icons::icons::ICON_ADD.codepoint
+                        ))
+                        .clicked()
+                {
+                    cfg.add_env("Local", "http://localhost:8080", Some(Environment::Local));
+                    dirty = true;
+                }
+                if ui
+                    .small_button(format!(
+                        "{} Custom",
+                        egui_icons::icons::ICON_ADD.codepoint
+                    ))
+                    .clicked()
+                {
+                    state.env_adding_custom = true;
+                    state.env_new_name.clear();
+                }
+            });
+        }
+    }
+
+    if dirty {
+        if let Err(e) = env_store.save() {
+            toasts.error(format!("Could not save API environments: {e}"));
+        }
+        state.resolved_env = env_store.resolve(env_scope);
+    }
+}
+
+/// Strip preview 1 baris di bawah URL bar saat environment host sedang aktif.
+fn render_env_url_preview(
+    ui: &mut egui::Ui,
+    state: &HttpClientState,
+    toasts: &mut crate::window_egui::notifications::ToastManager,
+) {
+    let Some(res) = &state.resolved_env else {
+        return;
+    };
+    let ctx = ui.ctx().clone();
+    let env_color = res.env.color();
+    let host = res.normalized_host();
+
+    if host.is_empty() {
+        ui.add_space(4.0);
+        egui::Frame::NONE
+            .fill(env_color.gamma_multiply(0.08))
+            .stroke(egui::Stroke::new(1.0, env_color.gamma_multiply(0.35)))
+            .corner_radius(5.0)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(egui_icons::icons::ICON_WARNING.codepoint)
+                            .color(env_color),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} ({}) host is not set yet — click the {} badge above to enter a host.",
+                            res.env.name,
+                            res.scope_label,
+                            res.env.short_badge()
+                        ))
+                        .small()
+                        .color(crate::window_egui::style::nav_text_muted(&ctx)),
+                    );
+                });
+            });
+        return;
+    }
+
+    let effective = effective_resolved_url(state);
+    if effective.is_empty() || effective == state.url.trim() {
+        return;
+    }
+
+    ui.add_space(4.0);
+    egui::Frame::NONE
+        .fill(env_color.gamma_multiply(0.09))
+        .stroke(egui::Stroke::new(1.0, env_color.gamma_multiply(0.35)))
+        .corner_radius(5.0)
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} · {}",
+                        res.env.short_badge(),
+                        res.scope_label
+                    ))
+                    .small()
+                    .strong()
+                    .color(env_color),
+                );
+                ui.label(
+                    egui::RichText::new(egui_icons::icons::ICON_ARROW_FORWARD.codepoint)
+                        .small()
+                        .color(crate::window_egui::style::nav_text_muted(&ctx)),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&effective)
+                            .monospace()
+                            .size(12.0)
+                            .color(crate::window_egui::style::nav_text_strong(&ctx)),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&effective);
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(
+                                    egui_icons::icons::ICON_CONTENT_COPY.codepoint,
+                                )
+                                .size(13.0)
+                                .color(crate::window_egui::style::nav_text_muted(&ctx)),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text("Copy resolved URL")
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(effective.clone());
+                        toasts.success("Copied resolved URL");
+                    }
+                });
+            });
+        });
+}
+
+/// Dialog konfirmasi saat mengirim request tulis (POST/PUT/PATCH/DELETE) ke Production.
+fn render_prod_confirm_dialog(ui: &mut egui::Ui, state: &mut HttpClientState) {
+    if !state.pending_prod_confirm {
+        return;
+    }
+    let resolved_url = effective_resolved_url(state);
+    let env_desc = state
+        .resolved_env
+        .as_ref()
+        .map(|r| format!("{} ({})", r.env.name, r.scope_label))
+        .unwrap_or_else(|| "Production".to_string());
+    let body = format!(
+        "{} {}\n\nEnvironment: {}",
+        state.method.label(),
+        resolved_url,
+        env_desc
+    );
+    match crate::window_egui::style::confirm_dialog(
+        ui.ctx(),
+        "http_prod_write_confirm",
+        "Send write request to Production?",
+        &body,
+        "Send to Production",
+    ) {
+        crate::window_egui::style::ConfirmChoice::Confirmed => {
+            state.pending_prod_confirm = false;
+            execute_request(state);
+        }
+        crate::window_egui::style::ConfirmChoice::Cancelled => {
+            state.pending_prod_confirm = false;
+        }
+        crate::window_egui::style::ConfirmChoice::Pending => {}
+    }
+}
+
+/// Kirim request atau tampilkan konfirmasi dulu bila write request mengarah ke Production.
+fn trigger_send(state: &mut HttpClientState) {
+    let is_prod = state
+        .resolved_env
+        .as_ref()
+        .is_some_and(|r| r.is_production());
+    if is_prod && crate::http_env::is_write_method(&state.method) {
+        state.pending_prod_confirm = true;
+    } else {
+        execute_request(state);
+    }
 }
 
 /// Render the floating save-to-collection dialog.
@@ -2742,7 +3377,13 @@ fn execute_request(state: &mut HttpClientState) {
     let (tx, rx) = mpsc::channel::<HttpClientResponse>();
     state.response_receiver = Some(Arc::new(Mutex::new(rx)));
 
-    let spec = crate::http_send::RequestSpec::from_state(state).with_vars(&state.env_vars);
+    let env_host = state
+        .resolved_env
+        .as_ref()
+        .map(|r| r.env.host.as_str());
+    let spec = crate::http_send::RequestSpec::from_state(state)
+        .with_vars(&state.env_vars)
+        .with_env_host(env_host);
     std::thread::spawn(move || {
         let _ = tx.send(crate::http_send::send_blocking(spec));
     });

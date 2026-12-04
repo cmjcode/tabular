@@ -1042,6 +1042,16 @@ pub fn load_all_quick_open_items(tabular: &mut Tabular) -> Vec<QuickOpenItem> {
             "",
         ),
         (
+            "Editor: Show Hover Info",
+            "Explain the problem or name at the cursor in detail",
+            "",
+        ),
+        (
+            "Editor: Toggle Lint Suggestions",
+            "Show or hide style and performance suggestions while typing",
+            "",
+        ),
+        (
             "Editor: Show Problems",
             "List the errors and warnings found in the query",
             "",
@@ -2290,6 +2300,7 @@ fn command_shortcut_action(title: &str) -> Option<crate::keymap::Action> {
         "Editor: Next Problem" => Action::NextProblem,
         "Editor: Previous Problem" => Action::PrevProblem,
         "Editor: Quick Fix" => Action::QuickFix,
+        "Editor: Show Hover Info" => Action::ShowHover,
         "Editor: Toggle Find & Replace" => Action::FindReplace,
         "Transaction: Begin / Toggle" => Action::ToggleTransactionMode,
         "View: Refresh" => Action::Refresh,

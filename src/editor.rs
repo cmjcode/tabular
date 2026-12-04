@@ -3640,10 +3640,10 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
             .collect();
         if !fixes.is_empty() {
             for (item, suggestion) in fixes {
-                let label = if suggestion.is_empty() {
-                    "Quick fix: remove".to_string()
-                } else {
-                    format!("Quick fix: use {suggestion}")
+                let label = match item.code {
+                    Some(c) => format!("Quick fix: {}", c.fix_label(&suggestion)),
+                    None if suggestion.is_empty() => "Quick fix: remove".to_string(),
+                    None => format!("Quick fix: use {suggestion}"),
                 };
                 if ui
                     .button(format!("{} {label}", egui_icons::icons::ICON_LIGHTBULB.codepoint))
@@ -4065,9 +4065,9 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
             &galley,
             galley_pos,
             text_clip_rect,
-            &response,
             gutter,
         );
+        window_egui::diagnostics_ui::hover(tabular, ui, &galley, galley_pos, &response);
         let visible = ui.clip_rect().intersect(response.rect);
         window_egui::diagnostics_ui::render_problems(tabular, ui, visible);
     }
@@ -9297,6 +9297,20 @@ pub(crate) fn execute_command(tabular: &mut window_egui::Tabular, command: &str)
         "Editor: Show Problems" => {
             tabular.diagnostics.panel_open = true;
         }
+        "Editor: Show Hover Info" => {
+            show_hover_info(tabular);
+        }
+        "Editor: Toggle Lint Suggestions" => {
+            tabular.live_lints = !tabular.live_lints;
+            tabular.diagnostics.needs_merge = true;
+            tabular.prefs_dirty = true;
+            tabular.try_save_prefs();
+            tabular.toasts.info(if tabular.live_lints {
+                "Style and performance suggestions are on."
+            } else {
+                "Style and performance suggestions are off."
+            });
+        }
         "Editor: Toggle Live Error Checking" => {
             tabular.live_diagnostics = !tabular.live_diagnostics;
             tabular.prefs_dirty = true;
@@ -9558,6 +9572,14 @@ fn find_table_in_tree<'a>(
 
 /// Go-to-definition: finds the word under the editor cursor and navigates the sidebar
 /// to the matching table/view. Shows a toast if nothing is found.
+/// Perintah "Show Hover Info": buka kartu penjelasan untuk diagnostik di
+/// kursor (nanti juga untuk nama tabel/kolom/fungsi di kursor).
+pub(crate) fn show_hover_info(tabular: &mut window_egui::Tabular) {
+    if !window_egui::diagnostics_jobs::show_hover_at_cursor(tabular) {
+        tabular.toasts.info("Nothing to explain at the cursor.");
+    }
+}
+
 pub(crate) fn go_to_definition(tabular: &mut window_egui::Tabular) {
     let cursor = tabular.cursor_position;
     let text = tabular.editor.text.clone();
@@ -10051,10 +10073,16 @@ fn execute_query_internal(tabular: &mut window_egui::Tabular, mut query: String)
     tabular.current_page = 0;
     tabular.actual_total_rows = None;
 
-    tabular.lint_messages = query_tools::lint_sql(&query);
-    // Rekomendasi index/performa (kolom JOIN/WHERE/GROUP BY tanpa index, dsb.)
-    let index_advice = editor_autocomplete::index_advice_for_execution(tabular, &query);
-    tabular.lint_messages.extend(index_advice);
+    if tabular.live_diagnostics && tabular.live_lints {
+        // Lint dan saran index sudah tampil sebagai squiggle saat mengetik;
+        // toast eksekusi hanya akan mengulanginya.
+        tabular.lint_messages.clear();
+    } else {
+        tabular.lint_messages = query_tools::lint_sql(&query);
+        // Rekomendasi index/performa (kolom JOIN/WHERE/GROUP BY tanpa index, dsb.)
+        let index_advice = editor_autocomplete::index_advice_for_execution(tabular, &query);
+        tabular.lint_messages.extend(index_advice);
+    }
     if tabular.lint_messages.is_empty() {
         tabular.show_lint_panel = false;
     }

@@ -446,7 +446,11 @@ impl super::Tabular {
             self.multi_selection.clear();
             self.multi_selection.add_collapsed(self.cursor_position);
             self.last_editor_text = self.editor.text.clone();
-            self.lint_messages = query_tools::lint_sql(&self.editor.text);
+            self.lint_messages = if self.live_diagnostics && self.live_lints {
+                Vec::new()
+            } else {
+                query_tools::lint_sql(&self.editor.text)
+            };
             if self.lint_messages.is_empty() {
                 self.show_lint_panel = false;
             }

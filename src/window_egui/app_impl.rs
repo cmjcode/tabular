@@ -3071,14 +3071,33 @@ impl Tabular {
                             Err(String::new())
                         };
 
-                        // Variabel environment project untuk tab HTTP aktif.
-                        let http_env_vars = {
-                            let ws_id = self
+                        // Variabel environment project dan scope host environment untuk tab HTTP aktif.
+                        let (http_env_vars, http_env_scope) = {
+                            let (ws_id, folder_id) = self
                                 .query_tabs
                                 .get(self.active_tab_index)
                                 .and_then(|t| t.http_client_state.as_ref())
-                                .and_then(|s| s.saved_workspace_id.clone());
-                            crate::window_egui::project_ui::http_vars_for_workspace(self, ws_id.as_deref())
+                                .map(|s| (s.saved_workspace_id.clone(), s.saved_folder_id.clone()))
+                                .unwrap_or((None, None));
+                            let vars = crate::window_egui::project_ui::http_vars_for_workspace(
+                                self,
+                                ws_id.as_deref(),
+                            );
+                            let ws = ws_id
+                                .as_deref()
+                                .and_then(|id| self.yaak_workspaces.iter().find(|w| w.id == id));
+                            let folder_chain = match (ws, folder_id.as_deref()) {
+                                (Some(w), Some(fid)) => {
+                                    crate::http_collection::folder_chain(&w.folders, fid)
+                                }
+                                _ => Vec::new(),
+                            };
+                            let scope = crate::http_env::HttpEnvScopeInfo {
+                                workspace_id: ws_id,
+                                workspace_name: ws.map(|w| w.name.clone()),
+                                folder_chain,
+                            };
+                            (vars, scope)
                         };
 
                         // Check for HTTP client tab
@@ -3092,7 +3111,15 @@ impl Tabular {
                             let mut workspaces_saved = false;
                             if let Some(state) = &mut tab.http_client_state {
                                 state.env_vars = http_env_vars;
-                                workspaces_saved = crate::http_client::render_http_client(ui, state, &mut self.toasts, conn_id, &http_ai_backend);
+                                workspaces_saved = crate::http_client::render_http_client(
+                                    ui,
+                                    state,
+                                    &mut self.toasts,
+                                    conn_id,
+                                    &http_ai_backend,
+                                    &mut self.http_env_store,
+                                    &http_env_scope,
+                                );
                                 if workspaces_saved {
                                     saved_ws_id = state.saved_workspace_id.clone();
                                     saved_folder_id = state.saved_folder_id.clone();
@@ -4305,6 +4332,16 @@ impl Tabular {
                     ai_inline_suggestions: self.ai_inline_suggestions,
                     live_diagnostics: self.live_diagnostics,
                     diagnostics_server_validation: self.diagnostics_server_mode.key().to_string(),
+                    live_lints: self.live_lints,
+                    disabled_diag_codes: {
+                        let mut ids: Vec<&str> = self
+                            .diagnostics_disabled_codes
+                            .iter()
+                            .map(String::as_str)
+                            .collect();
+                        ids.sort_unstable();
+                        ids.join(",")
+                    },
                     redis_browser_auto_refresh_seconds: self
                         .redis_browser_auto_refresh_default_seconds
                         .max(1),
@@ -4968,6 +5005,9 @@ impl App for Tabular {
             }
             if !overlay_open && consume(ctx, &self.keymap, Action::QuickFix) {
                 super::diagnostics_jobs::quick_fix_at_cursor(self);
+            }
+            if !overlay_open && consume(ctx, &self.keymap, Action::ShowHover) {
+                editor::show_hover_info(self);
             }
             if consume(ctx, &self.keymap, Action::Refresh) {
                 match self.table_bottom_view {

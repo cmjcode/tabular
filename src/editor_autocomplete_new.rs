@@ -753,6 +753,8 @@ fn advice_to_lint(a: IndexAdvice) -> query_tools::LintMessage {
             AdviceLevel::Warning => query_tools::LintSeverity::Warning,
             AdviceLevel::Info => query_tools::LintSeverity::Info,
         },
+        code: Some(crate::query_diagnostics::lint::advice_code(a.kind)),
+        source: crate::query_diagnostics::DiagSource::Lint,
         message: a.message,
         span: a.span,
         hint: a.hint,
@@ -1905,11 +1907,21 @@ pub(crate) fn diagnostics_snapshot(
     {
         default_schemas.push(c.database.trim().to_string());
     }
+    // Metadata index untuk lint performa: dimuat di background bila belum
+    // ada; selama `None` lint index tidak dijalankan.
+    let indexes = index_map(app, cid, &db).filter(|m| !m.is_empty());
+    let foreign_keys = if indexes.is_some() {
+        collect_loaded_fks(app)
+    } else {
+        Vec::new()
+    };
     crate::query_diagnostics::SchemaSnapshot {
         tables,
         columns,
         default_schemas,
         collections: None,
+        indexes,
+        foreign_keys,
     }
 }
 
@@ -1930,7 +1942,11 @@ pub(crate) fn diagnostics_schema_fingerprint(app: &Tabular) -> (usize, usize) {
         .iter()
         .filter(|((c, d, _), v)| *c == cid && *d == db && !v.is_empty())
         .count();
-    (tables, cols)
+    // Bit terendah: metadata index sudah dimuat (lint index ikut berubah).
+    let indexes = app
+        .autocomplete_indexes_mem
+        .contains_key(&(cid, db.clone()));
+    (tables, cols * 2 + usize::from(indexes))
 }
 
 #[cfg(test)]

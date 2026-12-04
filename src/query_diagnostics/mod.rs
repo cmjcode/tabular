@@ -17,6 +17,8 @@
 //!
 //! MongoDB ([`mongo`]) dan Redis ([`redis`]) punya pemeriksa sendiri.
 
+pub mod explain;
+pub mod lint;
 pub mod locate;
 pub mod mongo;
 pub mod redis;
@@ -96,6 +98,17 @@ pub enum DiagCode {
     DuplicateColumn,
     SetOpColumnCount,
     StringAsIdentifier,
+    /// Lint gaya/performa (`lint`): `SELECT *`.
+    SelectStar,
+    DeleteWithoutWhere,
+    UpdateWithoutWhere,
+    DropWithoutIfExists,
+    /// Kolom join tanpa index (dari `autocomplete::index_advisor`).
+    JoinWithoutIndex,
+    FilterWithoutIndex,
+    /// Kolom berindex dibungkus fungsi/cast/`LIKE '%x'` sehingga index tak terpakai.
+    IndexDefeated,
+    JoinWithoutCondition,
     InvalidJson,
     InvalidQuery,
     UnknownOperator,
@@ -129,6 +142,11 @@ pub struct SchemaSnapshot {
     pub default_schemas: Vec<String>,
     /// Collection MongoDB yang diketahui; `None` = belum diketahui.
     pub collections: Option<Vec<String>>,
+    /// Index per tabel (key lowercase, juga nama tanpa schema). `None` =
+    /// metadata index belum dimuat: lint index dilewati, bukan ditebak.
+    pub indexes: Option<std::sync::Arc<HashMap<String, Vec<crate::autocomplete::IndexDef>>>>,
+    /// Foreign key yang diketahui (untuk saran index join).
+    pub foreign_keys: Vec<crate::models::structs::ForeignKey>,
 }
 
 impl SchemaSnapshot {
@@ -367,6 +385,9 @@ fn analyze_sql(text: &str, dialect: Dialect, schema: &SchemaSnapshot) -> Analysi
                 &mut missing,
             );
         }
+        if !procedural && !templated && !syntax_errors {
+            lint::check(text, span.clone(), dialect, schema, &mut out.items);
+        }
         semantic::record_definitions(stmt, dialect, &mut script);
 
         let upper = stmt.to_ascii_uppercase();
@@ -438,9 +459,13 @@ pub fn merge<'a>(
         if let Some(ServerVerdict::Invalid(items)) = verdict(s.hash) {
             for item in items {
                 let mut item = item.clone();
-                item.span = item.span.map(|r| {
+                let shift = |r: Range<usize>| {
                     (r.start + s.span.start).min(s.span.end)..(r.end + s.span.start).min(s.span.end)
-                });
+                };
+                item.span = item.span.map(shift);
+                for rel in &mut item.related {
+                    rel.span = shift(rel.span.clone());
+                }
                 server_items.push(item);
             }
         }
@@ -569,6 +594,14 @@ pub fn rebase(old: &str, new: &str, items: &mut Vec<LintMessage>) {
         match edit.map(&span, new) {
             Some(r) => {
                 m.span = Some(r);
+                // Lokasi terkait yang tersunting dibuang; sisanya digeser.
+                m.related.retain_mut(|rel| match edit.map(&rel.span, new) {
+                    Some(r) => {
+                        rel.span = r;
+                        true
+                    }
+                    None => false,
+                });
                 true
             }
             None => false,

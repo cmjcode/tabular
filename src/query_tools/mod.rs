@@ -28,6 +28,19 @@ pub struct LintMessage {
     pub source: crate::query_diagnostics::DiagSource,
     /// Pengganti teks `span` untuk quick fix, terbaik dulu.
     pub suggestions: Vec<String>,
+    /// Lokasi lain di teks yang membantu memahami masalah (tabel di scope,
+    /// tempat alias dideklarasikan).
+    pub related: Vec<RelatedInfo>,
+    /// Kode asli dari server, sudah berlabel: `SQLSTATE 42703`,
+    /// `MySQL error 1054 (42S22)`, `SQL Server error 207`.
+    pub server_code: Option<String>,
+}
+
+/// Lokasi terkait sebuah diagnostik.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RelatedInfo {
+    pub span: Range<usize>,
+    pub label: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,69 +225,18 @@ pub fn parameter_candidates(prefix: &str) -> Vec<ParameterSuggestion> {
         .collect()
 }
 
-fn find_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    let hay_lower = haystack.to_ascii_lowercase();
-    let needle_lower = needle.to_ascii_lowercase();
-    hay_lower.find(&needle_lower)
-}
-
+/// Lint gaya untuk SQL apa adanya (dialek generik, tanpa skema). Aturannya
+/// sama dengan lint live di editor (`query_diagnostics::lint`), sehingga toast
+/// eksekusi, laporan agent, dan squiggle selalu sepakat.
 pub fn lint_sql(sql: &str) -> Vec<LintMessage> {
-    let mut messages = Vec::new();
-    let trimmed = sql.trim();
-    if trimmed.is_empty() {
-        return messages;
+    if sql.trim().is_empty() {
+        return Vec::new();
     }
-
-    if let Some(idx) = find_case_insensitive(trimmed, "SELECT *") {
-        messages.push(LintMessage {
-            severity: LintSeverity::Warning,
-            message: "Avoid SELECT * to minimize payload and leverage indexes.".to_string(),
-            span: Some(idx..idx + "SELECT *".len()),
-            hint: Some("Enumerate the columns you actually need.".to_string()),
-            fix: None,
-            ..Default::default()
-        });
-    }
-
-    let upper = trimmed.to_ascii_uppercase();
-    if upper.starts_with("DELETE") && !upper.contains("WHERE") {
-        messages.push(LintMessage {
-            severity: LintSeverity::Warning,
-            message: "DELETE without a WHERE clause will remove every row.".to_string(),
-            span: None,
-            hint: Some("Add a WHERE clause or run inside a transaction.".to_string()),
-            fix: None,
-            ..Default::default()
-        });
-    }
-    if upper.starts_with("UPDATE") && !upper.contains("WHERE") {
-        messages.push(LintMessage {
-            severity: LintSeverity::Warning,
-            message: "UPDATE without a WHERE clause will touch every row.".to_string(),
-            span: None,
-            hint: Some("Add a WHERE clause to scope the update.".to_string()),
-            fix: None,
-            ..Default::default()
-        });
-    }
-    if upper.contains("DROP TABLE")
-        && !upper.contains("IF EXISTS")
-        && let Some(idx) = find_case_insensitive(trimmed, "DROP TABLE")
-    {
-        messages.push(LintMessage {
-            severity: LintSeverity::Info,
-            message: "DROP TABLE without IF EXISTS may fail if the table is missing.".to_string(),
-            span: Some(idx..idx + "DROP TABLE".len()),
-            hint: Some("Consider DROP TABLE IF EXISTS ...".to_string()),
-            fix: None,
-            ..Default::default()
-        });
-    }
-
-    messages
+    crate::query_diagnostics::lint::check_text(
+        sql,
+        crate::autocomplete::Dialect::Generic,
+        &crate::query_diagnostics::SchemaSnapshot::default(),
+    )
 }
 
 // Centralized sqlformat options used across the app

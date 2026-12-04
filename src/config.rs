@@ -649,6 +649,14 @@ pub struct AppPreferences {
     /// `non_production` (default), atau `always`.
     #[serde(default)]
     pub diagnostics_server_validation: String,
+    /// Tampilkan saran gaya/performa (SELECT *, DELETE tanpa WHERE, index)
+    /// sebagai diagnostik saat mengetik.
+    #[serde(default = "default_true")]
+    pub live_lints: bool,
+    /// Id aturan diagnostik yang disembunyikan user (dipisah koma, mis.
+    /// `SQL4001,SQL4005`).
+    #[serde(default)]
+    pub disabled_diag_codes: String,
     #[serde(default = "default_redis_browser_auto_refresh_seconds")]
     pub redis_browser_auto_refresh_seconds: u32,
     #[serde(default)]
@@ -733,6 +741,8 @@ impl Default for AppPreferences {
             ai_inline_suggestions: false,
             live_diagnostics: true,
             diagnostics_server_validation: String::new(),
+            live_lints: true,
+            disabled_diag_codes: String::new(),
             redis_browser_auto_refresh_seconds: default_redis_browser_auto_refresh_seconds(),
             sync_server_url: Some("https://api.tabular.id".to_string()),
             query_timeout_secs: 0,
@@ -834,6 +844,8 @@ pub(crate) fn apply_kv_pair(
         "ai_inline_suggestions" => prefs.ai_inline_suggestions = v == "1",
         "live_diagnostics" => prefs.live_diagnostics = v == "1",
         "diagnostics_server_validation" => prefs.diagnostics_server_validation = v.to_string(),
+        "live_lints" => prefs.live_lints = v == "1",
+        "disabled_diag_codes" => prefs.disabled_diag_codes = v.to_string(),
         "redis_browser_auto_refresh_seconds" => {
             prefs.redis_browser_auto_refresh_seconds = v
                 .parse()
@@ -1015,6 +1027,8 @@ impl ConfigStore {
                 ai_inline_suggestions: false,
                 live_diagnostics: true,
                 diagnostics_server_validation: String::new(),
+                live_lints: true,
+                disabled_diag_codes: String::new(),
                 redis_browser_auto_refresh_seconds: default_redis_browser_auto_refresh_seconds(),
                 sync_server_url: Some("https://api.tabular.id".to_string()),
                 ui_mode: UiModePreference::Auto,
@@ -1145,7 +1159,7 @@ impl ConfigStore {
             };
             let ai_panel_width_str = prefs.ai_panel_width.to_string();
             let notify_threshold_secs = prefs.notify_threshold_secs.to_string();
-            let entries: [(&str, &str); 38] = [
+            let entries: [(&str, &str); 40] = [
                 ("theme", prefs.theme.as_str()),
                 ("ui_mode", prefs.ui_mode.as_str()),
                 (
@@ -1235,6 +1249,8 @@ impl ConfigStore {
                     "diagnostics_server_validation",
                     prefs.diagnostics_server_validation.as_str(),
                 ),
+                ("live_lints", if prefs.live_lints { "1" } else { "0" }),
+                ("disabled_diag_codes", prefs.disabled_diag_codes.as_str()),
                 (
                     "redis_browser_auto_refresh_seconds",
                     &redis_browser_auto_refresh_seconds,

@@ -246,6 +246,27 @@ pub struct HttpClientState {
     /// langkah tersebut, bukan ke collection. Tidak disimpan.
     #[serde(skip)]
     pub test_step: Option<crate::http_tests::TestStepRef>,
+
+    /// Environment host aktif hasil resolusi (Folder → Workspace → Global).
+    /// Diperbarui tiap frame oleh renderer. Tidak disimpan.
+    #[serde(skip)]
+    pub resolved_env: Option<crate::http_env::ResolvedApiEnv>,
+
+    /// True saat menunggu konfirmasi user untuk kirim write request ke Production.
+    #[serde(skip)]
+    pub pending_prod_confirm: bool,
+
+    /// Scope yang sedang dipilih di popover environment URL bar.
+    #[serde(skip)]
+    pub env_popover_scope: Option<crate::http_env::EnvScopeKind>,
+
+    /// Sedang menampilkan input tambah environment kustom di popover.
+    #[serde(skip)]
+    pub env_adding_custom: bool,
+
+    /// Nama environment kustom yang sedang diketik di popover.
+    #[serde(skip)]
+    pub env_new_name: String,
 }
 
 impl Default for HttpClientState {
@@ -294,6 +315,11 @@ impl Default for HttpClientState {
             show_code_dialog: false,
             code_dialog_lang: CodeLang::default(),
             test_step: None,
+            resolved_env: None,
+            pending_prod_confirm: false,
+            env_popover_scope: None,
+            env_adding_custom: false,
+            env_new_name: String::new(),
         }
     }
 }

@@ -16,7 +16,7 @@ use eframe::egui;
 use super::Tabular;
 use crate::connection::validate::{ValidationOutcome, ValidationTarget, validate_statement};
 use crate::models::enums::{DatabasePool, DatabaseType};
-use crate::query_diagnostics::locate::{ServerPosition, locate, tidy_server_message};
+use crate::query_diagnostics::locate::{ServerPosition, locate, split_server_code};
 use crate::query_diagnostics::{
     self as qd, Analysis, DiagCode, DiagSource, QueryLanguage, ServerVerdict, StatementInfo,
 };
@@ -92,9 +92,35 @@ enum DiagMsg {
     },
 }
 
+/// Kartu hover diagnostik yang tetap terbuka selama pointer berada di atas
+/// teks bertanda atau di atas kartunya (lihat `diagnostics_ui::hover`).
+#[derive(Default)]
+pub struct DiagHover {
+    /// Awal rentang diagnostik di bawah pointer dan sejak kapan pointer diam.
+    pub(crate) candidate: Option<(usize, Instant)>,
+    pub(crate) open: Option<OpenHover>,
+    /// Buka kartu di kursor pada frame berikutnya (perintah Show Hover Info).
+    pub(crate) pin_request: bool,
+}
+
+pub(crate) struct OpenHover {
+    /// Posisi byte yang dijelaskan kartu.
+    pub byte: usize,
+    /// Area teks bertanda; kartu tetap terbuka selama pointer di sini.
+    pub anchor: egui::Rect,
+    /// Rect kartu pada frame sebelumnya.
+    pub card: Option<egui::Rect>,
+    /// Dibuka lewat keyboard: tidak tertutup saat pointer pergi.
+    pub pinned: bool,
+    /// Hash teks saat kartu dibuka; teks berubah = kartu ditutup.
+    pub text_hash: u64,
+}
+
 pub struct DiagnosticsState {
     /// Diagnostik tab aktif yang digambar editor (rentang byte di teks editor).
     pub items: Vec<LintMessage>,
+    /// Kartu hover diagnostik.
+    pub hover: DiagHover,
     /// Daftar Problems di bawah editor terbuka.
     pub panel_open: bool,
     /// Lokasi error eksekusi terakhir di teks editor.
@@ -119,7 +145,7 @@ pub struct DiagnosticsState {
     requested_tables: HashSet<(i64, String)>,
     collections: HashMap<i64, Vec<String>>,
     collections_requested: HashSet<i64>,
-    needs_merge: bool,
+    pub(crate) needs_merge: bool,
     /// Kunci perhitungan penanda eksekusi terakhir (teks + error).
     exec_key: Option<(u64, usize, u64)>,
     tx: Sender<DiagMsg>,
@@ -131,6 +157,7 @@ impl Default for DiagnosticsState {
         let (tx, rx) = channel();
         Self {
             items: Vec::new(),
+            hover: DiagHover::default(),
             panel_open: false,
             execution_span: None,
             tab_id: None,
@@ -164,6 +191,7 @@ impl Default for DiagnosticsState {
 impl DiagnosticsState {
     fn clear(&mut self) {
         self.items.clear();
+        self.hover = DiagHover::default();
         self.local.clear();
         self.statements.clear();
         self.missing.clear();
@@ -645,12 +673,16 @@ fn merge(tabular: &mut Tabular, context: &ContextKey) {
                     .is_some_and(|r| r.start < span.end && span.start < r.end)
         });
         if !overlaps {
-            let message = tabular
+            let (server_code, message) = tabular
                 .last_error_message
                 .as_deref()
-                .map(tidy_server_message)
-                .filter(|m| !m.is_empty())
-                .unwrap_or_else(|| "The last run failed here".to_string());
+                .map(split_server_code)
+                .unwrap_or_default();
+            let message = if message.is_empty() {
+                "The last run failed here".to_string()
+            } else {
+                message
+            };
             items.push(LintMessage {
                 severity: LintSeverity::Error,
                 message,
@@ -658,11 +690,17 @@ fn merge(tabular: &mut Tabular, context: &ContextKey) {
                 hint: Some("Reported by the server when this query last ran.".to_string()),
                 code: Some(DiagCode::Execution),
                 source: DiagSource::Execution,
+                server_code,
                 ..Default::default()
             });
             items.sort_by_key(|m| m.span.as_ref().map_or(usize::MAX, |r| r.start));
         }
     }
+    let mut items = filter_hidden(
+        items,
+        tabular.live_lints,
+        &tabular.diagnostics_disabled_codes,
+    );
     let len = tabular.editor.text.len();
     items.retain(|m| {
         m.span.as_ref().is_none_or(|r| {
@@ -730,6 +768,45 @@ pub(crate) fn move_cursor(tabular: &mut Tabular, pos: usize) {
     tabular.selection_force_clear = true;
     tabular.pending_cursor_set = Some(pos);
     tabular.editor_focus_boost_frames = tabular.editor_focus_boost_frames.max(4);
+}
+
+/// Buka kartu penjelasan untuk diagnostik di kursor (perintah Show Hover Info).
+/// Mengembalikan false bila tidak ada diagnostik di kursor.
+pub(crate) fn show_hover_at_cursor(tabular: &mut Tabular) -> bool {
+    if tabular.diagnostics.at(tabular.cursor_position).is_none() {
+        return false;
+    }
+    tabular.diagnostics.hover.pin_request = true;
+    tabular.diagnostics.hover.open = None;
+    true
+}
+
+/// Sembunyikan satu aturan (id seperti `SQL4001`) dan simpan preferensinya.
+pub(crate) fn hide_rule(tabular: &mut Tabular, id: &str) {
+    tabular
+        .diagnostics_disabled_codes
+        .insert(id.to_ascii_uppercase());
+    tabular.diagnostics.needs_merge = true;
+    tabular.diagnostics.hover = DiagHover::default();
+    tabular.prefs_dirty = true;
+    tabular.try_save_prefs();
+    tabular.toasts.info(format!(
+        "Rule {id} hidden. Turn it back on in Preferences > Editor > Error checking."
+    ));
+}
+
+/// Buang diagnostik yang tidak ingin dilihat user: lint gaya/performa bila
+/// dimatikan, dan aturan yang disembunyikan per id.
+pub(crate) fn filter_hidden(
+    items: Vec<LintMessage>,
+    live_lints: bool,
+    disabled: &HashSet<String>,
+) -> Vec<LintMessage> {
+    items
+        .into_iter()
+        .filter(|m| live_lints || m.source != DiagSource::Lint)
+        .filter(|m| m.code.is_none_or(|c| !disabled.contains(c.id())))
+        .collect()
 }
 
 /// Quick fix untuk diagnostik di kursor (saran pertama).

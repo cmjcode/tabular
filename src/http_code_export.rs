@@ -107,7 +107,15 @@ fn build_export(state: &HttpClientState) -> ReqExport {
         HttpAuthType::InheritParent | HttpAuthType::NoAuth => {}
     }
 
-    let mut url = state.url.clone();
+    let raw_url = if state.env_vars.is_empty() {
+        state.url.clone()
+    } else {
+        crate::http_tests::substitute(&state.url, &state.env_vars)
+    };
+    let mut url = match state.resolved_env.as_ref() {
+        Some(env) => crate::http_env::apply_host_to_url(&raw_url, &env.env.host),
+        None => raw_url,
+    };
     if !query.is_empty() {
         let qs: String = query
             .iter()

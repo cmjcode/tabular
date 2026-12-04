@@ -30,6 +30,7 @@ pub mod diagram;
 pub mod diagram_db_sync;
 pub mod diagram_flow_jobs;
 pub(crate) mod diagram_merge_dialog;
+pub mod editor_info_card;
 mod engram_hooks;
 mod engram_settings;
 pub mod file_viewer_jobs;
@@ -277,6 +278,10 @@ pub struct Tabular {
     pub live_diagnostics: bool,
     /// Preferensi: kapan statement divalidasi di server saat mengetik.
     pub diagnostics_server_mode: diagnostics_jobs::ServerValidationMode,
+    /// Preferensi: tampilkan saran gaya/performa saat mengetik.
+    pub live_lints: bool,
+    /// Preferensi: id aturan diagnostik yang disembunyikan (uppercase).
+    pub diagnostics_disabled_codes: std::collections::HashSet<String>,
     /// State semua job query yang sedang berjalan (lihat QueryJobsState).
     pub jobs: QueryJobsState,
     // Background refresh status tracking
@@ -1120,6 +1125,8 @@ pub struct Tabular {
     pub collection_expanded_folders: std::collections::HashSet<String>,
     /// Jendela repository folder HTTP API: generate endpoint dan integration test.
     pub http_repo: crate::http_repo::HttpRepoUi,
+    /// Penyimpanan host environment API (Folder / Workspace / Global).
+    pub http_env_store: crate::http_env::HttpEnvStore,
     /// Workspace id that was just saved, used to force-expand it in the sidebar.
     pub collection_just_saved_workspace: Option<String>,
     /// Flag: show the Yaak import file-picker dialog next frame.

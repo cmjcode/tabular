@@ -102,6 +102,16 @@ impl RequestSpec {
         self
     }
 
+    /// Terapkan host dari API environment aktif ke `self.url` bila ada.
+    pub fn with_env_host(mut self, host: Option<&str>) -> Self {
+        if let Some(h) = host
+            && !h.trim().is_empty()
+        {
+            self.url = crate::http_env::apply_host_to_url(&self.url, h);
+        }
+        self
+    }
+
     /// URL lengkap dengan query param (dan API key bila dikirim lewat query).
     pub fn full_url(&self) -> String {
         let mut full_url = self.url.clone();

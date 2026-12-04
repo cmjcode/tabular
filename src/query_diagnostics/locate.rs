@@ -198,6 +198,15 @@ fn mysql_near(message: &str) -> Option<String> {
 
 /// Bersihkan prefiks driver dari pesan server untuk tooltip.
 pub fn tidy_server_message(message: &str) -> String {
+    split_server_code(message).1
+}
+
+/// Pisahkan kode error asli server dari pesannya: `(kode berlabel, pesan
+/// bersih)`. Kode yang dikenali: MySQL `1054 (42S22): ...` dan MsSQL
+/// `server error 207 (severity 16, state 1): ...`. PostgreSQL dan SQLite
+/// tidak menyertakan kodenya di teks pesan; `validate.rs` mengambilnya dari
+/// error driver.
+pub fn split_server_code(message: &str) -> (Option<String>, String) {
     let mut m = message.trim();
     for prefix in [
         "Query error: ",
@@ -209,9 +218,19 @@ pub fn tidy_server_message(message: &str) -> String {
             m = rest.trim_start();
         }
     }
+    let mut code: Option<String> = None;
     // MsSQL: `server error 207 (severity 16, state 1): Invalid column name 'x'. (line: 2)`
     let m = if let Some(rest) = m.strip_prefix("server error ") {
-        rest.split_once("): ").map_or(m, |(_, msg)| msg)
+        match rest.split_once("): ") {
+            Some((head, msg)) => {
+                let number: String = head.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if !number.is_empty() {
+                    code = Some(format!("SQL Server error {number}"));
+                }
+                msg
+            }
+            None => m,
+        }
     } else {
         m
     };
@@ -222,14 +241,20 @@ pub fn tidy_server_message(message: &str) -> String {
     };
     // MySQL: `1054 (42S22): Unknown column ...`
     let m = match m.split_once("): ") {
-        Some((code, rest))
-            if code.len() <= 16 && code.chars().next().is_some_and(|c| c.is_ascii_digit()) =>
+        Some((head, rest))
+            if head.len() <= 16 && head.chars().next().is_some_and(|c| c.is_ascii_digit()) =>
         {
+            let (number, state) = head.split_once(" (").unwrap_or((head, ""));
+            code = Some(if state.is_empty() {
+                format!("MySQL error {number}")
+            } else {
+                format!("MySQL error {number} ({state})")
+            });
             rest
         }
         _ => m,
     };
-    m.trim().to_string()
+    (code, m.trim().to_string())
 }
 
 #[cfg(test)]
@@ -315,6 +340,22 @@ mod tests {
             Some("nmae")
         );
         assert_eq!(tidy_server_message(msg), "Invalid column name 'nmae'.");
+    }
+
+    #[test]
+    fn server_codes_are_split_from_the_message() {
+        let (code, msg) = split_server_code(
+            "server error 207 (severity 16, state 1): Invalid column name 'nmae'. (line: 2)",
+        );
+        assert_eq!(code.as_deref(), Some("SQL Server error 207"));
+        assert_eq!(msg, "Invalid column name 'nmae'.");
+        let (code, msg) =
+            split_server_code("Query error: 1054 (42S22): Unknown column 'x' in 'field list'");
+        assert_eq!(code.as_deref(), Some("MySQL error 1054 (42S22)"));
+        assert_eq!(msg, "Unknown column 'x' in 'field list'");
+        let (code, msg) = split_server_code("column \"x\" does not exist");
+        assert_eq!(code, None);
+        assert_eq!(msg, "column \"x\" does not exist");
     }
 
     #[test]

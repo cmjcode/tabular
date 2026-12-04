@@ -42,8 +42,20 @@ pub enum AdviceLevel {
     Warning,
 }
 
+/// Jenis rekomendasi (dipetakan ke kode diagnostik `SQL4005`-`SQL4007`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdviceKind {
+    /// Kolom JOIN tanpa index.
+    JoinNoIndex,
+    /// Filter WHERE/ON atau GROUP BY tanpa index pendukung.
+    FilterNoIndex,
+    /// Kolom berindex dibungkus fungsi atau `LIKE '%x'`.
+    Defeated,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexAdvice {
+    pub kind: AdviceKind,
     pub level: AdviceLevel,
     pub table: String,
     pub message: String,
@@ -642,6 +654,7 @@ impl<'a> Block<'a> {
                     ),
                 };
                 rep.advice.push(IndexAdvice {
+                    kind: AdviceKind::JoinNoIndex,
                     level: AdviceLevel::Warning,
                     table: table.name.clone(),
                     message,
@@ -719,6 +732,7 @@ impl<'a> Block<'a> {
                     "Without an index the database scans the whole table for this filter."
                 };
                 rep.advice.push(IndexAdvice {
+                    kind: AdviceKind::FilterNoIndex,
                     level: AdviceLevel::Warning,
                     table: table.name.clone(),
                     message: format!("No index supports the filter on `{}` ({list}).", table.name),
@@ -736,6 +750,7 @@ impl<'a> Block<'a> {
             {
                 let cols: Vec<String> = group.iter().take(4).map(|u| u.column.clone()).collect();
                 rep.advice.push(IndexAdvice {
+                    kind: AdviceKind::FilterNoIndex,
                     level: AdviceLevel::Info,
                     table: table.name.clone(),
                     message: format!(
@@ -793,6 +808,7 @@ impl<'a> Block<'a> {
             )
         };
         IndexAdvice {
+            kind: AdviceKind::Defeated,
             level: AdviceLevel::Warning,
             table: table.name.clone(),
             message: format!(
@@ -829,6 +845,7 @@ impl<'a> Block<'a> {
             ),
         };
         IndexAdvice {
+            kind: AdviceKind::Defeated,
             level: AdviceLevel::Warning,
             table: table.name.clone(),
             message: format!(

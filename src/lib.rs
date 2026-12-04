@@ -96,6 +96,7 @@ pub mod http_client;
 pub mod http_client_widgets;
 pub mod http_code_export;
 pub mod http_collection;
+pub mod http_env;
 pub mod http_repo;
 pub mod http_send;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]

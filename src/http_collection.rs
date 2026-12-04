@@ -250,6 +250,27 @@ pub fn find_workspace_folder<'a>(
         .find_map(|ws| find_folder(&ws.folders, folder_id).map(|f| (ws, f)))
 }
 
+/// Rantai `(folder_id, folder_name)` dari folder `folder_id` (terdalam) sampai
+/// folder tingkat atas di dalam `folders`. Kosong bila tidak ditemukan.
+pub fn folder_chain(folders: &[HttpFolder], folder_id: &str) -> Vec<(String, String)> {
+    fn walk(folders: &[HttpFolder], target: &str, out: &mut Vec<(String, String)>) -> bool {
+        for f in folders {
+            if f.id == target {
+                out.push((f.id.clone(), f.name.clone()));
+                return true;
+            }
+            if walk(&f.children, target, out) {
+                out.push((f.id.clone(), f.name.clone()));
+                return true;
+            }
+        }
+        false
+    }
+    let mut out = Vec::new();
+    walk(folders, folder_id, &mut out);
+    out
+}
+
 /// Semua folder (termasuk sub-folder) di semua workspace, beserta workspace-nya.
 pub fn all_folders(workspaces: &[HttpWorkspace]) -> Vec<(&HttpWorkspace, &HttpFolder)> {
     fn walk<'a>(

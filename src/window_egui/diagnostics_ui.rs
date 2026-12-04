@@ -1,5 +1,6 @@
 //! Tampilan diagnostik live di Query Editor: garis bergelombang di bawah
-//! teks yang salah, penanda di gutter, tooltip berisi pesan dan saran, serta
+//! teks yang salah, penanda di gutter, kartu hover berisi penjelasan, contoh,
+//! dan quick fix yang bisa diklik, serta
 //! panel Problems di pojok kanan bawah editor.
 //!
 //! Penanda gutter digambar dengan painter (bukan glyph) supaya tidak pernah
@@ -10,6 +11,7 @@ use egui::text::CCursor;
 
 use super::Tabular;
 use super::diagnostics_jobs;
+use super::editor_info_card;
 use crate::query_tools::{LintMessage, LintSeverity};
 
 /// Batas penanda yang digambar per frame (teks besar dengan ribuan error).
@@ -86,7 +88,6 @@ pub(crate) fn paint(
     galley: &egui::Galley,
     galley_pos: egui::Pos2,
     clip: egui::Rect,
-    response: &egui::Response,
     gutter: Option<egui::Rect>,
 ) {
     let items = &tabular.diagnostics.items;
@@ -205,68 +206,347 @@ pub(crate) fn paint(
             }
         }
     }
-
-    // Tooltip saat pointer di atas teks yang ditandai.
-    if let Some(pointer) = response.hover_pos() {
-        let cursor = galley.cursor_from_pos(pointer - galley_pos);
-        let row = galley.layout_from_cursor(cursor).row;
-        let on_row = galley.rows.get(row).is_some_and(|r| {
-            r.rect()
-                .translate(galley_pos.to_vec2())
-                .expand(1.0)
-                .contains(pointer)
-        });
-        if on_row {
-            let byte = char_to_byte(text, cursor.index.0);
-            let hits: Vec<&LintMessage> = with_span
-                .iter()
-                .copied()
-                .filter(|m| {
-                    m.span
-                        .as_ref()
-                        .is_some_and(|r| r.start <= byte && byte < r.end.max(r.start + 1))
-                })
-                .collect();
-            if !hits.is_empty() {
-                response
-                    .clone()
-                    .on_hover_ui_at_pointer(|ui| tooltip_body(ui, &hits, tabular));
-            }
-        }
-    }
 }
 
+/// Ringkasan diagnostik untuk tooltip penanda gutter (tidak bisa diklik).
 fn tooltip_body(ui: &mut egui::Ui, msgs: &[&LintMessage], tabular: &Tabular) {
-    ui.set_max_width(420.0);
+    ui.set_max_width(CARD_WIDTH);
     for (i, m) in msgs.iter().take(6).enumerate() {
         if i > 0 {
             ui.separator();
         }
-        let col = color(ui.ctx(), &m.severity);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(icon(&m.severity)).color(col));
-            ui.label(egui::RichText::new(&m.message).strong());
+        let card = card_for(ui.ctx(), m, tabular, false);
+        editor_info_card::show(ui, &card, CARD_WIDTH, false);
+    }
+    ui.label(
+        egui::RichText::new(format!(
+            "Hover the underline for details, or press {}.",
+            tabular.keymap.label(crate::keymap::Action::ShowHover)
+        ))
+        .small()
+        .weak(),
+    );
+}
+
+/// Isi kartu penjelasan untuk satu diagnostik. `full = false` untuk
+/// ringkasan (tanpa penjelasan panjang, contoh, dan tautan).
+fn card_for(
+    ctx: &egui::Context,
+    m: &LintMessage,
+    tabular: &Tabular,
+    full: bool,
+) -> editor_info_card::InfoCard {
+    use editor_info_card::{Example, FixPayload, FooterLink, InfoCard, Paragraph};
+    let mut card = InfoCard {
+        icon: icon(&m.severity).to_string(),
+        icon_color: Some(color(ctx, &m.severity)),
+        title: m.code.map_or_else(
+            || severity_label(&m.severity).to_string(),
+            |c| c.title().to_string(),
+        ),
+        badge: m.code.map(|c| c.id().to_string()),
+        ..Default::default()
+    };
+    let mut subtitle = vec![format!(
+        "{} · {}",
+        severity_label(&m.severity),
+        m.source.label()
+    )];
+    if let Some(sc) = &m.server_code {
+        subtitle.push(sc.clone());
+    }
+    card.subtitle = Some(subtitle.join(" · "));
+    card.paragraphs.push(Paragraph::Strong(m.message.clone()));
+    if let Some(hint) = &m.hint {
+        card.paragraphs.push(Paragraph::Weak(hint.clone()));
+    }
+    if full {
+        if let Some(code) = m.code {
+            card.paragraphs
+                .push(Paragraph::Normal(code.explanation().to_string()));
+            if let Some((wrong, right)) = code.example() {
+                card.example = Some(Example::WrongRight(wrong.to_string(), right.to_string()));
+            }
+        }
+        card.related = m
+            .related
+            .iter()
+            .map(|r| (r.span.start, r.label.clone()))
+            .collect();
+    }
+    for s in m.suggestions.iter().take(3) {
+        let label = match m.code {
+            Some(c) => c.fix_label(s),
+            None if s.is_empty() => "Remove it".to_string(),
+            None => format!("Use {s}"),
+        };
+        card.fixes
+            .push((label, FixPayload::Replace(m.clone(), s.clone())));
+    }
+    if let Some(sql) = &m.fix {
+        card.fixes.push((
+            "Copy suggested SQL".to_string(),
+            FixPayload::CopySql(sql.clone()),
+        ));
+    }
+    if full && let Some(code) = m.code {
+        card.footer.push(FooterLink::LearnMore(code.help_url()));
+        card.footer
+            .push(FooterLink::Copy(format!("{}: {}", code.id(), m.message)));
+        if code.is_lint() {
+            card.footer
+                .push(FooterLink::HideRule(code.id().to_string()));
+        }
+    } else if full {
+        card.footer.push(FooterLink::Copy(m.message.clone()));
+    }
+    if !full && !m.suggestions.is_empty() {
+        card.paragraphs.push(Paragraph::Weak(format!(
+            "Quick fix: {}",
+            tabular.keymap.label(crate::keymap::Action::QuickFix)
+        )));
+    }
+    card
+}
+
+fn severity_label(severity: &LintSeverity) -> &'static str {
+    match severity {
+        LintSeverity::Error => "Error",
+        LintSeverity::Warning => "Warning",
+        LintSeverity::Info => "Suggestion",
+    }
+}
+
+/// Jeda pointer diam di atas teks bertanda sebelum kartu dibuka.
+const HOVER_INTENT: std::time::Duration = std::time::Duration::from_millis(300);
+const CARD_WIDTH: f32 = 440.0;
+
+/// Diagnostik yang rentangnya memuat `byte` (rentang kosong = satu karakter).
+fn hits_at(items: &[LintMessage], byte: usize) -> Vec<&LintMessage> {
+    items
+        .iter()
+        .filter(|m| {
+            m.span
+                .as_ref()
+                .is_some_and(|r| r.start <= byte && byte < r.end.max(r.start + 1))
+        })
+        .collect()
+}
+
+/// Rect teks rentang `span` pada baris galley `row_hint` (atau seluruh baris
+/// bila rentang melewati beberapa baris).
+fn span_rect(
+    text: &str,
+    galley: &egui::Galley,
+    galley_pos: egui::Pos2,
+    span: &std::ops::Range<usize>,
+) -> Option<egui::Rect> {
+    let end = span.end.max(span.start + 1).min(text.len());
+    let start = span.start.min(end);
+    let ci = char_indices_for(text, &[start, end]);
+    let a = galley.pos_from_cursor(CCursor::new(ci[0]));
+    let b = galley.pos_from_cursor(CCursor::new(ci[1].max(ci[0] + 1)));
+    let rect = if (a.center().y - b.center().y).abs() < 1.0 {
+        egui::Rect::from_min_max(a.min, egui::pos2(b.min.x.max(a.min.x + 6.0), a.max.y))
+    } else {
+        let row = galley.layout_from_cursor(CCursor::new(ci[0])).row;
+        galley.rows.get(row)?.rect()
+    };
+    Some(rect.translate(galley_pos.to_vec2()))
+}
+
+/// Kartu hover diagnostik: dibuka setelah pointer diam [`HOVER_INTENT`] di
+/// atas teks bertanda (atau lewat perintah Show Hover Info), tetap terbuka
+/// selama pointer berada di teks itu atau di kartunya sehingga tombol quick
+/// fix dan tautan bisa diklik. Dipanggil setelah [`paint`].
+pub(crate) fn hover(
+    tabular: &mut Tabular,
+    ui: &egui::Ui,
+    galley: &egui::Galley,
+    galley_pos: egui::Pos2,
+    response: &egui::Response,
+) {
+    let ctx = ui.ctx().clone();
+    if tabular.diagnostics.items.is_empty() {
+        if tabular.diagnostics.hover.open.is_some() || tabular.diagnostics.hover.pin_request {
+            tabular.diagnostics.hover = Default::default();
+        }
+        return;
+    }
+    let now = std::time::Instant::now();
+    let text = tabular.editor.text.as_str();
+
+    // Perintah keyboard: buka kartu di kursor.
+    if std::mem::take(&mut tabular.diagnostics.hover.pin_request) {
+        let byte = tabular.cursor_position.min(text.len());
+        let span = tabular.diagnostics.at(byte).and_then(|m| m.span.clone());
+        if let Some(span) = span
+            && let Some(anchor) = span_rect(text, galley, galley_pos, &span)
+        {
+            tabular.diagnostics.hover.open = Some(diagnostics_jobs::OpenHover {
+                byte: span.start,
+                anchor,
+                card: None,
+                pinned: true,
+                text_hash: crate::query_diagnostics::hash_text(text),
+            });
+        }
+    }
+
+    // Diagnostik di bawah pointer (hanya bila pointer di atas teks editor).
+    let under_pointer: Option<(usize, std::ops::Range<usize>)> =
+        response.hover_pos().and_then(|pointer| {
+            let cursor = galley.cursor_from_pos(pointer - galley_pos);
+            let row = galley.layout_from_cursor(cursor).row;
+            let on_row = galley.rows.get(row).is_some_and(|r| {
+                r.rect()
+                    .translate(galley_pos.to_vec2())
+                    .expand(1.0)
+                    .contains(pointer)
+            });
+            if !on_row {
+                return None;
+            }
+            let byte = char_to_byte(text, cursor.index.0);
+            hits_at(&tabular.diagnostics.items, byte)
+                .first()
+                .and_then(|m| m.span.clone())
+                .map(|r| (byte, r))
         });
-        if let Some(hint) = &m.hint {
-            ui.label(egui::RichText::new(hint).small().weak());
+
+    // Tutup kartu yang sudah tidak relevan.
+    if let Some(open) = &tabular.diagnostics.hover.open {
+        let latest = ctx.pointer_latest_pos();
+        let in_card = |p: egui::Pos2| open.card.is_some_and(|c| c.expand(8.0).contains(p));
+        let in_anchor = |p: egui::Pos2| open.anchor.expand(4.0).contains(p);
+        let pressed_outside = ctx.input(|i| i.pointer.any_pressed())
+            && ctx.pointer_interact_pos().is_none_or(|p| !in_card(p));
+        let left = !open.pinned && latest.is_none_or(|p| !in_card(p) && !in_anchor(p));
+        let escaped = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let changed = open.text_hash != crate::query_diagnostics::hash_text(text);
+        if left || pressed_outside || escaped || changed {
+            tabular.diagnostics.hover.open = None;
+            tabular.diagnostics.hover.candidate = None;
         }
-        if let Some(first) = m.suggestions.first() {
-            let shown = if first.is_empty() {
-                "remove it".to_string()
-            } else {
-                first.clone()
-            };
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} Quick fix ({}): {shown}",
-                    egui_icons::icons::ICON_LIGHTBULB.codepoint,
-                    tabular.keymap.label(crate::keymap::Action::QuickFix)
-                ))
-                .small()
-                .color(super::style::theme_accent(ui.ctx())),
-            );
+    }
+
+    // Hover intent: buka setelah pointer diam di atas teks bertanda.
+    if tabular.diagnostics.hover.open.is_none() {
+        match under_pointer {
+            Some((byte, span)) => {
+                let same = tabular
+                    .diagnostics
+                    .hover
+                    .candidate
+                    .is_some_and(|(s, _)| s == span.start);
+                if !same {
+                    tabular.diagnostics.hover.candidate = Some((span.start, now));
+                    ctx.request_repaint_after(HOVER_INTENT);
+                } else if let Some((_, since)) = tabular.diagnostics.hover.candidate
+                    && now.duration_since(since) >= HOVER_INTENT
+                    && !ctx.input(|i| i.pointer.any_down())
+                {
+                    if let Some(anchor) = span_rect(text, galley, galley_pos, &span) {
+                        tabular.diagnostics.hover.open = Some(diagnostics_jobs::OpenHover {
+                            byte,
+                            anchor,
+                            card: None,
+                            pinned: false,
+                            text_hash: crate::query_diagnostics::hash_text(text),
+                        });
+                    }
+                } else {
+                    ctx.request_repaint_after(HOVER_INTENT);
+                }
+            }
+            None => tabular.diagnostics.hover.candidate = None,
         }
-        ui.label(egui::RichText::new(m.source.label()).small().weak());
+    }
+
+    let Some(open) = &tabular.diagnostics.hover.open else {
+        return;
+    };
+    let hits: Vec<LintMessage> = hits_at(&tabular.diagnostics.items, open.byte)
+        .into_iter()
+        .take(4)
+        .cloned()
+        .collect();
+    if hits.is_empty() {
+        tabular.diagnostics.hover.open = None;
+        return;
+    }
+    let screen = ctx.content_rect();
+    let card_h = open.card.map_or(220.0, |c| c.height());
+    let mut pos = egui::pos2(open.anchor.left(), open.anchor.bottom() + 2.0);
+    if pos.y + card_h > screen.bottom() - 8.0 && open.anchor.top() - card_h - 2.0 > screen.top() {
+        pos.y = open.anchor.top() - card_h - 2.0;
+    }
+    pos.x = pos
+        .x
+        .min(screen.right() - CARD_WIDTH - 24.0)
+        .max(screen.left() + 4.0);
+
+    let cards: Vec<editor_info_card::InfoCard> = hits
+        .iter()
+        .map(|m| card_for(&ctx, m, tabular, true))
+        .collect();
+    let mut actions: Vec<editor_info_card::CardAction> = Vec::new();
+    let area = egui::Area::new(egui::Id::new("diag_hover_card"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(pos)
+        .constrain(true)
+        .show(&ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_max_width(CARD_WIDTH);
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .auto_shrink([true, true])
+                    .show(ui, |ui| {
+                        for (i, card) in cards.iter().enumerate() {
+                            if i > 0 {
+                                ui.separator();
+                            }
+                            actions.extend(editor_info_card::show(ui, card, CARD_WIDTH, true));
+                        }
+                    });
+            });
+        });
+    if let Some(open) = tabular.diagnostics.hover.open.as_mut() {
+        open.card = Some(area.response.rect);
+    }
+    run_card_actions(tabular, &ctx, actions);
+}
+
+/// Jalankan aksi dari kartu (setelah kartu selesai digambar).
+pub(crate) fn run_card_actions(
+    tabular: &mut Tabular,
+    ctx: &egui::Context,
+    actions: Vec<editor_info_card::CardAction>,
+) {
+    use editor_info_card::CardAction;
+    for action in actions {
+        match action {
+            CardAction::ApplyFix(item, s) => {
+                diagnostics_jobs::apply_quick_fix(tabular, &item, &s);
+                tabular.diagnostics.hover = Default::default();
+            }
+            CardAction::CopyText(text) => {
+                ctx.copy_text(text);
+                tabular.toasts.info("Copied to the clipboard.");
+            }
+            CardAction::MoveCursor(pos) => {
+                diagnostics_jobs::move_cursor(tabular, pos);
+                tabular.diagnostics.hover = Default::default();
+            }
+            CardAction::OpenUrl(url) => {
+                if let Err(e) = crate::url_opener::open_url(&url) {
+                    tabular
+                        .toasts
+                        .error(format!("Could not open the documentation: {e}"));
+                }
+            }
+            CardAction::HideRule(id) => diagnostics_jobs::hide_rule(tabular, &id),
+        }
     }
 }
 
@@ -395,9 +675,11 @@ fn problems_list(ui: &mut egui::Ui, tabular: &Tabular, actions: &mut Vec<PanelAc
                             );
                             ui.vertical(|ui| {
                                 ui.add(egui::Label::new(&m.message).wrap());
+                                let id = m.code.map(|c| format!("{}  ·  ", c.id()));
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "Ln {}, Col {}  ·  {}",
+                                        "{}Ln {}, Col {}  ·  {}",
+                                        id.unwrap_or_default(),
                                         line + 1,
                                         col + 1,
                                         m.source.label()
@@ -411,10 +693,10 @@ fn problems_list(ui: &mut egui::Ui, tabular: &Tabular, actions: &mut Vec<PanelAc
                                 if !m.suggestions.is_empty() {
                                     ui.horizontal_wrapped(|ui| {
                                         for s in m.suggestions.iter().take(3) {
-                                            let label = if s.is_empty() {
-                                                "Remove".to_string()
-                                            } else {
-                                                format!("Use {s}")
+                                            let label = match m.code {
+                                                Some(c) => c.fix_label(s),
+                                                None if s.is_empty() => "Remove".to_string(),
+                                                None => format!("Use {s}"),
                                             };
                                             if ui
                                                 .small_button(format!(

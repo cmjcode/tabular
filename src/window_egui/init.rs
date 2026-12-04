@@ -84,6 +84,13 @@ impl super::Tabular {
         self.diagnostics_server_mode = super::diagnostics_jobs::ServerValidationMode::parse(
             &prefs.diagnostics_server_validation,
         );
+        self.live_lints = prefs.live_lints;
+        self.diagnostics_disabled_codes = prefs
+            .disabled_diag_codes
+            .split(',')
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty())
+            .collect();
         self.ai_settings_api_key_input = prefs.ai_api_key.clone();
         self.ai_settings_model_input = if prefs.ai_model.is_empty() {
             prefs.ai_provider.default_model().to_string()
@@ -306,6 +313,8 @@ impl super::Tabular {
             diagnostics: Default::default(),
             live_diagnostics: true,
             diagnostics_server_mode: Default::default(),
+            live_lints: true,
+            diagnostics_disabled_codes: Default::default(),
             keymap: crate::keymap::Keymap::load(),
             show_shortcuts_window: false,
             shortcuts_filter: String::new(),
@@ -842,6 +851,7 @@ impl super::Tabular {
             collection_search: String::new(),
             collection_expanded_folders: std::collections::HashSet::new(),
             http_repo: Default::default(),
+            http_env_store: crate::http_env::HttpEnvStore::load(),
             collection_just_saved_workspace: None,
             show_yaak_import_dialog: false,
             show_postman_import_dialog: false,

@@ -24,7 +24,7 @@ use sqlx::{AssertSqlSafe, Executor, SqlSafeStr};
 use crate::autocomplete::lexer::Dialect;
 use crate::models::enums::DatabasePool;
 use crate::query_diagnostics::locate::{
-    ServerPosition, locate, mssql_error_line, tidy_server_message,
+    ServerPosition, locate, mssql_error_line, split_server_code,
 };
 use crate::query_diagnostics::{DiagCode, DiagSource, ServerVerdict};
 use crate::query_tools::{LintMessage, LintSeverity};
@@ -66,11 +66,15 @@ pub struct ValidationTarget {
     pub schema: Option<String>,
 }
 
+/// Bangun verdict error server. `server_code` adalah kode asli yang sudah
+/// berlabel (`SQLSTATE 42703`); bila `None`, kode dicari di teks pesan
+/// (MySQL/MsSQL menyertakannya di sana).
 fn server_error(
     stmt: &str,
     message: &str,
     pos: ServerPosition,
     hint: Option<String>,
+    server_code: Option<String>,
     dialect: Dialect,
 ) -> ServerVerdict {
     let span = locate(stmt, message, &pos, dialect).unwrap_or_else(|| {
@@ -80,15 +84,17 @@ fn server_error(
             .map_or(stmt.len(), |p| lead + p);
         lead..first
     });
+    let (code_in_text, tidy) = split_server_code(message);
     let mut m = LintMessage {
         severity: LintSeverity::Error,
-        message: tidy_server_message(message),
+        message: tidy,
         span: Some(span),
         code: Some(DiagCode::Server),
         source: DiagSource::Server,
         ..Default::default()
     };
     m.hint = hint;
+    m.server_code = server_code.or(code_in_text);
     ServerVerdict::Invalid(vec![m])
 }
 
@@ -166,6 +172,7 @@ async fn validate_postgres(
                 _ => None,
             });
             let hint = pg.and_then(|pg| pg.hint().or(pg.detail()).map(str::to_string));
+            let server_code = (!code.is_empty()).then(|| format!("SQLSTATE {code}"));
             ValidationOutcome::Verdict(server_error(
                 stmt,
                 db.message(),
@@ -174,6 +181,7 @@ async fn validate_postgres(
                     line: None,
                 },
                 hint,
+                server_code,
                 Dialect::Postgres,
             ))
         }
@@ -225,13 +233,15 @@ async fn validate_mysql(
         Ok(Err(_)) => ValidationOutcome::Verdict(ServerVerdict::Unavailable),
         Ok(Ok(Ok(()))) => ValidationOutcome::Verdict(ServerVerdict::Valid),
         Ok(Ok(Err(sqlx::Error::Database(db)))) => {
-            let code = db
-                .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
-                .map(|e| e.number().to_string())
-                .unwrap_or_default();
+            let mysql = db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>();
+            let code = mysql.map(|e| e.number().to_string()).unwrap_or_default();
             if mysql_transient(&code) {
                 return ValidationOutcome::Verdict(ServerVerdict::Unavailable);
             }
+            let server_code = mysql.map(|e| match e.code() {
+                Some(state) => format!("MySQL error {} ({state})", e.number()),
+                None => format!("MySQL error {}", e.number()),
+            });
             let message = db.message().to_string();
             let line = crate::connection::sql::mysql_error_line(&message);
             ValidationOutcome::Verdict(server_error(
@@ -242,6 +252,7 @@ async fn validate_mysql(
                     line,
                 },
                 None,
+                server_code,
                 Dialect::MySql,
             ))
         }
@@ -272,11 +283,13 @@ async fn validate_sqlite(pool: &sqlx::SqlitePool, stmt: &str) -> ValidationOutco
             if lower.contains("database is locked") || lower.contains("busy") {
                 return ValidationOutcome::Verdict(ServerVerdict::Unavailable);
             }
+            let server_code = db.code().map(|c| format!("SQLite error {c}"));
             ValidationOutcome::Verdict(server_error(
                 stmt,
                 &message,
                 ServerPosition::default(),
                 None,
+                server_code,
                 Dialect::Sqlite,
             ))
         }
@@ -320,6 +333,7 @@ async fn validate_mssql(
                     char_offset: None,
                     line,
                 },
+                None,
                 None,
                 Dialect::MsSql,
             ))

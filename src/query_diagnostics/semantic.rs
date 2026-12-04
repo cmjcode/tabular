@@ -18,7 +18,7 @@ use super::words;
 use super::{DiagCode, DiagSource, SchemaSnapshot, diag};
 use crate::autocomplete::analyzer::{ScopeTable, TableKind, analyze};
 use crate::autocomplete::lexer::{Dialect, TokKind, Token, statement_bounds, tokenize};
-use crate::query_tools::{LintMessage, LintSeverity};
+use crate::query_tools::{LintMessage, LintSeverity, RelatedInfo};
 
 /// Objek yang didefinisikan statement sebelumnya di teks editor yang sama.
 #[derive(Clone, Debug, Default)]
@@ -530,10 +530,39 @@ impl Ctx<'_> {
         hint: Option<String>,
         suggestions: Vec<String>,
     ) {
+        self.push_related(code, span, message, hint, suggestions, Vec::new());
+    }
+
+    /// Seperti [`Self::push`] dengan lokasi terkait (tabel di scope, alias)
+    /// untuk kartu hover.
+    fn push_related(
+        &mut self,
+        code: DiagCode,
+        span: Range<usize>,
+        message: String,
+        hint: Option<String>,
+        suggestions: Vec<String>,
+        related: Vec<RelatedInfo>,
+    ) {
         let mut m = diag(LintSeverity::Error, code, DiagSource::Schema, span, message);
         m.hint = hint;
         m.suggestions = suggestions;
+        m.related = related;
         self.out.push(m);
+    }
+
+    /// Lokasi terkait "tabel X ada di scope" untuk setiap entry.
+    fn related_tables(entries: &[Entry]) -> Vec<RelatedInfo> {
+        entries
+            .iter()
+            .map(|e| RelatedInfo {
+                span: e.span.clone(),
+                label: match &e.table.alias {
+                    Some(a) => format!("Table in scope: {} AS {a}", e.table.name),
+                    None => format!("Table in scope: {}", e.table.name),
+                },
+            })
+            .collect()
     }
 
     /// Satu query (mungkin berisi UNION/INTERSECT/EXCEPT) beserta subquery-nya.
@@ -1059,12 +1088,17 @@ impl Ctx<'_> {
                 }
                 Resolved::AliasRequired(e) => {
                     if let Some(alias) = e.table.alias.clone() {
-                        self.push(
+                        let related = vec![RelatedInfo {
+                            span: e.span.clone(),
+                            label: format!("Alias {alias} is declared here"),
+                        }];
+                        self.push_related(
                             DiagCode::AliasRequired,
                             q.start..q.end,
                             format!("\"{}\" has the alias \"{alias}\" in this query; refer to it as {alias}", e.table.name),
                             Some(format!("Replace {} with {alias}.", q.text)),
                             vec![alias],
+                            related,
                         );
                     }
                     return resume;
@@ -1078,6 +1112,7 @@ impl Ctx<'_> {
                 return resume;
             }
             let mut names: Vec<String> = Vec::new();
+            let mut in_scope: Vec<Entry> = Vec::new();
             for f in std::iter::once(frame).chain(parents.iter().copied()) {
                 for e in &f.entries {
                     names.push(
@@ -1086,6 +1121,7 @@ impl Ctx<'_> {
                             .clone()
                             .unwrap_or_else(|| e.table.name.clone()),
                     );
+                    in_scope.push(e.clone());
                 }
             }
             if names.is_empty() {
@@ -1106,12 +1142,14 @@ impl Ctx<'_> {
                 .first()
                 .map(|s| format!("Did you mean {s}?"))
                 .or_else(|| Some(format!("Tables in scope: {}.", names.join(", "))));
-            self.push(
+            let related = Self::related_tables(&in_scope);
+            self.push_related(
                 DiagCode::UnknownQualifier,
                 q.start..q.end,
                 message,
                 hint,
                 suggestions,
+                related,
             );
             return resume;
         };
@@ -1174,7 +1212,8 @@ impl Ctx<'_> {
                     )
                 })
                 .collect();
-            self.push(
+            let related = Self::related_tables(&owners);
+            self.push_related(
                 DiagCode::AmbiguousColumn,
                 t.start..t.end,
                 format!(
@@ -1188,6 +1227,7 @@ impl Ctx<'_> {
                 ),
                 Some("Qualify it with a table name or alias.".to_string()),
                 quals,
+                related,
             );
             return;
         }
@@ -1223,12 +1263,14 @@ impl Ctx<'_> {
                     .join(", ")
             )
         };
-        self.push(
+        let related = Self::related_tables(&visible);
+        self.push_related(
             DiagCode::UnknownColumn,
             t.start..t.end,
             format!("Column \"{}\" does not exist in {place}", t.text),
             hint,
             suggestions,
+            related,
         );
     }
 
@@ -1402,7 +1444,7 @@ mod tests {
             tables: Some(vec!["users".into(), "orders".into(), "Accounts".into()]),
             columns,
             default_schemas: vec!["public".into()],
-            collections: None,
+            ..Default::default()
         }
     }
 
@@ -1430,6 +1472,28 @@ mod tests {
             .into_iter()
             .map(|m| (m.code.unwrap(), sql[m.span.unwrap()].to_string()))
             .collect()
+    }
+
+    #[test]
+    fn unknown_column_lists_the_tables_in_scope_as_related() {
+        let sql = "SELECT nmae FROM users u JOIN orders o ON o.user_id = u.id";
+        let out = run(sql);
+        let m = out
+            .iter()
+            .find(|m| m.code == Some(DiagCode::UnknownColumn))
+            .expect("unknown column");
+        let labels: Vec<(&str, String)> = m
+            .related
+            .iter()
+            .map(|r| (&sql[r.span.clone()], r.label.clone()))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                ("users", "Table in scope: users AS u".to_string()),
+                ("orders", "Table in scope: orders AS o".to_string()),
+            ]
+        );
     }
 
     #[test]
