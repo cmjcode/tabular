@@ -65,11 +65,26 @@ run_makepkg_srcinfo() {
         useradd -m builder 2>/dev/null || true
       fi
       chmod -R a+r "${dir}" 2>/dev/null || true
-      su builder -c "cd '${dir}' && makepkg --printsrcinfo" > .SRCINFO
+      su builder -c "cd '${dir}' && makepkg --printsrcinfo" > .SRCINFO.tmp
     else
-      makepkg --printsrcinfo > .SRCINFO
+      makepkg --printsrcinfo > .SRCINFO.tmp
     fi
+    # Ganti .SRCINFO hanya bila hasilnya tidak kosong; redirect langsung ke
+    # .SRCINFO akan mengosongkan file lama walau makepkg gagal.
+    if [[ ! -s .SRCINFO.tmp ]]; then
+      rm -f .SRCINFO.tmp
+      echo "Error: makepkg --printsrcinfo produced no output in ${dir}" >&2
+      exit 1
+    fi
+    mv .SRCINFO.tmp .SRCINFO
   )
+}
+
+# sed -i yang portabel (GNU dan BSD/macOS). `sed -i -e` di BSD menganggap "-e"
+# sebagai sufiks backup dan meninggalkan file "PKGBUILD-e".
+sed_inplace() {
+  local expr="$1" file="$2"
+  sed -e "${expr}" "${file}" > "${file}.tmp" && mv "${file}.tmp" "${file}"
 }
 
 update_single_package() {
@@ -135,8 +150,8 @@ update_single_package() {
   fi
 
   echo "Updating PKGBUILD (${package}) to version ${VERSION}-${REL}..."
-  sed -i -e "s/^pkgver=.*/pkgver=${VERSION}/" "${pkgbuild_dir}/PKGBUILD"
-  sed -i -e "s/^pkgrel=.*/pkgrel=${REL}/" "${pkgbuild_dir}/PKGBUILD"
+  sed_inplace "s/^pkgver=.*/pkgver=${VERSION}/" "${pkgbuild_dir}/PKGBUILD"
+  sed_inplace "s/^pkgrel=.*/pkgrel=${REL}/" "${pkgbuild_dir}/PKGBUILD"
 
   echo "Regenerating .SRCINFO for ${package}..."
   run_makepkg_srcinfo "${pkgbuild_dir}"

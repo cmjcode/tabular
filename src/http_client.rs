@@ -129,10 +129,7 @@ pub fn render_http_client(
                 .env_vars
                 .entry("base_url".to_string())
                 .or_insert_with(|| host.clone());
-            state
-                .env_vars
-                .entry("host".to_string())
-                .or_insert(host);
+            state.env_vars.entry("host".to_string()).or_insert(host);
         }
     }
 
@@ -818,7 +815,7 @@ fn render_url_bar(
 
         egui::Popup::menu(&env_resp)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .width(410.0)
+            .width(ENV_POPOVER_WIDTH)
             .show(|ui| {
                 render_env_popover(ui, state, env_store, env_scope, toasts);
             });
@@ -843,10 +840,8 @@ fn render_url_bar(
                 .vertical_align(egui::Align::Center)
                 .desired_width(f32::INFINITY)
                 .hint_text(
-                    egui::RichText::new(
-                        "https://api.example.com/endpoint, /path, or paste cURL",
-                    )
-                    .color(muted),
+                    egui::RichText::new("https://api.example.com/endpoint, /path, or paste cURL")
+                        .color(muted),
                 ),
         );
 
@@ -1004,6 +999,9 @@ fn effective_resolved_url(state: &HttpClientState) -> String {
     }
 }
 
+/// Lebar tetap popover environment API.
+const ENV_POPOVER_WIDTH: f32 = 410.0;
+
 /// Popover cepat untuk memilih & mengedit host environment (Folder / Workspace / Global).
 fn render_env_popover(
     ui: &mut egui::Ui,
@@ -1035,9 +1033,18 @@ fn render_env_popover(
 
     let mut dirty = false;
 
+    // Kunci lebar popover. `Popup::width` hanya lebar minimum; isi yang memakai
+    // `available_width()` (header kanan-ke-kiri, input host) membuat Area melebar
+    // tiap frame sampai selebar layar.
+    ui.set_width(ENV_POPOVER_WIDTH);
+
     ui.add_space(2.0);
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("API Environment").strong().color(strong));
+        ui.label(
+            egui::RichText::new("API Environment")
+                .strong()
+                .color(strong),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
                 egui::RichText::new("Click a badge to switch; edits save automatically")
@@ -1129,7 +1136,10 @@ fn render_env_popover(
             let off_label = if selected_scope == EnvScopeKind::Global {
                 format!("{check}  Off (use URL as-is)")
             } else {
-                format!("{check}  Off for this {}", selected_scope.label().to_lowercase())
+                format!(
+                    "{check}  Off for this {}",
+                    selected_scope.label().to_lowercase()
+                )
             };
             if ui
                 .selectable_label(is_off, egui::RichText::new(off_label).size(12.5))
@@ -1139,10 +1149,12 @@ fn render_env_popover(
                 cfg.active_env_id = None;
                 dirty = true;
             }
-            if is_off
-                && let Some(hint) = &inherited_hint
-            {
-                ui.label(egui::RichText::new(format!("({hint})")).small().color(muted));
+            if is_off && let Some(hint) = &inherited_hint {
+                ui.label(
+                    egui::RichText::new(format!("({hint})"))
+                        .small()
+                        .color(muted),
+                );
             }
         });
 
@@ -1201,8 +1213,7 @@ fn render_env_popover(
                 }
 
                 // Input host inline — langsung tersimpan saat diketik.
-                let show_use_current =
-                    env.host.trim().is_empty() && current_origin.is_some();
+                let show_use_current = env.host.trim().is_empty() && current_origin.is_some();
                 let show_delete = env_count > 1;
                 let right_buttons_w = (if show_use_current { 28.0 } else { 0.0 })
                     + (if show_delete { 26.0 } else { 0.0 });
@@ -1313,10 +1324,7 @@ fn render_env_popover(
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if !has_staging
                     && ui
-                        .small_button(format!(
-                            "{} Staging",
-                            egui_icons::icons::ICON_ADD.codepoint
-                        ))
+                        .small_button(format!("{} Staging", egui_icons::icons::ICON_ADD.codepoint))
                         .clicked()
                 {
                     cfg.add_env("Staging", "", Some(Environment::Staging));
@@ -1324,20 +1332,14 @@ fn render_env_popover(
                 }
                 if !has_local
                     && ui
-                        .small_button(format!(
-                            "{} Local",
-                            egui_icons::icons::ICON_ADD.codepoint
-                        ))
+                        .small_button(format!("{} Local", egui_icons::icons::ICON_ADD.codepoint))
                         .clicked()
                 {
                     cfg.add_env("Local", "http://localhost:8080", Some(Environment::Local));
                     dirty = true;
                 }
                 if ui
-                    .small_button(format!(
-                        "{} Custom",
-                        egui_icons::icons::ICON_ADD.codepoint
-                    ))
+                    .small_button(format!("{} Custom", egui_icons::icons::ICON_ADD.codepoint))
                     .clicked()
                 {
                     state.env_adding_custom = true;
@@ -1410,14 +1412,10 @@ fn render_env_url_preview(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(format!(
-                        "{} · {}",
-                        res.env.short_badge(),
-                        res.scope_label
-                    ))
-                    .small()
-                    .strong()
-                    .color(env_color),
+                    egui::RichText::new(format!("{} · {}", res.env.short_badge(), res.scope_label))
+                        .small()
+                        .strong()
+                        .color(env_color),
                 );
                 ui.label(
                     egui::RichText::new(egui_icons::icons::ICON_ARROW_FORWARD.codepoint)
@@ -1439,11 +1437,9 @@ fn render_env_url_preview(
                     if ui
                         .add(
                             egui::Button::new(
-                                egui::RichText::new(
-                                    egui_icons::icons::ICON_CONTENT_COPY.codepoint,
-                                )
-                                .size(13.0)
-                                .color(crate::window_egui::style::nav_text_muted(&ctx)),
+                                egui::RichText::new(egui_icons::icons::ICON_CONTENT_COPY.codepoint)
+                                    .size(13.0)
+                                    .color(crate::window_egui::style::nav_text_muted(&ctx)),
                             )
                             .frame(false),
                         )
@@ -3377,10 +3373,7 @@ fn execute_request(state: &mut HttpClientState) {
     let (tx, rx) = mpsc::channel::<HttpClientResponse>();
     state.response_receiver = Some(Arc::new(Mutex::new(rx)));
 
-    let env_host = state
-        .resolved_env
-        .as_ref()
-        .map(|r| r.env.host.as_str());
+    let env_host = state.resolved_env.as_ref().map(|r| r.env.host.as_str());
     let spec = crate::http_send::RequestSpec::from_state(state)
         .with_vars(&state.env_vars)
         .with_env_host(env_host);

@@ -35,7 +35,11 @@ pub struct ApiHostEnv {
 
 impl ApiHostEnv {
     /// Buat environment baru dengan ID unik.
-    pub fn new(name: impl Into<String>, host: impl Into<String>, kind: Option<Environment>) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        host: impl Into<String>,
+        kind: Option<Environment>,
+    ) -> Self {
         Self {
             id: crate::http_collection::unique_id("env"),
             name: name.into(),
@@ -255,11 +259,7 @@ impl HttpEnvStore {
         match serde_json::from_str::<Self>(&contents) {
             Ok(store) => store,
             Err(e) => {
-                log::warn!(
-                    "[HTTP_ENV] Failed to parse {}: {}",
-                    path.display(),
-                    e
-                );
+                log::warn!("[HTTP_ENV] Failed to parse {}: {}", path.display(), e);
                 Self::default()
             }
         }
@@ -443,7 +443,7 @@ pub fn apply_host_to_url(raw_url: &str, env_host: &str) -> String {
     }
 
     // 3. URL lengkap dengan skema (http://, https://, ws://, dll.).
-    if let Some(scheme_idx) = trimmed_url.find("://") {
+    if let Some(scheme_idx) = scheme_separator(trimmed_url) {
         let after_scheme = &trimmed_url[scheme_idx + 3..];
         let suffix = match after_scheme.find(['/', '?', '#']) {
             Some(idx) => &after_scheme[idx..],
@@ -472,7 +472,7 @@ pub fn extract_origin(raw_url: &str) -> Option<String> {
     if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with("{{") {
         return None;
     }
-    if let Some(scheme_idx) = trimmed.find("://") {
+    if let Some(scheme_idx) = scheme_separator(trimmed) {
         let scheme = &trimmed[..scheme_idx];
         let after = &trimmed[scheme_idx + 3..];
         let authority = match after.find(['/', '?', '#']) {
@@ -494,11 +494,60 @@ pub fn extract_origin(raw_url: &str) -> Option<String> {
     None
 }
 
+/// Posisi `://` bila bagian sebelumnya adalah skema yang sah (huruf diikuti
+/// alfanumerik/`+.-`). `://` di dalam query (`/cb?next=https://x`) diabaikan.
+fn scheme_separator(url: &str) -> Option<usize> {
+    let idx = url.find("://")?;
+    let scheme = &url[..idx];
+    let mut chars = scheme.chars();
+    let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphabetic());
+    let rest_ok = chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
+    (first_ok && rest_ok).then_some(idx)
+}
+
+/// Ekstensi file umum: `users.json` adalah path relatif, bukan host.
+const FILE_EXTENSIONS: &[&str] = &[
+    "json", "xml", "csv", "txt", "html", "htm", "php", "js", "css", "yaml", "yml", "pdf", "png",
+    "jpg", "jpeg", "gif", "svg", "zip", "gz", "md", "aspx", "jsp", "do",
+];
+
+/// Apakah segmen pertama URL tanpa skema berbentuk host (`localhost`,
+/// `host:port`, IPv4, atau `nama.tld`). `v1.0` dan `users.json` bukan host.
 fn looks_like_authority(seg: &str) -> bool {
     let lower = seg.to_ascii_lowercase();
-    !lower.is_empty()
-        && !lower.contains("{{")
-        && (lower == "localhost" || lower.contains('.') || lower.contains(':'))
+    if lower.is_empty() || lower.contains("{{") {
+        return false;
+    }
+    let host = match lower.rsplit_once(':') {
+        Some((h, port)) => {
+            if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                return false;
+            }
+            // `host:port` dengan port angka selalu dianggap authority.
+            return !h.is_empty() && is_host_label_list(h);
+        }
+        None => lower.as_str(),
+    };
+    if host == "localhost" {
+        return true;
+    }
+    if !host.contains('.') || !is_host_label_list(host) {
+        return false;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() == 4 && labels.iter().all(|l| l.parse::<u8>().is_ok()) {
+        return true; // IPv4
+    }
+    let tld = labels.last().copied().unwrap_or_default();
+    tld.len() >= 2
+        && tld.chars().all(|c| c.is_ascii_alphabetic())
+        && !FILE_EXTENSIONS.contains(&tld)
+}
+
+/// Semua label (dipisah `.`) tidak kosong dan hanya berisi alfanumerik/`-`.
+fn is_host_label_list(host: &str) -> bool {
+    host.split('.')
+        .all(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
 }
 
 fn replace_host_placeholders(url: &str, base: &str) -> Option<String> {
@@ -578,6 +627,44 @@ mod tests {
     }
 
     #[test]
+    fn apply_host_keeps_path_when_query_contains_scheme() {
+        let h = "https://h.io";
+        assert_eq!(
+            apply_host_to_url("api.example.com/cb?next=https://a.b/c", h),
+            "https://h.io/cb?next=https://a.b/c"
+        );
+        assert_eq!(
+            apply_host_to_url("v1/redir?u=http://x", h),
+            "https://h.io/v1/redir?u=http://x"
+        );
+        assert_eq!(
+            apply_host_to_url("localhost:3000/x?u=http://y", h),
+            "https://h.io/x?u=http://y"
+        );
+        assert_eq!(
+            apply_host_to_url("http://old:1/p?u=http://y", h),
+            "https://h.io/p?u=http://y"
+        );
+    }
+
+    #[test]
+    fn apply_host_treats_dotted_paths_as_relative() {
+        let h = "https://h.io";
+        assert_eq!(
+            apply_host_to_url("v1.0/items", h),
+            "https://h.io/v1.0/items"
+        );
+        assert_eq!(
+            apply_host_to_url("users.json", h),
+            "https://h.io/users.json"
+        );
+        assert_eq!(apply_host_to_url("10.0.0.5:8080/x", h), "https://h.io/x");
+        assert_eq!(apply_host_to_url("192.168.1.2/x", h), "https://h.io/x");
+        assert_eq!(apply_host_to_url("api.example.com", h), "https://h.io");
+        assert_eq!(extract_origin("v1.0/items"), None);
+    }
+
+    #[test]
     fn apply_host_substitutes_template_placeholders() {
         assert_eq!(
             apply_host_to_url("{{base_url}}/v1/users", "https://api.prod.com/"),
@@ -624,9 +711,11 @@ mod tests {
     #[test]
     fn scope_precedence_folder_over_workspace_over_global() {
         let mut store = HttpEnvStore::default();
-        let g_id = store
-            .global
-            .add_env("Development", "http://global.local", Some(Environment::Development));
+        let g_id = store.global.add_env(
+            "Development",
+            "http://global.local",
+            Some(Environment::Development),
+        );
         store.global.active_env_id = Some(g_id);
 
         let mut ws_cfg = EnvScopeConfig::default();
@@ -635,8 +724,11 @@ mod tests {
         store.workspaces.insert("ws1".into(), ws_cfg);
 
         let mut parent_cfg = EnvScopeConfig::default();
-        let p_env_id =
-            parent_cfg.add_env("Production", "https://parent.prod.com", Some(Environment::Production));
+        let p_env_id = parent_cfg.add_env(
+            "Production",
+            "https://parent.prod.com",
+            Some(Environment::Production),
+        );
         parent_cfg.active_env_id = Some(p_env_id);
         store.folders.insert("f_root".into(), parent_cfg);
 
@@ -650,7 +742,9 @@ mod tests {
         };
 
         // f_child belum punya active env → jatuh ke f_root.
-        let resolved = store.resolve(&info).expect("should resolve from parent folder");
+        let resolved = store
+            .resolve(&info)
+            .expect("should resolve from parent folder");
         assert_eq!(resolved.scope, EnvScopeKind::Folder);
         assert_eq!(resolved.scope_label, "Auth Service");
         assert!(resolved.is_production());
@@ -678,9 +772,11 @@ mod tests {
         let path = dir.join(STORE_FILENAME);
 
         let mut store = HttpEnvStore::default();
-        let id = store
-            .global
-            .add_env("Production", "https://api.myapp.com", Some(Environment::Production));
+        let id = store.global.add_env(
+            "Production",
+            "https://api.myapp.com",
+            Some(Environment::Production),
+        );
         store.global.active_env_id = Some(id);
 
         store.save_to(&path).expect("save should succeed");

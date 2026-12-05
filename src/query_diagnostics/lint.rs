@@ -55,7 +55,7 @@ pub fn check(
     if first.is_kw("DROP") {
         drop_without_if_exists(text, &toks, dialect, out);
     }
-    select_star(&toks, schema, out);
+    select_star(&toks, dialect, schema, out);
     join_without_condition(&toks, out);
     index_advice(stmt, base, dialect, schema, out);
 }
@@ -140,7 +140,14 @@ fn drop_without_if_exists(
     if !supported || toks.len() < 3 || toks[2].is_kw("IF") {
         return;
     }
-    let span = toks[0].start..kind.end;
+    // PostgreSQL: `DROP INDEX CONCURRENTLY IF EXISTS x` — IF EXISTS harus
+    // diletakkan sesudah CONCURRENTLY, jadi span quick fix ikut mencakupnya.
+    let concurrently = kind.is_kw("INDEX") && toks[2].is_kw("CONCURRENTLY");
+    if concurrently && (toks.len() < 4 || toks[3].is_kw("IF")) {
+        return;
+    }
+    let span_end = if concurrently { toks[2].end } else { kind.end };
+    let span = toks[0].start..span_end;
     let mut m = lint(
         LintSeverity::Info,
         DiagCode::DropWithoutIfExists,
@@ -159,7 +166,12 @@ fn drop_without_if_exists(
 }
 
 /// `SELECT *` / `alias.*` di select list terluar.
-fn select_star(toks: &[Token], schema: &SchemaSnapshot, out: &mut Vec<LintMessage>) {
+fn select_star(
+    toks: &[Token],
+    dialect: Dialect,
+    schema: &SchemaSnapshot,
+    out: &mut Vec<LintMessage>,
+) {
     let d = depths(toks);
     let Some(sel) = toks
         .iter()
@@ -192,7 +204,9 @@ fn select_star(toks: &[Token], schema: &SchemaSnapshot, out: &mut Vec<LintMessag
                 if prev.kind != TokKind::Dot
                     && let Some(cols) = single_table_columns(toks, &d, i, schema)
                 {
-                    m.suggestions = vec![cols.join(", ")];
+                    let quoted: Vec<String> =
+                        cols.iter().map(|c| quote_column(dialect, c)).collect();
+                    m.suggestions = vec![quoted.join(", ")];
                 }
                 out.push(m);
             }
@@ -238,6 +252,65 @@ fn single_table_columns(
     let table = schema.find_table(&name)?;
     let cols = schema.columns_of(table)?;
     (cols.len() <= 40).then(|| cols.to_vec())
+}
+
+/// Kata reserved yang sering dipakai sebagai nama kolom dan tidak ada di
+/// daftar `is_reserved` milik analyzer (daftar itu fokus pada batas klausa).
+const COLUMN_RESERVED: &[&str] = &[
+    "user",
+    "group",
+    "order",
+    "key",
+    "desc",
+    "asc",
+    "table",
+    "index",
+    "default",
+    "check",
+    "primary",
+    "references",
+    "to",
+    "column",
+    "range",
+    "rank",
+    "window",
+    "all",
+    "any",
+    "case",
+    "end",
+    "when",
+    "then",
+    "else",
+    "current_user",
+    "session_user",
+    "grant",
+    "constraint",
+    "unique",
+    "foreign",
+    "level",
+    "option",
+    "row",
+    "rows",
+];
+
+/// Kutip nama kolom hanya bila perlu (kata kunci, huruf besar, spasi, dll.)
+/// agar quick fix `SELECT *` tetap menghasilkan SQL yang sah.
+fn quote_column(dialect: Dialect, name: &str) -> String {
+    let plain = name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if plain && !is_reserved(name) && !COLUMN_RESERVED.contains(&name) {
+        return name.to_string();
+    }
+    match dialect {
+        Dialect::MySql => format!("`{}`", name.replace('`', "``")),
+        Dialect::MsSql => format!("[{}]", name.replace(']', "]]")),
+        _ => format!("\"{}\"", name.replace('"', "\"\"")),
+    }
 }
 
 /// `JOIN x` tanpa `ON`/`USING` (selain `CROSS JOIN` / `NATURAL JOIN`).
@@ -462,6 +535,28 @@ mod tests {
         assert!(check_text("DROP INDEX idx ON t", Dialect::MySql, &schema()).is_empty());
         let mssql = check_text("DROP TABLE t", Dialect::MsSql, &schema());
         assert!(mssql[0].suggestions.is_empty());
+        let conc = check_text(
+            "DROP INDEX CONCURRENTLY idx_a",
+            Dialect::Postgres,
+            &schema(),
+        );
+        assert_eq!(
+            conc[0].suggestions,
+            vec!["DROP INDEX CONCURRENTLY IF EXISTS".to_string()]
+        );
+        assert!(found("DROP INDEX CONCURRENTLY IF EXISTS idx_a").is_empty());
+    }
+
+    #[test]
+    fn select_star_fix_quotes_columns_that_need_it() {
+        assert_eq!(quote_column(Dialect::Postgres, "user_id"), "user_id");
+        assert_eq!(quote_column(Dialect::Postgres, "order"), "\"order\"");
+        assert_eq!(
+            quote_column(Dialect::Postgres, "Mixed Case"),
+            "\"Mixed Case\""
+        );
+        assert_eq!(quote_column(Dialect::MySql, "order"), "`order`");
+        assert_eq!(quote_column(Dialect::MsSql, "user"), "[user]");
     }
 
     #[test]
