@@ -173,30 +173,39 @@ pub async fn check_for_updates_web_fallback() -> Result<UpdateInfo, UpdateError>
         .build()
         .map_err(|e| UpdateError::NetworkError(e.to_string()))?;
 
-    let response = match client.head(&web_release_url).send().await {
-        Ok(res) if res.status().is_redirection() => res,
-        _ => client
-            .get(&web_release_url)
-            .send()
-            .await
-            .map_err(|e| UpdateError::NetworkError(e.to_string()))?,
-    };
-
-    let redirect_url = if response.status().is_redirection() {
-        response
+    // Ikuti redirect secara manual sampai URL berbentuk `/releases/tag/<tag>`.
+    // Repo yang di-rename/transfer memberi 301 dulu ke `.../releases/latest` milik
+    // repo baru; mengambil segmen terakhir di hop pertama menghasilkan "latest".
+    let mut current_url = web_release_url.clone();
+    let mut redirect_url: Option<String> = None;
+    let mut tag_name = String::new();
+    for _ in 0..5 {
+        let response = match client.head(&current_url).send().await {
+            Ok(res) if res.status().is_redirection() => res,
+            _ => client
+                .get(&current_url)
+                .send()
+                .await
+                .map_err(|e| UpdateError::NetworkError(e.to_string()))?,
+        };
+        if !response.status().is_redirection() {
+            break;
+        }
+        let Some(next) = response
             .headers()
             .get(reqwest::header::LOCATION)
             .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string())
-    } else {
-        None
-    };
-
-    let tag_name = if let Some(ref loc) = redirect_url {
-        loc.rsplit('/').next().unwrap_or("").to_string()
-    } else {
-        String::new()
-    };
+            .and_then(|loc| response.url().join(loc).ok())
+        else {
+            break;
+        };
+        if let Some(tag) = tag_from_release_url(next.as_str()) {
+            tag_name = tag;
+            redirect_url = Some(next.to_string());
+            break;
+        }
+        current_url = next.to_string();
+    }
 
     if tag_name.is_empty() {
         return Err(UpdateError::NetworkError(
@@ -241,6 +250,15 @@ pub async fn check_for_updates_web_fallback() -> Result<UpdateInfo, UpdateError>
         published_at: None,
         windows_update_kind: None,
     })
+}
+
+/// Ambil tag dari URL `https://github.com/<owner>/<repo>/releases/tag/<tag>`.
+/// URL lain (mis. `.../releases/latest`) menghasilkan `None`.
+fn tag_from_release_url(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let (_, tag) = path.split_once("/releases/tag/")?;
+    let tag = tag.trim_end_matches('/');
+    (!tag.is_empty() && !tag.contains('/')).then(|| tag.to_string())
 }
 
 /// Returns `(download_url, asset_name, windows_update_kind)`
@@ -463,6 +481,26 @@ pub fn open_release_page(update_info: &UpdateInfo) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tag_from_release_url_ignores_latest_redirect() {
+        assert_eq!(
+            tag_from_release_url("https://github.com/cmjcode/tabular/releases/tag/v1.11.3"),
+            Some("v1.11.3".to_string())
+        );
+        assert_eq!(
+            tag_from_release_url("https://github.com/cmjcode/tabular/releases/latest"),
+            None
+        );
+        assert_eq!(
+            tag_from_release_url("https://github.com/o/r/releases/tag/v2.0.0/?x=1"),
+            Some("v2.0.0".to_string())
+        );
+        assert_eq!(
+            tag_from_release_url("https://github.com/o/r/releases"),
+            None
+        );
+    }
 
     #[test]
     fn test_platform_matching_legacy() {
