@@ -1,5 +1,5 @@
 pkgname=tabular
-pkgver=1.11.3
+pkgver=1.15.0
 pkgrel=1
 pkgdesc="SQL and NoSQL database client"
 arch=('x86_64' 'aarch64')
