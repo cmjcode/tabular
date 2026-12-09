@@ -1,7 +1,8 @@
 //! Tampilan diagnostik live di Query Editor: garis bergelombang di bawah
 //! teks yang salah, penanda di gutter, kartu hover berisi penjelasan, contoh,
 //! dan quick fix yang bisa diklik, serta
-//! panel Problems di pojok kanan bawah editor.
+//! popup Problems yang muncul di baris error tempat kursor berada (badge
+//! jumlah problem di pojok kiri bawah editor).
 //!
 //! Penanda gutter digambar dengan painter (bukan glyph) supaya tidak pernah
 //! tampil sebagai kotak kosong; ikon teks memakai `egui_icons`.
@@ -555,76 +556,165 @@ enum PanelAction {
     Toggle,
     Close,
     Goto(usize),
+    Step(bool),
     Fix(LintMessage, String),
     SetEnabled(bool),
 }
 
-/// Ringkasan jumlah problem di pojok kanan bawah editor dan daftar Problems.
-pub(crate) fn render_problems(tabular: &mut Tabular, ui: &egui::Ui, clip: egui::Rect) {
+/// Problem pada baris kursor: konteks popup Problems. Kosong bila baris
+/// kursor tidak punya problem.
+fn problems_on_cursor_line(tabular: &Tabular) -> Vec<&LintMessage> {
+    let text_len = tabular.editor.text.len();
+    let (line, _) = tabular
+        .editor
+        .offset_to_line_col(tabular.cursor_position.min(text_len));
+    tabular
+        .diagnostics
+        .items
+        .iter()
+        .filter(|m| {
+            m.span.as_ref().is_some_and(|r| {
+                r.start <= text_len && tabular.editor.offset_to_line_col(r.start).0 == line
+            })
+        })
+        .collect()
+}
+
+/// Buka popup Problems: kursor dipindah ke problem terdekat bila baris
+/// kursor belum punya problem, supaya popup muncul di lokasi error itu.
+pub(crate) fn open_problems(tabular: &mut Tabular) {
+    if problems_on_cursor_line(tabular).is_empty() {
+        let pos = tabular.cursor_position;
+        let target = tabular
+            .diagnostics
+            .next_from(pos, true)
+            .and_then(|m| m.span.as_ref().map(|r| r.start));
+        match target {
+            Some(t) => diagnostics_jobs::move_cursor(tabular, t),
+            None => {
+                tabular.toasts.info("No problems in this query.");
+                return;
+            }
+        }
+    }
+    tabular.diagnostics.panel_open = true;
+}
+
+/// Ringkasan jumlah problem di pojok kiri bawah editor, plus popup Problems
+/// yang menempel di bawah (atau di atas) baris error tempat kursor berada.
+pub(crate) fn render_problems(
+    tabular: &mut Tabular,
+    ui: &egui::Ui,
+    galley: &egui::Galley,
+    galley_pos: egui::Pos2,
+    clip: egui::Rect,
+) {
     let (errors, warnings, infos) = tabular.diagnostics.counts();
-    let open = tabular.diagnostics.panel_open;
-    if errors + warnings + infos == 0 && !open {
+    let total = errors + warnings + infos;
+    // Popup hanya hidup selama kursor berada di baris yang punya problem.
+    if tabular.diagnostics.panel_open && problems_on_cursor_line(tabular).is_empty() {
+        tabular.diagnostics.panel_open = false;
+    }
+    if total == 0 {
         return;
     }
     let ctx = ui.ctx().clone();
     let mut actions: Vec<PanelAction> = Vec::new();
-    // Kiri bawah area teks: kanan bawah sudah dipakai tombol editor.
+
+    if tabular.diagnostics.panel_open {
+        let group = problems_on_cursor_line(tabular);
+        let text = tabular.editor.text.as_str();
+        let anchor = group
+            .iter()
+            .filter_map(|m| m.span.as_ref())
+            .filter_map(|r| span_rect(text, galley, galley_pos, r))
+            .reduce(|a, b| a.union(b));
+        // Baris error di luar area terlihat (di-scroll): popup tidak digambar.
+        if let Some(anchor) = anchor.filter(|a| clip.intersects(*a)) {
+            let height_id = ui.id().with("diag_problems_popup_h");
+            let last_h: f32 = ctx.data(|d| d.get_temp(height_id)).unwrap_or(160.0);
+            let below = anchor.bottom() + 4.0 + last_h <= clip.bottom()
+                || anchor.top() - clip.top() < clip.bottom() - anchor.bottom();
+            let (pivot, pos) = if below {
+                (
+                    egui::Align2::LEFT_TOP,
+                    egui::pos2(anchor.left(), anchor.bottom() + 4.0),
+                )
+            } else {
+                (
+                    egui::Align2::LEFT_BOTTOM,
+                    egui::pos2(anchor.left(), anchor.top() - 4.0),
+                )
+            };
+            let resp = egui::Area::new(ui.id().with("diag_problems_popup"))
+                .order(egui::Order::Middle)
+                .pivot(pivot)
+                .fixed_pos(pos)
+                .constrain_to(clip)
+                .show(&ctx, |ui| {
+                    problems_list(ui, tabular, &group, total, &mut actions);
+                });
+            let h = resp.response.rect.height();
+            ctx.data_mut(|d| d.insert_temp(height_id, h));
+        }
+    }
+
+    // Badge di Area tersendiri: ukurannya tidak ikut ukuran popup.
     let anchor = clip.left_bottom() + egui::vec2(8.0, -8.0);
-    egui::Area::new(ui.id().with("diag_problems"))
+    egui::Area::new(ui.id().with("diag_problems_badge"))
         .order(egui::Order::Middle)
         .pivot(egui::Align2::LEFT_BOTTOM)
         .fixed_pos(anchor)
         .constrain_to(clip)
         .show(&ctx, |ui| {
-            if open {
-                problems_list(ui, tabular, &mut actions);
-                ui.add_space(4.0);
+            let frame = egui::Frame::new()
+                .fill(ui.visuals().extreme_bg_color)
+                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(8, 3));
+            let resp = frame
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (n, sev) in [
+                            (errors, LintSeverity::Error),
+                            (warnings, LintSeverity::Warning),
+                            (infos, LintSeverity::Info),
+                        ] {
+                            if n > 0 {
+                                ui.label(
+                                    egui::RichText::new(icon(&sev))
+                                        .color(color(ui.ctx(), &sev))
+                                        .small(),
+                                );
+                                ui.label(egui::RichText::new(n.to_string()).small());
+                            }
+                        }
+                    });
+                })
+                .response
+                .interact(egui::Sense::click())
+                .on_hover_text(format!(
+                    "Show the problem at the cursor. Next problem: {}",
+                    tabular.keymap.label(crate::keymap::Action::NextProblem)
+                ));
+            if resp.clicked() {
+                actions.push(PanelAction::Toggle);
             }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let frame = egui::Frame::new()
-                    .fill(ui.visuals().extreme_bg_color)
-                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                    .corner_radius(egui::CornerRadius::same(10))
-                    .inner_margin(egui::Margin::symmetric(8, 3));
-                let resp = frame
-                    .show(ui, |ui| {
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            for (n, sev) in [
-                                (errors, LintSeverity::Error),
-                                (warnings, LintSeverity::Warning),
-                                (infos, LintSeverity::Info),
-                            ] {
-                                if n > 0 {
-                                    ui.label(
-                                        egui::RichText::new(icon(&sev))
-                                            .color(color(ui.ctx(), &sev))
-                                            .small(),
-                                    );
-                                    ui.label(egui::RichText::new(n.to_string()).small());
-                                }
-                            }
-                            if errors + warnings + infos == 0 {
-                                ui.label(egui::RichText::new("No problems").small().weak());
-                            }
-                        });
-                    })
-                    .response
-                    .interact(egui::Sense::click())
-                    .on_hover_text(format!(
-                        "Problems in this query. Next problem: {}",
-                        tabular.keymap.label(crate::keymap::Action::NextProblem)
-                    ));
-                if resp.clicked() {
-                    actions.push(PanelAction::Toggle);
-                }
-            });
         });
+
     for action in actions {
         match action {
-            PanelAction::Toggle => tabular.diagnostics.panel_open = !tabular.diagnostics.panel_open,
+            PanelAction::Toggle => {
+                if tabular.diagnostics.panel_open {
+                    tabular.diagnostics.panel_open = false;
+                } else {
+                    open_problems(tabular);
+                }
+            }
             PanelAction::Close => tabular.diagnostics.panel_open = false,
             PanelAction::Goto(pos) => diagnostics_jobs::move_cursor(tabular, pos),
+            PanelAction::Step(forward) => diagnostics_jobs::goto_problem(tabular, forward),
             PanelAction::Fix(item, s) => {
                 diagnostics_jobs::apply_quick_fix(tabular, &item, &s);
             }
@@ -637,18 +727,52 @@ pub(crate) fn render_problems(tabular: &mut Tabular, ui: &egui::Ui, clip: egui::
     }
 }
 
-fn problems_list(ui: &mut egui::Ui, tabular: &Tabular, actions: &mut Vec<PanelAction>) {
+fn problems_list(
+    ui: &mut egui::Ui,
+    tabular: &Tabular,
+    group: &[&LintMessage],
+    total: usize,
+    actions: &mut Vec<PanelAction>,
+) {
     let ctx = ui.ctx().clone();
     egui::Frame::popup(ui.style()).show(ui, |ui| {
-        ui.set_width(460.0);
+        ui.set_width(420.0);
         ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!("Problems ({})", tabular.diagnostics.items.len()))
-                    .strong(),
-            );
+            let title = if group.len() == 1 {
+                "Problem".to_string()
+            } else {
+                format!("Problems ({})", group.len())
+            };
+            ui.label(egui::RichText::new(title).strong());
+            if total > group.len() {
+                ui.label(
+                    egui::RichText::new(format!("{} more in this query", total - group.len()))
+                        .small()
+                        .weak(),
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if super::style::render_close_icon_button(ui).clicked() {
                     actions.push(PanelAction::Close);
+                }
+                if total > group.len() {
+                    if ui
+                        .small_button(egui_icons::icons::ICON_KEYBOARD_ARROW_DOWN.codepoint)
+                        .on_hover_text(format!(
+                            "Next problem ({})",
+                            tabular.keymap.label(crate::keymap::Action::NextProblem)
+                        ))
+                        .clicked()
+                    {
+                        actions.push(PanelAction::Step(true));
+                    }
+                    if ui
+                        .small_button(egui_icons::icons::ICON_KEYBOARD_ARROW_UP.codepoint)
+                        .on_hover_text("Previous problem")
+                        .clicked()
+                    {
+                        actions.push(PanelAction::Step(false));
+                    }
                 }
                 let mut on = tabular.live_diagnostics;
                 if ui.checkbox(&mut on, "Check while typing").changed() {
@@ -657,14 +781,10 @@ fn problems_list(ui: &mut egui::Ui, tabular: &Tabular, actions: &mut Vec<PanelAc
             });
         });
         ui.separator();
-        if tabular.diagnostics.items.is_empty() {
-            ui.label(egui::RichText::new("No problems found.").weak());
-            return;
-        }
         egui::ScrollArea::vertical()
             .max_height(240.0)
             .show(ui, |ui| {
-                for m in &tabular.diagnostics.items {
+                for m in group.iter().copied() {
                     let pos = m.span.as_ref().map_or(0, |r| r.start);
                     let (line, col) = tabular.editor.offset_to_line_col(pos);
                     let resp = ui

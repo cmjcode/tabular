@@ -2091,7 +2091,7 @@ impl TabularMcp {
 
     #[tool(
         title = "Get test run",
-        description = "Details of one integration test run: for each step the request (secret headers redacted), what was sent, the response, the failed assertions, database rows for database steps and every response of a concurrent burst.",
+        description = "Details of one integration test run: for each step the request (secret headers redacted), what was sent, the response, the failed assertions, database rows for database steps, every response of a concurrent burst, and `findings`: what to fix, each with who should act (environment, api, test), advice and the steps that were not sent because of it.",
         annotations(title = "Get test run", read_only_hint = true, open_world_hint = false),
         output_schema = out::<super::test_tools::TestRunDetail>()
     )]

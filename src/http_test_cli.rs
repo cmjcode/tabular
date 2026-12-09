@@ -375,6 +375,10 @@ fn run_suite(rest: &[String]) -> Result<(), String> {
             );
         }
     }
+    print!(
+        "\n{}",
+        crate::http_test_findings::to_text(&crate::http_test_findings::findings(&suite, &run))
+    );
     match s.verdict() {
         Verdict::Pass | Verdict::PassWithDeviations => Ok(()),
         v => Err(format!("integration tests {}", v.label())),

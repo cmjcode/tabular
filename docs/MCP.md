@@ -92,7 +92,7 @@ after moving `Tabular.app` is repointed on the next start.
 | `delete_project_memory` | Remove one memory entry from a project. |
 | `list_test_suites` | Integration test suites of a project: steps (with database and concurrent steps counted), groups, last validation and last verdict. |
 | `run_test_suite` | Run a suite against the API of a project environment and return the verdict, a per-step summary and the path of the HTML report. Development, Testing, Local and Staging run directly; Production needs `allow_production` and the user's approval in Tabular, as does an environment without a kind. Database steps are read-only and respect the connection's agent access. |
-| `get_test_run` | One run in detail: the request of each step (secret headers redacted), what was sent, the response, failed assertions, database rows and every response of a concurrent burst. |
+| `get_test_run` | One run in detail: the request of each step (secret headers redacted), what was sent, the response, failed assertions, database rows and every response of a concurrent burst. Both this tool and `run_test_suite` return `findings`: what to fix, one entry per cause, with the owner (`environment`, `api`, `test` or `unknown`), the advice and the steps that were not sent because of it. |
 | `list_data_checks` | A project's data checks (queries that should return no rows) with the last status. |
 | `run_data_checks` | Run a project's data checks against an environment: rows that violate each rule, trend and up to 20 sample rows. Read-only, so allowed on Production. Same result as `tabular check run`. |
 | `save_data_check` | Add or replace a data check. The user approves it in Tabular before it is saved. |

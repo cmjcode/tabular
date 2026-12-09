@@ -53,6 +53,7 @@ pub mod history_harness_ui;
 pub mod history_panel;
 pub mod init;
 pub mod integration_test_jobs;
+pub mod integration_test_quick;
 pub mod integration_test_ui;
 pub mod multi_compare_jobs;
 pub mod multi_compare_ui;

@@ -471,6 +471,35 @@ pub fn fmt_ms(ms: u128) -> String {
 
 // ─── Markdown ───────────────────────────────────────────────────────────────
 
+/// Bagian "What to fix": satu butir per temuan, bukti sebagai sub-butir.
+/// `to_html` hanya mengenal judul, tabel dan daftar, jadi tanpa blok kode.
+fn write_findings(o: &mut String, findings: &[crate::http_test_findings::Finding]) {
+    let _ = writeln!(o, "\n### What to fix\n");
+    if findings.is_empty() {
+        let _ = writeln!(o, "Nothing. Every step passed.");
+        return;
+    }
+    for f in findings {
+        let _ = writeln!(
+            o,
+            "- **[{}]** {}: {}",
+            f.owner.label(),
+            esc_md(&f.title),
+            esc_md(&f.advice)
+        );
+        for line in f.detail.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let _ = writeln!(o, "  - `{}`", esc_md(&line.replace('`', "'")));
+        }
+        if !f.blocked.is_empty() {
+            let _ = writeln!(
+                o,
+                "  - Not sent because of this: {}",
+                esc_md(&f.blocked.join(", "))
+            );
+        }
+    }
+}
+
 pub fn to_markdown(input: &ReportInput) -> String {
     let ReportInput {
         suite,
@@ -519,6 +548,7 @@ pub fn to_markdown(input: &ReportInput) -> String {
             if run.aborted { "aborted" } else { "stopped" }
         );
     }
+    write_findings(&mut o, &crate::http_test_findings::findings(suite, run));
 
     let _ = writeln!(o, "\n## 2. Test identification\n");
     let _ = writeln!(o, "| Item | Value |\n|---|---|");
@@ -1180,6 +1210,7 @@ struct JsonReport<'a> {
     coverage: Option<Coverage>,
     traceability: Vec<TraceRow>,
     flaky_steps: Vec<Flakiness>,
+    findings: Vec<crate::http_test_findings::Finding>,
 }
 
 pub fn to_json(input: &ReportInput) -> String {
@@ -1189,6 +1220,7 @@ pub fn to_json(input: &ReportInput) -> String {
         coverage: (!input.catalog.is_empty()).then(|| coverage(input.suite, input.catalog)),
         traceability: traceability(input.suite, Some(input.run)),
         flaky_steps: flakiness(input.history),
+        findings: crate::http_test_findings::findings(input.suite, input.run),
     };
     serde_json::to_string_pretty(&report).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
 }
@@ -1389,6 +1421,26 @@ mod tests {
         assert!(html.contains("<p class=\"verdict ok\">PASS</p>"));
         assert!(html.contains("ERP &lt;flow&gt; &amp; co"));
         assert!(!html.contains("<flow>"));
+    }
+
+    #[test]
+    fn reports_list_what_to_fix() {
+        let r = run(vec![res("B", "", StepPhase::Test, 500, false, 10)]);
+        let suite = HttpTestSuite::default();
+        let input = ReportInput {
+            suite: &suite,
+            run: &r,
+            history: &[],
+            catalog: &[],
+        };
+        let md = to_markdown(&input);
+        assert!(md.contains("### What to fix"));
+        assert!(md.contains("**[API bug]** B: the server failed (HTTP 500)"));
+        let html = to_html(&input);
+        assert!(html.contains("<strong>[API bug]</strong>"));
+        let json: serde_json::Value = serde_json::from_str(&to_json(&input)).expect("json");
+        assert_eq!(json["findings"][0]["owner"], "api");
+        assert_eq!(json["findings"][0]["kind"], "server_error");
     }
 
     #[test]

@@ -4069,7 +4069,7 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
         );
         window_egui::diagnostics_ui::hover(tabular, ui, &galley, galley_pos, &response);
         let visible = ui.clip_rect().intersect(response.rect);
-        window_egui::diagnostics_ui::render_problems(tabular, ui, visible);
+        window_egui::diagnostics_ui::render_problems(tabular, ui, &galley, galley_pos, visible);
     }
 
     // Paint find & replace match highlights on buffer
@@ -9295,7 +9295,7 @@ pub(crate) fn execute_command(tabular: &mut window_egui::Tabular, command: &str)
             window_egui::diagnostics_jobs::quick_fix_at_cursor(tabular);
         }
         "Editor: Show Problems" => {
-            tabular.diagnostics.panel_open = true;
+            window_egui::diagnostics_ui::open_problems(tabular);
         }
         "Editor: Show Hover Info" => {
             show_hover_info(tabular);

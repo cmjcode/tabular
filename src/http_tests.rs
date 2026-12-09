@@ -330,6 +330,10 @@ pub struct HttpTestSuite {
     /// langkah tetapi belum terdaftar ditambahkan di belakang.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
+    /// Isian terakhir form Quick test, supaya bisa dijalankan ulang tanpa
+    /// mengisi lagi. Tidak ikut sidik jari suite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick: Option<crate::http_test_quick::QuickSetup>,
 }
 
 /// Bukti bahwa suite pernah dijalankan dan lolos terhadap server sungguhan.
@@ -3845,6 +3849,16 @@ pub fn parse_steps_reply(
         }
     }
     vars.retain(|(k, _)| k != "run_id");
+    // Base URL katalog yang dipakai langkah baru, seperti `parse_tests_reply`;
+    // tanpa ini `{{base_url_…}}` tidak punya nilai dan langkah Blocked.
+    for c in catalogs {
+        let used = steps
+            .iter()
+            .any(|s| s.request.url.contains(&format!("{{{{{}}}}}", c.base_var)));
+        if used && !vars.iter().any(|(k, _)| *k == c.base_var) {
+            vars.push((c.base_var.clone(), c.base_url.clone()));
+        }
+    }
     fill_test_credentials(&mut vars);
     Ok((steps, vars))
 }

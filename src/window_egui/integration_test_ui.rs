@@ -15,8 +15,11 @@ use eframe::egui;
 use egui_icons::icons as ic;
 
 use super::integration_test_jobs as jobs;
+use super::integration_test_quick::{self as quick_ui, QuickAct, QuickStage};
 use super::{Tabular, style};
 use crate::http_collection::SavedRequest;
+use crate::http_test_findings::{self as findings, Finding, FixAction, Owner};
+use crate::http_test_quick::{self as quick, LoginCandidate};
 use crate::http_test_report::{self as report, ReportFormat, ReportInput, Verdict};
 use crate::http_tests::{
     self, AssertOp, Assertion, Extract, HttpTestStep, HttpTestSuite, LintLevel, RunScope,
@@ -31,9 +34,13 @@ const RIGHT_WIDTH: f32 = 380.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum View {
+    /// Form Quick test.
+    Start,
+    /// Hasil run terakhir: "What to fix" lalu detail.
+    Results,
+    /// Editor langkah.
     #[default]
     Steps,
-    Report,
     History,
 }
 
@@ -74,6 +81,19 @@ pub struct IntegrationTestTabState {
     codefix_dialog: Option<(Vec<String>, String)>,
     /// Daftar hasil pemeriksaan (lint) di bawah tabel sedang dibuka.
     checks_open: bool,
+    /// Tampilan awal sudah dipilih (setelah riwayat pertama dimuat).
+    view_chosen: bool,
+    /// Pipeline Quick test yang sedang berjalan.
+    quick: Option<QuickStage>,
+    quick_form: quick_ui::QuickForm,
+    /// Folder yang dicentang saat form dibuka dari folder API.
+    preset_folders: Option<Vec<String>>,
+    /// Panel group di kiri: `None` = otomatis (terbuka bila ada >1 group).
+    left_open: Option<bool>,
+    /// Jendela variabel terbuka; isinya variabel yang perlu difokuskan.
+    vars_window: Option<Option<String>>,
+    /// Temuan run terakhir: (run id, versi suite, temuan).
+    findings_cache: Option<(String, String, Vec<Finding>)>,
 }
 
 impl IntegrationTestTabState {
@@ -198,6 +218,22 @@ pub fn open_for_active_project(t: &mut Tabular) {
     open_tab(t, suite);
 }
 
+/// Buka form Quick test suite project aktif dengan `folder_ids` dicentang
+/// (kosong = semua folder). Dipakai menu folder API "Generate Integration Tests".
+pub fn open_quick_start(t: &mut Tabular, folder_ids: Vec<String>) {
+    open_for_active_project(t);
+    let idx = t.active_tab_index;
+    let opened = with_tab_state(t, idx, |st| {
+        st.view = View::Start;
+        st.view_chosen = true;
+        st.quick_form.loaded = false;
+        st.preset_folders = Some(folder_ids);
+    });
+    if opened.is_none() {
+        log::warn!("[INTEGRATION_TEST] quick test tab did not open");
+    }
+}
+
 // ─── Snapshot keadaan aplikasi untuk satu frame ─────────────────────────────
 
 /// Data dari `Tabular` yang dibutuhkan render (tanpa memegang pinjaman).
@@ -225,6 +261,11 @@ struct Live {
     proposal: Option<crate::http_test_codefix::CodeFixProposal>,
     /// Cek build: (masih berjalan, hasil).
     check: Option<(bool, Option<Result<String, String>>)>,
+    /// Request login yang terdeteksi di katalog (form Quick test).
+    candidates: Vec<LoginCandidate>,
+    /// Suite milik project dengan environment (kredensial di keychain).
+    in_project: bool,
+    checking_login: bool,
 }
 
 impl Default for Live {
@@ -250,6 +291,9 @@ impl Default for Live {
             codefix_status: None,
             proposal: None,
             check: None,
+            candidates: Vec::new(),
+            in_project: false,
+            checking_login: false,
         }
     }
 }
@@ -324,7 +368,11 @@ fn snapshot(t: &mut Tabular, st: &IntegrationTestTabState, need_catalog: bool) -
     live.suites = suites.into_iter().map(|s| (s.id, s.name)).collect();
     if need_catalog {
         live.catalogs = jobs::project_catalogs(t, &st.suite);
+        live.candidates = quick::detect_login_requests(&live.catalogs);
     }
+    live.in_project =
+        jobs::suite_project(t, &st.suite).is_some_and(|p| p.active_environment().is_some());
+    live.checking_login = jobs::is_checking_login(t, &st.suite.id);
     live
 }
 
@@ -351,6 +399,9 @@ enum Act {
     CodeFix(Vec<String>, String),
     CancelCodeFix,
     Proposal(jobs::ProposalAction),
+    QuickStart,
+    QuickCheckSignIn,
+    QuickCancel,
 }
 
 // ─── Render ─────────────────────────────────────────────────────────────────
@@ -365,10 +416,13 @@ pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
         return;
     };
     sync_from_app(t, &mut st);
-    // Katalog dibaca setiap frame hanya bila dibutuhkan (picker / laporan).
-    let need_catalog = st.picker.is_some() || st.view == View::Report;
+    // Katalog dibaca setiap frame hanya bila dibutuhkan (picker, hasil, form).
+    let need_catalog = st.picker.is_some() || matches!(st.view, View::Results | View::Start);
     let live = snapshot(t, &st, need_catalog);
     let mut acts: Vec<Act> = Vec::new();
+    if st.view == View::Start && !st.quick_form.loaded {
+        load_quick_form(t, &mut st, &live);
+    }
 
     egui::Frame::NONE
         .inner_margin(egui::Margin {
@@ -379,11 +433,14 @@ pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
         })
         .show(ui, |ui| {
             toolbar(ui, &mut st, &live, &mut acts);
-            if st.ai_open {
+            if st.ai_open && st.view == View::Steps {
                 ui.add_space(6.0);
                 ai_bar(ui, &mut st, &live, &mut acts);
             }
-            status_banners(ui, &mut st, &live, &mut acts);
+            // Selama Quick test, progresnya tampil di kartu form.
+            if st.quick.is_none() {
+                status_banners(ui, &mut st, &live, &mut acts);
+            }
         });
     let y = ui.cursor().top();
     ui.painter().hline(
@@ -394,17 +451,19 @@ pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
     ui.add_space(4.0);
 
     match st.view {
+        View::Start => quick_view(ui, &mut st, &live, &mut acts),
         // Suite dikunci selama validasi: hasilnya akan menggantikan isi suite.
         View::Steps => {
             ui.add_enabled_ui(live.validating.is_none(), |ui| {
                 body(ui, &mut st, &live, &mut acts)
             });
         }
-        View::Report => report_view(ui, &mut st, &live, &mut acts),
+        View::Results => report_view(ui, &mut st, &live, &mut acts),
         View::History => history_view(ui, &mut st),
     }
 
     confirm_run_modal(ui.ctx(), &mut st, &live, &mut acts);
+    variables_window(ui.ctx(), &mut st, &live);
     confirm_delete_modal(ui.ctx(), &mut st, &mut acts);
     picker_window(ui.ctx(), &mut st, &live);
     codefix_dialog(ui.ctx(), &mut st, &mut acts);
@@ -428,6 +487,281 @@ pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
     }
 }
 
+// ─── Quick test ─────────────────────────────────────────────────────────────
+
+/// Isi form dari suite, environment dan folder yang dipilih dari sidebar.
+fn load_quick_form(t: &mut Tabular, st: &mut IntegrationTestTabState, live: &Live) {
+    use crate::http_test_quick::{LOGIN_PASSWORD_VAR, LOGIN_USER_VAR};
+    let env = jobs::project_vars(t, &st.suite);
+    let suite_var = |key: &str| {
+        st.suite
+            .variables
+            .iter()
+            .find(|(k, v)| k == key && !v.is_empty())
+            .map(|(_, v)| v.clone())
+    };
+    let user = suite_var(LOGIN_USER_VAR).or_else(|| env.get(LOGIN_USER_VAR).cloned());
+    let password_saved = suite_var(LOGIN_PASSWORD_VAR).is_some()
+        || env.get(LOGIN_PASSWORD_VAR).is_some_and(|v| !v.is_empty());
+    st.quick_form.load(
+        st.suite.quick.as_ref(),
+        user,
+        password_saved,
+        &live.candidates,
+        live.ai_ready.is_ok(),
+    );
+    if let Some(folders) = st.preset_folders.take() {
+        st.quick_form.setup.folders = folders;
+        st.quick_form.setup.areas.clear();
+    }
+}
+
+fn quick_view(
+    ui: &mut egui::Ui,
+    st: &mut IntegrationTestTabState,
+    live: &Live,
+    acts: &mut Vec<Act>,
+) {
+    let stage_status = match st.quick {
+        Some(QuickStage::SigningIn) => "Checking the sign-in".to_string(),
+        Some(QuickStage::Generating) => live
+            .gen_status
+            .clone()
+            .unwrap_or_else(|| "Designing the steps".into()),
+        Some(QuickStage::Validating) => live
+            .validating
+            .clone()
+            .unwrap_or_else(|| "Running the steps".into()),
+        Some(QuickStage::Running) => live.progress.clone(),
+        None => String::new(),
+    };
+    let view = quick_ui::QuickView {
+        catalogs: &live.catalogs,
+        candidates: &live.candidates,
+        ai_ready: &live.ai_ready,
+        project_name: live.project_name.as_deref(),
+        env_name: live.env_name.as_deref(),
+        env_production: live.env_production,
+        in_project: live.in_project,
+        checking_login: live.checking_login,
+        stage: st.quick,
+        stage_status,
+        has_steps: !st.suite.steps.is_empty(),
+    };
+    let mut quick_acts = Vec::new();
+    quick_ui::render(ui, &mut st.quick_form, &view, &mut quick_acts);
+    for a in quick_acts {
+        match a {
+            QuickAct::Start => acts.push(Act::QuickStart),
+            QuickAct::CheckSignIn => acts.push(Act::QuickCheckSignIn),
+            QuickAct::Cancel => acts.push(Act::QuickCancel),
+            QuickAct::Close => {
+                st.view = if st.last_run.is_some() {
+                    View::Results
+                } else {
+                    View::Steps
+                }
+            }
+        }
+    }
+}
+
+/// Langkah login dari request yang dipilih di form (tanpa token: dicari saat cek).
+fn quick_login_step(t: &Tabular, st: &IntegrationTestTabState) -> Result<HttpTestStep, String> {
+    let id = st
+        .quick_form
+        .setup
+        .login_request_id
+        .clone()
+        .ok_or("Pick the sign-in request first")?;
+    let catalogs = jobs::project_catalogs(t, &st.suite);
+    let (catalog, req) = quick::find_request(&catalogs, &id)
+        .ok_or("The sign-in request no longer exists in the API collection")?;
+    let candidate = quick::candidate_for(catalog, req);
+    Ok(quick::login_step(catalog, req, &candidate, None))
+}
+
+/// Simpan akun dari form. Mengembalikan nilai yang baru diketik untuk cek login.
+fn quick_save_account(
+    t: &mut Tabular,
+    st: &mut IntegrationTestTabState,
+) -> Result<Vec<(String, String)>, String> {
+    use crate::http_test_quick::{LOGIN_PASSWORD_VAR, LOGIN_USER_VAR};
+    let user = st.quick_form.user.trim().to_string();
+    let password = std::mem::take(&mut st.quick_form.password);
+    if user.is_empty() && password.is_empty() {
+        return Ok(Vec::new());
+    }
+    match jobs::save_login_credentials(t, &mut st.suite, &user, &password) {
+        Ok(in_project) => {
+            if !in_project {
+                log::info!(
+                    "[INTEGRATION_TEST] sign-in account for '{}' kept in suite variables",
+                    st.suite.name
+                );
+            }
+            st.mark();
+            if !password.is_empty() {
+                st.quick_form.password_saved = true;
+            }
+            Ok(vec![
+                (LOGIN_USER_VAR.to_string(), user),
+                (LOGIN_PASSWORD_VAR.to_string(), password),
+            ])
+        }
+        Err(e) => {
+            // Password dikembalikan agar user tidak perlu mengetik ulang.
+            st.quick_form.password = password;
+            Err(format!("The account was not saved: {e}"))
+        }
+    }
+}
+
+/// "Check sign-in": kirim langkah login saja, tanpa memulai pipeline.
+fn quick_check_sign_in(t: &mut Tabular, st: &mut IntegrationTestTabState) {
+    let result = quick_save_account(t, st).and_then(|creds| {
+        let step = quick_login_step(t, st)?;
+        jobs::start_login_check(t, &st.suite, step, creds)
+    });
+    match result {
+        Ok(()) => st.quick_form.check = None,
+        Err(e) => st.quick_form.check = Some(Err(e)),
+    }
+}
+
+/// "Start": simpan isian, lalu login (bila dipilih) dan lanjut ke langkah.
+fn quick_start(t: &mut Tabular, st: &mut IntegrationTestTabState) {
+    if st.quick.is_some() {
+        return;
+    }
+    if jobs::is_production(t, &st.suite) {
+        t.toasts.error(
+            "The active environment is Production. Switch the project to Development or Staging for a quick test.",
+        );
+        return;
+    }
+    st.suite.quick = Some(st.quick_form.setup.clone());
+    st.mark();
+    let creds = if st.quick_form.uses_login_request() || st.quick_form.setup.login_by_ai {
+        match quick_save_account(t, st) {
+            Ok(c) => c,
+            Err(e) => {
+                t.toasts.error(e);
+                return;
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    save(t, st);
+    if !st.quick_form.uses_login_request() {
+        quick_continue(t, st, None);
+        return;
+    }
+    let started =
+        quick_login_step(t, st).and_then(|step| jobs::start_login_check(t, &st.suite, step, creds));
+    match started {
+        Ok(()) => {
+            st.quick_form.check = None;
+            st.quick = Some(QuickStage::SigningIn);
+        }
+        Err(e) => {
+            st.quick_form.check = Some(Err(e.clone()));
+            t.toasts.error(format!("Sign-in failed: {e}"));
+        }
+    }
+}
+
+/// Lanjutan setelah login: pasang langkah login + base URL, lalu langkah
+/// "Quick check" (langsung dijalankan) atau alur dari AI (lalu divalidasi).
+fn quick_continue(t: &mut Tabular, st: &mut IntegrationTestTabState, login: Option<HttpTestStep>) {
+    let setup = st.quick_form.setup.clone();
+    let all = jobs::project_catalogs(t, &st.suite);
+    let catalogs = quick::filter_catalogs(&all, &setup.folders, &setup.areas);
+    let with_login = login.is_some();
+    if let Some(step) = login {
+        st.suite.steps.retain(|s| s.id != quick::LOGIN_STEP_ID);
+        st.suite.steps.insert(0, step);
+    }
+    // Base URL dari katalog, kecuali environment project sudah mengisinya.
+    let known = jobs::project_var_names(t, &st.suite);
+    for (k, v) in quick::base_vars(&catalogs) {
+        if !known.contains(&k) && !st.suite.variables.iter().any(|(x, _)| *x == k) {
+            st.suite.variables.push((k, v));
+        }
+    }
+    st.suite.ensure_ids();
+    st.suite.normalize_order();
+    st.mark();
+    match setup.depth {
+        quick::QuickDepth::Smoke => {
+            // Langkah Quick check lama diganti yang baru.
+            st.suite
+                .steps
+                .retain(|s| !s.notes.starts_with("Quick check:"));
+            let steps = quick::smoke_steps(&catalogs, with_login);
+            if steps.is_empty() {
+                st.quick = None;
+                t.toasts.warning(
+                    "No GET endpoint without path parameters in the chosen API. Pick other areas or let AI design the flows.",
+                );
+                save(t, st);
+                return;
+            }
+            http_tests::merge_generated_steps(&mut st.suite, steps, Vec::new());
+            st.suite.ensure_ids();
+            st.suite.normalize_order();
+            st.mark();
+            save(t, st);
+            match jobs::start_run(t, st.suite.clone(), RunScope::default()) {
+                Ok(()) => st.quick = Some(QuickStage::Running),
+                Err(e) => {
+                    st.quick = None;
+                    t.toasts.error(e);
+                }
+            }
+        }
+        quick::QuickDepth::Flows => {
+            let mut text = setup.focus.trim().to_string();
+            if with_login {
+                text = format!("{} {text}", quick::login_instructions());
+            } else if setup.login_by_ai {
+                text = format!(
+                    "Sign in first with {{{{login_user}}}} and {{{{login_password}}}} and keep the token in {{{{token}}}}. {text}"
+                );
+            }
+            save(t, st);
+            match jobs::start_step_gen_with(t, &st.suite, catalogs, text, StepGenMode::Append) {
+                Ok(()) => st.quick = Some(QuickStage::Generating),
+                Err(e) => {
+                    st.quick = None;
+                    t.toasts.error(e);
+                }
+            }
+        }
+    }
+}
+
+/// Jalankan `f` pada state tab `idx` yang diambil sementara dari tab (agar
+/// `f` bebas memakai `&mut Tabular`).
+fn with_taken_state(
+    t: &mut Tabular,
+    idx: usize,
+    f: impl FnOnce(&mut Tabular, &mut IntegrationTestTabState),
+) {
+    let Some(mut st) = t
+        .query_tabs
+        .get_mut(idx)
+        .and_then(|tab| tab.integration_test_state.take())
+    else {
+        return;
+    };
+    f(t, &mut st);
+    if let Some(tab) = t.query_tabs.get_mut(idx) {
+        tab.integration_test_state = Some(st);
+    }
+}
+
 /// Muat ulang suite/riwayat dan ambil hasil AI yang tertunda.
 fn sync_from_app(t: &mut Tabular, st: &mut IntegrationTestTabState) {
     let rev = http_tests::suites_revision();
@@ -446,25 +780,106 @@ fn sync_from_app(t: &mut Tabular, st: &mut IntegrationTestTabState) {
                 // Pastikan langkah baru benar-benar jalan di server.
                 st.suite.ensure_ids();
                 st.suite.normalize_order();
-                jobs::auto_validate(t, &st.suite);
+                if st.quick == Some(QuickStage::Generating) {
+                    // Quick test selalu memvalidasi, apa pun pengaturan auto-validate.
+                    save(t, st);
+                    match jobs::start_validation(t, &st.suite) {
+                        Ok(()) => st.quick = Some(QuickStage::Validating),
+                        Err(e) => {
+                            st.quick = None;
+                            t.toasts.error(format!("The tests were not run: {e}"));
+                        }
+                    }
+                } else {
+                    jobs::auto_validate(t, &st.suite);
+                }
             }
-            Err(e) => t.toasts.error(format!("AI step generation failed: {e}")),
+            Err(e) => {
+                if st.quick == Some(QuickStage::Generating) {
+                    st.quick = None;
+                }
+                t.toasts.error(format!("AI step generation failed: {e}"))
+            }
         }
     }
     if let Some(result) = t.integration_tests.validate_results.remove(&st.suite.id) {
+        let quick_done = st.quick.take().is_some();
         match result {
             Ok(o) => {
                 st.suite = o.suite;
                 st.dirty = true;
                 st.validation_note = (!o.remaining.is_empty()).then_some(o.remaining);
+                if quick_done {
+                    st.view = View::Results;
+                }
             }
-            Err(e) => st.validation_note = Some(vec![e]),
+            Err(e) => {
+                st.validation_note = Some(vec![e]);
+                if quick_done {
+                    st.view = View::Steps;
+                }
+            }
+        }
+    }
+    if let Some(result) = t.integration_tests.login_results.remove(&st.suite.id) {
+        let message = result
+            .as_ref()
+            .map(|(_, p)| p.message())
+            .map_err(Clone::clone);
+        st.quick_form.check = Some(message);
+        if st.quick == Some(QuickStage::SigningIn) {
+            match result {
+                Ok((step, _)) => quick_continue(t, st, Some(step)),
+                Err(e) => {
+                    st.quick = None;
+                    t.toasts.error(format!("Sign-in failed: {e}"));
+                }
+            }
         }
     }
     if st.runs_rev != Some(t.integration_tests.runs_rev) {
         st.runs_rev = Some(t.integration_tests.runs_rev);
+        let before = st.history.first().map(|r| r.run_id.clone());
         st.history = http_tests::load_runs(&st.suite.id, HISTORY_LIMIT);
         st.last_run = st.history.first().cloned();
+        let after = st.history.first().map(|r| r.run_id.clone());
+        if !st.view_chosen {
+            // Tampilan awal: form untuk suite kosong, hasil bila sudah pernah jalan.
+            st.view_chosen = true;
+            st.view = if st.suite.steps.is_empty() {
+                View::Start
+            } else if st.history.is_empty() {
+                View::Steps
+            } else {
+                View::Results
+            };
+        } else if after.is_some() && after != before {
+            // Run baru selesai: tampilkan hasilnya, kecuali user sedang mengedit
+            // satu langkah (siklus edit, run, lihat hasil langkah).
+            let quick = st.quick == Some(QuickStage::Running);
+            if quick {
+                st.quick = None;
+            }
+            if quick || (st.selected.is_none() && st.view != View::Start) {
+                st.view = View::Results;
+            }
+        }
+    }
+    // Job pipeline hilang tanpa hasil (mis. dibatalkan dari Background Tasks).
+    let id = st.suite.id.as_str();
+    let alive = match st.quick {
+        None => true,
+        Some(QuickStage::SigningIn) => jobs::is_checking_login(t, id),
+        Some(QuickStage::Generating) => t.integration_tests.gens.contains_key(id),
+        Some(QuickStage::Validating) => jobs::is_validating(t, id),
+        Some(QuickStage::Running) => t
+            .integration_tests
+            .runs
+            .get(id)
+            .is_some_and(jobs::RunJob::is_running),
+    };
+    if !alive {
+        st.quick = None;
     }
 }
 
@@ -740,20 +1155,25 @@ fn toolbar(ui: &mut egui::Ui, st: &mut IntegrationTestTabState, live: &Live, act
                 })
                 .unwrap_or(0);
             let report_label = if failed > 0 {
-                format!("Report ({failed})")
+                format!("Results ({failed})")
             } else {
-                "Report".to_string()
+                "Results".to_string()
             };
             let segments = [
                 style::NavSegment {
-                    key: "steps",
-                    icon: ic::ICON_LIST.codepoint,
-                    label: "Steps",
+                    key: "start",
+                    icon: ic::ICON_BOLT.codepoint,
+                    label: "Quick test",
                 },
                 style::NavSegment {
                     key: "report",
                     icon: ic::ICON_ASSESSMENT.codepoint,
                     label: report_label.as_str(),
+                },
+                style::NavSegment {
+                    key: "steps",
+                    icon: ic::ICON_LIST.codepoint,
+                    label: "Steps",
                 },
                 style::NavSegment {
                     key: "history",
@@ -762,34 +1182,70 @@ fn toolbar(ui: &mut egui::Ui, st: &mut IntegrationTestTabState, live: &Live, act
                 },
             ];
             let current = match st.view {
+                View::Start => "start",
                 View::Steps => "steps",
-                View::Report => "report",
+                View::Results => "report",
                 View::History => "history",
             };
             let picked = ui
                 .allocate_ui_with_layout(
-                    egui::vec2(340.0, 30.0),
+                    egui::vec2(440.0, 30.0),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| style::render_segmented_nav(ui, "it_view", &segments, current, 30.0),
                 )
                 .inner;
             match picked {
+                Some("start") => {
+                    st.view = View::Start;
+                    st.quick_form.loaded = false;
+                }
                 Some("steps") => st.view = View::Steps,
-                Some("report") => st.view = View::Report,
+                Some("report") => st.view = View::Results,
                 Some("history") => st.view = View::History,
                 _ => {}
             }
         });
     });
 
-    // Baris 2: aksi utama di kiri, alat bantu di kanan.
+    // Baris 2: aksi utama di kiri, alat bantu di kanan. Form Quick test
+    // punya tombolnya sendiri.
+    if st.view == View::Start {
+        return;
+    }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         run_buttons(ui, st, live, acts);
         ui.add_space(8.0);
-        validation_badge(ui, st, live, acts);
+        if st.view == View::Steps {
+            validation_badge(ui, st, live, acts);
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             more_menu(ui, st, acts);
+            if st.view != View::Steps {
+                return;
+            }
+            if ui
+                .selectable_label(
+                    st.vars_window.is_some(),
+                    format!("{} Variables", ic::ICON_TUNE.codepoint),
+                )
+                .on_hover_text("Values the steps use, e.g. {{base_url}} or {{token}}")
+                .clicked()
+            {
+                st.vars_window = if st.vars_window.is_some() {
+                    None
+                } else {
+                    Some(None)
+                };
+            }
+            let left = left_shown(st);
+            if ui
+                .selectable_label(left, format!("{} Groups", ic::ICON_FOLDER.codepoint))
+                .on_hover_text("Show or hide the group list")
+                .clicked()
+            {
+                st.left_open = Some(!left);
+            }
             if ui
                 .selectable_label(
                     st.ai_open,
@@ -804,6 +1260,46 @@ fn toolbar(ui: &mut egui::Ui, st: &mut IntegrationTestTabState, live: &Live, act
             }
         });
     });
+}
+
+/// Panel group tampil: pilihan user, atau otomatis bila ada lebih dari satu group.
+fn left_shown(st: &IntegrationTestTabState) -> bool {
+    st.left_open
+        .unwrap_or_else(|| st.suite.group_names().len() > 1)
+}
+
+/// Lint yang menahan run (error, data tanpa cleanup) atau Production: tampilkan
+/// dialog konfirmasi. Selain itu langsung jalan.
+fn needs_run_confirmation(
+    suite: &HttpTestSuite,
+    known_vars: &std::collections::HashSet<String>,
+    groups: &[String],
+    production: bool,
+) -> bool {
+    if production {
+        return true;
+    }
+    let scope = RunScope::groups(suite, groups.to_vec());
+    let in_scope = |s: Option<usize>| s.is_none_or(|s| scope.includes(s));
+    http_tests::lint(suite, known_vars).iter().any(|i| {
+        in_scope(i.step)
+            && (i.level == LintLevel::Error
+                || (i.level == LintLevel::Warning && i.message.starts_with("Creates data")))
+    })
+}
+
+/// Jalankan suite (atau group), lewat dialog konfirmasi hanya bila perlu.
+fn ask_run(
+    st: &mut IntegrationTestTabState,
+    live: &Live,
+    groups: Vec<String>,
+    acts: &mut Vec<Act>,
+) {
+    if needs_run_confirmation(&st.suite, &live.known_vars, &groups, live.env_production) {
+        st.confirm_run = Some(groups);
+    } else {
+        acts.push(Act::Run(groups, false));
+    }
 }
 
 /// Penanda validasi + tombol "Validate & fix".
@@ -1028,14 +1524,14 @@ fn run_buttons(
             .on_disabled_hover_text("Add or enable at least one step first")
             .clicked()
         {
-            st.confirm_run = Some(vec![g]);
+            ask_run(st, live, vec![g], acts);
         }
         if ui
             .add_enabled(enabled, egui::Button::new("Run all groups"))
             .on_hover_text("Run every step of the suite in order, then clean up")
             .clicked()
         {
-            st.confirm_run = Some(Vec::new());
+            ask_run(st, live, Vec::new(), acts);
         }
     } else if ui
         .add_enabled(
@@ -1049,7 +1545,7 @@ fn run_buttons(
         .on_disabled_hover_text("Add or enable at least one step first")
         .clicked()
     {
-        st.confirm_run = Some(Vec::new());
+        ask_run(st, live, Vec::new(), acts);
     }
 }
 
@@ -1195,19 +1691,28 @@ fn ai_bar(ui: &mut egui::Ui, st: &mut IntegrationTestTabState, live: &Live, acts
 
 fn body(ui: &mut egui::Ui, st: &mut IntegrationTestTabState, live: &Live, acts: &mut Vec<Act>) {
     let height = ui.available_height();
+    let show_left = left_shown(st);
+    // Panel detail hanya tampil saat ada langkah yang dipilih.
+    let show_right = st.selected_index().is_some();
     ui.horizontal_top(|ui| {
-        ui.allocate_ui_with_layout(
-            egui::vec2(LEFT_WIDTH, height),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_min_size(egui::vec2(LEFT_WIDTH, height));
-                egui::ScrollArea::vertical()
-                    .id_salt("it_left")
-                    .show(ui, |ui| left_panel(ui, st, live));
-            },
-        );
-        ui.separator();
-        let center_w = (ui.available_width() - RIGHT_WIDTH - 12.0).max(360.0);
+        if show_left {
+            ui.allocate_ui_with_layout(
+                egui::vec2(LEFT_WIDTH, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_size(egui::vec2(LEFT_WIDTH, height));
+                    egui::ScrollArea::vertical()
+                        .id_salt("it_left")
+                        .show(ui, |ui| left_panel(ui, st, live));
+                },
+            );
+            ui.separator();
+        }
+        let center_w = if show_right {
+            (ui.available_width() - RIGHT_WIDTH - 12.0).max(360.0)
+        } else {
+            ui.available_width()
+        };
         ui.allocate_ui_with_layout(
             egui::vec2(center_w, height),
             egui::Layout::top_down(egui::Align::Min),
@@ -1216,6 +1721,9 @@ fn body(ui: &mut egui::Ui, st: &mut IntegrationTestTabState, live: &Live, acts: 
                 center_panel(ui, st, live, acts);
             },
         );
+        if !show_right {
+            return;
+        }
         ui.separator();
         let right_w = ui.available_width();
         ui.allocate_ui_with_layout(
@@ -1389,10 +1897,36 @@ fn left_panel(ui: &mut egui::Ui, st: &mut IntegrationTestTabState, live: &Live) 
             st.mark();
         }
     });
+}
 
-    ui.add_space(10.0);
-    ui.separator();
-    variables_section(ui, st, live);
+/// Jendela variabel suite. Dibuka dari toolbar atau dari temuan "Set value".
+fn variables_window(ctx: &egui::Context, st: &mut IntegrationTestTabState, live: &Live) {
+    let Some(focus) = st.vars_window.clone() else {
+        return;
+    };
+    // Temuan "Set value": siapkan barisnya agar user tinggal mengisi.
+    if let Some(name) = focus {
+        if !st.suite.variables.iter().any(|(k, _)| *k == name) {
+            st.suite.variables.push((name, String::new()));
+            st.mark();
+        }
+        st.vars_window = Some(None);
+    }
+    let mut open = true;
+    egui::Window::new("Variables")
+        .id(egui::Id::new(("it_vars_window", st.suite.id.as_str())))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_width(380.0)
+        .show(ctx, |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(420.0)
+                .show(ui, |ui| variables_section(ui, st, live));
+        });
+    if !open {
+        st.vars_window = None;
+    }
 }
 
 fn variables_section(ui: &mut egui::Ui, st: &mut IntegrationTestTabState, live: &Live) {
@@ -2121,8 +2655,16 @@ fn empty_state(ui: &mut egui::Ui, st: &mut IntegrationTestTabState) {
                     if ui
                         .add(crate::diagram_repo::accent_button(
                             ui,
-                            format!("{} Add from API collection", ic::ICON_HTTP.codepoint),
+                            format!("{} Quick test", ic::ICON_BOLT.codepoint),
                         ))
+                        .on_hover_text("Pick the API and the account; the steps are made for you")
+                        .clicked()
+                    {
+                        st.view = View::Start;
+                        st.quick_form.loaded = false;
+                    }
+                    if ui
+                        .button(format!("{} Add from API collection", ic::ICON_HTTP.codepoint))
                         .clicked()
                     {
                         st.picker = Some(String::new());
@@ -2377,7 +2919,6 @@ fn right_panel(
     acts: &mut Vec<Act>,
 ) {
     let Some(i) = st.selected_index() else {
-        suite_overview(ui, st, live);
         return;
     };
     let deps = http_tests::dependencies(&st.suite);
@@ -3536,114 +4077,6 @@ fn assertions_from_response(r: &StepResult) -> Vec<Assertion> {
     out
 }
 
-fn suite_overview(ui: &mut egui::Ui, st: &mut IntegrationTestTabState, live: &Live) {
-    section_header(ui, ic::ICON_DESCRIPTION.codepoint, "About this suite", None);
-    if ui
-        .add(
-            egui::TextEdit::multiline(&mut st.suite.description)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY)
-                .hint_text("Purpose and scope of this suite"),
-        )
-        .changed()
-    {
-        st.mark();
-    }
-    let steps = &st.suite.steps;
-    let count = |p: StepPhase| steps.iter().filter(|s| s.phase == p).count();
-    ui.add_space(4.0);
-    egui::Grid::new("it_suite_counts")
-        .num_columns(2)
-        .spacing([12.0, 3.0])
-        .show(ui, |ui| {
-            kv_row(ui, "Setup steps", count(StepPhase::Setup).to_string());
-            kv_row(ui, "Test steps", count(StepPhase::Test).to_string());
-            kv_row(ui, "Cleanup steps", count(StepPhase::Cleanup).to_string());
-            kv_row(ui, "Groups", st.suite.group_names().len().to_string());
-            kv_row(
-                ui,
-                "Steps that change data",
-                st.suite.mutating_steps().to_string(),
-            );
-        });
-
-    section_header(ui, ic::ICON_ASSESSMENT.codepoint, "Last run", None);
-    if live.running {
-        ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(13.0));
-            ui.label(egui::RichText::new(&live.progress).small());
-        });
-    }
-    match &st.last_run {
-        Some(run) => {
-            if run_summary_card(ui, run) {
-                st.view = View::Report;
-            }
-        }
-        None => weak(ui, "Not run yet."),
-    }
-
-    section_header(ui, ic::ICON_HELP_OUTLINE.codepoint, "How to use", None);
-    for (n, text) in [
-        "Add steps from the API collection, or describe the flow to the AI.",
-        "Click a step to say what a good answer looks like and which values it passes on.",
-        "Press Run all. Cleanup steps always run at the end and remove the test data.",
-        "Open Report to see what failed and why.",
-    ]
-    .iter()
-    .enumerate()
-    {
-        ui.horizontal_top(|ui| {
-            ui.label(
-                egui::RichText::new(format!("{}.", n + 1))
-                    .small()
-                    .strong()
-                    .color(style::theme_muted_text(ui.ctx())),
-            );
-            ui.add(egui::Label::new(egui::RichText::new(*text).small()).wrap());
-        });
-    }
-    ui.add_space(4.0);
-    weak(
-        ui,
-        "Double-click a step to edit its request in the HTTP client.",
-    );
-}
-
-/// Kartu ringkas run terakhir; `true` = user ingin membuka laporan.
-fn run_summary_card(ui: &mut egui::Ui, run: &TestRun) -> bool {
-    let s = report::compute(run);
-    let mut open = false;
-    style::theme_card_frame(ui.ctx()).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(s.verdict().label())
-                    .size(17.0)
-                    .strong()
-                    .color(verdict_color(ui.ctx(), s.verdict())),
-            );
-            weak(
-                ui,
-                format!(
-                    "{} · {}",
-                    run.started_at,
-                    run.environment.clone().unwrap_or_default()
-                ),
-            );
-        });
-        ui.add(egui::Label::new(egui::RichText::new(run_sentence(run, &s)).small()).wrap());
-        ui.add_space(4.0);
-        if ui
-            .button(format!("{} Open report", ic::ICON_ASSESSMENT.codepoint))
-            .clicked()
-        {
-            open = true;
-        }
-    });
-    open
-}
-
 // ─── Report & riwayat ───────────────────────────────────────────────────────
 
 fn metric_card(
@@ -3789,12 +4222,13 @@ fn report_view(
                     ))
                     .clicked()
             {
-                st.confirm_run = Some(Vec::new());
+                ask_run(st, live, Vec::new(), acts);
             }
         });
         return;
     };
     let s = report::compute(&run);
+    let found = cached_findings(st, &run);
     let catalog: Vec<SavedRequest> = live
         .catalogs
         .iter()
@@ -3814,11 +4248,22 @@ fn report_view(
                 .show(ui, |ui| {
                     report_summary(ui, &run, &s, acts);
                     ui.add_space(10.0);
-                    report_metrics(ui, &run, &s);
-                    report_failures(ui, st, live, &run);
-                    report_steps(ui, st, &run);
-                    report_groups(ui, &s);
-                    report_cleanup(ui, &run, &s);
+                    findings_section(ui, st, live, &found, acts);
+                    ui.add_space(10.0);
+                    let details =
+                        egui::CollapsingHeader::new(egui::RichText::new("Details").strong())
+                            .id_salt(("it_details", st.suite.id.as_str()))
+                            .default_open(found.is_empty())
+                            .show(ui, |ui| {
+                                report_metrics(ui, &run, &s);
+                                report_steps(ui, st, &run);
+                                report_groups(ui, &s);
+                                report_cleanup(ui, &run, &s);
+                                about_suite(ui, st);
+                            });
+                    if details.body_returned.is_none() {
+                        return;
+                    }
                     if !catalog.is_empty() {
                         let cov = report::coverage(&st.suite, &catalog);
                         section_header(
@@ -3971,109 +4416,176 @@ fn report_metrics(ui: &mut egui::Ui, run: &TestRun, s: &report::RunStats) {
         });
 }
 
-/// Langkah yang gagal, error atau diblokir, satu kartu per langkah.
-fn report_failures(
+/// Temuan run terakhir, dihitung ulang hanya bila run atau suite berubah.
+fn cached_findings(st: &mut IntegrationTestTabState, run: &TestRun) -> Vec<Finding> {
+    let fresh = st
+        .findings_cache
+        .as_ref()
+        .is_some_and(|(id, at, _)| *id == run.run_id && *at == st.suite.updated_at);
+    if !fresh {
+        let list = findings::findings(&st.suite, run);
+        st.findings_cache = Some((run.run_id.clone(), st.suite.updated_at.clone(), list));
+    }
+    st.findings_cache
+        .as_ref()
+        .map(|(_, _, f)| f.clone())
+        .unwrap_or_default()
+}
+
+fn owner_color(ctx: &egui::Context, owner: Owner) -> egui::Color32 {
+    match owner {
+        Owner::Environment => style::theme_warning(ctx),
+        Owner::Api => style::theme_danger(ctx),
+        Owner::Test => style::theme_info(ctx),
+        Owner::Unknown => style::theme_muted_text(ctx),
+    }
+}
+
+/// "What to fix": satu kartu per penyebab, dengan pemilik masalah dan satu
+/// tombol perbaikan. Langkah yang tidak terkirim karena penyebab itu ikut
+/// disebut di kartunya, bukan sebagai kartu sendiri.
+fn findings_section(
     ui: &mut egui::Ui,
     st: &mut IntegrationTestTabState,
     live: &Live,
-    run: &TestRun,
+    found: &[Finding],
+    acts: &mut Vec<Act>,
 ) {
-    let failures: Vec<&StepResult> = run
-        .results
-        .iter()
-        .filter(|r| {
-            matches!(
-                r.outcome(),
-                StepOutcome::Failed | StepOutcome::Error | StepOutcome::Blocked
-            )
-        })
-        .collect();
-    if failures.is_empty() {
+    if found.is_empty() {
+        style::theme_card_frame(ui.ctx()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} Nothing to fix",
+                    ic::ICON_CHECK_CIRCLE.codepoint
+                ))
+                .strong()
+                .color(style::theme_success(ui.ctx())),
+            );
+            weak(
+                ui,
+                "Every step answered as expected and the test data was removed.",
+            );
+        });
         return;
     }
     section_header(
         ui,
-        ic::ICON_ERROR.codepoint,
-        &format!("Needs attention ({})", failures.len()),
+        ic::ICON_BUILD.codepoint,
+        &format!("What to fix ({})", found.len()),
         Some(
-            "Fix the failed steps first. Steps marked Not sent were blocked by an earlier failure and run again once it passes.",
+            "One card per cause. Environment = server or settings, API bug = the API answered wrong, Test = the step itself needs a change.",
         ),
     );
-    let ids = failed_step_ids(st);
-    if !ids.is_empty()
-        && live.codefix_status.is_none()
-        && live.proposal.is_none()
-        && ui
-            .button(format!(
-                "{} Fix API code with AI for {} step(s)…",
-                ic::ICON_AUTO_AWESOME.codepoint,
-                ids.len()
-            ))
-            .on_hover_text(
-                "When the tests are right and the API is wrong: AI changes the API code in a separate git branch for you to review",
-            )
-            .clicked()
-    {
-        st.codefix_dialog = Some((ids, String::new()));
-    }
-    ui.add_space(4.0);
-    for r in failures {
-        let o = r.outcome();
+    let api_ids = findings::step_ids_with(found, &FixAction::FixApiCode);
+    let busy = live.running || live.validating.is_some();
+    for (n, f) in found.iter().enumerate() {
         style::theme_card_frame(ui.ctx()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                outcome_badge(ui, o, 12.5);
-                if ui
-                    .link(egui::RichText::new(&r.name).strong())
-                    .on_hover_text("Show this step")
-                    .clicked()
-                {
-                    st.selected = Some(r.step_id.clone());
-                    st.view = View::Steps;
-                }
+                ui.label(
+                    egui::RichText::new(f.owner.label())
+                        .small()
+                        .strong()
+                        .color(owner_color(ui.ctx(), f.owner)),
+                );
+                ui.label(egui::RichText::new(&f.title).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if r.status > 0 {
-                        weak(
-                            ui,
-                            format!("HTTP {} · {}", r.status, report::fmt_ms(r.time_ms)),
-                        );
+                    let enabled = match &f.action {
+                        FixAction::RunAgain | FixAction::FixTestWithAi => !busy,
+                        FixAction::FixApiCode => {
+                            live.codefix_status.is_none() && live.proposal.is_none()
+                        }
+                        _ => true,
+                    };
+                    let clicked = ui
+                        .add_enabled(enabled, egui::Button::new(f.action.label()))
+                        .clicked();
+                    if !clicked {
+                        return;
+                    }
+                    match &f.action {
+                        FixAction::RunAgain => ask_run(st, live, Vec::new(), acts),
+                        FixAction::CheckSignIn => {
+                            st.view = View::Start;
+                            st.quick_form.loaded = false;
+                        }
+                        FixAction::SetVariable(name) => {
+                            st.vars_window = Some(Some(name.clone()));
+                        }
+                        FixAction::FixTestWithAi => acts.push(Act::Validate),
+                        FixAction::FixApiCode => {
+                            st.codefix_dialog = Some((api_ids.clone(), String::new()));
+                        }
+                        FixAction::OpenStep => {
+                            st.selected = Some(f.step_id.clone());
+                            st.view = View::Steps;
+                        }
                     }
                 });
             });
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} {}",
-                    r.method,
-                    crate::repo_scan::truncate_chars(&r.url, 110)
-                ))
-                .family(egui::FontFamily::Monospace)
-                .size(10.5)
-                .color(ui.visuals().weak_text_color()),
-            );
-            if let Some(n) = &r.note {
-                ui.add(egui::Label::new(egui::RichText::new(n).small()).wrap());
+            if !f.step_name.is_empty() {
+                if ui
+                    .link(egui::RichText::new(&f.step_name).small())
+                    .on_hover_text("Show this step")
+                    .clicked()
+                {
+                    st.selected = Some(f.step_id.clone());
+                    st.view = View::Steps;
+                }
             }
-            if let Some(e) = &r.error {
+            ui.add(egui::Label::new(egui::RichText::new(&f.advice).small()).wrap());
+            if !f.detail.is_empty() {
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(e)
-                            .small()
-                            .color(style::theme_danger(ui.ctx())),
+                        egui::RichText::new(crate::repo_scan::truncate_chars(&f.detail, 400))
+                            .family(egui::FontFamily::Monospace)
+                            .size(10.5)
+                            .color(ui.visuals().weak_text_color()),
                     )
                     .wrap(),
                 );
             }
-            mismatch_grid(ui, r);
-            if !r.unresolved.is_empty() {
-                ui.label(
-                    egui::RichText::new(format!("Missing values: {}", r.unresolved.join(", ")))
-                        .small()
-                        .color(style::theme_warning(ui.ctx())),
+            if !f.blocked.is_empty() {
+                weak(
+                    ui,
+                    format!("Not sent because of this: {}", f.blocked.join(", ")),
                 );
             }
         });
-        ui.add_space(6.0);
+        if n + 1 < found.len() {
+            ui.add_space(6.0);
+        }
     }
+}
+
+/// Deskripsi dan jumlah langkah suite (dulu di panel kanan).
+fn about_suite(ui: &mut egui::Ui, st: &mut IntegrationTestTabState) {
+    section_header(ui, ic::ICON_DESCRIPTION.codepoint, "About this suite", None);
+    if ui
+        .add(
+            egui::TextEdit::multiline(&mut st.suite.description)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .hint_text("Purpose and scope of this suite"),
+        )
+        .changed()
+    {
+        st.mark();
+    }
+    let steps = &st.suite.steps;
+    let count = |p: StepPhase| steps.iter().filter(|s| s.phase == p).count();
+    weak(
+        ui,
+        format!(
+            "{} setup, {} test and {} cleanup step(s) in {} group(s); {} change data.",
+            count(StepPhase::Setup),
+            count(StepPhase::Test),
+            count(StepPhase::Cleanup),
+            st.suite.group_names().len(),
+            st.suite.mutating_steps()
+        ),
+    );
 }
 
 /// Tabel hasil semua langkah, dikelompokkan per blok fase + group.
@@ -4423,7 +4935,7 @@ fn history_view(ui: &mut egui::Ui, st: &mut IntegrationTestTabState) {
         });
     if let Some(n) = pick {
         st.last_run = st.history.get(n).cloned();
-        st.view = View::Report;
+        st.view = View::Results;
     }
 }
 
@@ -4836,6 +5348,15 @@ fn apply(
         }
         Act::CancelCodeFix => jobs::cancel_code_fix(t, &suite.id),
         Act::Proposal(action) => jobs::resolve_proposal(t, &suite.id, action),
+        Act::QuickStart => with_taken_state(t, idx, quick_start),
+        Act::QuickCheckSignIn => with_taken_state(t, idx, quick_check_sign_in),
+        Act::QuickCancel => {
+            jobs::cancel_gen(t, &suite.id);
+            jobs::cancel_validation(t, &suite.id);
+            jobs::stop_run(t, &suite.id);
+            t.integration_tests.login_checks.remove(&suite.id);
+            with_tab_state(t, idx, |st| st.quick = None);
+        }
         Act::CopyMarkdown => {
             let Some(run) = last_run else {
                 t.toasts.info("Run the suite first");

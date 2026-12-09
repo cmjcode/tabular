@@ -131,6 +131,10 @@ pub struct IntegrationTestUi {
     /// Sidebar disembunyikan otomatis untuk tab ini (id tab, visibilitas
     /// sidebar sebelum disembunyikan).
     pub sidebar_auto: Option<(usize, bool)>,
+    /// Percobaan login Quick test (per suite).
+    pub login_checks: HashMap<String, LoginCheckJob>,
+    /// Hasil percobaan login yang belum diambil tab (per suite).
+    pub login_results: HashMap<String, LoginCheckResult>,
 }
 
 /// Perbaikan kode yang sedang disiapkan AI.
@@ -156,6 +160,16 @@ pub struct CheckJob {
     pub started: Instant,
     pub result: Option<Result<String, String>>,
 }
+
+/// Percobaan login Quick test yang sedang berjalan.
+pub struct LoginCheckJob {
+    rx: mpsc::Receiver<LoginCheckResult>,
+    pub started: Instant,
+}
+
+/// Hasil percobaan login: langkah login (sudah berisi lokasi token) dan
+/// lokasi token, atau pesan error.
+pub type LoginCheckResult = Result<(HttpTestStep, crate::http_test_quick::LoginProbe), String>;
 
 /// Validasi suite yang sedang berjalan.
 pub struct ValidateJob {
@@ -351,11 +365,22 @@ pub fn start_step_gen(
     instructions: String,
     mode: StepGenMode,
 ) -> Result<(), String> {
+    let catalogs = project_catalogs(t, suite);
+    start_step_gen_with(t, suite, catalogs, instructions, mode)
+}
+
+/// Seperti [`start_step_gen`], dengan katalog yang sudah disaring (Quick test).
+pub fn start_step_gen_with(
+    t: &mut Tabular,
+    suite: &HttpTestSuite,
+    catalogs: Vec<http_tests::FolderCatalog>,
+    instructions: String,
+    mode: StepGenMode,
+) -> Result<(), String> {
     if t.integration_tests.gens.contains_key(&suite.id) {
         return Err("The AI is already working on this suite".into());
     }
     let (backend, label) = backend(t)?;
-    let catalogs = project_catalogs(t, suite);
     if catalogs.is_empty() && mode == StepGenMode::Append {
         return Err(NO_API_MESSAGE.into());
     }
@@ -402,6 +427,136 @@ pub fn start_suite_gen(t: &mut Tabular, instructions: String) -> Result<(), Stri
         status: format!("Asking {label}"),
     });
     Ok(())
+}
+
+// ─── Quick test: login ──────────────────────────────────────────────────────
+
+/// `true` bila environment aktif project suite bertanda Production.
+pub fn is_production(t: &Tabular, suite: &HttpTestSuite) -> bool {
+    suite_project(t, suite)
+        .and_then(|p| p.active_environment())
+        .and_then(|e| e.environment())
+        == Some(crate::connection_env::Environment::Production)
+}
+
+/// Kirim hanya langkah login di background dan cari lokasi token. `creds`
+/// menimpa nilai `login_user`/`login_password` dari environment (nilai yang
+/// baru diketik di form). Hasil diambil tab dari `login_results`.
+pub fn start_login_check(
+    t: &mut Tabular,
+    suite: &HttpTestSuite,
+    step: HttpTestStep,
+    creds: Vec<(String, String)>,
+) -> Result<(), String> {
+    if t.integration_tests.login_checks.contains_key(&suite.id) {
+        return Err("Sign-in is already being checked".into());
+    }
+    if is_production(t, suite) {
+        return Err(
+            "The active environment is Production. Switch the project to Development or Staging first."
+                .into(),
+        );
+    }
+    let env_vars = project_vars(t, suite);
+    let mut vars = http_tests::initial_vars_with(suite, &env_vars);
+    for (k, v) in creds {
+        if !v.is_empty() {
+            vars.insert(k, v);
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let name = suite.name.clone();
+    std::thread::spawn(move || {
+        let send = crate::http_send::send_blocking;
+        let result = crate::http_test_quick::probe_login(&step, &vars, &send).map(|probe| {
+            let mut step = step;
+            step.extract
+                .retain(|e| e.var != crate::http_test_quick::TOKEN_VAR);
+            if let Some(target) = &probe.token_target {
+                step.extract.push(http_tests::Extract {
+                    var: crate::http_test_quick::TOKEN_VAR.into(),
+                    from: target.clone(),
+                });
+            }
+            (step, probe)
+        });
+        if let Err(e) = &result {
+            log::info!("[INTEGRATION_TEST] sign-in check for '{name}' failed: {e}");
+        }
+        let _ = tx.send(result);
+    });
+    t.integration_tests.login_checks.insert(
+        suite.id.clone(),
+        LoginCheckJob {
+            rx,
+            started: Instant::now(),
+        },
+    );
+    Ok(())
+}
+
+pub fn is_checking_login(t: &Tabular, suite_id: &str) -> bool {
+    t.integration_tests.login_checks.contains_key(suite_id)
+}
+
+fn poll_login_checks(t: &mut Tabular) {
+    let mut done: Vec<(String, LoginCheckResult)> = Vec::new();
+    for (suite_id, job) in &t.integration_tests.login_checks {
+        match job.rx.try_recv() {
+            Ok(r) => done.push((suite_id.clone(), r)),
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                done.push((suite_id.clone(), Err("The sign-in check stopped".into())))
+            }
+        }
+    }
+    for (suite_id, r) in done {
+        t.integration_tests.login_checks.remove(&suite_id);
+        t.integration_tests.login_results.insert(suite_id, r);
+    }
+}
+
+/// Simpan akun login Quick test. Suite milik project dengan environment:
+/// `login_user` di environment aktif, `login_password` di keychain. Selain
+/// itu di variabel suite (dikembalikan `false` agar form bisa memberi tahu).
+/// Password kosong = pertahankan yang tersimpan.
+pub fn save_login_credentials(
+    t: &mut Tabular,
+    suite: &mut HttpTestSuite,
+    user: &str,
+    password: &str,
+) -> Result<bool, String> {
+    use crate::http_test_quick::{LOGIN_PASSWORD_VAR, LOGIN_USER_VAR};
+    let project_id = suite_project(t, suite)
+        .filter(|p| p.active_environment().is_some())
+        .map(|p| p.id.clone());
+    if let Some(id) = project_id {
+        super::project_ui::save_login_vars(
+            t,
+            &id,
+            LOGIN_USER_VAR,
+            user,
+            LOGIN_PASSWORD_VAR,
+            password,
+        )?;
+        // Nilai lama di suite tidak boleh menimpa environment.
+        suite
+            .variables
+            .retain(|(k, _)| k != LOGIN_USER_VAR && k != LOGIN_PASSWORD_VAR);
+        return Ok(true);
+    }
+    let mut set = |key: &str, value: &str, keep_empty: bool| {
+        if value.is_empty() && keep_empty {
+            return;
+        }
+        match suite.variables.iter_mut().find(|(k, _)| k == key) {
+            Some((_, v)) => *v = value.to_string(),
+            None => suite.variables.push((key.to_string(), value.to_string())),
+        }
+    };
+    set(LOGIN_USER_VAR, user, false);
+    set(LOGIN_PASSWORD_VAR, password, true);
+    Ok(false)
 }
 
 // ─── Validasi ───────────────────────────────────────────────────────────────
@@ -887,9 +1042,11 @@ pub fn tick(t: &mut Tabular, ctx: &egui::Context) {
         && ui.validations.is_empty()
         && ui.codefixes.is_empty()
         && ui.checks.is_empty()
+        && ui.login_checks.is_empty()
     {
         return;
     }
+    poll_login_checks(t);
     poll_runs(t);
     poll_db_checks(t);
     poll_gens(t);
@@ -904,6 +1061,7 @@ pub fn tick(t: &mut Tabular, ctx: &egui::Context) {
         || ui.validations.values().any(ValidateJob::is_running)
         || ui.codefixes.values().any(CodeFixJob::is_running)
         || ui.checks.values().any(|c| c.result.is_none())
+        || !ui.login_checks.is_empty()
     {
         ctx.request_repaint_after(Duration::from_millis(150));
     }

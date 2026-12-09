@@ -267,6 +267,63 @@ fn persist(t: &mut Tabular, p: &Project) -> bool {
     }
 }
 
+/// Simpan akun login Quick test di environment aktif project: `user_key`
+/// sebagai variabel biasa, `pass_key` sebagai secret di keychain. Password
+/// kosong = pertahankan secret yang tersimpan. Gagal bila keychain atau file
+/// project tidak bisa ditulis; tidak ada yang dilaporkan berhasil bila gagal.
+pub fn save_login_vars(
+    t: &mut Tabular,
+    project_id: &str,
+    user_key: &str,
+    user: &str,
+    pass_key: &str,
+    password: &str,
+) -> Result<(), String> {
+    let mut p = t
+        .projects
+        .list
+        .iter()
+        .find(|x| x.id == project_id)
+        .cloned()
+        .ok_or_else(|| "Project not found".to_string())?;
+    let env_name = p
+        .active_environment()
+        .map(|e| e.name.clone())
+        .ok_or_else(|| "The project has no environment".to_string())?;
+    let Some(env) = p.environments.iter_mut().find(|e| e.name == env_name) else {
+        return Err("The project has no environment".into());
+    };
+    let mut upsert = |key: &str, value: &str, secret: bool| match env
+        .variables
+        .iter_mut()
+        .find(|v| v.key.trim() == key)
+    {
+        Some(v) => {
+            v.value = value.to_string();
+            v.secret = secret;
+        }
+        None => env.variables.push(project::EnvVar {
+            key: key.to_string(),
+            value: value.to_string(),
+            secret,
+            pending_secret: None,
+        }),
+    };
+    upsert(user_key, user, false);
+    upsert(pass_key, "", true);
+    if !password.is_empty()
+        && !crate::secrets::set_secret(&project::secret_name(&p.id, &env_name, pass_key), password)
+    {
+        return Err("Could not store the password in the system keychain".into());
+    }
+    p.touch();
+    if !persist(t, &p) {
+        return Err("Could not save the project file".into());
+    }
+    replace_project(t, p);
+    Ok(())
+}
+
 pub fn set_active(t: &mut Tabular, id: Option<String>) {
     t.projects.ui.active_id = id;
     save_ui_state(t);

@@ -3,9 +3,9 @@
 //! - jendela "Generate Endpoints": kemajuan pemindaian [`crate::repo_endpoints`]
 //!   dan review hasil, lalu request ditambahkan ke folder dan endpoint
 //!   ditautkan ke tabel diagram yang group-nya memakai repository yang sama;
-//! - jendela "Generate Integration Tests" dari satu atau beberapa folder;
-//!   suite hasilnya dibuka di tab Integration Testing
-//!   (`window_egui::integration_test_ui`);
+//! - menu "Generate Integration Tests" membuka form Quick test di tab
+//!   Integration Testing dengan folder itu sudah dicentang
+//!   (`window_egui::integration_test_ui::open_quick_start`);
 //! - popup daftar folder/group yang saling bertaut.
 //!
 //! Menu konteks sidebar dan diagram hanya punya `egui::Context`, jadi mereka
@@ -19,7 +19,6 @@ use eframe::egui;
 
 use crate::agent::harness::{ProgressStatus, ProgressStep};
 use crate::http_collection::{HttpFolder, save_workspaces};
-use crate::http_tests::{HttpTestSuite, TestGenHandle};
 use crate::models::structs::{DiagramState, GroupRepoDraft};
 use crate::repo_endpoints::{EndpointScanHandle, GeneratedEndpoint};
 use crate::repo_links::{ApplyStats, EndpointTables, FolderRef, GroupRef, RepoIndex};
@@ -173,17 +172,6 @@ struct EndpointWindow {
     task_id: Option<u64>,
 }
 
-struct TestGenWindow {
-    selected: HashSet<String>,
-    instructions: String,
-    handle: Option<TestGenHandle>,
-    progress: Option<JobProgress>,
-    /// `true` = jendela disembunyikan; job tetap berjalan di background.
-    hidden: bool,
-    /// Entri job ini di panel Background Processes.
-    task_id: Option<u64>,
-}
-
 #[derive(Default)]
 struct LinksPopup {
     title: String,
@@ -200,7 +188,6 @@ pub struct HttpRepoUi {
     endpoints: Vec<EndpointWindow>,
     /// Pilihan user untuk batch AI paralel per job (0 = bawaan).
     parallel_batches: usize,
-    test_gen: Option<TestGenWindow>,
     links: Option<LinksPopup>,
 }
 
@@ -652,7 +639,6 @@ pub fn render(app: &mut Tabular, ctx: &egui::Context) {
     ui.sync_background_tasks(app);
     ui.render_editor(app, ctx);
     ui.render_endpoints(app, ctx);
-    ui.render_test_gen(app, ctx);
     ui.render_links(app, ctx);
     app.http_repo = ui;
 }
@@ -712,14 +698,11 @@ impl HttpRepoUi {
                 }
             }
             RepoAction::GenerateTests { folder_id } => {
-                self.test_gen = Some(TestGenWindow {
-                    selected: folder_id.into_iter().collect(),
-                    instructions: String::new(),
-                    handle: None,
-                    progress: None,
-                    hidden: false,
-                    task_id: None,
-                });
+                // Form Quick test di tab Integration Testing, folder sudah dicentang.
+                crate::window_egui::integration_test_ui::open_quick_start(
+                    app,
+                    folder_id.into_iter().collect(),
+                );
             }
             RepoAction::OpenSuites => {
                 crate::window_egui::integration_test_ui::open_for_active_project(app);
@@ -955,44 +938,6 @@ impl HttpRepoUi {
             }
             true
         });
-        let mut close_test_gen = false;
-        if let Some(win) = self.test_gen.as_mut()
-            && (win.handle.is_some() || win.task_id.is_some())
-        {
-            let (steps, started_at, last_activity_at) = match &win.progress {
-                Some(p) => (p.steps.as_slice(), p.started_at, p.last_activity_at),
-                None => (&[][..], None, None),
-            };
-            let out = tasks.mirror(
-                &mut win.task_id,
-                Snapshot {
-                    owner: TaskOwner::HttpRepo,
-                    title: "Generate integration tests",
-                    subtitle: "",
-                    steps,
-                    started_at,
-                    last_activity_at,
-                    hidden: win.hidden,
-                    result: win.handle.is_none().then(|| Ok(String::new())),
-                },
-            );
-            seen.extend(win.task_id);
-            if out.show {
-                win.hidden = false;
-            }
-            if out.cancel
-                && let Some(h) = win.handle.take()
-            {
-                h.cancel();
-                if let Some(p) = win.progress.as_mut() {
-                    p.finish(Some("Cancelled".into()));
-                }
-                close_test_gen = win.hidden;
-            }
-        }
-        if close_test_gen {
-            self.test_gen = None;
-        }
         tasks.retain_owner(TaskOwner::HttpRepo, &seen);
     }
 
@@ -1031,71 +976,6 @@ impl HttpRepoUi {
         if !applied.is_empty() {
             self.endpoints
                 .retain(|w| !(w.auto && w.handle.is_none() && applied.contains(&w.folder_id)));
-        }
-
-        let mut generated: Option<Vec<HttpTestSuite>> = None;
-        if let Some(win) = self.test_gen.as_mut()
-            && let (Some(handle), Some(progress)) = (win.handle.as_ref(), win.progress.as_mut())
-        {
-            busy = true;
-            let mut finished = false;
-            loop {
-                match handle.rx.try_recv() {
-                    Ok(RepoJobEvent::Progress(step)) => progress.step(step),
-                    Ok(RepoJobEvent::Activity) => progress.last_activity_at = Some(Instant::now()),
-                    Ok(RepoJobEvent::Finished(result)) => {
-                        match result {
-                            Ok(suites) => {
-                                progress.finish(None);
-                                generated = Some(suites);
-                            }
-                            Err(e) => progress.finish(Some(e)),
-                        }
-                        finished = true;
-                        break;
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        progress.finish(Some("Test generation stopped unexpectedly".into()));
-                        finished = true;
-                        break;
-                    }
-                }
-            }
-            if finished {
-                win.handle = None;
-                if win.hidden {
-                    // Gagal di background: munculkan lagi jendelanya.
-                    win.hidden = false;
-                    if let Some(e) = &progress.error {
-                        app.toasts
-                            .error(format!("Generating integration tests failed: {e}"));
-                    }
-                }
-            }
-        }
-        if let Some(mut suites) = generated {
-            let mut saved = 0;
-            let project_id = crate::window_egui::project_ui::active(app).map(|p| p.id.clone());
-            for s in &mut suites {
-                s.project_id = project_id.clone();
-                match crate::http_tests::save_suite(s) {
-                    Ok(()) => saved += 1,
-                    Err(e) => app.toasts.error(e),
-                }
-            }
-            let steps: usize = suites.iter().map(|s| s.steps.len()).sum();
-            app.toasts.success(format!(
-                "Generated {saved} integration test suite(s) with {steps} step(s)"
-            ));
-            self.test_gen = None;
-            if let Some(first) = suites.first() {
-                crate::window_egui::integration_test_ui::open_suite(app, &first.id);
-            }
-            // Jalankan suite baru terhadap server dan biarkan AI memperbaikinya.
-            for s in &suites {
-                crate::window_egui::integration_test_jobs::auto_validate(app, s);
-            }
         }
 
         if busy {
@@ -1535,160 +1415,6 @@ impl HttpRepoUi {
             return None;
         }
         Some(win)
-    }
-
-    fn render_test_gen(&mut self, app: &mut Tabular, ctx: &egui::Context) {
-        if self.test_gen.as_ref().is_some_and(|w| w.hidden) {
-            return; // berjalan di background; dibuka lagi dari panel sidebar
-        }
-        let Some(mut win) = self.test_gen.take() else {
-            return;
-        };
-        let mut open = true;
-        let mut generate = false;
-        let mut cancel = false;
-        let folders: Vec<(String, String, String, usize, bool)> =
-            crate::http_collection::all_folders(&app.yaak_workspaces)
-                .into_iter()
-                .map(|(ws, f)| {
-                    (
-                        f.id.clone(),
-                        ws.name.clone(),
-                        f.name.clone(),
-                        f.all_requests().len(),
-                        f.has_repository(),
-                    )
-                })
-                .collect();
-        let running = win.progress.as_ref().is_some_and(|p| p.running);
-        egui::Window::new("Generate Integration Tests")
-            .id(egui::Id::new("http_repo_test_gen"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_size(egui::vec2(560.0, 520.0))
-            .show(ctx, |ui| {
-                ui.label(
-                    egui::RichText::new(
-                        "Pick one or more HTTP API folders; they can come from different \
-                         repositories. The AI designs end-to-end flows across them, with \
-                         variables, extracted ids and assertions. Nothing is sent until you run \
-                         a suite.",
-                    )
-                    .small()
-                    .weak(),
-                );
-                ui.add_space(6.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("http_repo_test_gen_folders")
-                    .max_height(240.0)
-                    .show(ui, |ui| {
-                        if folders.is_empty() {
-                            small_weak(ui, "No HTTP API folders yet.");
-                        }
-                        for (id, ws, name, count, repo) in &folders {
-                            let mut on = win.selected.contains(id);
-                            ui.add_enabled_ui(!running && *count > 0, |ui| {
-                                let git = if *repo {
-                                    format!("  {}", egui_icons::icons::MDI_GIT.codepoint)
-                                } else {
-                                    String::new()
-                                };
-                                let text = format!("{ws} / {name}  ({count} request(s)){git}");
-                                if ui.checkbox(&mut on, text).changed() {
-                                    if on {
-                                        win.selected.insert(id.clone());
-                                    } else {
-                                        win.selected.remove(id);
-                                    }
-                                }
-                            });
-                        }
-                    });
-                ui.add_space(6.0);
-                ui.label("Focus (optional)");
-                ui.add_enabled(
-                    !running,
-                    egui::TextEdit::multiline(&mut win.instructions)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(
-                            "e.g. checkout flow from cart to payment, include auth failures",
-                        ),
-                );
-                ui.add_space(6.0);
-                if let Some(p) = &win.progress {
-                    p.show(ui);
-                    if let Some(e) = &p.error {
-                        ui.colored_label(ui.visuals().error_fg_color, e);
-                    }
-                }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if running {
-                        if ui.button("Cancel").clicked() {
-                            cancel = true;
-                        }
-                        if ui
-                            .button("Process in Background")
-                            .on_hover_text(
-                                "Hide this window and keep working. Follow it in Background \
-                                 Processes at the bottom of the sidebar.",
-                            )
-                            .clicked()
-                        {
-                            win.hidden = true;
-                        }
-                    } else if ui
-                        .add_enabled(
-                            !win.selected.is_empty(),
-                            crate::diagram_repo::accent_button(ui, "Generate Tests"),
-                        )
-                        .clicked()
-                    {
-                        generate = true;
-                    }
-                    if ui.button("Open Integration Tests…").clicked() {
-                        request(ui.ctx(), RepoAction::OpenSuites);
-                    }
-                });
-            });
-        if cancel && let Some(h) = win.handle.take() {
-            h.cancel();
-            if let Some(p) = win.progress.as_mut() {
-                p.finish(Some("Cancelled".into()));
-            }
-        }
-        if !open {
-            if let Some(h) = win.handle.take() {
-                h.cancel();
-            }
-            return;
-        }
-        if generate {
-            let (backend, label, note) = chat_backend(app);
-            match backend {
-                None => app.toasts.error(note.unwrap_or_else(|| {
-                    "No AI backend is ready. Configure one in the AI Assistant panel.".into()
-                })),
-                Some(backend) => {
-                    let catalogs: Vec<crate::http_tests::FolderCatalog> =
-                        crate::http_collection::all_folders(&app.yaak_workspaces)
-                            .into_iter()
-                            .filter(|(_, f)| win.selected.contains(&f.id))
-                            .map(|(_, f)| crate::http_tests::FolderCatalog::from_folder(f))
-                            .collect();
-                    win.progress = Some(JobProgress::start());
-                    win.handle = Some(crate::http_tests::spawn_generate(
-                        backend,
-                        label,
-                        catalogs,
-                        win.instructions.clone(),
-                    ));
-                }
-            }
-        }
-        self.test_gen = Some(win);
     }
 
     fn render_links(&mut self, app: &mut Tabular, ctx: &egui::Context) {

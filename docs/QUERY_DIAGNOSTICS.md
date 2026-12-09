@@ -2,7 +2,7 @@
 
 Tabular checks your query while you type and underlines mistakes before you run it.
 Errors get a red wavy underline, warnings a yellow one. A dot (error) or triangle
-(warning) appears next to the line number, and a counter in the bottom-right corner of the
+(warning) appears next to the line number, and a counter in the bottom-left corner of the
 editor shows how many problems the query has.
 
 Hover an underline to open a card that explains the problem: what is wrong, why it matters,
@@ -122,9 +122,12 @@ buttons in the Problems list.
 
 ## Problems list and navigation
 
-- Click the counter in the bottom-right corner of the editor, or use
-  **Edit > Show Problems**, to list every problem with its line and column. Click a row to
-  move the cursor there.
+- Click the counter in the bottom-left corner of the editor, or use
+  **Edit > Show Problems**, to open the Problems popup at the error. It opens right below
+  (or above) the line with the error and lists only the problems on that line, with their
+  code, line and column. If the cursor is not on a line with a problem, it first moves to
+  the next one. The arrow buttons in the popup step to the previous or next problem, and the
+  popup follows. It closes when the cursor leaves the line.
 - **Edit > Next Problem** (F8) and **Edit > Previous Problem** (Shift+F8) move between
   problems.
 - **Go to error** in the result area uses the same location as the error mark.

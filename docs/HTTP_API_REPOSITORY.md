@@ -251,6 +251,45 @@ button in the top bar, next to the project name. The tab opens the project's
 most recent suite, or a new empty suite when the project has none yet. A suite
 is an ordered list of HTTP steps that pass data to each other.
 
+The tab has four views at the top right: **Quick test**, **Results**, **Steps**
+and **History**. An empty suite opens on **Quick test**; a suite that has run
+before opens on **Results**.
+
+### Quick test
+
+**Quick test** is a short form for testing an API without building steps by
+hand:
+
+1. **Server**: the project, its active environment and the base URL of each API
+   folder. Production is refused; switch the project to Development or Staging.
+2. **Sign in**: pick the sign-in request (Tabular suggests requests that look
+   like a login: a POST to a path such as `/login`, `/auth` or `/token` with a
+   password field), choose **No sign-in**, or **Let AI find it**. Enter the
+   user name and password. **Check sign-in** sends only that request and shows
+   whether it worked and where the token is (a JSON field, a header or a
+   cookie).
+3. **What to test**: tick the API folders and, inside each folder, the areas
+   (the first path segment, e.g. `orders`). Choose the depth:
+   - **Quick check**: one step per GET endpoint without path parameters, which
+     must answer below 400. No AI, no data is created, runs right away.
+   - **Full flows**: the AI designs create, read, update and delete flows with
+     cleanup, then the steps are validated against the server and fixed (see
+     below). An optional focus text steers the AI.
+
+**Start** saves the choices in the suite, signs in, creates the steps and runs
+them; the form shows the progress and **Cancel** stops it. When it finishes,
+the tab switches to **Results**.
+
+The account is stored as `{{login_user}}` and `{{login_password}}`. In a
+project with an environment, the user name goes to the environment and the
+password to the OS keychain; otherwise both are suite variables. The password
+is never sent to the AI: prompts only name the `{{login_password}}` variable.
+The sign-in step is a Setup step with id `s_login` that keeps the token in
+`{{token}}`; other steps send it as `Bearer {{token}}`.
+
+Right-click an API folder and choose **Generate Integration Tests (AI)…** to
+open the same form with that folder ticked.
+
 ### Steps, phases and groups
 
 Each step has a **phase**, and the list always shows the execution order:
@@ -323,6 +362,9 @@ replaced by variables such as `{{token}}`.
 Click **Generate with AI** in the tab toolbar and describe the flow, for example
 *"Purchasing: create vendor, create PO, approve, receive goods"*.
 
+For a new suite, **Quick test** is usually faster: it picks the sign-in
+request and the endpoints for you.
+
 - **Add steps** appends steps to the suite, in the selected group. The AI
   reuses ids that existing steps already extract.
 - **Add missing cleanup** adds cleanup steps for data that is not removed yet.
@@ -332,8 +374,8 @@ Click **Generate with AI** in the tab toolbar and describe the flow, for example
 The AI receives the endpoint catalog (method, path, name, auth type, query
 names, tables and redacted body examples, never auth values). It is asked to
 use `{{run_id}}` in created names and codes, and to add a cleanup step for
-every step that creates data. You can also start from a folder: right-click it
-and choose **Generate Integration Tests (AI)…**.
+every step that creates data. Starting from a folder (**Generate Integration
+Tests (AI)…**) opens the **Quick test** form with that folder ticked.
 
 ### Validating generated steps
 
@@ -439,19 +481,34 @@ server to start.
 Runs continue in the background when you switch tabs. They appear in the
 Background Tasks panel.
 
-### Report and validation evidence
+### Results and validation evidence
 
-Switch between **Steps**, **Report** and **History** at the top right of the
-tab. The **Report** view shows the last run from top to bottom:
+The **Results** view shows the last run from top to bottom:
 
 1. The verdict with a one-sentence summary, and **Open full report** and
    **Export**.
-2. Four numbers: passed, failed, not sent (blocked) and the pass rate against
-   the pass criterion. **More statistics** opens the rest.
-3. **Needs attention**: one card per failed or blocked step, with expected
-   versus actual values. Click the step name to open it.
-4. **All steps**, **By group**, **Test data cleanup**, **Endpoint coverage**
-   and **Unstable steps**.
+2. **What to fix**: one card per cause, not per step. Each card says who has
+   to act and offers one button:
+
+   | Owner | Cause | Button |
+   |---|---|---|
+   | Environment | Server not reachable or no answer | **Run again** |
+   | Environment | Sign-in failed, or 401/403 on a step that expects success | **Check sign-in** |
+   | Environment | A `{{variable}}` without a value | **Set** *variable* |
+   | API bug | Server error (5xx), or the API reports success but the database check differs | **Fix the API code with AI** |
+   | Test | Endpoint not found (404/405), request rejected (400/409/422), cleanup failed | **Fix the test with AI** |
+   | Test | Test data left behind after the run | **Open step** |
+   | Check | The answer differs from what the step expects; either side may be wrong | **Fix the test with AI** |
+
+   Steps that were not sent because of an earlier failure are listed under
+   that failure's card instead of as separate cards.
+3. **Details** (open when nothing needs fixing): passed, failed, not sent and
+   pass rate, **All steps**, **By group**, **Test data cleanup**, the suite
+   description, **Endpoint coverage** and **Unstable steps**.
+
+The same "What to fix" list is in the Markdown, HTML and JSON reports, printed
+by `tabular test`, and returned by the MCP tools `run_test_suite` and
+`get_test_run` as `findings`.
 
 The **History** view lists earlier runs; **Open report** shows one of them.
 Statistics use ISTQB terms and follow the ISO/IEC/IEEE 29119-3 test completion

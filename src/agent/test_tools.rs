@@ -83,6 +83,8 @@ pub struct SuiteRunReport {
     /// Laporan HTML lengkap di disk.
     pub report_path: Option<String>,
     pub preflight_error: Option<String>,
+    /// What to fix, environment problems first.
+    pub findings: Vec<FindingInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
@@ -120,6 +122,38 @@ pub struct StepDetail {
     pub burst: Vec<String>,
 }
 
+/// Satu hal yang harus diperbaiki (lihat [`crate::http_test_findings`]).
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct FindingInfo {
+    /// `environment`, `api`, `test` atau `unknown`: siapa yang harus memperbaiki.
+    pub owner: String,
+    /// Mis. `server_error`, `request_rejected`, `missing_value`.
+    pub kind: String,
+    /// Langkah penyebab; kosong untuk temuan tingkat run.
+    pub step_id: String,
+    pub title: String,
+    pub detail: String,
+    pub advice: String,
+    /// Langkah yang tidak dikirim karena temuan ini.
+    pub blocked: Vec<String>,
+}
+
+fn finding_infos(suite: &HttpTestSuite, run: &TestRun) -> Vec<FindingInfo> {
+    let tag = |v: serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    crate::http_test_findings::findings(suite, run)
+        .into_iter()
+        .map(|f| FindingInfo {
+            owner: tag(serde_json::to_value(f.owner).unwrap_or_default()),
+            kind: tag(serde_json::to_value(f.kind).unwrap_or_default()),
+            step_id: f.step_id,
+            title: f.title,
+            detail: f.detail,
+            advice: f.advice,
+            blocked: f.blocked,
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct TestRunDetail {
     pub run_id: String,
@@ -130,6 +164,8 @@ pub struct TestRunDetail {
     pub verdict: String,
     pub steps: Vec<StepDetail>,
     pub residue: Vec<String>,
+    /// What to fix, environment problems first.
+    pub findings: Vec<FindingInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
@@ -362,6 +398,7 @@ pub fn execute_suite_run(
         steps: run.results.iter().map(step_summary).collect(),
         report_path,
         preflight_error: run.preflight_error.clone(),
+        findings: finding_infos(&suite, &run),
     }
 }
 
@@ -554,6 +591,7 @@ impl HeadlessSession {
                     .iter()
                     .map(|r| format!("{} ({} {}): {}", r.step_name, r.method, r.url, r.reason))
                     .collect(),
+                findings: finding_infos(s, &run),
                 steps,
             });
         }
