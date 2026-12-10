@@ -76,17 +76,28 @@ pub fn build_plan_prompts(
 fn re_secret_value() -> &'static regex::Regex {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| {
+        // Kunci mirip secret, lalu seluruh sisa nilai sampai akhir baris, `,` atau `;`
+        // (menutup `Hash::make('x')`, `Bearer abc`, `base64:...`).
         regex::Regex::new(
-            r#"(?i)((?:password|passwd|secret|token|api[_-]?key|pwd)\w*["']?\s*(?:[:=]|\bis\b)\s*)\S+"#,
+            r#"(?i)((?:password|passwd|secret|token|api[_-]?key|pwd|key|credential|auth|private|access|dsn|database_url)\w*["']?\s*(?:=>|[:=]|\bis\b)\s*)[^\n,;]+"#,
         )
         .expect("regex secret valid")
     })
 }
 
-/// Samarkan nilai secret di teks bebas dari AI: nilai berkutip lewat
-/// `redact_code_secrets`, nilai tanpa kutip (`password: x`, `... is x`) lewat regex.
+fn re_url_userinfo() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r#"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@"#)
+            .expect("regex userinfo valid")
+    })
+}
+
+/// Samarkan nilai secret di teks bebas dari AI atau file repository: userinfo URL,
+/// nilai berkutip lewat `redact_code_secrets`, nilai tanpa kutip lewat regex.
 fn scrub(s: &str) -> String {
-    let a = crate::repo_endpoints::redact_code_secrets(s);
+    let u = re_url_userinfo().replace_all(s, format!("${{1}}{}@", crate::http_ai::REDACTED));
+    let a = crate::repo_endpoints::redact_code_secrets(&u);
     re_secret_value()
         .replace_all(&a, format!("${{1}}{}", crate::http_ai::REDACTED))
         .into_owned()
@@ -369,36 +380,67 @@ pub fn precheck(
     suite_vars: &[(String, String)],
     send: &dyn Fn(crate::http_send::RequestSpec) -> HttpClientResponse,
 ) -> Precheck {
-    let servers = catalogs
-        .iter()
-        .map(|c| {
-            server_row(set, c, env_vars, suite_vars, |url| {
-                if url.trim().is_empty() {
-                    return ServerCheck::NotChecked("no server address".into());
-                }
-                let saved = crate::http_collection::SavedRequest {
-                    method: crate::models::structs::HttpMethod::GET,
-                    url: url.to_string(),
-                    ..Default::default()
-                };
-                let resp = send(crate::http_send::RequestSpec::from_saved(&saved));
-                match resp.error {
-                    Some(e) => ServerCheck::Unreachable(scrub(&e)),
-                    None => ServerCheck::Reachable(resp.status),
-                }
-            })
-        })
-        .collect();
+    precheck_with_cancel(
+        set,
+        catalogs,
+        env_vars,
+        suite_vars,
+        send,
+        &AtomicBool::new(false),
+    )
+    .unwrap_or_else(|| Precheck {
+        servers: Vec::new(),
+        login: LoginCheck::NotChecked("cancelled".into()),
+    })
+}
 
-    // Variabel: env ditimpa suite.
+/// Seperti [`precheck`], tetapi berhenti (`None`) begitu `cancel` menyala.
+pub fn precheck_with_cancel(
+    set: &BusinessFlowSet,
+    catalogs: &[FolderCatalog],
+    env_vars: &HashMap<String, String>,
+    suite_vars: &[(String, String)],
+    send: &dyn Fn(crate::http_send::RequestSpec) -> HttpClientResponse,
+    cancel: &AtomicBool,
+) -> Option<Precheck> {
+    let mut servers = Vec::new();
+    for c in catalogs {
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        servers.push(server_row(set, c, env_vars, suite_vars, |url| {
+            if url.trim().is_empty() {
+                return ServerCheck::NotChecked("no server address".into());
+            }
+            let saved = crate::http_collection::SavedRequest {
+                method: crate::models::structs::HttpMethod::GET,
+                url: url.to_string(),
+                ..Default::default()
+            };
+            let resp = send(crate::http_send::RequestSpec::from_saved(&saved));
+            match resp.error {
+                Some(e) => ServerCheck::Unreachable(scrub(&e)),
+                None => ServerCheck::Reachable(resp.status),
+            }
+        }));
+    }
+
+    // Variabel: env ditimpa suite; khusus base URL, K13 menang: yang dicek
+    // adalah URL efektif yang sama dengan baris server.
     let mut vars = env_vars.clone();
     for (k, v) in suite_vars {
         vars.insert(k.clone(), v.clone());
     }
-    Precheck {
+    for (c, row) in catalogs.iter().zip(&servers) {
+        vars.insert(c.base_var.clone(), row.url.clone());
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return None;
+    }
+    Some(Precheck {
         servers,
         login: login_check(set, catalogs, &vars, send),
-    }
+    })
 }
 
 fn login_check(
@@ -411,7 +453,8 @@ fn login_check(
     let Some(l) = &set.login else {
         return LoginCheck::NotChecked("no sign-in request found".into());
     };
-    if !(vars.contains_key(q::LOGIN_USER_VAR) && vars.contains_key(q::LOGIN_PASSWORD_VAR)) {
+    let saved = |k: &str| vars.get(k).is_some_and(|v| !v.trim().is_empty());
+    if !(saved(q::LOGIN_USER_VAR) && saved(q::LOGIN_PASSWORD_VAR)) {
         return LoginCheck::NotChecked("no saved password".into());
     }
     let Some((cat, req)) = q::find_request(catalogs, &l.request_id) else {
@@ -421,7 +464,7 @@ fn login_check(
     let step = q::login_step(cat, req, &cand, None);
     match q::probe_login(&step, vars, send) {
         Ok(p) => LoginCheck::SignedIn(p.token_target.unwrap_or_else(|| "no token".into())),
-        Err(e) => LoginCheck::Failed(e),
+        Err(e) => LoginCheck::Failed(scrub(&e)),
     }
 }
 
@@ -509,6 +552,21 @@ pub fn collect_hints(root: &Path, cancel: &AtomicBool) -> String {
                 continue;
             }
             if is_seed {
+                let ext = low.rsplit_once('.').map_or("", |(_, e)| e);
+                const EXTS: [&str; 14] = [
+                    "php", "js", "ts", "py", "rb", "go", "rs", "java", "kt", "cs", "json", "yml",
+                    "yaml", "sql",
+                ];
+                if !EXTS.contains(&ext) {
+                    continue;
+                }
+                // Dump SQL besar bukan petunjuk, dan bisa memuat data nyata.
+                if ext == "sql"
+                    && e.metadata()
+                        .map_or(true, |m| m.len() > HINT_FILE_BYTES as u64)
+                {
+                    continue;
+                }
                 seeds += 1;
             }
             if let Some(body) = read_head(&e.path(), HINT_FILE_BYTES) {
@@ -643,6 +701,9 @@ fn run_repo_plan(
         Some(format!("{} flow(s) proposed", set.flows.len())),
         ProgressStatus::Done,
     ));
+    if cancel.load(Ordering::SeqCst) {
+        return Err(RepoScanError::Cancelled);
+    }
     set.repo_key = repo_scan::repo_key_for(input.repo_url.as_deref(), input.repo_path.as_deref());
     set.generated_at = chrono::Utc::now().to_rfc3339();
     set.backend = input.backend_label.clone();
@@ -664,13 +725,16 @@ fn run_repo_plan(
     } else {
         let label = "Checking the server and sign-in";
         let _ = tx.send(step(5, label, None, ProgressStatus::Active));
-        let p = precheck(
+        let Some(p) = precheck_with_cancel(
             &set,
             &input.catalogs,
             &input.env_vars,
             &input.suite_vars,
             &crate::http_send::send_blocking,
-        );
+            cancel,
+        ) else {
+            return Err(RepoScanError::Cancelled);
+        };
         let _ = tx.send(step(5, label, None, ProgressStatus::Done));
         p
     };
@@ -998,12 +1062,98 @@ mod tests {
         loop {
             match h.rx.recv_timeout(std::time::Duration::from_secs(20)) {
                 Ok(RepoPlanEvent::Finished(r)) => {
-                    assert!(r.is_err());
+                    let e = r.expect_err("must fail");
+                    assert!(
+                        e.contains("/nonexistent/xyz") || e.to_lowercase().contains("not found"),
+                        "{e}"
+                    );
                     break;
                 }
                 Ok(_) => {}
                 Err(e) => panic!("no result: {e}"),
             }
         }
+    }
+
+    fn login_url_capture(
+        env: HashMap<String, String>,
+        suite: Vec<(String, String)>,
+        set: &BusinessFlowSet,
+    ) -> (Precheck, Vec<String>) {
+        let mut vars = env;
+        vars.insert("login_user".into(), "a@b.c".into());
+        vars.insert("login_password".into(), "Sup3rSecret".into());
+        let urls = std::cell::RefCell::new(Vec::new());
+        // Request login perlu URL nyata agar origin-nya diganti `{{base_var}}`.
+        let mut cat = catalog();
+        cat.requests[0].url = "http://staging.example.com/auth/login".into();
+        let p = precheck(set, &[cat], &vars, &suite, &|spec| {
+            urls.borrow_mut().push(spec.full_url());
+            resp(200, r#"{"token":"abcdefghijkl"}"#, None)
+        });
+        (p, urls.into_inner())
+    }
+
+    #[test]
+    fn precheck_login_uses_proposal_url() {
+        // Hanya usulan AI (http://localhost:8080) yang menyuplai URL.
+        let (p, urls) = login_url_capture(HashMap::new(), Vec::new(), &plan_set());
+        assert_eq!(p.login, LoginCheck::SignedIn("json:$.token".into()));
+        assert!(urls.len() >= 2);
+        assert!(
+            urls.iter().all(|u| u.starts_with("http://localhost:8080")),
+            "{urls:?}"
+        );
+    }
+
+    #[test]
+    fn precheck_login_uses_env_over_suite_url() {
+        let env: HashMap<String, String> =
+            [("base_url_shop_api".to_string(), "http://env:1".to_string())].into();
+        let suite = vec![(
+            "base_url_shop_api".to_string(),
+            "http://suite:2".to_string(),
+        )];
+        let (p, urls) = login_url_capture(env, suite, &plan_set());
+        assert_eq!(p.login, LoginCheck::SignedIn("json:$.token".into()));
+        assert!(
+            urls.iter().all(|u| u.starts_with("http://env:1")),
+            "{urls:?}"
+        );
+    }
+
+    #[test]
+    fn precheck_stops_when_cancelled() {
+        let cancel = AtomicBool::new(true);
+        let r = precheck_with_cancel(
+            &plan_set(),
+            &[catalog()],
+            &HashMap::new(),
+            &[],
+            &|_| resp(200, "", None),
+            &cancel,
+        );
+        assert!(r.is_none());
+    }
+
+    #[test]
+    fn scrub_redacts_common_env_and_seeder_secrets() {
+        let text = "APP_KEY=base64:abcDEF123\nDATABASE_URL=postgres://user:pass@host/db\n\
+                    AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\nSTRIPE_KEY=sk_live_9999\n\
+                    'password' => Hash::make('secret123'),\n\
+                    'password' => bcrypt('x'),\nGET /vendors/:id\nPORT=8080";
+        let out = scrub(text);
+        for leak in [
+            "base64:abc",
+            "user:pass",
+            "sk_live_",
+            "secret123",
+            "AKIAIOSFODNN7EXAMPLE",
+            "bcrypt('x')",
+        ] {
+            assert!(!out.contains(leak), "{leak} leaked: {out}");
+        }
+        assert_eq!(scrub("GET /vendors/:id"), "GET /vendors/:id");
+        assert_eq!(scrub("PORT=8080"), "PORT=8080");
     }
 }
