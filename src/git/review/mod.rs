@@ -11,6 +11,7 @@ pub mod gitlab;
 pub mod http;
 pub mod local;
 pub mod prompt;
+pub mod sql_in_diff;
 pub mod types;
 
 pub use types::*;
