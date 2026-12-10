@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use serde::Deserialize;
 
 use super::http::{client, send_json, send_text};
-use super::types::{ChangedFile, FileStatus, MergeMethod, MergeRequest, MrState, Provider};
+use super::types::{
+    ChangedFile, FileStatus, MergeMethod, MergeRequest, MrState, Provider, Verdict,
+};
 use crate::git::GitError;
 
 const BASE: &str = "https://api.github.com";
@@ -285,6 +287,38 @@ pub fn post_comment(token: &str, mr: &MergeRequest, text: &str) -> Result<(), Gi
     send_text(with_headers(client()?.post(url), token).json(&body)).map(|_| ())
 }
 
+/// Body `POST /repos/{repo}/pulls/{n}/reviews`: `{"event": "APPROVE" |
+/// "REQUEST_CHANGES", "body": body}`; `body` kosong dihilangkan.
+pub fn review_body(verdict: Verdict, body: &str) -> serde_json::Value {
+    let event = match verdict {
+        Verdict::Approve => "APPROVE",
+        Verdict::RequestChanges => "REQUEST_CHANGES",
+    };
+    let body = body.trim();
+    if body.is_empty() {
+        serde_json::json!({ "event": event })
+    } else {
+        serde_json::json!({ "event": event, "body": body })
+    }
+}
+
+/// Kirim review PR (approve / request changes). GitHub menolak request
+/// changes tanpa body dan review atas PR milik sendiri; pesannya diteruskan.
+pub fn submit_review(
+    token: &str,
+    mr: &MergeRequest,
+    verdict: Verdict,
+    body: &str,
+) -> Result<(), GitError> {
+    let url = format!(
+        "{BASE}/repos/{}/pulls/{}/reviews",
+        repo_path(&mr.repo_full_name),
+        mr.number
+    );
+    let payload = review_body(verdict, body);
+    send_text(with_headers(client()?.post(url), token).json(&payload)).map(|_| ())
+}
+
 fn map_issue(issue: GhIssue) -> MergeRequest {
     // repository_url: https://api.github.com/repos/owner/name
     let full = issue
@@ -369,6 +403,19 @@ fn map_file_status(s: &str) -> FileStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_review_body_events() {
+        use crate::git::review::types::Verdict;
+        assert_eq!(
+            review_body(Verdict::Approve, ""),
+            serde_json::json!({ "event": "APPROVE" })
+        );
+        assert_eq!(
+            review_body(Verdict::RequestChanges, "fix x"),
+            serde_json::json!({ "event": "REQUEST_CHANGES", "body": "fix x" })
+        );
+    }
 
     #[test]
     fn maps_search_issue() {

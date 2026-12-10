@@ -496,6 +496,35 @@ fn render_actions(
             let body = st.comment.trim().to_string();
             git_jobs::post_comment(t, tab_id, st, body);
         }
+        let open = mr.state == MrState::Open;
+        let approve_hint = if mr.is_draft {
+            "Draft requests cannot be approved"
+        } else {
+            "Approve on the provider; the comment, if any, is sent with it"
+        };
+        if ui
+            .add_enabled(
+                open && !busy && !mr.is_draft,
+                style::btn_primary_ctx(&ctx, "Approve"),
+            )
+            .on_hover_text(approve_hint)
+            .on_disabled_hover_text(approve_hint)
+            .clicked()
+        {
+            st.confirm = Some(MrConfirm::Approve);
+        }
+        let has_reason = !st.comment.trim().is_empty();
+        if ui
+            .add_enabled(
+                open && !busy && has_reason,
+                style::btn_secondary("Request changes"),
+            )
+            .on_hover_text("Send the comment as the reasons for the requested changes")
+            .on_disabled_hover_text("Write the reasons in the comment box first")
+            .clicked()
+        {
+            st.confirm = Some(MrConfirm::RequestChanges);
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let open = mr.state == MrState::Open;
             if ui
@@ -567,6 +596,32 @@ fn render_confirm(
             ),
             "Close",
             true,
+        ),
+        MrConfirm::Approve => (
+            "Approve merge request",
+            format!(
+                "Approve {} \"{}\" as you on {}?{}",
+                mr.display_number(),
+                mr.title,
+                mr.provider.label(),
+                if st.comment.trim().is_empty() {
+                    ""
+                } else {
+                    " Your comment is sent with the approval."
+                }
+            ),
+            "Approve",
+            false,
+        ),
+        MrConfirm::RequestChanges => (
+            "Request changes",
+            format!(
+                "Request changes on {} \"{}\" with your comment as the reasons?",
+                mr.display_number(),
+                mr.title
+            ),
+            "Request changes",
+            false,
         ),
     };
     match git_view::confirm_dialog(

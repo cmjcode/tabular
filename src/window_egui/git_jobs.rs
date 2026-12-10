@@ -91,6 +91,10 @@ pub enum GitView {
 pub enum MrConfirm {
     Merge,
     Close,
+    /// Approve di provider; komentar ikut sebagai body review.
+    Approve,
+    /// Request changes; komentar (wajib) jadi alasannya.
+    RequestChanges,
 }
 
 #[derive(Debug, Clone)]
@@ -1508,9 +1512,11 @@ pub fn mr_action(t: &mut Tabular, tab_id: usize, st: &mut GitTabState, action: M
     };
     let access = t.git.provider_access();
     let (mr, method, message) = (mr.clone(), st.merge_method, st.merge_message.clone());
+    let body = st.comment.trim().to_string();
     st.busy = Some(match action {
         MrConfirm::Merge => "Merging…".to_string(),
         MrConfirm::Close => "Closing…".to_string(),
+        MrConfirm::Approve | MrConfirm::RequestChanges => "Submitting review…".to_string(),
     });
     log::info!(
         "[GIT] {:?} {} {}",
@@ -1524,6 +1530,12 @@ pub fn mr_action(t: &mut Tabular, tab_id: usize, st: &mut GitTabState, action: M
         res: match action {
             MrConfirm::Merge => review::merge(&access, &mr, method, &message),
             MrConfirm::Close => review::close(&access, &mr),
+            MrConfirm::Approve => {
+                review::submit_verdict(&access, &mr, review::Verdict::Approve, &body)
+            }
+            MrConfirm::RequestChanges => {
+                review::submit_verdict(&access, &mr, review::Verdict::RequestChanges, &body)
+            }
         },
     });
 }
@@ -2247,10 +2259,15 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                     Ok(()) => {
                         ok = true;
                         if let GitView::MergeRequest { mr } = &mut st.view {
-                            mr.state = match action {
-                                MrConfirm::Merge => review::MrState::Merged,
-                                MrConfirm::Close => review::MrState::Closed,
-                            };
+                            match action {
+                                MrConfirm::Merge => mr.state = review::MrState::Merged,
+                                MrConfirm::Close => mr.state = review::MrState::Closed,
+                                MrConfirm::Approve | MrConfirm::RequestChanges => {}
+                            }
+                        }
+                        if matches!(action, MrConfirm::Approve | MrConfirm::RequestChanges) {
+                            st.comment.clear();
+                            st.comment_preview = false;
                         }
                     }
                     Err(e) => st.error = Some(e.to_string()),
@@ -2260,10 +2277,12 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                 Ok(()) => t.toasts.success(match action {
                     MrConfirm::Merge => "Merge request merged",
                     MrConfirm::Close => "Merge request closed",
+                    MrConfirm::Approve => "Merge request approved",
+                    MrConfirm::RequestChanges => "Changes requested",
                 }),
                 Err(e) => t.toasts.error(format!("Action failed: {e}")),
             }
-            if ok {
+            if ok && matches!(action, MrConfirm::Merge | MrConfirm::Close) {
                 if t.git.mrs_loaded_at.is_some() {
                     load_mrs(t, None);
                 }

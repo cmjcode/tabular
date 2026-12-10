@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use serde::Deserialize;
 
 use super::http::{client, encode_segment, send_json, send_text};
-use super::types::{ChangedFile, FileStatus, MergeMethod, MergeRequest, MrState, Provider};
+use super::types::{
+    ChangedFile, FileStatus, MergeMethod, MergeRequest, MrState, Provider, Verdict,
+};
 use crate::git::GitError;
 
 /// Batas halaman diff per MR (100 file per halaman).
@@ -253,6 +255,48 @@ pub fn post_note(token: &str, base: &str, mr: &MergeRequest, text: &str) -> Resu
     send_text(with_token(client()?.post(url), token).json(&body)).map(|_| ())
 }
 
+/// Note untuk "request changes" (GitLab tidak punya status itu di API):
+/// awalan tebal lalu alasan reviewer.
+pub fn request_changes_note(body: &str) -> String {
+    format!("**Changes requested**\n\n{}", body.trim())
+}
+
+/// Approve: `POST .../approve` lalu note bila `body` tidak kosong. Request
+/// changes: `POST .../unapprove` (409/404 = belum pernah approve, diabaikan)
+/// lalu note wajib dengan awalan "**Changes requested**".
+pub fn submit_review(
+    token: &str,
+    base: &str,
+    mr: &MergeRequest,
+    verdict: Verdict,
+    body: &str,
+) -> Result<(), GitError> {
+    let action = match verdict {
+        Verdict::Approve => "approve",
+        Verdict::RequestChanges => "unapprove",
+    };
+    let url = api(
+        base,
+        &format!(
+            "/projects/{}/merge_requests/{}/{action}",
+            project_ref(mr),
+            mr.number
+        ),
+    );
+    match send_text(with_token(client()?.post(url), token)) {
+        Ok(_) => {}
+        Err(GitError::Http {
+            status: 404 | 409, ..
+        }) if verdict == Verdict::RequestChanges => {}
+        Err(e) => return Err(e),
+    }
+    match verdict {
+        Verdict::Approve if body.trim().is_empty() => Ok(()),
+        Verdict::Approve => post_note(token, base, mr, body.trim()),
+        Verdict::RequestChanges => post_note(token, base, mr, &request_changes_note(body)),
+    }
+}
+
 /// Path project dari `web_url` (`https://host/grp/sub/app/-/merge_requests/1`).
 fn full_name_from_web_url(web_url: &str) -> String {
     let rest = web_url.split_once("://").map_or(web_url, |(_, r)| r);
@@ -320,6 +364,13 @@ fn map_diff(d: GlDiff) -> ChangedFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gitlab_request_changes_note_has_prefix() {
+        let n = request_changes_note("fix x");
+        assert!(n.starts_with("**Changes requested**\n\n"), "{n}");
+        assert!(n.ends_with("fix x"), "{n}");
+    }
 
     #[test]
     fn maps_mr_and_nested_path() {

@@ -203,9 +203,29 @@ pub fn comment(access: &ProviderAccess, mr: &MergeRequest, body: &str) -> Result
     }
 }
 
+/// Kirim keputusan review (approve / request changes) ke provider MR.
+pub fn submit_verdict(
+    access: &ProviderAccess,
+    mr: &MergeRequest,
+    verdict: Verdict,
+    body: &str,
+) -> Result<(), GitError> {
+    let token = access.token(mr.provider)?;
+    match mr.provider {
+        Provider::GitHub => github::submit_review(token, mr, verdict, body),
+        Provider::GitLab => gitlab::submit_review(token, &access.gitlab_url, mr, verdict, body),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verdict_labels() {
+        assert_eq!(Verdict::Approve.label(), "Approve");
+        assert_eq!(Verdict::RequestChanges.label(), "Request changes");
+    }
 
     #[test]
     fn provider_from_repo_key() {
