@@ -15,9 +15,11 @@ use crate::ai_assistant::ChatBackend;
 use crate::models::structs::HttpClientResponse;
 use crate::repo_scan::{RepoJobEvent, RepoScanError};
 
-use crate::business_flows::{BusinessFlow, BusinessFlowSet, FlowLogin, FlowRequest, FlowServer};
+use crate::business_flows::{
+    BusinessFlow, BusinessFlowSet, FlowLogin, FlowRequest, FlowServer, norm_title,
+};
 use crate::http_test_quick::{LOGIN_STEP_ID, QuickDepth, QuickSetup, catalogs_for_flows};
-use crate::http_tests::{FolderCatalog, HttpTestSuite, catalog_text};
+use crate::http_tests::{FolderCatalog, HttpTestStep, HttpTestSuite, catalog_text};
 use crate::repo_scan::PromptMode;
 
 /// Jumlah alur maksimum yang diterima dari balasan AI.
@@ -104,9 +106,32 @@ fn scrub(s: &str) -> String {
         .into_owned()
 }
 
+fn re_secret_value_strict() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        // Hanya kunci yang jelas secret (boleh berawalan `DB_` dsb.), pemisah `:`,
+        // `=`, `=>` atau ` is `; nilainya satu kata atau panggilan `Hash::make('x')`.
+        regex::Regex::new(
+            r#"(?i)(\b\w*?(?:password|passwd|pwd|secret|token|api[_-]?key|credential)\w*["']?(?:\s*(?:=>|[:=])\s*|\s+is\s+))(?:[\w\\]+(?:::\w+)*\s*\([^)\n]*\)|[^\s,;]+)"#,
+        )
+        .expect("regex secret strict valid")
+    })
+}
+
+/// Penyamaran untuk teks bebas balasan AI (ringkasan, judul, alasan, catatan)
+/// yang dibaca junior dan dibagikan ke rekan: lebih ketat dari [`scrub`] agar
+/// "Authentication: ..." atau "Primary key: id" tidak ikut tersamar.
+fn scrub_text(s: &str) -> String {
+    let u = re_url_userinfo().replace_all(s, format!("${{1}}{}@", crate::http_ai::REDACTED));
+    let a = crate::repo_endpoints::redact_code_secrets(&u);
+    re_secret_value_strict()
+        .replace_all(&a, format!("${{1}}{}", crate::http_ai::REDACTED))
+        .into_owned()
+}
+
 /// Samarkan lalu potong per karakter (tanpa elipsis) agar panjang pasti <= `max`.
 fn clip(s: &str, max: usize) -> String {
-    scrub(s.trim()).chars().take(max).collect()
+    scrub_text(s.trim()).chars().take(max).collect()
 }
 
 fn str_field(v: &Value, key: &str, max: usize) -> String {
@@ -293,7 +318,7 @@ pub enum LoginCheck {
     NotChecked(String),
 }
 
-/// K13: asal URL efektif, urutan prioritas.
+/// K13: asal base URL yang dipakai run (lihat [`run_base_url`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UrlSource {
     Environment,
@@ -323,46 +348,97 @@ pub struct RepoPlan {
     pub precheck: Precheck,
 }
 
-/// URL efektif satu katalog (K13): env, suite, usulan AI, lalu `catalog.base_url`.
-pub fn effective_base_url(
+fn non_empty(v: &str) -> bool {
+    !v.trim().is_empty()
+}
+
+/// `name` punya nilai tidak kosong di env atau suite (K13: hanya itu yang "dikenal").
+pub fn var_known(
+    name: &str,
+    env_vars: &HashMap<String, String>,
+    suite_vars: &[(String, String)],
+) -> bool {
+    env_vars.get(name).is_some_and(|v| non_empty(v))
+        || suite_vars
+            .iter()
+            .any(|(k, v)| k.trim() == name && non_empty(v))
+}
+
+/// Base URL usulan AI yang akan ditambahkan ke suite: hanya untuk nama yang
+/// belum dikenal (env dan suite kosong/tidak ada). Dipakai `apply_plan` dan
+/// pengecekan agar yang dicek sama dengan yang dijalankan.
+pub fn proposed_set_vars(
+    set: &BusinessFlowSet,
+    catalogs: &[FolderCatalog],
+    env_vars: &HashMap<String, String>,
+    suite_vars: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for server in &set.servers {
+        let Some(cat) = catalogs.iter().find(|c| c.folder_id == server.folder_id) else {
+            continue;
+        };
+        let known = var_known(&cat.base_var, env_vars, suite_vars)
+            || out.iter().any(|(k, _)| *k == cat.base_var);
+        if !known && non_empty(&server.base_url) {
+            out.push((cat.base_var.clone(), server.base_url.clone()));
+        }
+    }
+    out
+}
+
+/// Variabel awal run persis seperti runner: variabel suite ditambah `set_vars`
+/// yang akan ditulis, digabung dengan env lewat `initial_vars_with`.
+pub fn run_vars(
+    env_vars: &HashMap<String, String>,
+    suite_vars: &[(String, String)],
+    set_vars: &[(String, String)],
+) -> HashMap<String, String> {
+    let suite = HttpTestSuite {
+        variables: suite_vars.iter().chain(set_vars).cloned().collect(),
+        ..Default::default()
+    };
+    crate::http_tests::initial_vars_with(&suite, env_vars)
+}
+
+/// Base URL satu katalog yang benar-benar dipakai run (K13), dibaca dari
+/// [`run_vars`]. Asal: suite bila nilai suite yang menang, env bila env,
+/// usulan AI bila dari `set_vars`; tanpa nilai, `catalog.base_url` (yang
+/// ditambahkan Quick test ke suite sebelum run).
+pub fn run_base_url(
     catalog: &FolderCatalog,
-    proposal: Option<&str>,
+    run_vars: &HashMap<String, String>,
     env_vars: &HashMap<String, String>,
     suite_vars: &[(String, String)],
 ) -> (String, UrlSource) {
-    let non_empty = |s: &str| !s.trim().is_empty();
-    if let Some(v) = env_vars
-        .get(&catalog.base_var)
-        .filter(|v| non_empty(v.as_str()))
-    {
-        return (v.trim().to_string(), UrlSource::Environment);
+    let name = catalog.base_var.as_str();
+    match run_vars.get(name).filter(|v| non_empty(v)) {
+        Some(v) => {
+            let source = if suite_vars
+                .iter()
+                .any(|(k, v)| k.trim() == name && non_empty(v))
+            {
+                UrlSource::Suite
+            } else if env_vars.get(name).is_some_and(|v| non_empty(v)) {
+                UrlSource::Environment
+            } else {
+                UrlSource::Repository
+            };
+            (v.trim().to_string(), source)
+        }
+        None => (catalog.base_url.clone(), UrlSource::SavedRequests),
     }
-    if let Some((_, v)) = suite_vars
-        .iter()
-        .find(|(k, v)| *k == catalog.base_var && non_empty(v))
-    {
-        return (v.trim().to_string(), UrlSource::Suite);
-    }
-    if let Some(p) = proposal.filter(|p| non_empty(p)) {
-        return (p.trim().to_string(), UrlSource::Repository);
-    }
-    (catalog.base_url.clone(), UrlSource::SavedRequests)
 }
 
 /// Baris server satu katalog tanpa pengecekan jaringan.
 fn server_row(
-    set: &BusinessFlowSet,
     c: &FolderCatalog,
+    run_vars: &HashMap<String, String>,
     env_vars: &HashMap<String, String>,
     suite_vars: &[(String, String)],
     check: impl FnOnce(&str) -> ServerCheck,
 ) -> ServerRow {
-    let proposal = set
-        .servers
-        .iter()
-        .find(|s| s.folder_id == c.folder_id)
-        .map(|s| s.base_url.as_str());
-    let (url, source) = effective_base_url(c, proposal, env_vars, suite_vars);
+    let (url, source) = run_base_url(c, run_vars, env_vars, suite_vars);
     let check = check(&url);
     ServerRow {
         folder_id: c.folder_id.clone(),
@@ -371,6 +447,26 @@ fn server_row(
         source,
         check,
     }
+}
+
+/// Baris server semua katalog tanpa jaringan (mode Production / skip).
+fn unchecked_rows(
+    set: &BusinessFlowSet,
+    catalogs: &[FolderCatalog],
+    env_vars: &HashMap<String, String>,
+    suite_vars: &[(String, String)],
+    why: &str,
+) -> Vec<ServerRow> {
+    let set_vars = proposed_set_vars(set, catalogs, env_vars, suite_vars);
+    let vars = run_vars(env_vars, suite_vars, &set_vars);
+    catalogs
+        .iter()
+        .map(|c| {
+            server_row(c, &vars, env_vars, suite_vars, |_| {
+                ServerCheck::NotChecked(why.into())
+            })
+        })
+        .collect()
 }
 
 /// Cek server (GET tanpa auth) dan sign-in. `send` dipisah agar bisa dites.
@@ -404,12 +500,16 @@ pub fn precheck_with_cancel(
     send: &dyn Fn(crate::http_send::RequestSpec) -> HttpClientResponse,
     cancel: &AtomicBool,
 ) -> Option<Precheck> {
+    // Variabel run yang sama dengan runner: URL dan kredensial yang dicek
+    // adalah yang dipakai saat dijalankan.
+    let set_vars = proposed_set_vars(set, catalogs, env_vars, suite_vars);
+    let mut vars = run_vars(env_vars, suite_vars, &set_vars);
     let mut servers = Vec::new();
     for c in catalogs {
         if cancel.load(Ordering::SeqCst) {
             return None;
         }
-        servers.push(server_row(set, c, env_vars, suite_vars, |url| {
+        servers.push(server_row(c, &vars, env_vars, suite_vars, |url| {
             if url.trim().is_empty() {
                 return ServerCheck::NotChecked("no server address".into());
             }
@@ -426,12 +526,7 @@ pub fn precheck_with_cancel(
         }));
     }
 
-    // Variabel: env ditimpa suite; khusus base URL, K13 menang: yang dicek
-    // adalah URL efektif yang sama dengan baris server.
-    let mut vars = env_vars.clone();
-    for (k, v) in suite_vars {
-        vars.insert(k.clone(), v.clone());
-    }
+    // Base URL tanpa nilai: Quick test menambahkan `catalog.base_url` ke suite.
     for (c, row) in catalogs.iter().zip(&servers) {
         vars.insert(c.base_var.clone(), row.url.clone());
     }
@@ -712,15 +807,13 @@ fn run_repo_plan(
 
     let precheck = if input.skip_checks {
         Precheck {
-            servers: input
-                .catalogs
-                .iter()
-                .map(|c| {
-                    server_row(&set, c, &input.env_vars, &input.suite_vars, |_| {
-                        ServerCheck::NotChecked("skipped".into())
-                    })
-                })
-                .collect(),
+            servers: unchecked_rows(
+                &set,
+                &input.catalogs,
+                &input.env_vars,
+                &input.suite_vars,
+                "skipped",
+            ),
             login: LoginCheck::NotChecked("skipped".into()),
         }
     } else {
@@ -751,7 +844,7 @@ fn run_repo_plan(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlanApplied {
     /// Variabel suite yang DITAMBAHKAN (K13: hanya bila env dan suite belum punya
-    /// nama itu). Tidak pernah mengganti nilai yang ada.
+    /// nilai tidak kosong untuk nama itu). Tidak pernah mengganti nilai yang ada.
     pub set_vars: Vec<(String, String)>,
     pub user_hint: Option<String>,
 }
@@ -762,7 +855,7 @@ pub fn apply_plan(
     plan: &RepoPlan,
     selected: &[bool],
     catalogs: &[FolderCatalog],
-    env_vars: &HashSet<String>,
+    env_vars: &HashMap<String, String>,
     suite_vars: &[(String, String)],
     setup: &mut QuickSetup,
 ) -> PlanApplied {
@@ -801,52 +894,43 @@ pub fn apply_plan(
     setup.depth = QuickDepth::Flows;
     setup.flow_ids = chosen.iter().map(|f| f.id.clone()).collect();
 
-    for server in &set.servers {
-        let Some(cat) = catalogs.iter().find(|c| c.folder_id == server.folder_id) else {
-            continue;
-        };
-        let known = env_vars.contains(&cat.base_var)
-            || suite_vars.iter().any(|(k, _)| *k == cat.base_var)
-            || applied.set_vars.iter().any(|(k, _)| *k == cat.base_var);
-        if !known && !server.base_url.trim().is_empty() {
-            applied
-                .set_vars
-                .push((cat.base_var.clone(), server.base_url.clone()));
-        }
-    }
+    applied.set_vars = proposed_set_vars(set, catalogs, env_vars, suite_vars);
     applied
 }
 
-/// K12: hapus langkah lama yang `group`-nya sama dengan salah satu judul alur,
-/// beserta langkah yang `cleanup_for`-nya menunjuk ke langkah terhapus (menurut
-/// id langkah, seperti `cleanup_target`; nama juga dicocokkan agar suite lama
-/// yang menulis nama tetap bersih). `s_login` tidak disentuh.
+/// K12: hapus langkah lama yang `group`-nya sama (menurut [`norm_title`]) dengan
+/// salah satu judul alur, beserta langkah yang `cleanup_for`-nya menunjuk id
+/// langkah terhapus (seperti `cleanup_target`). `s_login` tidak disentuh.
 pub fn remove_flow_steps(suite: &mut HttpTestSuite, titles: &[&str]) -> usize {
+    let wanted: HashSet<String> = titles.iter().map(|t| norm_title(t)).collect();
     let before = suite.steps.len();
-    let mut removed_ids: Vec<String> = Vec::new();
-    let mut removed_names: Vec<String> = Vec::new();
+    let mut removed_ids: HashSet<String> = HashSet::new();
     suite.steps.retain(|s| {
-        let hit = s.id != LOGIN_STEP_ID && titles.contains(&s.group.as_str());
-        if hit {
-            if !s.id.is_empty() {
-                removed_ids.push(s.id.clone());
-            }
-            removed_names.push(s.name.clone());
+        let hit = s.id != LOGIN_STEP_ID && wanted.contains(&norm_title(&s.group));
+        if hit && !s.id.is_empty() {
+            removed_ids.insert(s.id.clone());
         }
         !hit
     });
     suite.steps.retain(|s| {
-        if s.id == LOGIN_STEP_ID {
-            return true;
-        }
-        match s.cleanup_for.as_deref() {
-            Some(t) => {
-                !(removed_ids.iter().any(|i| i == t) || removed_names.iter().any(|n| n == t))
-            }
-            None => true,
-        }
+        s.id == LOGIN_STEP_ID
+            || !s
+                .cleanup_for
+                .as_deref()
+                .is_some_and(|t| removed_ids.contains(t))
     });
     before - suite.steps.len()
+}
+
+/// Samakan `group` langkah hasil generate dengan judul alur terpilih: group
+/// yang cocok menurut [`norm_title`] ditulis ulang persis seperti judulnya.
+pub fn canonicalize_flow_groups(steps: &mut [HttpTestStep], titles: &[&str]) {
+    for s in steps {
+        let g = norm_title(&s.group);
+        if let Some(t) = titles.iter().find(|t| norm_title(t) == g) {
+            s.group = (*t).to_string();
+        }
+    }
 }
 
 /// Buang `flow_ids` yang tidak ada di `set`.
@@ -1073,31 +1157,109 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    fn base_env(v: &str) -> HashMap<String, String> {
+        [("base_url_shop_api".to_string(), v.to_string())].into()
+    }
+
+    fn run_url(
+        env: &HashMap<String, String>,
+        suite: &[(String, String)],
+        set_vars: &[(String, String)],
+    ) -> (String, UrlSource) {
+        let vars = run_vars(env, suite, set_vars);
+        run_base_url(&catalog(), &vars, env, suite)
+    }
+
     #[test]
-    fn effective_base_url_priority() {
-        let c = catalog();
-        let env: HashMap<String, String> =
-            [("base_url_shop_api".to_string(), "http://env".to_string())].into();
+    fn run_base_url_follows_runner() {
         let suite = vec![("base_url_shop_api".to_string(), "http://suite".to_string())];
+        let ai = vec![("base_url_shop_api".to_string(), "http://ai".to_string())];
         let none = HashMap::new();
+        // Seperti `initial_vars_with`: nilai suite tidak kosong menimpa env.
         assert_eq!(
-            effective_base_url(&c, Some("http://ai"), &env, &suite),
-            ("http://env".into(), UrlSource::Environment)
-        );
-        assert_eq!(
-            effective_base_url(&c, Some("http://ai"), &none, &suite),
+            run_url(&base_env("http://env"), &suite, &[]),
             ("http://suite".into(), UrlSource::Suite)
         );
         assert_eq!(
-            effective_base_url(&c, Some("http://ai"), &none, &[]),
+            run_url(&base_env("http://env"), &[], &[]),
+            ("http://env".into(), UrlSource::Environment)
+        );
+        // Suite kosong tidak menimpa env.
+        let empty = vec![("base_url_shop_api".to_string(), String::new())];
+        assert_eq!(
+            run_url(&base_env("http://env"), &empty, &[]),
+            ("http://env".into(), UrlSource::Environment)
+        );
+        assert_eq!(
+            run_url(&none, &[], &ai),
             ("http://ai".into(), UrlSource::Repository)
         );
         assert_eq!(
-            effective_base_url(&c, None, &none, &[]),
+            run_url(&none, &[], &[]),
             (
                 "http://staging.example.com".into(),
                 UrlSource::SavedRequests
             )
+        );
+    }
+
+    #[test]
+    fn precheck_env_and_suite_checks_suite_url() {
+        let suite = vec![(
+            "base_url_shop_api".to_string(),
+            "http://suite:2".to_string(),
+        )];
+        let p = precheck(
+            &plan_set(),
+            &[catalog()],
+            &base_env("http://env:1"),
+            &suite,
+            &|_| resp(200, "", None),
+        );
+        assert_eq!(p.servers[0].url, "http://suite:2");
+        assert_eq!(p.servers[0].source, UrlSource::Suite);
+    }
+
+    #[test]
+    fn precheck_and_apply_treat_empty_env_as_unknown() {
+        let env = base_env("");
+        let p = precheck(&plan_set(), &[catalog()], &env, &[], &|_| {
+            resp(200, "", None)
+        });
+        assert_eq!(p.servers[0].url, "http://localhost:8080");
+        assert_eq!(p.servers[0].source, UrlSource::Repository);
+        let mut setup = QuickSetup::default();
+        let out = apply(
+            &plan(true),
+            &[true],
+            &[("base_url_shop_api", "")],
+            &[],
+            &mut setup,
+        );
+        assert_eq!(
+            out.set_vars,
+            [(
+                "base_url_shop_api".to_string(),
+                "http://localhost:8080".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn precheck_empty_suite_password_keeps_env_password() {
+        let mut env = HashMap::new();
+        env.insert("login_user".to_string(), "admin@example.com".to_string());
+        env.insert("login_password".to_string(), "Sup3rSecret".to_string());
+        let suite = vec![("login_password".to_string(), String::new())];
+        let bodies = std::cell::RefCell::new(Vec::new());
+        let p = precheck(&plan_set(), &[catalog()], &env, &suite, &|spec| {
+            bodies.borrow_mut().push(format!("{spec:?}"));
+            resp(200, r#"{"token":"abcdefghijkl"}"#, None)
+        });
+        assert_eq!(p.login, LoginCheck::SignedIn("json:$.token".into()));
+        assert!(
+            bodies.borrow().iter().any(|b| b.contains("Sup3rSecret")),
+            "login must use the env password"
         );
     }
 
@@ -1217,7 +1379,7 @@ mod tests {
     }
 
     #[test]
-    fn precheck_login_uses_env_over_suite_url() {
+    fn precheck_login_uses_suite_over_env_url() {
         let env: HashMap<String, String> =
             [("base_url_shop_api".to_string(), "http://env:1".to_string())].into();
         let suite = vec![(
@@ -1227,7 +1389,7 @@ mod tests {
         let (p, urls) = login_url_capture(env, suite, &plan_set());
         assert_eq!(p.login, LoginCheck::SignedIn("json:$.token".into()));
         assert!(
-            urls.iter().all(|u| u.starts_with("http://env:1")),
+            urls.iter().all(|u| u.starts_with("http://suite:2")),
             "{urls:?}"
         );
     }
@@ -1269,7 +1431,7 @@ mod tests {
 
     // ─── apply_plan ──────────────────────────────────────────────────────────
 
-    use crate::http_tests::{HttpTestStep, StepPhase};
+    use crate::http_tests::StepPhase;
 
     fn plan(login: bool) -> RepoPlan {
         let mut set = parse_plan_reply(FULL, &[catalog()], "p1").unwrap();
@@ -1288,11 +1450,14 @@ mod tests {
     fn apply(
         plan: &RepoPlan,
         sel: &[bool],
-        env: &[&str],
+        env: &[(&str, &str)],
         suite: &[(&str, &str)],
         setup: &mut QuickSetup,
     ) -> PlanApplied {
-        let env: HashSet<String> = env.iter().map(|s| s.to_string()).collect();
+        let env: HashMap<String, String> = env
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
         let suite: Vec<(String, String)> = suite
             .iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
@@ -1330,7 +1495,7 @@ mod tests {
         let out = apply(
             &plan(true),
             &[true],
-            &["base_url_shop_api"],
+            &[("base_url_shop_api", "http://env")],
             &[],
             &mut setup,
         );
@@ -1400,8 +1565,9 @@ mod tests {
         let mut suite = HttpTestSuite {
             steps: vec![
                 st("s_login", "Sign in", "", None),
-                st("s2", "Create vendor", "Create and remove a vendor", None),
+                st("s2", "Create vendor", "create AND remove  a vendor ", None),
                 st("s3", "Delete vendor", "", Some("s2")),
+                // `cleanup_for` selalu id langkah; nama tidak dicocokkan.
                 st("s4", "Delete by name", "", Some("Create vendor")),
                 st("s5", "List PO", "Other", None),
             ],
@@ -1409,10 +1575,53 @@ mod tests {
         };
         assert_eq!(
             remove_flow_steps(&mut suite, &["Create and remove a vendor"]),
-            3
+            2
         );
         let ids: Vec<&str> = suite.steps.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, ["s_login", "s5"]);
+        assert_eq!(ids, ["s_login", "s4", "s5"]);
+    }
+
+    #[test]
+    fn canonicalize_flow_groups_rewrites_to_exact_title() {
+        let mut steps = vec![
+            st("a", "Create", " create AND remove a vendor ", None),
+            st("b", "Other", "Something else", None),
+            st("c", "Get", "Create and remove a vendor", None),
+        ];
+        canonicalize_flow_groups(&mut steps, &["Create and remove a vendor"]);
+        assert_eq!(steps[0].group, "Create and remove a vendor");
+        assert_eq!(steps[1].group, "Something else");
+        assert_eq!(steps[2].group, "Create and remove a vendor");
+    }
+
+    #[test]
+    fn scrub_text_keeps_plain_flow_text() {
+        for s in [
+            "Authentication: user signs in with email",
+            "Primary key: id",
+            "Access is required before orders",
+            "Get API key list",
+            "The token endpoint returns a JWT",
+        ] {
+            assert_eq!(scrub_text(s), s);
+        }
+    }
+
+    #[test]
+    fn scrub_text_redacts_secret_values() {
+        for (s, leak) in [
+            ("password: hunter2", "hunter2"),
+            ("DB_PASSWORD=hunter2", "hunter2"),
+            ("'password' => Hash::make('secret123')", "secret123"),
+            ("'password' => bcrypt('x1y2')", "x1y2"),
+            ("api_key=abc123def", "abc123def"),
+            ("see postgres://user:pass@host/db", "user:pass"),
+            ("Admin password is admin123", "admin123"),
+        ] {
+            let out = scrub_text(s);
+            assert!(!out.contains(leak), "{s} -> {out}");
+            assert!(out.contains(crate::http_ai::REDACTED), "{s} -> {out}");
+        }
     }
 
     #[test]

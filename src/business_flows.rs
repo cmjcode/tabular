@@ -126,8 +126,13 @@ fn flow_number(id: &str) -> Option<u64> {
     id.strip_prefix("bf_")?.parse().ok()
 }
 
-fn norm_title(t: &str) -> String {
-    t.trim().to_lowercase()
+/// Bentuk pembanding judul alur/group: huruf kecil, spasi dirapikan (satu
+/// spasi di antara kata, tanpa spasi di tepi). Satu-satunya tempat aturan ini.
+pub fn norm_title(t: &str) -> String {
+    t.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 impl BusinessFlowSet {

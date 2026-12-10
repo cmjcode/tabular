@@ -307,16 +307,23 @@ repository and fill the form for you.
   requests that exist in your API folders.
 - **What Tabular checks**: before you confirm, Tabular sends a GET to the proposed
   server and, when the password is already saved, tries the sign-in. The card shows
-  the result of each check and where each value came from. Production is refused.
-- **Passwords** are never read from the repository, sent to the AI or shared. You
-  type the password yourself. Values already in the project's environment are not
-  overwritten.
+  the result of each check and where each value came from. The address and
+  account checked are the ones the run will use (a non-empty suite value wins over
+  the environment, as in a normal run). On Production the server and sign-in
+  checks are skipped and running is refused.
+- **Passwords**: with Claude Code or Gemini CLI the agent reads the repository
+  itself (read-only) and could open local files such as `.env`. Tabular never
+  sends the password you typed to the AI, and it redacts secrets from the AI's
+  reply before storing or sharing the flows. Variables that already have a value
+  in the environment or the suite are not overwritten.
 - **Three buttons**: **Use this and run** fills the form and starts the test,
   **Use without running** only fills the form and saves the flows, **Discard**
   drops the proposal.
 - **Results per flow**: after a run, Results shows a "Flows" card with each flow as
   passed, failed at a step, or not run, above "What to fix". Full flows creates one
-  group per flow named after it.
+  group per flow named after it. With chosen flows, once the new steps are
+  generated they replace the existing steps in the groups named after those flows
+  (a failed or cancelled generation leaves them as they were).
 - **Shared with the team**: the flows are saved with the project and travel with a
   shared project (see [Projects](PROJECTS.md#business-flows)). Teammates see the
   same flows in their Quick test; steps whose request is missing on their computer

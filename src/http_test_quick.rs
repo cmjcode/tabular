@@ -13,10 +13,12 @@
 //!
 //! UI ada di `window_egui::integration_test_quick`.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::business_flows::{BusinessFlow, resolve_step};
+use crate::business_flows::{BusinessFlow, norm_title, resolve_step};
 use crate::http_collection::SavedRequest;
 use crate::http_tests::{
     AssertOp, Assertion, Extract, FolderCatalog, HttpTestStep, StepOutcome, StepPhase, TestRun,
@@ -698,6 +700,29 @@ pub fn flows_instructions(flows: &[&BusinessFlow], catalogs: &[FolderCatalog]) -
     out
 }
 
+/// Tambahkan variabel `add` ke variabel suite hanya bila namanya belum dikenal
+/// (K13: env atau suite belum punya nilai tidak kosong). Entri suite yang kosong
+/// diisi; nilai yang ada tidak pernah diganti.
+pub fn add_missing_vars(
+    suite_vars: &mut Vec<(String, String)>,
+    env_vars: &HashMap<String, String>,
+    add: impl IntoIterator<Item = (String, String)>,
+) {
+    for (k, v) in add {
+        if env_vars.get(&k).is_some_and(|x| !x.trim().is_empty())
+            || suite_vars
+                .iter()
+                .any(|(x, y)| x.trim() == k && !y.trim().is_empty())
+        {
+            continue;
+        }
+        match suite_vars.iter_mut().find(|(x, _)| x.trim() == k) {
+            Some(slot) => slot.1 = v,
+            None => suite_vars.push((k, v)),
+        }
+    }
+}
+
 /// Hasil satu alur setelah run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlowOutcome {
@@ -707,22 +732,24 @@ pub enum FlowOutcome {
     NotRun,
 }
 
-/// Per alur: hasil dari `run.results` dengan `group == flow.title`; tanpa hasil
-/// berarti `NotRun`. Hasil Error/Failed/Blocked pertama menentukan `FailedAt`.
+/// Per alur: hasil dari `run.results` yang `group`-nya sama dengan judul alur
+/// menurut [`norm_title`]; tanpa hasil, atau semuanya Skipped, berarti `NotRun`.
+/// Hasil Error/Failed/Blocked pertama menentukan `FailedAt`.
 pub fn flow_outcomes(flows: &[&BusinessFlow], run: &TestRun) -> Vec<(String, FlowOutcome)> {
     flows
         .iter()
         .map(|flow| {
+            let title = norm_title(&flow.title);
             let mut any = false;
             let mut failed: Option<String> = None;
-            for r in run.results.iter().filter(|r| r.group == flow.title) {
-                any = true;
-                if matches!(
-                    r.outcome(),
-                    StepOutcome::Error | StepOutcome::Failed | StepOutcome::Blocked
-                ) {
-                    failed = Some(r.name.clone());
-                    break;
+            for r in run.results.iter().filter(|r| norm_title(&r.group) == title) {
+                match r.outcome() {
+                    StepOutcome::Skipped => continue,
+                    StepOutcome::Error | StepOutcome::Failed | StepOutcome::Blocked => {
+                        failed = Some(r.name.clone());
+                        break;
+                    }
+                    StepOutcome::Passed => any = true,
                 }
             }
             let outcome = match failed {
@@ -1161,5 +1188,57 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(flow_outcomes(&[&f1], &ok)[0].1, FlowOutcome::Passed);
+    }
+
+    #[test]
+    fn add_missing_vars_fills_only_unknown() {
+        let env: HashMap<String, String> = [
+            ("a".to_string(), "env".to_string()),
+            ("b".to_string(), String::new()),
+        ]
+        .into();
+        let mut suite = vec![
+            ("c".to_string(), "mine".to_string()),
+            ("d".to_string(), String::new()),
+        ];
+        add_missing_vars(
+            &mut suite,
+            &env,
+            ["a", "b", "c", "d", "e"].map(|k| (k.to_string(), format!("new_{k}"))),
+        );
+        assert_eq!(
+            suite,
+            [
+                ("c".to_string(), "mine".to_string()),
+                ("d".to_string(), "new_d".to_string()),
+                ("b".to_string(), "new_b".to_string()),
+                ("e".to_string(), "new_e".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn flow_outcomes_matches_normalized_group() {
+        let f1 = vendor_flow();
+        let run = TestRun {
+            results: vec![result("Create vendor", "create AND remove a vendor ", true)],
+            ..Default::default()
+        };
+        assert_eq!(
+            flow_outcomes(&[&f1], &run)[0].1,
+            FlowOutcome::FailedAt("Create vendor".into())
+        );
+    }
+
+    #[test]
+    fn flow_outcomes_all_skipped_is_not_run() {
+        let f1 = vendor_flow();
+        let mut r = result("Create vendor", "Create and remove a vendor", false);
+        r.skipped = true;
+        let run = TestRun {
+            results: vec![r],
+            ..Default::default()
+        };
+        assert_eq!(flow_outcomes(&[&f1], &run)[0].1, FlowOutcome::NotRun);
     }
 }

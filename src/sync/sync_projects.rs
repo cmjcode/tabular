@@ -51,7 +51,15 @@ pub fn build_shared(app_dir: &std::path::Path, project: &Project) -> SharedProje
         project: project.shared_copy(),
         memory: project_memory::list(app_dir, &project.id),
         business_flows: {
-            let set = business_flows::load_set_in(&app_dir.join("business_flows"), &project.id);
+            let mut set = business_flows::load_set_in(&app_dir.join("business_flows"), &project.id);
+            // Path lokal (`file:/...`) tidak dibagikan; hanya disimpan di mesin ini.
+            if set
+                .repo_key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("file:"))
+            {
+                set.repo_key = None;
+            }
             (!set.flows.is_empty()).then_some(set)
         },
     }
@@ -78,6 +86,10 @@ pub fn apply_pulled_flows(
     }
     let mut copy = remote.clone();
     copy.project_id = project_id.to_string();
+    // Remote tanpa repo_key (path lokal tidak dibagikan): pertahankan milik lokal.
+    if copy.repo_key.is_none() {
+        copy.repo_key = local.repo_key.clone();
+    }
     business_flows::save_set_in(dir, &copy)?;
     Ok(true)
 }
@@ -364,6 +376,48 @@ mod tests {
         p.id = "p1".into();
         let shared = build_shared(app.path(), &p);
         assert_eq!(shared.business_flows.unwrap().flows, set.flows);
+    }
+
+    #[test]
+    fn build_shared_drops_local_repo_key() {
+        let app = tmp();
+        let dir = app.path().join("business_flows");
+        let mut set = flow_set("p1", 100, 1);
+        set.repo_key = Some("file:/Users/me/code/shop".into());
+        business_flows::save_set_in(&dir, &set).unwrap();
+        let mut p = Project::new("Shop");
+        p.id = "p1".into();
+        let shared = build_shared(app.path(), &p);
+        assert_eq!(shared.business_flows.unwrap().repo_key, None);
+        // Lokal tetap menyimpan path-nya.
+        assert_eq!(
+            business_flows::load_set_in(&dir, "p1").repo_key.as_deref(),
+            Some("file:/Users/me/code/shop")
+        );
+
+        set.repo_key = Some("github.com/acme/shop".into());
+        business_flows::save_set_in(&dir, &set).unwrap();
+        let shared = build_shared(app.path(), &p);
+        assert_eq!(
+            shared.business_flows.unwrap().repo_key.as_deref(),
+            Some("github.com/acme/shop")
+        );
+    }
+
+    #[test]
+    fn pulled_flows_without_repo_key_keep_local_key() {
+        let app = tmp();
+        let dir = app.path().join("business_flows");
+        let mut local = flow_set("p1", 1, 1);
+        local.repo_key = Some("file:/Users/me/code/shop".into());
+        business_flows::save_set_in(&dir, &local).unwrap();
+        let mut remote = flow_set("p1", 5, 2);
+        remote.repo_key = None;
+        assert!(apply_pulled_flows(&dir, "p1", Some(&remote)).unwrap());
+        assert_eq!(
+            business_flows::load_set_in(&dir, "p1").repo_key.as_deref(),
+            Some("file:/Users/me/code/shop")
+        );
     }
 
     #[test]

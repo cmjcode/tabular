@@ -21,14 +21,17 @@ Desain lengkap: `docs/superpowers/specs/2026-12-10-quick-test-from-repo-design.m
    (Claude Code/Gemini) atau cuplikan (mode API key). Id di luar katalog dan alur
    tanpa langkah valid dibuang; tanpa alur tersisa menjadi error terbaca.
 3. **Tabular mengecek sendiri sebelum konfirmasi**: server (GET base URL) dan
-   login (probe, hanya bila password tersimpan). Production ditolak.
+   login (probe, hanya bila password tersimpan), memakai variabel yang sama
+   dengan runner (`initial_vars_with`). Di Production pengecekan dilewati dan
+   run ditolak.
 4. **Kartu usulan** menggantikan bagian form sampai diterima: setiap URL disertai
    asal dan tujuan, alur bisa dibuka. Tiga tombol: Use this and run, Use without
    running, Discard.
 5. **Menerima usulan** menyimpan set ke store project, mengisi `QuickSetup`
-   (login, folder, depth Full flows, `flow_ids`). Password tidak pernah dibaca
-   dari repo, dikirim ke AI, atau dibagikan. Nilai environment tidak ditimpa;
-   satu aturan base URL: environment, suite, usulan AI, origin katalog.
+   (login, folder, depth Full flows, `flow_ids`). Password yang diketik tidak
+   pernah dikirim ke AI atau dibagikan; secret di balasan AI disamarkan. Nilai
+   yang ada tidak ditimpa; satu aturan base URL seperti runner: suite (tidak
+   kosong), environment, usulan AI, origin katalog.
 6. **Generate langkah**: katalog dibatasi ke request alur terpilih + login; satu
    group per alur bernama judul alur; langkah lama dengan group itu diganti.
 7. **Hasil per alur**: kartu "Flows" di Results (passed / failed at / not run)
@@ -61,5 +64,9 @@ Desain lengkap: `docs/superpowers/specs/2026-12-10-quick-test-from-repo-design.m
 - Menghapus semua alur tidak merambat ke anggota tim; set terbaru menang, tanpa
   merge per alur.
 - Export All / restore tidak memuat business flows (tidak memuat project).
+- Full flows dengan alur terpilih mengganti langkah lama di group bernama judul
+  alur itu, tetapi baru setelah langkah baru berhasil dibuat; generate yang gagal
+  atau dibatalkan tidak menghapus apa pun.
+- `repo_key` lokal (`file:...`) tidak ikut dibagikan.
 - Tahap 2: kanvas diagram, konteks AI chat, tool MCP `list_business_flows`,
   penggabungan per alur.

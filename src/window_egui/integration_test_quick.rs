@@ -98,9 +98,24 @@ impl QuickForm {
         self.setup.login_request_id.is_some() && !self.setup.login_by_ai
     }
 
-    /// Tampilkan usulan baru: semua alur dicentang, error lama dibuang.
+    /// Tampilkan usulan baru, error lama dibuang. K7: bila suite sudah punya
+    /// pilihan (`setup.flow_ids`, id sudah diwarisi lewat `inherit_ids`), yang
+    /// dicentang hanya alur terpilih itu ditambah alur yang baru ditemukan
+    /// (tidak ada di set sebelumnya); alur lama yang tidak dipilih tetap kosong.
+    /// Tanpa pilihan sebelumnya semua alur dicentang.
     pub fn set_plan(&mut self, plan: RepoPlan) {
-        self.plan_selected = vec![true; plan.set.flows.len()];
+        let chosen = &self.setup.flow_ids;
+        let previous = &self.flows.flows;
+        self.plan_selected = plan
+            .set
+            .flows
+            .iter()
+            .map(|f| {
+                chosen.is_empty()
+                    || chosen.contains(&f.id)
+                    || !previous.iter().any(|p| p.id == f.id)
+            })
+            .collect();
         self.plan = Some(plan);
         self.plan_error = None;
     }
@@ -112,7 +127,7 @@ impl QuickForm {
     pub fn accept_plan(
         &mut self,
         catalogs: &[FolderCatalog],
-        env_vars: &HashSet<String>,
+        env_vars: &HashMap<String, String>,
         suite_vars: &[(String, String)],
         now: i64,
     ) -> (BusinessFlowSet, PlanApplied) {
@@ -1468,7 +1483,7 @@ mod tests {
     fn accept_plan_fills_user_only_when_empty() {
         let mut f = QuickForm::default();
         f.set_plan(ok_plan());
-        f.accept_plan(&catalogs(), &HashSet::new(), &[], 1);
+        f.accept_plan(&catalogs(), &HashMap::new(), &[], 1);
         assert_eq!(f.user, "admin@example.com");
 
         let mut f = QuickForm {
@@ -1476,7 +1491,7 @@ mod tests {
             ..Default::default()
         };
         f.set_plan(ok_plan());
-        f.accept_plan(&catalogs(), &HashSet::new(), &[], 1);
+        f.accept_plan(&catalogs(), &HashMap::new(), &[], 1);
         assert_eq!(f.user, "qa@example.com");
     }
 
@@ -1490,7 +1505,7 @@ mod tests {
         assert_eq!(f.plan_selected, [true, true]);
         assert!(f.plan_error.is_none());
         f.plan_selected[1] = false;
-        let (set, applied) = f.accept_plan(&catalogs(), &HashSet::new(), &[], 1_700_000_000);
+        let (set, applied) = f.accept_plan(&catalogs(), &HashMap::new(), &[], 1_700_000_000);
         assert_eq!(f.setup.flow_ids, ["bf_1"]);
         assert_eq!(set.flows.len(), 2);
         assert_eq!(set.updated_at, 1_700_000_000);
@@ -1499,6 +1514,33 @@ mod tests {
         assert_eq!(f.setup.login_request_id.as_deref(), Some("r_login"));
         assert_eq!(applied.user_hint.as_deref(), Some("admin@example.com"));
         assert_eq!(f.plan_applied, Some(applied));
+    }
+
+    #[test]
+    fn set_plan_keeps_previous_choice() {
+        // Alur lama bf_1 tidak dicentang, bf_2 dicentang; bf_3 baru ditemukan.
+        let mut f = QuickForm {
+            flows: ok_plan().set,
+            setup: QuickSetup {
+                flow_ids: vec!["bf_2".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut p = ok_plan();
+        p.set.flows.push(BusinessFlow {
+            id: "bf_3".into(),
+            title: "Pay an invoice".into(),
+            why: String::new(),
+            steps: vec![step("r_order", "POST", "/orders")],
+        });
+        f.set_plan(p);
+        assert_eq!(f.plan_selected, [false, true, true]);
+
+        // Tanpa pilihan sebelumnya: semua dicentang.
+        let mut f = QuickForm::default();
+        f.set_plan(ok_plan());
+        assert_eq!(f.plan_selected, [true, true]);
     }
 
     #[test]

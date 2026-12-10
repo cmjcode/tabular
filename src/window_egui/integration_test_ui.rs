@@ -85,6 +85,9 @@ pub struct IntegrationTestTabState {
     view_chosen: bool,
     /// Pipeline Quick test yang sedang berjalan.
     quick: Option<QuickStage>,
+    /// K12: judul alur terpilih selama `QuickStage::Generating`. Langkah lama
+    /// di group alur ini baru dihapus saat langkah baru berhasil digabung.
+    quick_flow_titles: Vec<String>,
     quick_form: quick_ui::QuickForm,
     /// Folder yang dicentang saat form dibuka dari folder API.
     preset_folders: Option<Vec<String>>,
@@ -789,13 +792,14 @@ fn quick_continue(t: &mut Tabular, st: &mut IntegrationTestTabState, login: Opti
         st.suite.steps.retain(|s| s.id != quick::LOGIN_STEP_ID);
         st.suite.steps.insert(0, step);
     }
-    // Base URL dari katalog, kecuali environment project sudah mengisinya.
-    let known = jobs::project_var_names(t, &st.suite);
-    for (k, v) in quick::base_vars(&catalogs) {
-        if !known.contains(&k) && !st.suite.variables.iter().any(|(x, _)| *x == k) {
-            st.suite.variables.push((k, v));
-        }
-    }
+    // Base URL dari katalog, kecuali env atau suite sudah punya nilai tidak
+    // kosong (K13, sama dengan runner dan pengecekan kartu usulan).
+    let env_vars = jobs::project_vars(t, &st.suite);
+    quick::add_missing_vars(
+        &mut st.suite.variables,
+        &env_vars,
+        quick::base_vars(&catalogs),
+    );
     st.suite.ensure_ids();
     st.suite.normalize_order();
     st.mark();
@@ -836,16 +840,18 @@ fn quick_continue(t: &mut Tabular, st: &mut IntegrationTestTabState, login: Opti
                     "Sign in first with {{{{login_user}}}} and {{{{login_password}}}} and keep the token in {{{{token}}}}. {text}"
                 );
             }
+            // K12: langkah alur lama baru diganti saat hasil generate digabung
+            // (sync_from_app); gagal/batal tidak menghapus apa pun.
+            let titles: Vec<String> = flow_refs.iter().map(|f| f.title.clone()).collect();
             if !flow_refs.is_empty() {
-                // K12: langkah alur lama diganti hasil generate yang baru.
-                let titles: Vec<&str> = flow_refs.iter().map(|f| f.title.as_str()).collect();
-                crate::http_test_repo_plan::remove_flow_steps(&mut st.suite, &titles);
-                st.mark();
                 text = format!("{}{text}", quick::flows_instructions(&flow_refs, &catalogs));
             }
             save(t, st);
             match jobs::start_step_gen_with(t, &st.suite, catalogs, text, StepGenMode::Append) {
-                Ok(()) => st.quick = Some(QuickStage::Generating),
+                Ok(()) => {
+                    st.quick = Some(QuickStage::Generating);
+                    st.quick_flow_titles = titles;
+                }
                 Err(e) => {
                     st.quick = None;
                     t.toasts.error(e);
@@ -885,8 +891,19 @@ fn sync_from_app(t: &mut Tabular, st: &mut IntegrationTestTabState) {
         st.rev = rev;
     }
     if let Some(result) = t.integration_tests.gen_results.remove(&st.suite.id) {
+        let flow_titles = std::mem::take(&mut st.quick_flow_titles);
         match result {
-            Ok((steps, vars)) => {
+            Ok((mut steps, vars)) => {
+                if st.quick == Some(QuickStage::Generating)
+                    && !flow_titles.is_empty()
+                    && !steps.is_empty()
+                {
+                    // I2/K12: group hasil AI disamakan dengan judul alur, lalu
+                    // langkah lama alur itu diganti yang baru.
+                    let titles: Vec<&str> = flow_titles.iter().map(String::as_str).collect();
+                    crate::http_test_repo_plan::canonicalize_flow_groups(&mut steps, &titles);
+                    crate::http_test_repo_plan::remove_flow_steps(&mut st.suite, &titles);
+                }
                 let n = http_tests::merge_generated_steps(&mut st.suite, steps, vars);
                 st.dirty = true;
                 t.toasts.success(format!("Added {n} step(s) from AI"));
@@ -995,6 +1012,9 @@ fn sync_from_app(t: &mut Tabular, st: &mut IntegrationTestTabState) {
     if !alive {
         st.quick = None;
     }
+    if st.quick != Some(QuickStage::Generating) {
+        st.quick_flow_titles.clear();
+    }
 }
 
 /// Ambil usulan dari repository yang selesai, dan (K14) mulai membaca
@@ -1039,7 +1059,7 @@ fn sync_repo_plan(t: &mut Tabular, st: &mut IntegrationTestTabState) {
 /// project, tambahkan base URL yang belum dikenal ke suite.
 fn quick_accept_plan(t: &mut Tabular, st: &mut IntegrationTestTabState, run: bool) {
     let catalogs = jobs::project_catalogs(t, &st.suite);
-    let env_vars = jobs::project_var_names(t, &st.suite);
+    let env_vars = jobs::project_vars(t, &st.suite);
     // Cadangan: simpan gagal tidak boleh menghilangkan usulan.
     let backup = (
         st.quick_form.plan.clone(),
@@ -1069,12 +1089,8 @@ fn quick_accept_plan(t: &mut Tabular, st: &mut IntegrationTestTabState, run: boo
         st.quick_form.plan_applied = None;
         return;
     }
-    // K13: hanya nama yang belum ada; nilai yang ada tidak pernah diganti.
-    for (k, v) in applied.set_vars {
-        if !st.suite.variables.iter().any(|(x, _)| *x == k) {
-            st.suite.variables.push((k, v));
-        }
-    }
+    // K13: hanya nama tanpa nilai; nilai yang ada tidak pernah diganti.
+    quick::add_missing_vars(&mut st.suite.variables, &env_vars, applied.set_vars);
     st.suite.quick = Some(st.quick_form.setup.clone());
     st.mark();
     save(t, st);
