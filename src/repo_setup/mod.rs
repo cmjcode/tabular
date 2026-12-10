@@ -17,6 +17,7 @@ pub mod diff;
 pub mod discover;
 pub mod dsn_detect;
 pub mod env_files;
+pub mod folders;
 pub mod fingerprint;
 pub mod services;
 pub mod store;
