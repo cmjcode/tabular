@@ -106,6 +106,7 @@ pub mod http_test_codefix;
 pub mod http_test_db;
 pub mod http_test_findings;
 pub mod http_test_quick;
+pub mod http_test_repo_plan;
 pub mod http_test_report;
 pub mod http_test_validate;
 pub mod http_tests;
