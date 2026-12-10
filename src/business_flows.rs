@@ -94,6 +94,10 @@ pub fn resolve_step<'a>(
             }
         }
     }
+    // Tanpa method/path, kunci rute tidak bermakna: jangan menebak.
+    if step.method.trim().is_empty() || step.path.trim().is_empty() {
+        return None;
+    }
     let key = crate::repo_endpoints::route_key(&step.method, &step.path);
     for cat in catalogs {
         if let Some(req) = cat
@@ -431,6 +435,13 @@ mod tests {
     fn resolve_step_none_when_missing() {
         let cats = vec![catalog(vec![req("a", HttpMethod::GET, "http://x/a")])];
         assert!(resolve_step(&step("zz", "DELETE", "/gone"), &cats).is_none());
+    }
+
+    #[test]
+    fn resolve_step_none_when_method_or_path_empty() {
+        let cats = vec![catalog(vec![req("a", HttpMethod::GET, "http://x/a")])];
+        assert!(resolve_step(&step("zz", "", "/a"), &cats).is_none());
+        assert!(resolve_step(&step("zz", "GET", " "), &cats).is_none());
     }
 
     #[test]
