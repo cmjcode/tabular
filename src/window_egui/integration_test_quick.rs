@@ -5,16 +5,22 @@
 //! ([`QuickAct`]) dijalankan `integration_test_ui` yang memegang `&mut
 //! Tabular`; bahan headless-nya ada di [`crate::http_test_quick`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui;
 use egui_icons::icons as ic;
 
 use super::style;
+use crate::business_flows::{BusinessFlow, BusinessFlowSet, resolve_step, resolved_count};
 use crate::http_test_quick::{
-    self as quick, LoginCandidate, QuickDepth, QuickSetup, endpoint_areas, filter_catalogs,
+    self as quick, FlowOutcome, LoginCandidate, QuickDepth, QuickSetup, endpoint_areas,
+    filter_catalogs,
+};
+use crate::http_test_repo_plan::{
+    LoginCheck, PlanApplied, RepoPlan, ServerCheck, UrlSource, apply_plan,
 };
 use crate::http_tests::FolderCatalog;
+use crate::models::structs::FlowCard;
 
 /// Tahap pipeline Quick test yang sedang berjalan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +46,20 @@ pub struct QuickForm {
     pub open_folders: HashSet<String>,
     /// Hasil "Check sign-in" terakhir.
     pub check: Option<Result<String, String>>,
+    /// Usulan AI dari repository yang sedang ditinjau (kartu usulan).
+    pub plan: Option<RepoPlan>,
+    /// Centang per alur usulan, sejajar `plan.set.flows`.
+    pub plan_selected: Vec<bool>,
+    /// Error terakhir membaca repository.
+    pub plan_error: Option<String>,
+    /// Hasil `apply_plan` terakhir (variabel yang ditambahkan, petunjuk user).
+    pub plan_applied: Option<PlanApplied>,
+    /// Alur project yang tersimpan (dimuat di load_quick_form).
+    pub flows: BusinessFlowSet,
+    /// Alur yang langkahnya sedang dibuka (id alur).
+    pub open_flows: HashSet<String>,
+    /// Setelah "Find endpoints": mulai membaca repo begitu katalog terisi.
+    pub pending_repo_plan: bool,
 }
 
 impl QuickForm {
@@ -73,6 +93,78 @@ impl QuickForm {
     pub fn uses_login_request(&self) -> bool {
         self.setup.login_request_id.is_some() && !self.setup.login_by_ai
     }
+
+    /// Tampilkan usulan baru: semua alur dicentang, error lama dibuang.
+    pub fn set_plan(&mut self, plan: RepoPlan) {
+        self.plan_selected = vec![true; plan.set.flows.len()];
+        self.plan = Some(plan);
+        self.plan_error = None;
+    }
+
+    /// Terapkan usulan ke form: `setup` diisi `apply_plan`, user diisi
+    /// petunjuk AI hanya bila masih kosong, `updated_at` = `now` (K17), lalu
+    /// set menjadi alur form dan kartu usulan ditutup. Pemanggil menyimpan
+    /// set yang dikembalikan dan menambahkan `set_vars` ke suite.
+    pub fn accept_plan(
+        &mut self,
+        catalogs: &[FolderCatalog],
+        env_vars: &HashSet<String>,
+        suite_vars: &[(String, String)],
+        now: i64,
+    ) -> (BusinessFlowSet, PlanApplied) {
+        let Some(plan) = self.plan.take() else {
+            return (self.flows.clone(), PlanApplied::default());
+        };
+        let applied = apply_plan(
+            &plan,
+            &self.plan_selected,
+            catalogs,
+            env_vars,
+            suite_vars,
+            &mut self.setup,
+        );
+        if self.user.trim().is_empty()
+            && let Some(hint) = &applied.user_hint
+        {
+            self.user = hint.clone();
+        }
+        let mut set = plan.set;
+        set.updated_at = now;
+        self.flows = set.clone();
+        self.plan_selected.clear();
+        self.plan_error = None;
+        self.check = None;
+        self.plan_applied = Some(applied.clone());
+        (set, applied)
+    }
+
+    /// Alasan "Use this and run" ditahan menurut pengecekan usulan: server
+    /// tidak menjawab atau sign-in gagal. `NotChecked` tidak menahan.
+    pub fn run_blocker(&self) -> Option<String> {
+        let plan = self.plan.as_ref()?;
+        if let Some(row) = plan
+            .precheck
+            .servers
+            .iter()
+            .find(|r| matches!(r.check, ServerCheck::Unreachable(_)))
+        {
+            return Some(format!(
+                "The server at {} is not responding. Start it or fix the address first.",
+                row.url
+            ));
+        }
+        if let LoginCheck::Failed(e) = &plan.precheck.login {
+            return Some(format!(
+                "The sign-in failed ({e}). Fix the account under Sign in first."
+            ));
+        }
+        None
+    }
+
+    /// Jumlah alur usulan yang dicentang.
+    fn plan_checked(&self) -> usize {
+        self.plan_selected.iter().filter(|b| **b).count()
+    }
 }
 
 /// Data dari aplikasi untuk satu frame.
@@ -91,6 +183,18 @@ pub struct QuickView<'a> {
     pub stage_status: String,
     /// Suite sudah punya langkah (form bisa ditutup).
     pub has_steps: bool,
+    /// Repository project yang bisa dibaca AI (path/URL tersamar).
+    pub repo_label: Option<&'a str>,
+    /// Status job baca repository yang sedang berjalan.
+    pub repo_status: Option<&'a str>,
+    /// FlowCard diagram per request id (penjelasan "what happens inside").
+    pub flow_cards: &'a HashMap<String, FlowCard>,
+    /// Hasil per alur dari run terakhir.
+    pub flow_outcomes: &'a [(String, FlowOutcome)],
+    /// Project dibagikan pemiliknya (punya `owner_id`).
+    pub project_shared: bool,
+    /// Project dibagikan baca-saja (`Project::is_read_only`).
+    pub project_read_only: bool,
 }
 
 /// Aksi form, dijalankan pemanggil.
@@ -100,6 +204,17 @@ pub enum QuickAct {
     CheckSignIn,
     Cancel,
     Close,
+    /// Minta AI membaca repository project dan mengusulkan alur.
+    ReadRepo,
+    /// Hentikan baca repository (termasuk menunggu "Find endpoints").
+    CancelRepo,
+    /// Pakai kartu usulan; `run` = langsung jalankan Quick test.
+    AcceptPlan {
+        run: bool,
+    },
+    DiscardPlan,
+    /// Project belum punya request API: cari endpoint di repository dulu.
+    FindEndpoints,
 }
 
 fn weak(ui: &mut egui::Ui, text: impl Into<String>) {
@@ -233,6 +348,12 @@ fn form_body(ui: &mut egui::Ui, form: &mut QuickForm, view: &QuickView, acts: &m
         "Tell Tabular how to sign in and what to test. It designs the tests, runs them against the server, removes the test data and shows what needs fixing.",
     );
 
+    if form.plan.is_some() {
+        plan_card(ui, form, view, acts);
+        return;
+    }
+    repo_bar(ui, form, view, acts);
+
     // 1. Server
     step_title(ui, "1", "Server");
     let env = view.env_name.unwrap_or("no environment");
@@ -282,7 +403,9 @@ fn form_body(ui: &mut egui::Ui, form: &mut QuickForm, view: &QuickView, acts: &m
 
     // 3. What to test
     step_title(ui, "3", "What to test");
-    let selected = what_to_test(ui, form, view);
+    let flow_selected = flow_list(ui, form, view);
+    let folder_selected = what_to_test(ui, form, view);
+    let selected = flow_selected.unwrap_or(folder_selected);
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -348,6 +471,546 @@ fn form_body(ui: &mut egui::Ui, form: &mut QuickForm, view: &QuickView, acts: &m
         }
         Err(_) => {}
     }
+}
+
+/// Bar "Read the repository" di bawah judul form (tanpa kartu usulan).
+fn repo_bar(ui: &mut egui::Ui, form: &QuickForm, view: &QuickView, acts: &mut Vec<QuickAct>) {
+    ui.add_space(6.0);
+    if view.repo_status.is_some() || form.pending_repo_plan {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(13.0));
+            let status = view
+                .repo_status
+                .unwrap_or("Finding endpoints in the repository");
+            ui.label(egui::RichText::new(status).small());
+            if ui
+                .small_button("Cancel")
+                .on_hover_text("Stop reading the repository")
+                .clicked()
+            {
+                acts.push(QuickAct::CancelRepo);
+            }
+        });
+    } else if let Some(label) = view.repo_label {
+        let blocker: Option<String> = match view.ai_ready {
+            Err(e) if e.trim().is_empty() => Some("Set up an AI backend first".into()),
+            Err(e) => Some(format!("AI not ready: {e}")),
+            Ok(_) if view.project_name.is_none() => {
+                Some("Add the suite to a project to read its repository".into())
+            }
+            Ok(_) => None,
+        };
+        let act = if view.catalogs.is_empty() {
+            QuickAct::FindEndpoints
+        } else {
+            QuickAct::ReadRepo
+        };
+        let again = !form.flows.flows.is_empty();
+        let button = if again {
+            egui::Button::new("Read the repository again").small()
+        } else {
+            egui::Button::new(format!(
+                "{} Read the repository",
+                ic::ICON_AUTO_AWESOME.codepoint
+            ))
+        };
+        let resp = ui.add_enabled(blocker.is_none(), button);
+        let resp = match &blocker {
+            Some(why) => resp.on_disabled_hover_text(why.as_str()),
+            None if view.catalogs.is_empty() => resp.on_hover_text(
+                "The project has no API requests yet. Tabular finds them in the repository first.",
+            ),
+            None => resp,
+        };
+        if resp.clicked() {
+            acts.push(act);
+        }
+        if !again {
+            weak(
+                ui,
+                format!("Let AI read {label}, find the app's flows and fill this form."),
+            );
+        }
+    } else {
+        weak(
+            ui,
+            "Set a repository on an API folder or in the project to let AI fill this form.",
+        );
+    }
+    if let Some(e) = &form.plan_error {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(e.as_str())
+                    .small()
+                    .color(style::theme_danger(ui.ctx())),
+            )
+            .wrap(),
+        );
+    }
+}
+
+/// Teks kecil monospace redup (path, lokasi kode).
+fn mono_weak(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(text.into())
+                .family(egui::FontFamily::Monospace)
+                .size(10.5)
+                .color(ui.visuals().weak_text_color()),
+        )
+        .wrap(),
+    );
+}
+
+/// Tombol panah buka/tutup. `true` bila diklik.
+fn chevron(ui: &mut egui::Ui, open: bool, hover: &str) -> bool {
+    let icon = if open {
+        ic::ICON_EXPAND_MORE.codepoint
+    } else {
+        ic::ICON_CHEVRON_RIGHT.codepoint
+    };
+    ui.add(egui::Button::new(icon).frame(false))
+        .on_hover_text(hover)
+        .clicked()
+}
+
+fn toggle_open(open: &mut HashSet<String>, id: &str) {
+    if !open.remove(id) {
+        open.insert(id.to_string());
+    }
+}
+
+/// Ikon status + teks hasil pengecekan: `Some(true)` berhasil, `Some(false)`
+/// gagal, `None` tidak dicek.
+fn check_label(ui: &mut egui::Ui, ok: Option<bool>, text: String) {
+    let (icon, color) = match ok {
+        Some(true) => (
+            ic::ICON_CHECK_CIRCLE.codepoint,
+            style::theme_success(ui.ctx()),
+        ),
+        Some(false) => (ic::ICON_ERROR.codepoint, style::theme_danger(ui.ctx())),
+        None => (ic::ICON_HELP.codepoint, ui.visuals().weak_text_color()),
+    };
+    ui.label(egui::RichText::new(icon).color(color));
+    ui.add(egui::Label::new(egui::RichText::new(text).small().color(color)).wrap());
+}
+
+fn server_status(ui: &mut egui::Ui, check: &ServerCheck) {
+    match check {
+        ServerCheck::Reachable(code) => {
+            check_label(ui, Some(true), format!("responding (HTTP {code})"))
+        }
+        ServerCheck::Unreachable(e) => check_label(ui, Some(false), format!("not responding: {e}")),
+        ServerCheck::NotChecked(r) => check_label(ui, None, format!("not checked: {r}")),
+    }
+}
+
+fn login_status(ui: &mut egui::Ui, check: &LoginCheck) {
+    match check {
+        LoginCheck::SignedIn(t) if t == "no token" => {
+            check_label(ui, Some(true), "signed in, no token found".into())
+        }
+        LoginCheck::SignedIn(t) => check_label(ui, Some(true), format!("signed in, token at {t}")),
+        LoginCheck::Failed(e) => check_label(ui, Some(false), format!("sign-in failed: {e}")),
+        LoginCheck::NotChecked(r) => check_label(ui, None, format!("not checked: {r}")),
+    }
+}
+
+fn card_heading(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new(title).strong());
+    ui.add_space(2.0);
+}
+
+/// Langkah satu alur: request lokal beserta penjelasannya dari FlowCard
+/// diagram, atau langkah yang belum ada di workspace API.
+fn flow_steps(ui: &mut egui::Ui, flow: &BusinessFlow, view: &QuickView) {
+    for (i, s) in flow.steps.iter().enumerate() {
+        let Some((_, req)) = resolve_step(s, view.catalogs) else {
+            ui.horizontal_wrapped(|ui| {
+                mono_weak(
+                    ui,
+                    format!("{} {}", s.method.trim().to_uppercase(), s.path.trim()),
+                );
+                weak(ui, "Not in your API requests yet");
+            });
+            continue;
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new(format!("{:<6}", req.method.label()))
+                    .family(egui::FontFamily::Monospace)
+                    .size(11.0)
+                    .strong(),
+            );
+            ui.label(
+                egui::RichText::new(quick::request_path(req))
+                    .family(egui::FontFamily::Monospace)
+                    .size(11.0),
+            );
+            let purpose = if !s.purpose.trim().is_empty() {
+                s.purpose.trim()
+            } else {
+                req.name.trim()
+            };
+            if !purpose.is_empty() {
+                weak(ui, purpose);
+            }
+        });
+        ui.indent(("it_quick_flow_step", flow.id.as_str(), i), |ui| {
+            match view.flow_cards.get(&req.id) {
+                Some(card) => {
+                    let inside: Vec<&str> = card
+                        .steps
+                        .iter()
+                        .map(|x| x.title.trim())
+                        .filter(|t| !t.is_empty())
+                        .take(6)
+                        .collect();
+                    // Monospace: panah hanya ada di font Hack, bukan Proportional.
+                    if !inside.is_empty() {
+                        mono_weak(ui, format!("what happens inside: {}", inside.join(" → ")));
+                    }
+                    if let Some(src) = card.source.as_deref().filter(|s| !s.trim().is_empty()) {
+                        mono_weak(ui, src);
+                    }
+                }
+                None => {
+                    if !req.description.trim().is_empty() {
+                        weak(ui, req.description.trim());
+                    }
+                    if let Some(src) = req.source.as_deref().filter(|s| !s.trim().is_empty()) {
+                        mono_weak(ui, src);
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// Asal URL server untuk baris kartu usulan.
+fn url_origin(plan: &RepoPlan, folder_id: &str, source: UrlSource) -> String {
+    match source {
+        UrlSource::Environment => "from the project environment".into(),
+        UrlSource::Suite => "from the suite".into(),
+        UrlSource::Repository => plan
+            .set
+            .servers
+            .iter()
+            .find(|s| s.folder_id == folder_id && !s.evidence.trim().is_empty())
+            .map(|s| format!("from {}", s.evidence.trim()))
+            .unwrap_or_else(|| "from the repository".into()),
+        UrlSource::SavedRequests => "from the saved requests".into(),
+    }
+}
+
+/// Kartu usulan AI; menggantikan bagian 1–3 selama `form.plan` ada.
+fn plan_card(ui: &mut egui::Ui, form: &mut QuickForm, view: &QuickView, acts: &mut Vec<QuickAct>) {
+    let Some(plan) = form.plan.take() else {
+        return;
+    };
+    plan_card_body(ui, &plan, form, view, acts);
+    form.plan = Some(plan);
+}
+
+fn plan_card_body(
+    ui: &mut egui::Ui,
+    plan: &RepoPlan,
+    form: &mut QuickForm,
+    view: &QuickView,
+    acts: &mut Vec<QuickAct>,
+) {
+    let set = &plan.set;
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("What the AI found").strong().size(14.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .small_button("Discard")
+                .on_hover_text("Close this proposal and keep the form as it was")
+                .clicked()
+            {
+                acts.push(QuickAct::DiscardPlan);
+            }
+        });
+    });
+    if !set.summary.trim().is_empty() {
+        ui.add(egui::Label::new(set.summary.trim()).wrap());
+    }
+
+    card_heading(ui, "Server");
+    for row in &plan.precheck.servers {
+        let name = view
+            .catalogs
+            .iter()
+            .find(|c| c.folder_id == row.folder_id)
+            .map(|c| c.folder_name.as_str())
+            .unwrap_or(row.base_var.as_str());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(name);
+            let url = if row.url.trim().is_empty() {
+                "(no address)"
+            } else {
+                row.url.as_str()
+            };
+            ui.label(
+                egui::RichText::new(url)
+                    .family(egui::FontFamily::Monospace)
+                    .size(11.0),
+            );
+            server_status(ui, &row.check);
+        });
+        ui.indent(("it_quick_plan_server", row.folder_id.as_str()), |ui| {
+            weak(ui, url_origin(plan, &row.folder_id, row.source));
+        });
+    }
+
+    card_heading(ui, "Sign in");
+    match &set.login {
+        Some(l) => {
+            let what = quick::find_request(view.catalogs, &l.request_id)
+                .map(|(_, r)| format!("{} {}", r.method.label(), quick::request_path(r)))
+                .unwrap_or_else(|| l.request_id.clone());
+            let who = if form.user.trim().is_empty() {
+                l.user_hint.trim()
+            } else {
+                form.user.trim()
+            };
+            let text = if who.is_empty() {
+                what
+            } else {
+                format!("{what} as {who}")
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(text)
+                        .family(egui::FontFamily::Monospace)
+                        .size(11.0),
+                );
+                login_status(ui, &plan.precheck.login);
+            });
+            if !l.evidence.trim().is_empty() {
+                ui.indent("it_quick_plan_login", |ui| weak(ui, l.evidence.trim()));
+            }
+        }
+        None => weak(
+            ui,
+            "No sign-in request found. The tests call the API without signing in.",
+        ),
+    }
+
+    card_heading(ui, "Flows to test");
+    if set.flows.is_empty() {
+        weak(ui, "The AI found no flows to test.");
+    }
+    for (i, flow) in set.flows.iter().enumerate() {
+        let mut on = form.plan_selected.get(i).copied().unwrap_or(false);
+        let open = form.open_flows.contains(&flow.id);
+        ui.horizontal(|ui| {
+            let resp = ui.checkbox(&mut on, flow.title.as_str());
+            let resp = if flow.why.trim().is_empty() {
+                resp
+            } else {
+                resp.on_hover_text(flow.why.trim())
+            };
+            if resp.changed()
+                && let Some(b) = form.plan_selected.get_mut(i)
+            {
+                *b = on;
+            }
+            if chevron(ui, open, "Show the requests of this flow") {
+                toggle_open(&mut form.open_flows, &flow.id);
+            }
+            if !open {
+                weak(ui, format!("{} request(s)", flow.steps.len()));
+            }
+        });
+        if open {
+            ui.indent(("it_quick_plan_flow", flow.id.as_str()), |ui| {
+                flow_steps(ui, flow, view)
+            });
+        }
+    }
+    if !set.notes.is_empty() {
+        ui.add_space(6.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("Notes: {}", set.notes.join(" "))).small(),
+            )
+            .wrap(),
+        );
+    }
+    if view.project_read_only {
+        weak(
+            ui,
+            "This project is shared read-only. Your flows stay on this computer and are replaced when the owner updates them.",
+        );
+    }
+
+    let checked = form.plan_checked();
+    // Kartu menggantikan bagian Sign in: tanpa password tersimpan, run akan gagal.
+    let login_ready = set.login.as_ref().is_none_or(|l| {
+        quick::find_request(view.catalogs, &l.request_id).is_none()
+            || !form.password.is_empty()
+            || form.password_saved
+    });
+    let run_block = if view.env_production {
+        Some("The active environment is Production".to_string())
+    } else if checked == 0 {
+        Some("Check at least one flow".to_string())
+    } else if let Some(why) = form.run_blocker() {
+        Some(why)
+    } else if !login_ready {
+        Some(
+            "No saved sign-in password yet. Choose Use without running and enter it under Sign in."
+                .to_string(),
+        )
+    } else {
+        None
+    };
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        let resp = ui.add_enabled(
+            run_block.is_none(),
+            crate::diagram_repo::accent_button(
+                ui,
+                format!("{} Use this and run", ic::ICON_PLAY_ARROW.codepoint),
+            ),
+        );
+        let resp = match &run_block {
+            Some(why) => resp.on_disabled_hover_text(why.as_str()),
+            None => resp
+                .on_hover_text("Fill the form with this, save the flows and start the quick test"),
+        };
+        if resp.clicked() {
+            acts.push(QuickAct::AcceptPlan { run: true });
+        }
+        let resp = ui.add_enabled(checked > 0, egui::Button::new("Use without running"));
+        let resp = if checked == 0 {
+            resp.on_disabled_hover_text("Check at least one flow")
+        } else {
+            resp.on_hover_text("Fill the form with this and save the flows without running")
+        };
+        if resp.clicked() {
+            acts.push(QuickAct::AcceptPlan { run: false });
+        }
+    });
+    if let Some(why) = &run_block {
+        weak(ui, why.clone());
+    }
+}
+
+/// Tanggal singkat dari RFC 3339 (mis. "Dec 10, 2026").
+fn short_date(rfc3339: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(rfc3339)
+        .map(|d| d.format("%b %-d, %Y").to_string())
+        .unwrap_or_else(|_| rfc3339.chars().take(10).collect())
+}
+
+/// Daftar alur project di bagian 3, di atas checklist folder. `Some(n)` bila
+/// ada alur dicentang (n = jumlah request alur yang ada di workspace API).
+fn flow_list(ui: &mut egui::Ui, form: &mut QuickForm, view: &QuickView) -> Option<usize> {
+    if form.flows.flows.is_empty() {
+        return None;
+    }
+    // Dipindah sementara agar `setup`/`open_flows` bisa diubah dalam loop.
+    let flows = std::mem::take(&mut form.flows);
+    for flow in &flows.flows {
+        let resolved = resolved_count(flow, view.catalogs);
+        let mut on = form.setup.flow_ids.contains(&flow.id);
+        let open = form.open_flows.contains(&flow.id);
+        ui.horizontal(|ui| {
+            let resp = ui.add_enabled(
+                resolved > 0,
+                egui::Checkbox::new(&mut on, flow.title.as_str()),
+            );
+            let resp = if resolved == 0 {
+                resp.on_disabled_hover_text(
+                    "None of this flow's requests are in your API workspace. Sync HTTP requests or find endpoints in the repository.",
+                )
+            } else if !flow.why.trim().is_empty() {
+                resp.on_hover_text(flow.why.trim())
+            } else {
+                resp
+            };
+            if resp.changed() {
+                // Urutan mengikuti urutan alur di set.
+                form.setup.flow_ids = flows
+                    .flows
+                    .iter()
+                    .filter(|f| {
+                        if f.id == flow.id {
+                            on
+                        } else {
+                            form.setup.flow_ids.contains(&f.id)
+                        }
+                    })
+                    .map(|f| f.id.clone())
+                    .collect();
+            }
+            if chevron(ui, open, "Show the requests of this flow") {
+                toggle_open(&mut form.open_flows, &flow.id);
+            }
+            match view.flow_outcomes.iter().find(|(id, _)| *id == flow.id) {
+                Some((_, FlowOutcome::Passed)) => {
+                    ui.label(
+                        egui::RichText::new("Passed")
+                            .small()
+                            .color(style::theme_success(ui.ctx())),
+                    );
+                }
+                Some((_, FlowOutcome::FailedAt(step))) => {
+                    ui.label(
+                        egui::RichText::new(format!("Failed at: {step}"))
+                            .small()
+                            .color(style::theme_danger(ui.ctx())),
+                    );
+                }
+                _ => {}
+            }
+            if !open {
+                let n = flow.steps.len();
+                if resolved < n {
+                    weak(ui, format!("{resolved} of {n} request(s)"));
+                } else {
+                    weak(ui, format!("{n} request(s)"));
+                }
+            }
+        });
+        if open {
+            ui.indent(("it_quick_flow", flow.id.as_str()), |ui| {
+                flow_steps(ui, flow, view)
+            });
+        }
+    }
+    weak(
+        ui,
+        "Flows from the repository. The folders below are used when no flow is checked.",
+    );
+    if view.project_shared && !flows.backend.trim().is_empty() {
+        weak(
+            ui,
+            format!(
+                "Shared with the project. Read by {} on {}.",
+                flows.backend.trim(),
+                short_date(&flows.generated_at)
+            ),
+        );
+    }
+    ui.add_space(6.0);
+    let chosen: Vec<&BusinessFlow> = flows
+        .flows
+        .iter()
+        .filter(|f| form.setup.flow_ids.contains(&f.id))
+        .collect();
+    let n = (!chosen.is_empty()).then(|| {
+        chosen
+            .iter()
+            .map(|f| resolved_count(f, view.catalogs))
+            .sum()
+    });
+    form.flows = flows;
+    n
 }
 
 /// Alasan tombol "Generate and run" belum bisa dipakai.
@@ -680,5 +1343,152 @@ mod tests {
         assert!(toggle_folder(&only_b, &all, "a", true).is_empty());
         assert_eq!(toggle_folder(&only_b, &all, "b", false), [""]);
         assert_eq!(toggle_folder(&[String::new()], &all, "a", true), ["a"]);
+    }
+
+    use crate::business_flows::{BusinessFlow, BusinessFlowSet, FlowLogin, FlowRequest};
+    use crate::http_collection::SavedRequest;
+    use crate::http_test_repo_plan::{
+        LoginCheck, Precheck, RepoPlan, ServerCheck, ServerRow, UrlSource,
+    };
+    use crate::models::structs::HttpMethod;
+
+    fn req(id: &str, method: HttpMethod, route: &str) -> SavedRequest {
+        SavedRequest {
+            id: id.into(),
+            method,
+            route: Some(route.into()),
+            ..Default::default()
+        }
+    }
+
+    fn catalogs() -> Vec<FolderCatalog> {
+        vec![FolderCatalog {
+            folder_id: "f1".into(),
+            folder_name: "Shop API".into(),
+            base_var: "base_url_shop_api".into(),
+            base_url: "http://staging.example.com".into(),
+            requests: vec![
+                req("r_login", HttpMethod::POST, "/auth/login"),
+                req("r_vendor", HttpMethod::POST, "/vendors"),
+                req("r_order", HttpMethod::POST, "/orders"),
+            ],
+        }]
+    }
+
+    fn step(id: &str, method: &str, path: &str) -> FlowRequest {
+        FlowRequest {
+            request_id: id.into(),
+            method: method.into(),
+            path: path.into(),
+            purpose: String::new(),
+        }
+    }
+
+    fn plan(server: ServerCheck, login: LoginCheck) -> RepoPlan {
+        RepoPlan {
+            set: BusinessFlowSet {
+                project_id: "p1".into(),
+                summary: "Purchasing app".into(),
+                login: Some(FlowLogin {
+                    request_id: "r_login".into(),
+                    user_hint: "admin@example.com".into(),
+                    evidence: String::new(),
+                }),
+                flows: vec![
+                    BusinessFlow {
+                        id: "bf_1".into(),
+                        title: "Create a vendor".into(),
+                        why: String::new(),
+                        steps: vec![step("r_vendor", "POST", "/vendors")],
+                    },
+                    BusinessFlow {
+                        id: "bf_2".into(),
+                        title: "Create an order".into(),
+                        why: String::new(),
+                        steps: vec![step("r_order", "POST", "/orders")],
+                    },
+                ],
+                ..Default::default()
+            },
+            precheck: Precheck {
+                servers: vec![ServerRow {
+                    folder_id: "f1".into(),
+                    base_var: "base_url_shop_api".into(),
+                    url: "http://localhost:8080".into(),
+                    source: UrlSource::Repository,
+                    check: server,
+                }],
+                login,
+            },
+        }
+    }
+
+    fn ok_plan() -> RepoPlan {
+        plan(
+            ServerCheck::Reachable(200),
+            LoginCheck::SignedIn("json:$.token".into()),
+        )
+    }
+
+    #[test]
+    fn accept_plan_fills_user_only_when_empty() {
+        let mut f = QuickForm::default();
+        f.set_plan(ok_plan());
+        f.accept_plan(&catalogs(), &HashSet::new(), &[], 1);
+        assert_eq!(f.user, "admin@example.com");
+
+        let mut f = QuickForm {
+            user: "qa@example.com".into(),
+            ..Default::default()
+        };
+        f.set_plan(ok_plan());
+        f.accept_plan(&catalogs(), &HashSet::new(), &[], 1);
+        assert_eq!(f.user, "qa@example.com");
+    }
+
+    #[test]
+    fn accept_plan_returns_set_and_clears_plan() {
+        let mut f = QuickForm {
+            plan_error: Some("old".into()),
+            ..Default::default()
+        };
+        f.set_plan(ok_plan());
+        assert_eq!(f.plan_selected, [true, true]);
+        assert!(f.plan_error.is_none());
+        f.plan_selected[1] = false;
+        let (set, applied) = f.accept_plan(&catalogs(), &HashSet::new(), &[], 1_700_000_000);
+        assert_eq!(f.setup.flow_ids, ["bf_1"]);
+        assert_eq!(set.flows.len(), 2);
+        assert_eq!(set.updated_at, 1_700_000_000);
+        assert_eq!(f.flows, set);
+        assert!(f.plan.is_none());
+        assert_eq!(f.setup.login_request_id.as_deref(), Some("r_login"));
+        assert_eq!(applied.user_hint.as_deref(), Some("admin@example.com"));
+        assert_eq!(f.plan_applied, Some(applied));
+    }
+
+    #[test]
+    fn accept_run_blocked_when_server_unreachable() {
+        let mut f = QuickForm::default();
+        f.set_plan(plan(
+            ServerCheck::Unreachable("connection refused".into()),
+            LoginCheck::SignedIn("no token".into()),
+        ));
+        assert!(f.run_blocker().is_some_and(|m| m.contains("server")));
+
+        f.set_plan(plan(
+            ServerCheck::Reachable(200),
+            LoginCheck::Failed("HTTP 401".into()),
+        ));
+        assert!(f.run_blocker().is_some_and(|m| m.contains("sign-in")));
+
+        f.set_plan(ok_plan());
+        assert!(f.run_blocker().is_none());
+        f.set_plan(plan(
+            ServerCheck::NotChecked("production".into()),
+            LoginCheck::NotChecked("no saved password".into()),
+        ));
+        assert!(f.run_blocker().is_none());
+        assert!(QuickForm::default().run_blocker().is_none());
     }
 }
