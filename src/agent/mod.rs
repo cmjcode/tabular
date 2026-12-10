@@ -33,6 +33,7 @@ pub mod knowledge;
 pub mod live_edit;
 pub mod ops;
 pub mod projects;
+pub mod schema_snapshot;
 pub mod test_tools;
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]

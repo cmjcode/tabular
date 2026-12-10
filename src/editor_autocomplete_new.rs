@@ -890,27 +890,10 @@ fn active_connection(app: &Tabular) -> (Option<i64>, String) {
 
 /// Dialek SQL koneksi; `None` untuk koneksi non-SQL (Redis, MongoDB, HTTP).
 pub(crate) fn dialect_for(app: &Tabular, cid: Option<i64>) -> Option<Dialect> {
-    use crate::models::enums::DatabaseType;
     let Some(conn) = cid.and_then(|cid| app.connections.iter().find(|c| c.id == Some(cid))) else {
         return Some(Dialect::Generic);
     };
-    match conn.connection_type {
-        DatabaseType::MySQL => Some(Dialect::MySql),
-        DatabaseType::PostgreSQL => Some(Dialect::Postgres),
-        DatabaseType::SQLite => Some(Dialect::Sqlite),
-        DatabaseType::MsSQL => Some(Dialect::MsSql),
-        DatabaseType::Redis | DatabaseType::MongoDB | DatabaseType::ApiHttp => None,
-        DatabaseType::Plugin(ref id) => {
-            use crate::driver_api::query::{DialectFamily, capabilities, dialect_family};
-            dialect_family(&capabilities(id)).map(|family| match family {
-                DialectFamily::MySql => Dialect::MySql,
-                DialectFamily::Postgres => Dialect::Postgres,
-                DialectFamily::Sqlite => Dialect::Sqlite,
-                DialectFamily::MsSql => Dialect::MsSql,
-                DialectFamily::Generic => Dialect::Generic,
-            })
-        }
-    }
+    crate::query_diagnostics::dialect_for_type(&conn.connection_type)
 }
 
 /// Kumpulkan metadata yang dibutuhkan hasil analisis (hanya dari memori).

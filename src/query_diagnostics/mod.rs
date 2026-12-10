@@ -238,6 +238,29 @@ pub(crate) fn diag(
     }
 }
 
+/// Dialek SQL untuk jenis koneksi; `None` untuk Redis/MongoDB/HTTP. Plugin:
+/// lewat `driver_api::query::dialect_family`.
+pub fn dialect_for_type(t: &crate::models::enums::DatabaseType) -> Option<Dialect> {
+    use crate::models::enums::DatabaseType;
+    match t {
+        DatabaseType::MySQL => Some(Dialect::MySql),
+        DatabaseType::PostgreSQL => Some(Dialect::Postgres),
+        DatabaseType::SQLite => Some(Dialect::Sqlite),
+        DatabaseType::MsSQL => Some(Dialect::MsSql),
+        DatabaseType::Redis | DatabaseType::MongoDB | DatabaseType::ApiHttp => None,
+        DatabaseType::Plugin(id) => {
+            use crate::driver_api::query::{DialectFamily, capabilities, dialect_family};
+            dialect_family(&capabilities(id)).map(|family| match family {
+                DialectFamily::MySql => Dialect::MySql,
+                DialectFamily::Postgres => Dialect::Postgres,
+                DialectFamily::Sqlite => Dialect::Sqlite,
+                DialectFamily::MsSql => Dialect::MsSql,
+                DialectFamily::Generic => Dialect::Generic,
+            })
+        }
+    }
+}
+
 /// Teks memakai variabel template (`{{KEY}}`, `${var}`) yang baru diganti
 /// saat eksekusi: tidak bisa diparse atau dikirim ke server apa adanya.
 pub fn has_template_vars(text: &str) -> bool {
