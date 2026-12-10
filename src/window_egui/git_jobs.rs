@@ -753,37 +753,71 @@ pub fn set_sub(t: &mut Tabular, key: &str, sub: GitSubMenu) {
 /// Tambah folder lokal (harus berada di dalam repository git). Bila sebuah
 /// project sedang dipilih, folder dicatat sebagai milik project itu.
 pub fn add_folder(t: &mut Tabular, dir: &Path) {
-    let root = match ops::discover_root(dir) {
-        Ok(r) => r,
-        Err(GitError::NotARepo(_)) | Err(GitError::Command { .. }) => {
-            t.toasts.error(format!(
-                "{} is not inside a git repository. Use \"Init repository\" to create one.",
-                dir.display()
-            ));
-            return;
-        }
-        Err(e) => {
-            t.toasts.error(e.to_string());
-            return;
-        }
-    };
+    add_folders(t, std::slice::from_ref(&dir.to_path_buf()));
+}
+
+/// Tambahkan banyak folder repository ke project aktif; store disimpan sekali.
+/// Mengembalikan root repository yang berhasil ditambahkan (urutan masukan,
+/// tanpa duplikat).
+pub fn add_folders(t: &mut Tabular, dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let (roots, errors) = resolve_roots(dirs);
+    for (_, message) in errors {
+        t.toasts.error(message);
+    }
+    if roots.is_empty() {
+        return roots;
+    }
     let project = active_project(t).map(|(id, _)| id);
-    let root_s = root.to_string_lossy().to_string();
-    t.git.store.add_to_project(&root_s, project.as_deref());
+    for root in &roots {
+        let root_s = root.to_string_lossy().to_string();
+        t.git.store.add_to_project(&root_s, project.as_deref());
+    }
     if let Err(e) = t.git.save_store() {
         t.toasts.error(e);
     }
     reload_repos(t);
-    let key = t
-        .git
-        .repos
+    let keys: Vec<String> = roots
         .iter()
-        .find(|r| r.path.as_ref().is_some_and(|p| same_dir(p, &root)))
-        .map(|r| r.key.clone());
-    if let Some(k) = key {
-        set_expanded(t, &k, true);
-        focus_repo(t, &k);
+        .filter_map(|root| {
+            t.git
+                .repos
+                .iter()
+                .find(|r| r.path.as_ref().is_some_and(|p| same_dir(p, root)))
+                .map(|r| r.key.clone())
+        })
+        .collect();
+    for k in &keys {
+        set_expanded(t, k, true);
     }
+    if let Some(first) = keys.first() {
+        focus_repo(t, first);
+    }
+    roots
+}
+
+/// Resolusi root repository saja, tanpa menyentuh `Tabular` (agar bisa diuji).
+/// Hasil: root unik menurut [`same_dir`], dan `(folder, pesan error)` per kegagalan.
+fn resolve_roots(dirs: &[PathBuf]) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut errors = Vec::new();
+    for dir in dirs {
+        match ops::discover_root(dir) {
+            Ok(root) => {
+                if !roots.iter().any(|r| same_dir(r, &root)) {
+                    roots.push(root);
+                }
+            }
+            Err(GitError::NotARepo(_)) | Err(GitError::Command { .. }) => errors.push((
+                dir.clone(),
+                format!(
+                    "{} is not inside a git repository. Use \"Init repository\" to create one.",
+                    dir.display()
+                ),
+            )),
+            Err(e) => errors.push((dir.clone(), e.to_string())),
+        }
+    }
+    (roots, errors)
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
@@ -2074,4 +2108,28 @@ fn engram_git_note(t: &Tabular, key: &str, label: &str) -> Option<String> {
         text.push_str(&format!(": \"{}\"", msg.lines().next().unwrap_or(msg)));
     }
     Some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_roots_dedupes_and_reports_non_repos() {
+        let base = std::env::temp_dir().join(format!("tabular-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo1 = base.join("repo1");
+        ops::init(&repo1).unwrap();
+        std::fs::create_dir_all(repo1.join("sub")).unwrap();
+        let plain = base.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+
+        let (roots, errors) = resolve_roots(&[repo1.clone(), repo1.join("sub"), plain.clone()]);
+
+        assert_eq!(roots.len(), 1);
+        assert!(same_dir(&roots[0], &repo1));
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].0, plain);
+        assert!(errors[0].1.contains("not inside a git repository"));
+    }
 }
