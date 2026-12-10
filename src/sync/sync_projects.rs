@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use super::api_client::{ApiClient, RemoteSharedFolder, UpdateProjectReq, UpsertProjectReq};
 use super::vault_crypto::{self, SymKey};
 use super::vault_sync;
+use crate::business_flows::{self, BusinessFlowSet};
 use crate::project::{self, Project};
 use crate::project_memory::{self, MemoryEntry};
 
@@ -29,6 +30,10 @@ pub struct SharedProject {
     pub project: Project,
     #[serde(default)]
     pub memory: Vec<MemoryEntry>,
+    /// Business flows project (alur bisnis hasil usulan AI dari repository).
+    /// Tidak ada bila project belum punya alur, jadi payload lama tak berubah.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub business_flows: Option<BusinessFlowSet>,
 }
 
 /// Project hasil pull yang sudah didekripsi, siap di-merge di thread UI.
@@ -45,7 +50,48 @@ pub fn build_shared(app_dir: &std::path::Path, project: &Project) -> SharedProje
     SharedProject {
         project: project.shared_copy(),
         memory: project_memory::list(app_dir, &project.id),
+        business_flows: {
+            let mut set = business_flows::load_set_in(&app_dir.join("business_flows"), &project.id);
+            // Path lokal (`file:/...`) tidak dibagikan; hanya disimpan di mesin ini.
+            if set
+                .repo_key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("file:"))
+            {
+                set.repo_key = None;
+            }
+            (!set.flows.is_empty()).then_some(set)
+        },
     }
+}
+
+/// K17: set remote menggantikan set lokal hanya bila lebih baru dan tidak kosong.
+pub fn should_replace_flows(local: &BusinessFlowSet, remote: &BusinessFlowSet) -> bool {
+    remote.updated_at > local.updated_at && !remote.flows.is_empty()
+}
+
+/// Terapkan business flows hasil pull ke store lokal (independen dari
+/// `merge_action` project). Disimpan dengan `project_id` lokal. `true` bila menulis.
+pub fn apply_pulled_flows(
+    dir: &std::path::Path,
+    project_id: &str,
+    remote: Option<&BusinessFlowSet>,
+) -> Result<bool, String> {
+    let Some(remote) = remote else {
+        return Ok(false);
+    };
+    let local = business_flows::load_set_in(dir, project_id);
+    if !should_replace_flows(&local, remote) {
+        return Ok(false);
+    }
+    let mut copy = remote.clone();
+    copy.project_id = project_id.to_string();
+    // Remote tanpa repo_key (path lokal tidak dibagikan): pertahankan milik lokal.
+    if copy.repo_key.is_none() {
+        copy.repo_key = local.repo_key.clone();
+    }
+    business_flows::save_set_in(dir, &copy)?;
+    Ok(true)
 }
 
 /// Checksum isi plaintext (tanpa timestamp memory yang berubah tiap tulis).
@@ -272,6 +318,7 @@ mod tests {
         let a = SharedProject {
             project: p.shared_copy(),
             memory: vec![],
+            business_flows: None,
         };
         let mut b = a.clone();
         b.project.updated_at += 99;
@@ -279,5 +326,173 @@ mod tests {
         let json = serde_json::to_string(&a).unwrap();
         assert!(!json.contains("should-not-leak") && !json.contains("also-not"));
         assert!(!json.contains("shared_team_id"));
+    }
+
+    fn flow_set(project_id: &str, updated_at: i64, n: usize) -> BusinessFlowSet {
+        BusinessFlowSet {
+            project_id: project_id.into(),
+            updated_at,
+            flows: (0..n)
+                .map(|i| business_flows::BusinessFlow {
+                    id: format!("f{i}"),
+                    title: format!("Flow {i}"),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    struct Tmp(std::path::PathBuf);
+    impl Tmp {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn tmp() -> Tmp {
+        let d = std::env::temp_dir().join(format!(
+            "tabular_sp_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        Tmp(d)
+    }
+
+    #[test]
+    fn build_shared_includes_flows() {
+        let app = tmp();
+        let set = flow_set("p1", 100, 2);
+        business_flows::save_set_in(&app.path().join("business_flows"), &set).unwrap();
+        let mut p = Project::new("Shop");
+        p.id = "p1".into();
+        let shared = build_shared(app.path(), &p);
+        assert_eq!(shared.business_flows.unwrap().flows, set.flows);
+    }
+
+    #[test]
+    fn build_shared_drops_local_repo_key() {
+        let app = tmp();
+        let dir = app.path().join("business_flows");
+        let mut set = flow_set("p1", 100, 1);
+        set.repo_key = Some("file:/Users/me/code/shop".into());
+        business_flows::save_set_in(&dir, &set).unwrap();
+        let mut p = Project::new("Shop");
+        p.id = "p1".into();
+        let shared = build_shared(app.path(), &p);
+        assert_eq!(shared.business_flows.unwrap().repo_key, None);
+        // Lokal tetap menyimpan path-nya.
+        assert_eq!(
+            business_flows::load_set_in(&dir, "p1").repo_key.as_deref(),
+            Some("file:/Users/me/code/shop")
+        );
+
+        set.repo_key = Some("github.com/acme/shop".into());
+        business_flows::save_set_in(&dir, &set).unwrap();
+        let shared = build_shared(app.path(), &p);
+        assert_eq!(
+            shared.business_flows.unwrap().repo_key.as_deref(),
+            Some("github.com/acme/shop")
+        );
+    }
+
+    #[test]
+    fn pulled_flows_without_repo_key_keep_local_key() {
+        let app = tmp();
+        let dir = app.path().join("business_flows");
+        let mut local = flow_set("p1", 1, 1);
+        local.repo_key = Some("file:/Users/me/code/shop".into());
+        business_flows::save_set_in(&dir, &local).unwrap();
+        let mut remote = flow_set("p1", 5, 2);
+        remote.repo_key = None;
+        assert!(apply_pulled_flows(&dir, "p1", Some(&remote)).unwrap());
+        assert_eq!(
+            business_flows::load_set_in(&dir, "p1").repo_key.as_deref(),
+            Some("file:/Users/me/code/shop")
+        );
+    }
+
+    #[test]
+    fn build_shared_without_flows_is_none() {
+        let app = tmp();
+        let mut p = Project::new("Shop");
+        p.id = "p1".into();
+        let shared = build_shared(app.path(), &p);
+        assert!(shared.business_flows.is_none());
+        assert!(
+            !serde_json::to_string(&shared)
+                .unwrap()
+                .contains("business_flows")
+        );
+    }
+
+    #[test]
+    fn checksum_changes_when_flows_change() {
+        let p = Project::new("Shop");
+        let a = SharedProject {
+            project: p.shared_copy(),
+            memory: vec![],
+            business_flows: Some(flow_set("p1", 1, 1)),
+        };
+        let mut b = a.clone();
+        b.business_flows = Some(flow_set("p1", 1, 2));
+        assert_ne!(checksum(&a), checksum(&b));
+    }
+
+    #[test]
+    fn old_payload_without_flows_parses() {
+        let p = Project::new("Shop");
+        let json = serde_json::json!({ "project": p.shared_copy() }).to_string();
+        let parsed: SharedProject = serde_json::from_str(&json).unwrap();
+        assert!(parsed.business_flows.is_none());
+    }
+
+    #[test]
+    fn should_replace_only_when_newer() {
+        let local = flow_set("p1", 100, 1);
+        assert!(should_replace_flows(&local, &flow_set("p1", 200, 1)));
+        assert!(!should_replace_flows(&flow_set("p1", 200, 1), &local));
+        assert!(!should_replace_flows(&local, &flow_set("p1", 100, 1)));
+        assert!(!should_replace_flows(&local, &flow_set("p1", 200, 0)));
+    }
+
+    #[test]
+    fn pull_newer_flows_replace_even_when_project_skipped() {
+        let dir = tmp();
+        business_flows::save_set_in(dir.path(), &flow_set("p1", 100, 1)).unwrap();
+        let remote = flow_set("p1", 200, 3);
+        assert_eq!(
+            apply_pulled_flows(dir.path(), "p1", Some(&remote)),
+            Ok(true)
+        );
+        assert_eq!(business_flows::load_set_in(dir.path(), "p1"), remote);
+        // Lebih lama atau tanpa payload: tidak menulis.
+        assert_eq!(
+            apply_pulled_flows(dir.path(), "p1", Some(&flow_set("p1", 150, 1))),
+            Ok(false)
+        );
+        assert_eq!(apply_pulled_flows(dir.path(), "p1", None), Ok(false));
+    }
+
+    #[test]
+    fn pulled_flows_keep_local_project_id() {
+        let dir = tmp();
+        let remote = flow_set("other", 200, 1);
+        assert_eq!(
+            apply_pulled_flows(dir.path(), "p1", Some(&remote)),
+            Ok(true)
+        );
+        let loaded = business_flows::load_set_in(dir.path(), "p1");
+        assert_eq!(loaded.project_id, "p1");
+        assert_eq!(loaded.flows, remote.flows);
+        assert!(!dir.path().join("other.json").exists());
     }
 }

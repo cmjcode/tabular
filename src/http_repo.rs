@@ -179,6 +179,34 @@ struct LinksPopup {
     folders: Vec<FolderRef>,
 }
 
+/// Keadaan job generate endpoint sebuah folder (untuk Quick test).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndpointJobState {
+    None,
+    Running,
+    Failed(String),
+}
+
+/// Keadaan job generate endpoint untuk `folder_id`: berjalan, gagal (pesan
+/// error jendela yang sudah selesai), atau tidak ada.
+pub(crate) fn endpoint_job_state(app: &Tabular, folder_id: &str) -> EndpointJobState {
+    let Some(win) = app
+        .http_repo
+        .endpoints
+        .iter()
+        .find(|w| w.folder_id == folder_id)
+    else {
+        return EndpointJobState::None;
+    };
+    if win.handle.is_some() {
+        return EndpointJobState::Running;
+    }
+    match &win.progress.error {
+        Some(e) => EndpointJobState::Failed(e.clone()),
+        None => EndpointJobState::None,
+    }
+}
+
 /// State semua jendela repository HTTP API; disimpan di `Tabular`.
 #[derive(Default)]
 pub struct HttpRepoUi {
@@ -335,7 +363,7 @@ pub fn workspace_menu_items(ui: &mut egui::Ui) {
 
 // ─── Indeks & tautan diagram ────────────────────────────────────────────────
 
-fn diagrams_dir(app: &Tabular) -> Option<std::path::PathBuf> {
+pub(crate) fn diagrams_dir(app: &Tabular) -> Option<std::path::PathBuf> {
     app.get_diagram_path(0, "_")
         .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
 }

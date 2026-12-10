@@ -290,6 +290,49 @@ The sign-in step is a Setup step with id `s_login` that keeps the token in
 Right-click an API folder and choose **Generate Integration Tests (AI)…** to
 open the same form with that folder ticked.
 
+### Let AI fill the quick test from the repository
+
+On an empty Quick test form, **Read the repository** (also under
+**Project > Quick Test from Repository (AI)**) lets the AI read the project's code
+repository and fill the form for you.
+
+- **Which repository**: the one linked to an API folder of the project, or the
+  project's repository URL. The suite must belong to a project. If the project has
+  no endpoints yet, Tabular first finds them in the repository, then continues.
+- **What is read**: the AI finds the app's business flows (for example "create
+  vendor, create purchase order, submit, approve"), the server address, and how to
+  sign in. With Claude Code or Gemini it reads the repository itself. In API-key AI
+  mode it only sees excerpts (README, `.env.example`, compose files, seeders and
+  the route list), and secrets are redacted before sending. It can only point to
+  requests that exist in your API folders.
+- **What Tabular checks**: before you confirm, Tabular sends a GET to the proposed
+  server and, when the password is already saved, tries the sign-in. The card shows
+  the result of each check and where each value came from. The address and
+  account checked are the ones the run will use (a non-empty suite value wins over
+  the environment, as in a normal run). On Production the server and sign-in
+  checks are skipped and running is refused.
+- **Passwords**: with Claude Code or Gemini CLI the agent reads the repository
+  itself (read-only) and could open local files such as `.env`. Tabular never
+  sends the password you typed to the AI, and it redacts secrets from the AI's
+  reply before storing or sharing the flows. Variables that already have a value
+  in the environment or the suite are not overwritten.
+- **Three buttons**: **Use this and run** fills the form and starts the test,
+  **Use without running** only fills the form and saves the flows, **Discard**
+  drops the proposal.
+- **Results per flow**: after a run, Results shows a "Flows" card with each flow as
+  passed, failed at a step, or not run, above "What to fix". Full flows creates one
+  group per flow named after it. With chosen flows, once the new steps are
+  generated they replace the existing steps in the groups named after those flows
+  (a failed or cancelled generation leaves them as they were).
+- **Shared with the team**: the flows are saved with the project and travel with a
+  shared project (see [Projects](PROJECTS.md#business-flows)). Teammates see the
+  same flows in their Quick test; steps whose request is missing on their computer
+  show "Not in your API requests yet".
+
+Limitations: flows sync with the shared project and the newest whole set wins (no
+per-flow merge); removing all flows does not propagate to teammates; the quality of
+the proposal depends on the AI backend.
+
 ### Steps, phases and groups
 
 Each step has a **phase**, and the list always shows the execution order:

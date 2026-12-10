@@ -85,6 +85,9 @@ pub struct IntegrationTestTabState {
     view_chosen: bool,
     /// Pipeline Quick test yang sedang berjalan.
     quick: Option<QuickStage>,
+    /// K12: judul alur terpilih selama `QuickStage::Generating`. Langkah lama
+    /// di group alur ini baru dihapus saat langkah baru berhasil digabung.
+    quick_flow_titles: Vec<String>,
     quick_form: quick_ui::QuickForm,
     /// Folder yang dicentang saat form dibuka dari folder API.
     preset_folders: Option<Vec<String>>,
@@ -234,6 +237,24 @@ pub fn open_quick_start(t: &mut Tabular, folder_ids: Vec<String>) {
     }
 }
 
+/// Menu Project > Quick Test from Repository (AI): buka form Quick test project
+/// aktif lalu mulai membaca repository, sama seperti tombol "Read the repository".
+pub fn open_quick_from_repo(t: &mut Tabular) {
+    open_quick_start(t, Vec::new());
+    let idx = t.active_tab_index;
+    with_taken_state(t, idx, |t, st| {
+        st.quick_form.repo = jobs::project_repo(t, &st.suite);
+        if jobs::project_catalogs(t, &st.suite).is_empty() {
+            quick_find_endpoints(t, st);
+            return;
+        }
+        match jobs::start_repo_plan(t, &st.suite) {
+            Ok(()) => st.quick_form.plan_error = None,
+            Err(e) => t.toasts.error(e),
+        }
+    });
+}
+
 // ─── Snapshot keadaan aplikasi untuk satu frame ─────────────────────────────
 
 /// Data dari `Tabular` yang dibutuhkan render (tanpa memegang pinjaman).
@@ -266,6 +287,17 @@ struct Live {
     /// Suite milik project dengan environment (kredensial di keychain).
     in_project: bool,
     checking_login: bool,
+    /// Repository project untuk tombol "Read the repository" (form saja).
+    repo_label: Option<String>,
+    /// Status job baca repository yang sedang berjalan.
+    repo_status: Option<String>,
+    /// FlowCard diagram per request id; hanya diisi bila kartu usulan atau
+    /// langkah alur sedang dibuka (indeksnya disalin tiap panggilan).
+    flow_cards: HashMap<String, crate::models::structs::FlowCard>,
+    /// Hasil per alur terpilih dari run terakhir.
+    flow_outcomes: Vec<(String, quick::FlowOutcome)>,
+    project_shared: bool,
+    project_read_only: bool,
 }
 
 impl Default for Live {
@@ -294,6 +326,12 @@ impl Default for Live {
             candidates: Vec::new(),
             in_project: false,
             checking_login: false,
+            repo_label: None,
+            repo_status: None,
+            flow_cards: HashMap::new(),
+            flow_outcomes: Vec::new(),
+            project_shared: false,
+            project_read_only: false,
         }
     }
 }
@@ -373,6 +411,32 @@ fn snapshot(t: &mut Tabular, st: &IntegrationTestTabState, need_catalog: bool) -
     live.in_project =
         jobs::suite_project(t, &st.suite).is_some_and(|p| p.active_environment().is_some());
     live.checking_login = jobs::is_checking_login(t, &st.suite.id);
+    if let Some(p) = jobs::suite_project(t, &st.suite) {
+        live.project_shared = p.owner_id.is_some();
+        live.project_read_only = p.is_read_only();
+    }
+    if st.view == View::Start {
+        live.repo_label = st.quick_form.repo.as_ref().map(|r| r.label.clone());
+        live.repo_status = jobs::repo_plan_status(t, &st.suite.id);
+        let form = &st.quick_form;
+        if form.plan.is_some() || !form.open_flows.is_empty() {
+            live.flow_cards = jobs::flow_cards_by_request(t, &st.suite);
+        }
+    }
+    if matches!(st.view, View::Start | View::Results)
+        && let Some(run) = &st.last_run
+    {
+        let form = &st.quick_form;
+        let chosen: Vec<&crate::business_flows::BusinessFlow> = form
+            .flows
+            .flows
+            .iter()
+            .filter(|f| form.setup.flow_ids.contains(&f.id))
+            .collect();
+        if !chosen.is_empty() {
+            live.flow_outcomes = quick::flow_outcomes(&chosen, run);
+        }
+    }
     live
 }
 
@@ -402,6 +466,11 @@ enum Act {
     QuickStart,
     QuickCheckSignIn,
     QuickCancel,
+    QuickReadRepo,
+    QuickCancelRepo,
+    /// Pakai kartu usulan; `true` = langsung jalankan.
+    QuickAcceptPlan(bool),
+    QuickFindEndpoints,
 }
 
 // ─── Render ─────────────────────────────────────────────────────────────────
@@ -420,7 +489,8 @@ pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
     let need_catalog = st.picker.is_some() || matches!(st.view, View::Results | View::Start);
     let live = snapshot(t, &st, need_catalog);
     let mut acts: Vec<Act> = Vec::new();
-    if st.view == View::Start && !st.quick_form.loaded {
+    // Hasil juga butuh alur terpilih (kartu Flows), jadi form dimuat di sana.
+    if matches!(st.view, View::Start | View::Results) && !st.quick_form.loaded {
         load_quick_form(t, &mut st, &live);
     }
 
@@ -514,6 +584,13 @@ fn load_quick_form(t: &mut Tabular, st: &mut IntegrationTestTabState, live: &Liv
         st.quick_form.setup.folders = folders;
         st.quick_form.setup.areas.clear();
     }
+    st.quick_form.flows = match jobs::suite_project(t, &st.suite) {
+        Some(p) => crate::business_flows::load_set(&p.id),
+        None => Default::default(),
+    };
+    crate::http_test_repo_plan::prune_flow_ids(&mut st.quick_form.setup, &st.quick_form.flows);
+    // Sekali per muat: `project_repo` memeriksa folder di disk.
+    st.quick_form.repo = jobs::project_repo(t, &st.suite);
 }
 
 fn quick_view(
@@ -547,6 +624,12 @@ fn quick_view(
         stage: st.quick,
         stage_status,
         has_steps: !st.suite.steps.is_empty(),
+        repo_label: live.repo_label.as_deref(),
+        repo_status: live.repo_status.as_deref(),
+        flow_cards: &live.flow_cards,
+        flow_outcomes: &live.flow_outcomes,
+        project_shared: live.project_shared,
+        project_read_only: live.project_read_only,
     };
     let mut quick_acts = Vec::new();
     quick_ui::render(ui, &mut st.quick_form, &view, &mut quick_acts);
@@ -555,6 +638,14 @@ fn quick_view(
             QuickAct::Start => acts.push(Act::QuickStart),
             QuickAct::CheckSignIn => acts.push(Act::QuickCheckSignIn),
             QuickAct::Cancel => acts.push(Act::QuickCancel),
+            QuickAct::ReadRepo => acts.push(Act::QuickReadRepo),
+            QuickAct::CancelRepo => acts.push(Act::QuickCancelRepo),
+            QuickAct::AcceptPlan { run } => acts.push(Act::QuickAcceptPlan(run)),
+            QuickAct::DiscardPlan => {
+                st.quick_form.plan = None;
+                st.quick_form.plan_selected.clear();
+            }
+            QuickAct::FindEndpoints => acts.push(Act::QuickFindEndpoints),
             QuickAct::Close => {
                 st.view = if st.last_run.is_some() {
                     View::Results
@@ -677,19 +768,38 @@ fn quick_start(t: &mut Tabular, st: &mut IntegrationTestTabState) {
 fn quick_continue(t: &mut Tabular, st: &mut IntegrationTestTabState, login: Option<HttpTestStep>) {
     let setup = st.quick_form.setup.clone();
     let all = jobs::project_catalogs(t, &st.suite);
-    let catalogs = quick::filter_catalogs(&all, &setup.folders, &setup.areas);
+    // Alur terpilih hanya dipakai "Full flows"; tanpa alur, folder/area.
+    let flows: Vec<crate::business_flows::BusinessFlow> = if setup.depth == quick::QuickDepth::Flows
+    {
+        st.quick_form
+            .flows
+            .flows
+            .iter()
+            .filter(|f| setup.flow_ids.contains(&f.id))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let flow_refs: Vec<&crate::business_flows::BusinessFlow> = flows.iter().collect();
+    let catalogs = if flow_refs.is_empty() {
+        quick::filter_catalogs(&all, &setup.folders, &setup.areas)
+    } else {
+        quick::catalogs_for_flows(&all, &flow_refs, setup.login_request_id.as_deref())
+    };
     let with_login = login.is_some();
     if let Some(step) = login {
         st.suite.steps.retain(|s| s.id != quick::LOGIN_STEP_ID);
         st.suite.steps.insert(0, step);
     }
-    // Base URL dari katalog, kecuali environment project sudah mengisinya.
-    let known = jobs::project_var_names(t, &st.suite);
-    for (k, v) in quick::base_vars(&catalogs) {
-        if !known.contains(&k) && !st.suite.variables.iter().any(|(x, _)| *x == k) {
-            st.suite.variables.push((k, v));
-        }
-    }
+    // Base URL dari katalog, kecuali env atau suite sudah punya nilai tidak
+    // kosong (K13, sama dengan runner dan pengecekan kartu usulan).
+    let env_vars = jobs::project_vars(t, &st.suite);
+    quick::add_missing_vars(
+        &mut st.suite.variables,
+        &env_vars,
+        quick::base_vars(&catalogs),
+    );
     st.suite.ensure_ids();
     st.suite.normalize_order();
     st.mark();
@@ -730,9 +840,18 @@ fn quick_continue(t: &mut Tabular, st: &mut IntegrationTestTabState, login: Opti
                     "Sign in first with {{{{login_user}}}} and {{{{login_password}}}} and keep the token in {{{{token}}}}. {text}"
                 );
             }
+            // K12: langkah alur lama baru diganti saat hasil generate digabung
+            // (sync_from_app); gagal/batal tidak menghapus apa pun.
+            let titles: Vec<String> = flow_refs.iter().map(|f| f.title.clone()).collect();
+            if !flow_refs.is_empty() {
+                text = format!("{}{text}", quick::flows_instructions(&flow_refs, &catalogs));
+            }
             save(t, st);
             match jobs::start_step_gen_with(t, &st.suite, catalogs, text, StepGenMode::Append) {
-                Ok(()) => st.quick = Some(QuickStage::Generating),
+                Ok(()) => {
+                    st.quick = Some(QuickStage::Generating);
+                    st.quick_flow_titles = titles;
+                }
                 Err(e) => {
                     st.quick = None;
                     t.toasts.error(e);
@@ -772,8 +891,19 @@ fn sync_from_app(t: &mut Tabular, st: &mut IntegrationTestTabState) {
         st.rev = rev;
     }
     if let Some(result) = t.integration_tests.gen_results.remove(&st.suite.id) {
+        let flow_titles = std::mem::take(&mut st.quick_flow_titles);
         match result {
-            Ok((steps, vars)) => {
+            Ok((mut steps, vars)) => {
+                if st.quick == Some(QuickStage::Generating)
+                    && !flow_titles.is_empty()
+                    && !steps.is_empty()
+                {
+                    // I2/K12: group hasil AI disamakan dengan judul alur, lalu
+                    // langkah lama alur itu diganti yang baru.
+                    let titles: Vec<&str> = flow_titles.iter().map(String::as_str).collect();
+                    crate::http_test_repo_plan::canonicalize_flow_groups(&mut steps, &titles);
+                    crate::http_test_repo_plan::remove_flow_steps(&mut st.suite, &titles);
+                }
                 let n = http_tests::merge_generated_steps(&mut st.suite, steps, vars);
                 st.dirty = true;
                 t.toasts.success(format!("Added {n} step(s) from AI"));
@@ -865,6 +995,7 @@ fn sync_from_app(t: &mut Tabular, st: &mut IntegrationTestTabState) {
             }
         }
     }
+    sync_repo_plan(t, st);
     // Job pipeline hilang tanpa hasil (mis. dibatalkan dari Background Tasks).
     let id = st.suite.id.as_str();
     let alive = match st.quick {
@@ -881,6 +1012,119 @@ fn sync_from_app(t: &mut Tabular, st: &mut IntegrationTestTabState) {
     if !alive {
         st.quick = None;
     }
+    if st.quick != Some(QuickStage::Generating) {
+        st.quick_flow_titles.clear();
+    }
+}
+
+/// Ambil usulan dari repository yang selesai, dan (K14) mulai membaca
+/// repository begitu "Find endpoints" selesai.
+fn sync_repo_plan(t: &mut Tabular, st: &mut IntegrationTestTabState) {
+    if let Some(result) = jobs::take_repo_plan(t, &st.suite.id) {
+        match result {
+            Ok(plan) => st.quick_form.set_plan(plan),
+            Err(e) => st.quick_form.plan_error = Some(e),
+        }
+    }
+    if !st.quick_form.pending_repo_plan {
+        return;
+    }
+    // Dibaca hanya selama menunggu: status Failed menetap selama jendelanya ada.
+    let Some(folder_id) = st
+        .quick_form
+        .repo
+        .as_ref()
+        .and_then(|r| r.folder_id.clone())
+    else {
+        st.quick_form.pending_repo_plan = false;
+        return;
+    };
+    match jobs::endpoint_job_state(t, &folder_id) {
+        crate::http_repo::EndpointJobState::Running => {}
+        crate::http_repo::EndpointJobState::None => {
+            st.quick_form.pending_repo_plan = false;
+            // Katalog masih kosong: start_repo_plan mengembalikan NO_API_MESSAGE.
+            if let Err(e) = jobs::start_repo_plan(t, &st.suite) {
+                st.quick_form.plan_error = Some(e);
+            }
+        }
+        crate::http_repo::EndpointJobState::Failed(e) => {
+            st.quick_form.pending_repo_plan = false;
+            st.quick_form.plan_error = Some(e);
+        }
+    }
+}
+
+/// "Use this and run" / "Use without running": terapkan usulan, simpan alur
+/// project, tambahkan base URL yang belum dikenal ke suite.
+fn quick_accept_plan(t: &mut Tabular, st: &mut IntegrationTestTabState, run: bool) {
+    let catalogs = jobs::project_catalogs(t, &st.suite);
+    let env_vars = jobs::project_vars(t, &st.suite);
+    // Cadangan: simpan gagal tidak boleh menghilangkan usulan.
+    let backup = (
+        st.quick_form.plan.clone(),
+        st.quick_form.plan_selected.clone(),
+        st.quick_form.setup.clone(),
+        st.quick_form.flows.clone(),
+        st.quick_form.user.clone(),
+    );
+    if backup.0.is_none() {
+        return;
+    }
+    let (set, applied) = st.quick_form.accept_plan(
+        &catalogs,
+        &env_vars,
+        &st.suite.variables,
+        chrono::Utc::now().timestamp(),
+    );
+    if let Err(e) = crate::business_flows::save_set(&set) {
+        log::warn!("[QUICK_REPO] business flows not saved: {e}");
+        t.toasts.error(format!("The flows were not saved: {e}"));
+        let (plan, selected, setup, flows, user) = backup;
+        st.quick_form.plan = plan;
+        st.quick_form.plan_selected = selected;
+        st.quick_form.setup = setup;
+        st.quick_form.flows = flows;
+        st.quick_form.user = user;
+        st.quick_form.plan_applied = None;
+        return;
+    }
+    // K13: hanya nama tanpa nilai; nilai yang ada tidak pernah diganti.
+    quick::add_missing_vars(&mut st.suite.variables, &env_vars, applied.set_vars);
+    st.suite.quick = Some(st.quick_form.setup.clone());
+    st.mark();
+    save(t, st);
+    if run {
+        quick_start(t, st);
+    }
+}
+
+/// Cari endpoint di repository (folder API repo project), lalu baca
+/// repository begitu selesai (`pending_repo_plan`).
+fn quick_find_endpoints(t: &mut Tabular, st: &mut IntegrationTestTabState) {
+    // Dihitung ulang saat klik; folder ini yang ditunggu `sync_repo_plan`.
+    st.quick_form.repo = jobs::project_repo(t, &st.suite);
+    let Some(folder_id) = st
+        .quick_form
+        .repo
+        .as_ref()
+        .and_then(|r| r.folder_id.clone())
+    else {
+        t.toasts
+            .error("Set the repository on an API folder to find endpoints");
+        return;
+    };
+    // Langsung (bukan `http_repo::request`): job harus sudah ada sebelum
+    // frame berikutnya membaca `endpoint_job_state`, kalau tidak keadaan
+    // `None` dikira "sudah selesai".
+    crate::http_repo::perform(
+        t,
+        crate::http_repo::RepoAction::AutoDocumentEndpoints { folder_id },
+    );
+    st.quick_form.plan_error = None;
+    st.quick_form.pending_repo_plan = true;
+    t.toasts
+        .info("Finding endpoints in the repository. The AI reads the flows when that is done.");
 }
 
 fn save(t: &mut Tabular, st: &mut IntegrationTestTabState) {
@@ -4248,6 +4492,10 @@ fn report_view(
                 .show(ui, |ui| {
                     report_summary(ui, &run, &s, acts);
                     ui.add_space(10.0);
+                    if !live.flow_outcomes.is_empty() {
+                        flow_results(ui, st, live);
+                        ui.add_space(10.0);
+                    }
                     findings_section(ui, st, live, &found, acts);
                     ui.add_space(10.0);
                     let details =
@@ -4439,6 +4687,44 @@ fn owner_color(ctx: &egui::Context, owner: Owner) -> egui::Color32 {
         Owner::Test => style::theme_info(ctx),
         Owner::Unknown => style::theme_muted_text(ctx),
     }
+}
+
+/// Kartu "Flows": hasil tiap alur bisnis terpilih pada run terakhir.
+fn flow_results(ui: &mut egui::Ui, st: &IntegrationTestTabState, live: &Live) {
+    section_header(
+        ui,
+        ic::ICON_ACCOUNT_TREE.codepoint,
+        "Flows",
+        Some("How each flow from the repository did in this run."),
+    );
+    style::theme_card_frame(ui.ctx()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        for (id, outcome) in &live.flow_outcomes {
+            let title = st
+                .quick_form
+                .flows
+                .flow(id)
+                .map(|f| f.title.as_str())
+                .unwrap_or(id.as_str());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(title).strong());
+                match outcome {
+                    quick::FlowOutcome::Passed => {
+                        ui.label(
+                            egui::RichText::new("Passed").color(style::theme_success(ui.ctx())),
+                        );
+                    }
+                    quick::FlowOutcome::FailedAt(step) => {
+                        ui.label(
+                            egui::RichText::new(format!("Failed at: {step}"))
+                                .color(style::theme_danger(ui.ctx())),
+                        );
+                    }
+                    quick::FlowOutcome::NotRun => weak(ui, "Not run"),
+                }
+            });
+        }
+    });
 }
 
 /// "What to fix": satu kartu per penyebab, dengan pemilik masalah dan satu
@@ -5350,6 +5636,25 @@ fn apply(
         Act::Proposal(action) => jobs::resolve_proposal(t, &suite.id, action),
         Act::QuickStart => with_taken_state(t, idx, quick_start),
         Act::QuickCheckSignIn => with_taken_state(t, idx, quick_check_sign_in),
+        Act::QuickReadRepo => with_taken_state(t, idx, |t, st| {
+            st.quick_form.repo = jobs::project_repo(t, &st.suite);
+            if jobs::project_catalogs(t, &st.suite).is_empty() {
+                quick_find_endpoints(t, st);
+                return;
+            }
+            match jobs::start_repo_plan(t, &st.suite) {
+                Ok(()) => st.quick_form.plan_error = None,
+                Err(e) => st.quick_form.plan_error = Some(e),
+            }
+        }),
+        Act::QuickCancelRepo => {
+            jobs::cancel_repo_plan(t, &suite.id);
+            with_tab_state(t, idx, |st| st.quick_form.pending_repo_plan = false);
+        }
+        Act::QuickAcceptPlan(run) => {
+            with_taken_state(t, idx, |t, st| quick_accept_plan(t, st, run))
+        }
+        Act::QuickFindEndpoints => with_taken_state(t, idx, quick_find_endpoints),
         Act::QuickCancel => {
             jobs::cancel_gen(t, &suite.id);
             jobs::cancel_validation(t, &suite.id);
