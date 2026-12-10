@@ -1913,6 +1913,28 @@ fn apply_pulled(t: &mut Tabular, pulled: Vec<PulledProject>) {
         let mut remote = item.shared.project.clone();
         let is_mine = my_id.as_deref() == Some(item.owner_id.as_str());
         let action = sync_projects::merge_action(&t.projects.list, &remote);
+        // K17: alur bisnis dari tim tetap diterapkan walau project-nya Skip,
+        // selama project itu memang ada di lokal (atau akan dibuat).
+        if (action != MergeAction::Skip || t.projects.list.iter().any(|p| p.id == remote.id))
+            && let Some(flows) = item.shared.business_flows.as_ref()
+        {
+            match sync_projects::apply_pulled_flows(
+                &crate::business_flows::flows_dir(),
+                &remote.id,
+                Some(flows),
+            ) {
+                Ok(true) => changed += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    log::warn!("[BUSINESS_FLOWS] Cannot save pulled flows: {e}");
+                    crate::persist_notice::report(
+                        "business_flows",
+                        crate::persist_notice::Level::Warning,
+                        format!("Could not save the team's business flows: {e}"),
+                    );
+                }
+            }
+        }
         if action == MergeAction::Skip {
             continue;
         }
