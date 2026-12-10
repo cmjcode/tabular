@@ -10,7 +10,7 @@
 //! pernah dihapus otomatis. Diagram hanya disimpan ke file lokal; penyimpanan
 //! ke tabel `diagram_by_tabular` di database target tetap menunggu user.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -94,6 +94,8 @@ struct Job {
     result: Option<Result<String, String>>,
     /// Nama project pilihan user (dialog Add Connection > Git Folder).
     project: Option<String>,
+    /// Thread discovery sudah dijalankan; `false` = masih menunggu slot.
+    spawned: bool,
 }
 
 /// Diagram yang menunggu skema untuk dibentuk group per service.
@@ -126,6 +128,8 @@ pub struct RepoSetupState {
     pub review: Option<Box<SetupPlan>>,
     /// Nama project pilihan user untuk plan yang sedang ditinjau.
     review_project: Option<String>,
+    /// Plan berikutnya yang menunggu ditinjau (setup banyak repository).
+    review_queue: VecDeque<(Box<SetupPlan>, Option<String>)>,
     /// Isi form "Git Folder" di dialog Add New Connection.
     pub git_form: GitFolderForm,
     /// Perubahan dari watcher yang menunggu persetujuan (mode review).
@@ -151,6 +155,7 @@ impl Default for RepoSetupState {
             was_focused: true,
             review: None,
             review_project: None,
+            review_queue: VecDeque::new(),
             git_form: GitFolderForm::default(),
             changes: HashMap::new(),
             details: None,
@@ -400,14 +405,68 @@ pub fn render_git_folder_form(t: &mut Tabular, ui: &mut egui::Ui) -> bool {
     }
 }
 
-/// Pilih folder lalu jalankan setup penuh.
+/// Maksimum discovery yang berjalan bersamaan; sisanya menunggu di antrean.
+const MAX_CONCURRENT_SCANS: usize = 3;
+
+/// Pilih folder (boleh banyak, atau satu folder induk) lalu jalankan setup
+/// penuh untuk tiap repository di dalamnya.
 pub fn pick_and_start(t: &mut Tabular) {
-    if let Some(dir) = crate::rfd::FileDialog::new()
-        .set_title("Select a git repository to set up")
-        .pick_folder()
-    {
-        start(t, &dir, true);
+    let Some(dirs) = crate::rfd::FileDialog::new()
+        .set_title("Select git repositories to set up (or a folder that contains them)")
+        .pick_folders()
+    else {
+        return;
+    };
+    let expanded = repo_setup::folders::expand_repo_folders(&dirs);
+    report_skipped(t, &expanded.skipped);
+    let (roots, errors) = super::git_jobs::resolve_roots(&expanded.repos);
+    for (_, message) in errors {
+        t.toasts.error(message);
     }
+    queue_setups(t, &roots);
+}
+
+/// Tambahkan `dirs` ke project aktif (`git_jobs::add_folders`) lalu antrekan
+/// setup untuk tiap root repository.
+pub fn start_many(t: &mut Tabular, dirs: &[PathBuf]) {
+    let roots = super::git_jobs::add_folders(t, dirs);
+    queue_setups(t, &roots);
+}
+
+fn queue_setups(t: &mut Tabular, roots: &[PathBuf]) {
+    for root in roots {
+        start(t, root, true);
+    }
+    if roots.len() > 1 {
+        t.toasts.info(format!(
+            "Setting up {} repositories. See Background Processes.",
+            roots.len()
+        ));
+    }
+}
+
+/// Toast untuk folder pilihan yang bukan repository dan tidak berisi repository.
+pub fn report_skipped(t: &mut Tabular, skipped: &[PathBuf]) {
+    if skipped.is_empty() {
+        return;
+    }
+    let mut names: Vec<String> = skipped
+        .iter()
+        .take(5)
+        .map(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| p.display().to_string())
+        })
+        .collect();
+    if skipped.len() > 5 {
+        names.push("…".into());
+    }
+    t.toasts.error(format!(
+        "{} folder(s) are not git repositories and contain none: {}",
+        skipped.len(),
+        names.join(", ")
+    ));
 }
 
 /// Jalankan discovery untuk folder `dir` (di dalam repository git). Setup
@@ -441,10 +500,74 @@ pub fn start_in_project(t: &mut Tabular, dir: &Path, manual: bool, project: Opti
         return;
     }
     let id = st.next();
-    let cancel = Arc::new(AtomicBool::new(false));
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    st.jobs.push(Job {
+        id,
+        path: dir.to_path_buf(),
+        key: None,
+        manual,
+        started: Instant::now(),
+        cancel: Arc::new(AtomicBool::new(false)),
+        task: None,
+        title: format!("Set up {name}"),
+        subtitle: dir.display().to_string(),
+        steps: vec![active_step("Waiting for a free slot")],
+        result: None,
+        project,
+        spawned: false,
+    });
+    pump(t);
+}
+
+/// Id job yang menunggu dan boleh dijalankan sekarang: urut antrean, tidak
+/// dibatalkan, sebanyak slot kosong dari `max`.
+fn launchable(jobs: &[Job], max: usize) -> Vec<u64> {
+    let running = jobs
+        .iter()
+        .filter(|j| j.spawned && j.result.is_none())
+        .count();
+    jobs.iter()
+        .filter(|j| !j.spawned && j.result.is_none() && !j.cancel.load(Ordering::SeqCst))
+        .take(max.saturating_sub(running))
+        .map(|j| j.id)
+        .collect()
+}
+
+/// Selesaikan job antrean yang dibatalkan, lalu jalankan job berikutnya
+/// selama slot masih ada.
+fn pump(t: &mut Tabular) {
+    let cancelled: Vec<u64> = t
+        .repo_setup
+        .jobs
+        .iter()
+        .filter(|j| !j.spawned && j.result.is_none() && j.cancel.load(Ordering::SeqCst))
+        .map(|j| j.id)
+        .collect();
+    for id in cancelled {
+        finish_job(t, id, Err("Cancelled".into()));
+    }
+    for id in launchable(&t.repo_setup.jobs, MAX_CONCURRENT_SCANS) {
+        launch(&mut t.repo_setup, id);
+    }
+}
+
+/// Jalankan thread discovery untuk job antrean `id`.
+fn launch(st: &mut RepoSetupState, id: u64) {
     let tx = st.tx.clone();
-    let path = dir.to_path_buf();
-    let flag = cancel.clone();
+    let Some(job) = st.jobs.iter_mut().find(|j| j.id == id) else {
+        return;
+    };
+    job.spawned = true;
+    job.started = Instant::now();
+    job.steps = vec![active_step(
+        "Reading .env, docker-compose and config files, scanning routes",
+    )];
+    let path = job.path.clone();
+    let flag = job.cancel.clone();
+    log::info!("[REPO_SETUP] scanning {}", path.display());
     std::thread::spawn(move || {
         let ev = match repo_setup::discover(&path, &flag) {
             Ok(plan) => SetupEvent::Planned {
@@ -457,27 +580,6 @@ pub fn start_in_project(t: &mut Tabular, dir: &Path, manual: bool, project: Opti
             },
         };
         let _ = tx.send(ev);
-    });
-    let name = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    log::info!("[REPO_SETUP] scanning {}", dir.display());
-    st.jobs.push(Job {
-        id,
-        path: dir.to_path_buf(),
-        key: None,
-        manual,
-        started: Instant::now(),
-        cancel,
-        task: None,
-        title: format!("Set up {name}"),
-        subtitle: dir.display().to_string(),
-        steps: vec![active_step(
-            "Reading .env, docker-compose and config files, scanning routes",
-        )],
-        result: None,
-        project,
     });
 }
 
@@ -541,6 +643,7 @@ fn start_check(t: &mut Tabular, setup: &RepoSetup) {
         steps: Vec::new(),
         result: None,
         project: None,
+        spawned: true,
     });
 }
 
@@ -550,6 +653,7 @@ fn start_check(t: &mut Tabular, setup: &RepoSetup) {
 /// jalankan watcher, cerminkan ke panel latar, dan gambar jendela.
 pub fn tick(t: &mut Tabular, ctx: &egui::Context) {
     poll(t);
+    pump(t);
     process_pending(t);
     watch(t, ctx);
     mirror_tasks(t);
@@ -622,8 +726,7 @@ fn handle_plan(t: &mut Tabular, job: u64, plan: SetupPlan) {
     if manual {
         if review {
             finish_job(t, job, Ok("Waiting for your review".into()));
-            t.repo_setup.review = Some(Box::new(plan));
-            t.repo_setup.review_project = project;
+            enqueue_review(&mut t.repo_setup, plan, project);
             return;
         }
         let stats = apply_plan(t, &plan, true, project.as_deref());
@@ -1873,7 +1976,16 @@ fn render_review(t: &mut Tabular, ctx: &egui::Context) {
     let mut open = true;
     let mut apply = false;
     let mut cancel = false;
-    egui::Window::new(format!("Set up {}", plan.name))
+    let title = if t.repo_setup.review_queue.is_empty() {
+        format!("Set up {}", plan.name)
+    } else {
+        format!(
+            "Set up {} (1 of {})",
+            plan.name,
+            t.repo_setup.review_queue.len() + 1
+        )
+    };
+    egui::Window::new(title)
         .id(egui::Id::new("repo_setup_review"))
         .open(&mut open)
         .collapsible(false)
@@ -1902,9 +2014,29 @@ fn render_review(t: &mut Tabular, ctx: &egui::Context) {
             let stats = apply_plan(t, &plan, true, project.as_deref());
             t.toasts.success(stats.summary(&plan.name));
         }
+        next_review(&mut t.repo_setup);
     } else if cancel || !open {
-        t.repo_setup.review = None;
-        t.repo_setup.review_project = None;
+        next_review(&mut t.repo_setup);
+    }
+}
+
+/// Tampilkan `plan` untuk ditinjau, atau antrekan bila jendela review sedang dipakai.
+fn enqueue_review(st: &mut RepoSetupState, plan: SetupPlan, project: Option<String>) {
+    if st.review.is_none() {
+        st.review = Some(Box::new(plan));
+        st.review_project = project;
+    } else {
+        st.review_queue.push_back((Box::new(plan), project));
+    }
+}
+
+/// Tutup review sekarang dan tampilkan plan berikutnya dari antrean.
+fn next_review(st: &mut RepoSetupState) {
+    st.review = None;
+    st.review_project = None;
+    if let Some((plan, project)) = st.review_queue.pop_front() {
+        st.review = Some(plan);
+        st.review_project = project;
     }
 }
 
@@ -2085,5 +2217,80 @@ fn render_details(t: &mut Tabular, ctx: &egui::Context) {
                 .info("Repository setup removed. Connections, API folders and diagrams were kept.");
         }
         None => {}
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    fn job(id: u64, spawned: bool, cancelled: bool, done: bool) -> Job {
+        Job {
+            id,
+            path: PathBuf::from(format!("/r{id}")),
+            key: None,
+            manual: true,
+            started: Instant::now(),
+            cancel: Arc::new(AtomicBool::new(cancelled)),
+            task: None,
+            title: String::new(),
+            subtitle: String::new(),
+            steps: Vec::new(),
+            result: done.then(|| Ok(String::new())),
+            project: None,
+            spawned,
+        }
+    }
+
+    fn plan(name: &str) -> SetupPlan {
+        SetupPlan {
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn launchable_respects_max() {
+        let mut jobs: Vec<Job> = (1..=3).map(|i| job(i, true, false, false)).collect();
+        jobs.extend((4..=8).map(|i| job(i, false, false, false)));
+        assert!(launchable(&jobs, 3).is_empty());
+    }
+
+    #[test]
+    fn launchable_fills_free_slots_in_order() {
+        let jobs = vec![
+            job(1, true, false, false),
+            job(2, true, false, true),
+            job(7, false, false, false),
+            job(8, false, false, false),
+            job(9, false, false, false),
+        ];
+        assert_eq!(launchable(&jobs, 3), vec![7, 8]);
+    }
+
+    #[test]
+    fn launchable_skips_cancelled_waiting_jobs() {
+        let jobs = vec![job(7, false, true, false), job(8, false, false, false)];
+        assert_eq!(launchable(&jobs, 3), vec![8]);
+    }
+
+    #[test]
+    fn review_queue_keeps_every_plan() {
+        let mut st = RepoSetupState::default();
+        enqueue_review(&mut st, plan("a"), Some("p1".into()));
+        enqueue_review(&mut st, plan("b"), None);
+        enqueue_review(&mut st, plan("c"), None);
+        assert_eq!(st.review.as_ref().map(|p| p.name.as_str()), Some("a"));
+        assert_eq!(st.review_project.as_deref(), Some("p1"));
+        assert_eq!(st.review_queue.len(), 2);
+        next_review(&mut st);
+        assert_eq!(st.review.as_ref().map(|p| p.name.as_str()), Some("b"));
+        assert_eq!(st.review_project, None);
+        assert_eq!(st.review_queue.len(), 1);
+        next_review(&mut st);
+        assert_eq!(st.review.as_ref().map(|p| p.name.as_str()), Some("c"));
+        assert!(st.review_queue.is_empty());
+        next_review(&mut st);
+        assert!(st.review.is_none());
     }
 }

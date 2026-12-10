@@ -797,7 +797,7 @@ pub fn add_folders(t: &mut Tabular, dirs: &[PathBuf]) -> Vec<PathBuf> {
 
 /// Resolusi root repository saja, tanpa menyentuh `Tabular` (agar bisa diuji).
 /// Hasil: root unik menurut [`same_dir`], dan `(folder, pesan error)` per kegagalan.
-fn resolve_roots(dirs: &[PathBuf]) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
+pub(super) fn resolve_roots(dirs: &[PathBuf]) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut errors = Vec::new();
     for dir in dirs {
