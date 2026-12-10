@@ -234,6 +234,24 @@ pub fn open_quick_start(t: &mut Tabular, folder_ids: Vec<String>) {
     }
 }
 
+/// Menu Project > Quick Test from Repository (AI): buka form Quick test project
+/// aktif lalu mulai membaca repository, sama seperti tombol "Read the repository".
+pub fn open_quick_from_repo(t: &mut Tabular) {
+    open_quick_start(t, Vec::new());
+    let idx = t.active_tab_index;
+    with_taken_state(t, idx, |t, st| {
+        st.quick_form.repo = jobs::project_repo(t, &st.suite);
+        if jobs::project_catalogs(t, &st.suite).is_empty() {
+            quick_find_endpoints(t, st);
+            return;
+        }
+        match jobs::start_repo_plan(t, &st.suite) {
+            Ok(()) => st.quick_form.plan_error = None,
+            Err(e) => t.toasts.error(e),
+        }
+    });
+}
+
 // ─── Snapshot keadaan aplikasi untuk satu frame ─────────────────────────────
 
 /// Data dari `Tabular` yang dibutuhkan render (tanpa memegang pinjaman).

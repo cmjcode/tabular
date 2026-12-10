@@ -60,6 +60,16 @@ Memory lives in `<data dir>/projects/<id>/memory/`, one file per fact plus a
 `MEMORY.md` index. Values of the project's secret variables are replaced with
 `[redacted]` before a fact is saved.
 
+## Business flows
+
+Quick test can read the project's repository with AI and save the business flows it
+finds (ordered requests such as create, submit, approve) with the project. See
+[HTTP API repository: Let AI fill the quick test](HTTP_API_REPOSITORY.md#let-ai-fill-the-quick-test-from-the-repository).
+Flows hold titles, purposes and method/path steps only: never passwords, tokens or
+check results. When the project is shared, the flows are shared with it, and the
+newest whole set wins (there is no per-flow merge). Removing all flows does not
+propagate to teammates.
+
 ## Share with a team
 
 Open **Collaborations > Projects**, pick a team and choose **Share**. Tabular shares
@@ -68,7 +78,8 @@ with that team, then re-encrypts the items that were already synced with the tea
 Subfolders are included.
 
 Team members receive the project on their next sync, with its folders created for them.
-They get the environments, the variable names and non-secret values, and the memory.
+They get the environments, the variable names and non-secret values, the memory,
+and the business flows.
 Each member fills in secret values on their own computer. Members with the *member*
 role can read a shared project; owners and admins can also edit it.
 
