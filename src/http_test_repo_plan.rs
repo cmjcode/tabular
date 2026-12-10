@@ -62,9 +62,28 @@ pub fn build_plan_prompts(
     (system, user)
 }
 
-/// Potong per karakter (tanpa elipsis) agar panjang pasti <= `max`.
+fn re_secret_value() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)((?:password|passwd|secret|token|api[_-]?key|pwd)\w*["']?\s*(?:[:=]|\bis\b)\s*)\S+"#,
+        )
+        .expect("regex secret valid")
+    })
+}
+
+/// Samarkan nilai secret di teks bebas dari AI: nilai berkutip lewat
+/// `redact_code_secrets`, nilai tanpa kutip (`password: x`, `... is x`) lewat regex.
+fn scrub(s: &str) -> String {
+    let a = crate::repo_endpoints::redact_code_secrets(s);
+    re_secret_value()
+        .replace_all(&a, format!("${{1}}{}", crate::http_ai::REDACTED))
+        .into_owned()
+}
+
+/// Samarkan lalu potong per karakter (tanpa elipsis) agar panjang pasti <= `max`.
 fn clip(s: &str, max: usize) -> String {
-    s.trim().chars().take(max).collect()
+    scrub(s.trim()).chars().take(max).collect()
 }
 
 fn str_field(v: &Value, key: &str, max: usize) -> String {
@@ -94,7 +113,12 @@ fn clean_base_url(raw: &str) -> Option<String> {
     let rest = t
         .strip_prefix("http://")
         .or_else(|| t.strip_prefix("https://"))?;
-    if rest.is_empty() || rest.starts_with('/') || rest.chars().any(char::is_whitespace) {
+    if rest.is_empty()
+        || rest.starts_with('/')
+        || t.contains(['?', '#'])
+        || rest.split('/').next().is_some_and(|a| a.contains('@'))
+        || rest.chars().any(char::is_whitespace)
+    {
         return None;
     }
     Some(t.to_string())
@@ -136,7 +160,9 @@ pub fn parse_plan_reply(
             if !catalogs.iter().any(|c| c.folder_id == folder_id) {
                 continue;
             }
-            if set.servers.iter().any(|x| x.folder_id == folder_id) {
+            if set.servers.len() >= MAX_FLOWS
+                || set.servers.iter().any(|x| x.folder_id == folder_id)
+            {
                 continue;
             }
             let Some(base_url) = s
@@ -309,7 +335,13 @@ mod tests {
 
     #[test]
     fn parse_rejects_non_http_base_url() {
-        for bad in ["file:///etc", "localhost:8080"] {
+        for bad in [
+            "file:///etc",
+            "localhost:8080",
+            "http://u:p@host",
+            "http://h/?token=abc",
+            "http://h/#frag",
+        ] {
             let reply = format!(
                 r#"{{"servers":[{{"folder_id":"f1","base_url":"{bad}"}}],
                 "flows":[{{"title":"T","steps":[{{"request_id":"r_login"}}]}}]}}"#
@@ -337,6 +369,18 @@ mod tests {
     }
 
     #[test]
+    fn parse_redacts_secrets_in_free_text() {
+        let reply = r#"{"summary":"DB_PASSWORD=hunter2 here","notes":["Admin password is admin123"],
+          "flows":[{"title":"T password: admin123","why":"uses DB_PASSWORD=hunter2",
+            "steps":[{"request_id":"r_login","purpose":"send password: admin123"}]}]}"#;
+        let set = parse_plan_reply(reply, &[catalog()], "p").unwrap();
+        let dbg = format!("{set:?}");
+        for s in ["hunter2", "admin123"] {
+            assert!(!dbg.contains(s), "{s}: {dbg}");
+        }
+    }
+
+    #[test]
     fn parse_caps_counts_and_lengths() {
         let long = "x".repeat(500);
         let flows: Vec<String> = (0..12)
@@ -350,7 +394,7 @@ mod tests {
         let reply = format!(r#"{{"flows":[{}]}}"#, flows.join(","));
         let set = parse_plan_reply(&reply, &[catalog()], "p").unwrap();
         assert_eq!(set.flows.len(), MAX_FLOWS);
-        assert!(set.flows[0].title.chars().count() <= 120);
+        assert_eq!(set.flows[0].title.chars().count(), 120);
 
         // 20 step berbeda dibatasi 12.
         let mut cat = catalog();
