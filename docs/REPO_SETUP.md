@@ -14,15 +14,25 @@ Use any of these:
   Folder**, pick the folder, and choose a **Project Name**. Pick an existing project from
   the list, or type a new name to create one. Everything is set up inside that project,
   so you do not fill in host, port and credentials yourself.
-- **Git** tab > **+** > **Add folder & set up everything…**
+- **Git** tab > **+** > **Add folders & set up everything…**
 - **Connections** sidebar: right-click the **+** button, or the empty area of the list,
   and choose **Add from Git Folder…**
+
+The last two, and **Project > Set Up from Git Folder** in the menu bar, take many folders at
+once. Select several repositories in the folder dialog, or one parent folder: every
+direct subfolder that is a git repository is added. Folders that are neither are listed
+in one message and skipped. **Git** tab > **+** > **Add local folders…** works the same
+way but only adds the repositories, without setting anything up.
 - **Git** tab: right-click a repository and choose **Set up connections, APIs &
   diagrams**.
 
 The scan runs in the background and shows up under **Background Processes**. When it
 finishes, a message lists what was created. To check the plan before anything is
 written, turn on **Review before applying** in Preferences > Git.
+
+Tabular scans up to three repositories at a time; the rest wait in **Background
+Processes**, where you can also cancel them before they start. With **Review before
+applying** on, the plans are shown one after another.
 
 ## What Tabular reads
 
