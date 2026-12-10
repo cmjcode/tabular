@@ -46,6 +46,7 @@ pub mod git_graph_text;
 pub mod git_graph_view;
 pub mod git_jobs;
 pub(crate) mod git_prefs;
+pub mod git_review_insights;
 pub mod git_review_view;
 pub mod git_sidebar;
 pub mod git_view;

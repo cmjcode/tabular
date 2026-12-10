@@ -181,9 +181,30 @@ pub fn render(t: &mut Tabular, ui: &mut egui::Ui) {
                     });
             },
         );
+        row(
+            ui,
+            "Backend for merge reviews",
+            Some("API key or CLI agent that reviews merge requests"),
+            |ui| {
+                super::git_review_view::review_target_combo(t, ui, "git_pref_review_target", true);
+            },
+        );
+        let settings = &mut t.git.store.settings;
+        store_changed |= toggle_row(
+            ui,
+            &mut settings.review_local_checks,
+            "Fetch the request into the local clone to check conflicts",
+            Some("Uses your local clone of the repository; nothing is pushed"),
+        );
+        store_changed |= toggle_row(
+            ui,
+            &mut settings.review_worktree,
+            "Let CLI agents read the request's code (temporary checkout)",
+            Some("A read-only checkout under Tabular's data folder, removed after the review"),
+        );
         hint(
             ui,
-            "The review uses the AI backend chosen in AI Assistant (API key or CLI agent).",
+            "Tabular checks merge conflicts, schema changes, SQL, touched tables, API routes and tests before the AI review, and sends the results with the diff.",
         );
     });
 

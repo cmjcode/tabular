@@ -66,6 +66,8 @@ pub fn render_mr(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut Git
         });
         return;
     }
+    super::git_review_insights::render_insights(t, ui, tab_id, st);
+    ui.separator();
 
     let action_h = 132.0;
     let avail = ui.available_size();
@@ -124,6 +126,54 @@ pub fn render_mr(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut Git
     ui.separator();
     render_actions(t, ui, tab_id, st, &mr);
     render_confirm(t, ui.ctx(), tab_id, st, &mr);
+}
+
+/// Pilihan backend review MR; menulis `settings.review_target` dan menyimpan
+/// store. `with_default` menambah item pertama "Same as AI Assistant" (`None`).
+pub(crate) fn review_target_combo(
+    t: &mut Tabular,
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    with_default: bool,
+) {
+    let targets = t.enabled_chat_targets();
+    let saved = t.git.store.settings.review_target;
+    let current = if with_default {
+        saved
+    } else {
+        Some(git_jobs::review_target(t))
+    };
+    let label_of = |t: &Tabular, target: Option<crate::config::ChatTarget>| match target {
+        Some(target) => crate::ai_assistant::backend_label_for(t, target),
+        None => "Same as AI Assistant".to_string(),
+    };
+    let selected = label_of(t, current);
+    let mut choice = None;
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(selected)
+        .show_ui(ui, |ui| {
+            if with_default
+                && ui
+                    .selectable_label(current.is_none(), label_of(t, None))
+                    .clicked()
+            {
+                choice = Some(None);
+            }
+            for target in targets {
+                let text = label_of(t, Some(target));
+                if ui.selectable_label(current == Some(target), text).clicked() {
+                    choice = Some(Some(target));
+                }
+            }
+        });
+    if let Some(choice) = choice
+        && choice != saved
+    {
+        t.git.store.settings.review_target = choice;
+        if let Err(e) = t.git.save_store() {
+            t.toasts.error(e);
+        }
+    }
 }
 
 fn reload(t: &mut Tabular, tab_id: usize, st: &mut GitTabState) {
@@ -295,10 +345,11 @@ fn render_ai_panel(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut G
                 {
                     git_jobs::start_review(t, tab_id, st);
                 }
+                review_target_combo(t, ui, ("git_review_target", tab_id), false);
             }
         });
     });
-    let target = t.effective_default_target();
+    let target = git_jobs::review_target(t);
     let label = crate::ai_assistant::backend_label_for(t, target);
     let ready = crate::ai_assistant::backend_ready_for(t, target);
     ui.label(
@@ -309,15 +360,23 @@ fn render_ai_panel(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut G
         .size(11.0)
         .color(style::theme_muted_text(&ctx)),
     );
-    if target == crate::config::ChatTarget::Api {
-        ui.label(
-            egui::RichText::new(
-                "The diff is sent to your AI provider. Obvious secrets are redacted first.",
-            )
+    let hint = match target {
+        crate::config::ChatTarget::Api => {
+            "The diff is sent to your AI provider. Obvious secrets are redacted first."
+        }
+        crate::config::ChatTarget::Cli(_)
+            if t.git.store.settings.review_worktree
+                && st.insights.as_ref().is_some_and(|i| i.local.is_some()) =>
+        {
+            "The agent can read the merge request's code in a temporary read-only checkout."
+        }
+        crate::config::ChatTarget::Cli(_) => "The agent gets the diff and Tabular's checks.",
+    };
+    ui.label(
+        egui::RichText::new(hint)
             .size(10.5)
             .color(style::theme_muted_text(&ctx)),
-        );
-    }
+    );
     if let Err(e) = ready {
         ui.add_space(6.0);
         ui.colored_label(
