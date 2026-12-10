@@ -295,6 +295,12 @@ impl FileDialog {
         present_picker(PickKind::Folder, &[])?.into_iter().next()
     }
 
+    /// Picker folder iOS hanya satu pilihan; hasilnya dibungkus `Vec` agar
+    /// API-nya sama dengan `rfd::FileDialog::pick_folders`.
+    pub fn pick_folders(self) -> Option<Vec<PathBuf>> {
+        present_picker(PickKind::Folder, &[]).filter(|paths| !paths.is_empty())
+    }
+
     /// Lihat catatan modul: mengembalikan path tulis di `Documents/`, bukan hasil
     /// picker. Pemanggil tetap bertanggung jawab menulis berkasnya.
     pub fn save_file(self) -> Option<PathBuf> {

@@ -18,6 +18,7 @@ pub mod discover;
 pub mod dsn_detect;
 pub mod env_files;
 pub mod fingerprint;
+pub mod folders;
 pub mod services;
 pub mod store;
 pub mod yaml;
