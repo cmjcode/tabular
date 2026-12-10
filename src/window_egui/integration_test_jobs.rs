@@ -14,12 +14,16 @@ use eframe::egui;
 use super::Tabular;
 use super::background_tasks::{Snapshot, TaskId, TaskOwner};
 use crate::agent::harness::{ProgressStatus, ProgressStep};
+use crate::http_test_repo_plan::{RepoPlan, RepoPlanEvent, RepoPlanHandle, RepoPlanInput};
 use crate::http_test_validate::{CodeSource, ValidateInput, ValidateOutcome};
 use crate::http_tests::{
     self, DbCheckTarget, DbResidueCheck, HttpTestStep, HttpTestSuite, RunScope, StepGenHandle,
     StepGenMode, StepResult, TestEvent, TestGenHandle, TestRun, TestRunHandle,
 };
+use crate::models::structs::FlowCard;
 use crate::repo_scan::RepoJobEvent;
+
+pub use crate::http_repo::EndpointJobState;
 
 /// Hasil generate langkah: langkah baru + variabel tambahan.
 pub type GenResult = Result<(Vec<HttpTestStep>, Vec<(String, String)>), String>;
@@ -135,6 +139,30 @@ pub struct IntegrationTestUi {
     pub login_checks: HashMap<String, LoginCheckJob>,
     /// Hasil percobaan login yang belum diambil tab (per suite).
     pub login_results: HashMap<String, LoginCheckResult>,
+    /// Job "baca repository dengan AI" per suite.
+    pub repo_plans: HashMap<String, RepoPlanJob>,
+    /// Cache indeks flow card diagram: (id project, waktu muat, kartu per request id).
+    flow_card_cache: Option<(String, Instant, HashMap<String, FlowCard>)>,
+}
+
+/// Job usulan business flows dari repository.
+pub struct RepoPlanJob {
+    pub handle: RepoPlanHandle,
+    pub started: Instant,
+    pub status: String,
+    pub result: Option<Result<RepoPlan, String>>,
+    /// Project pemilik store business flows (untuk mewarisi id).
+    project_id: String,
+}
+
+/// Repository project untuk dibaca AI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoRef {
+    pub repo_path: Option<String>,
+    pub repo_url: Option<String>,
+    /// Path atau URL (secret disamarkan) untuk ditampilkan.
+    pub label: String,
+    pub folder_id: Option<String>,
 }
 
 /// Perbaikan kode yang sedang disiapkan AI.
@@ -427,6 +455,228 @@ pub fn start_suite_gen(t: &mut Tabular, instructions: String) -> Result<(), Stri
         status: format!("Asking {label}"),
     });
     Ok(())
+}
+
+// ─── Quick test: baca repository ────────────────────────────────────────────
+
+fn walk_folders<'a>(
+    f: &'a crate::http_collection::HttpFolder,
+    out: &mut Vec<&'a crate::http_collection::HttpFolder>,
+) {
+    out.push(f);
+    for c in &f.children {
+        walk_folders(c, out);
+    }
+}
+
+/// Cari repository di pohon folder: path lokal yang ada dulu, lalu URL.
+fn find_repo_in(folders: &[&crate::http_collection::HttpFolder]) -> Option<RepoRef> {
+    let mut flat: Vec<&crate::http_collection::HttpFolder> = Vec::new();
+    for f in folders {
+        walk_folders(f, &mut flat);
+    }
+    for f in &flat {
+        if let Some(path) = f
+            .local_repo_path()
+            .filter(|p| std::path::Path::new(p).is_dir())
+        {
+            return Some(RepoRef {
+                label: crate::repo_scan::redact(&path),
+                repo_path: Some(path),
+                repo_url: f.shared_repo_url().map(str::to_string),
+                folder_id: Some(f.id.clone()),
+            });
+        }
+    }
+    flat.iter().find_map(|f| {
+        f.shared_repo_url().map(|url| RepoRef {
+            label: crate::repo_scan::redact(url),
+            repo_path: None,
+            repo_url: Some(url.to_string()),
+            folder_id: Some(f.id.clone()),
+        })
+    })
+}
+
+/// Repository project suite: folder API workspace project dulu, lalu
+/// `repo_url` project.
+pub fn project_repo(t: &Tabular, suite: &HttpTestSuite) -> Option<RepoRef> {
+    let project = suite_project(t, suite);
+    let ws_id = project.and_then(|p| p.http_workspace_id.clone());
+    let mut folders: Vec<&crate::http_collection::HttpFolder> = Vec::new();
+    for ws in &t.yaak_workspaces {
+        if ws_id.as_deref().is_some_and(|id| id != ws.id) {
+            continue;
+        }
+        folders.extend(ws.folders.iter());
+    }
+    if let Some(r) = find_repo_in(&folders) {
+        return Some(r);
+    }
+    let url = project
+        .and_then(|p| p.repo_url.as_deref())
+        .map(str::trim)
+        .filter(|u| !u.is_empty())?;
+    Some(RepoRef {
+        repo_path: None,
+        repo_url: Some(url.to_string()),
+        label: crate::repo_scan::redact(url),
+        folder_id: None,
+    })
+}
+
+/// Mulai AI membaca repository project dan mengusulkan business flows.
+pub fn start_repo_plan(t: &mut Tabular, suite: &HttpTestSuite) -> Result<(), String> {
+    if t.integration_tests
+        .repo_plans
+        .get(&suite.id)
+        .is_some_and(|j| j.result.is_none())
+    {
+        return Err("The AI is already reading the repository".into());
+    }
+    let Some(project_id) = suite_project(t, suite).map(|p| p.id.clone()) else {
+        return Err("Add the suite to a project to read its repository".into());
+    };
+    let Some(repo) = project_repo(t, suite) else {
+        return Err(
+            "The project has no repository. Set one on an API folder or in the project settings."
+                .into(),
+        );
+    };
+    let catalogs = project_catalogs(t, suite);
+    if catalogs.is_empty() {
+        return Err(NO_API_MESSAGE.into());
+    }
+    let (backend, label) = backend(t)?;
+    let env_vars = project_vars(t, suite);
+    let input = RepoPlanInput {
+        project_id: project_id.clone(),
+        repo_path: repo.repo_path,
+        repo_url: repo.repo_url,
+        catalogs,
+        env_vars,
+        suite_vars: suite.variables.clone(),
+        backend,
+        backend_label: label.clone(),
+        cache_root: crate::repo_scan::default_cache_root(),
+        skip_checks: is_production(t, suite),
+    };
+    let handle = crate::http_test_repo_plan::spawn_repo_plan(input);
+    t.integration_tests.repo_plans.insert(
+        suite.id.clone(),
+        RepoPlanJob {
+            handle,
+            started: Instant::now(),
+            status: format!("Asking {label}"),
+            result: None,
+            project_id,
+        },
+    );
+    Ok(())
+}
+
+/// Hentikan job baca repository; job dibuang.
+pub fn cancel_repo_plan(t: &mut Tabular, suite_id: &str) {
+    if let Some(job) = t.integration_tests.repo_plans.remove(suite_id) {
+        job.handle.cancel();
+    }
+}
+
+/// Teks status job yang sedang berjalan.
+pub fn repo_plan_status(t: &Tabular, suite_id: &str) -> Option<String> {
+    t.integration_tests
+        .repo_plans
+        .get(suite_id)
+        .filter(|j| j.result.is_none())
+        .map(|j| j.status.clone())
+}
+
+/// Ambil hasil job yang selesai (id flow diwarisi dari store project).
+pub fn take_repo_plan(t: &mut Tabular, suite_id: &str) -> Option<Result<RepoPlan, String>> {
+    t.integration_tests
+        .repo_plans
+        .get(suite_id)?
+        .result
+        .as_ref()?;
+    let job = t.integration_tests.repo_plans.remove(suite_id)?;
+    let mut result = job.result?;
+    if let Ok(plan) = &mut result {
+        plan.set
+            .inherit_ids(&crate::business_flows::load_set(&job.project_id));
+    }
+    Some(result)
+}
+
+fn has_open_tab(t: &Tabular, suite_id: &str) -> bool {
+    t.query_tabs.iter().any(|q| {
+        q.integration_test_state
+            .as_ref()
+            .is_some_and(|s| s.suite_id() == suite_id)
+    })
+}
+
+fn poll_repo_plans(t: &mut Tabular) {
+    for job in t.integration_tests.repo_plans.values_mut() {
+        if job.result.is_some() {
+            continue;
+        }
+        loop {
+            match job.handle.rx.try_recv() {
+                Ok(RepoPlanEvent::Progress(step)) => job.status = step.description,
+                Ok(RepoPlanEvent::Activity) => {}
+                Ok(RepoPlanEvent::Finished(r)) => {
+                    job.result = Some(r);
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    job.result = Some(Err("Reading the repository stopped unexpectedly".into()));
+                    break;
+                }
+            }
+        }
+    }
+    let orphan: Vec<String> = t
+        .integration_tests
+        .repo_plans
+        .iter()
+        .filter(|(id, j)| j.result.is_some() && !has_open_tab(t, id))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in orphan {
+        t.integration_tests.repo_plans.remove(&id);
+    }
+}
+
+/// Keadaan job generate endpoint sebuah folder API.
+pub fn endpoint_job_state(t: &Tabular, folder_id: &str) -> EndpointJobState {
+    crate::http_repo::endpoint_job_state(t, folder_id)
+}
+
+/// FlowCard diagram per request id; dibaca dari file cache diagram, paling
+/// sering sekali per 30 detik per project.
+pub fn flow_cards_by_request(t: &mut Tabular, suite: &HttpTestSuite) -> HashMap<String, FlowCard> {
+    let key = suite_project(t, suite)
+        .map(|p| p.id.clone())
+        .unwrap_or_default();
+    if let Some((k, at, map)) = &t.integration_tests.flow_card_cache
+        && *k == key
+        && at.elapsed() < Duration::from_secs(30)
+    {
+        return map.clone();
+    }
+    let mut map = HashMap::new();
+    if let Some(dir) = crate::http_repo::diagrams_dir(t) {
+        for (_, _, _, state) in crate::repo_links::load_diagram_files(&dir) {
+            for card in state.flow_cards {
+                if let Some(rid) = card.request_id.clone() {
+                    map.insert(rid, card);
+                }
+            }
+        }
+    }
+    t.integration_tests.flow_card_cache = Some((key, Instant::now(), map.clone()));
+    map
 }
 
 // ─── Quick test: login ──────────────────────────────────────────────────────
@@ -1043,10 +1293,12 @@ pub fn tick(t: &mut Tabular, ctx: &egui::Context) {
         && ui.codefixes.is_empty()
         && ui.checks.is_empty()
         && ui.login_checks.is_empty()
+        && ui.repo_plans.is_empty()
     {
         return;
     }
     poll_login_checks(t);
+    poll_repo_plans(t);
     poll_runs(t);
     poll_db_checks(t);
     poll_gens(t);
@@ -1062,6 +1314,7 @@ pub fn tick(t: &mut Tabular, ctx: &egui::Context) {
         || ui.codefixes.values().any(CodeFixJob::is_running)
         || ui.checks.values().any(|c| c.result.is_none())
         || !ui.login_checks.is_empty()
+        || ui.repo_plans.values().any(|j| j.result.is_none())
     {
         ctx.request_repaint_after(Duration::from_millis(150));
     }
