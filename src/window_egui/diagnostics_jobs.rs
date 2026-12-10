@@ -16,7 +16,9 @@ use eframe::egui;
 use super::Tabular;
 use crate::connection::validate::{ValidationOutcome, ValidationTarget, validate_statement};
 use crate::models::enums::{DatabasePool, DatabaseType};
-use crate::query_diagnostics::locate::{ServerPosition, locate, split_server_code};
+use crate::query_diagnostics::locate::{
+    ServerPosition, locate, rebase_line_numbers, split_server_code,
+};
 use crate::query_diagnostics::{
     self as qd, Analysis, DiagCode, DiagSource, QueryLanguage, ServerVerdict, StatementInfo,
 };
@@ -695,6 +697,29 @@ fn merge(tabular: &mut Tabular, context: &ContextKey) {
             });
             items.sort_by_key(|m| m.span.as_ref().map_or(usize::MAX, |r| r.start));
         }
+    }
+    // Nomor baris di pesan server relatif terhadap statement; tampilkan
+    // sebagai baris editor agar cocok dengan gutter.
+    for m in &mut items {
+        if !matches!(m.source, DiagSource::Server | DiagSource::Execution) {
+            continue;
+        }
+        let Some(pos) = m.span.as_ref().map(|r| r.start) else {
+            continue;
+        };
+        let Some(stmt) = tabular
+            .diagnostics
+            .statements
+            .iter()
+            .find(|s| s.span.start <= pos && pos <= s.span.end)
+        else {
+            continue;
+        };
+        let Some(before) = tabular.editor.text.get(..stmt.span.start) else {
+            continue;
+        };
+        let first_line = before.matches('\n').count() + 1;
+        m.message = rebase_line_numbers(&m.message, first_line);
     }
     let mut items = filter_hidden(
         items,

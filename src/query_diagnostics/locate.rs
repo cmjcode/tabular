@@ -196,6 +196,30 @@ fn mysql_near(message: &str) -> Option<String> {
     )
 }
 
+/// Ubah nomor baris di pesan server (`at line N` MySQL/MariaDB, relatif
+/// terhadap statement yang dikirim) menjadi nomor baris editor.
+/// `first_line` adalah baris editor (1-based) tempat statement dimulai.
+pub fn rebase_line_numbers(message: &str, first_line: usize) -> String {
+    const MARK: &str = " at line ";
+    if first_line <= 1 {
+        return message.to_string();
+    }
+    let mut out = String::with_capacity(message.len() + 4);
+    let mut rest = message;
+    while let Some(idx) = rest.find(MARK) {
+        let after = &rest[idx + MARK.len()..];
+        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        out.push_str(&rest[..idx + MARK.len()]);
+        match digits.parse::<usize>() {
+            Ok(n) if n > 0 => out.push_str(&(n + first_line - 1).to_string()),
+            _ => out.push_str(&digits),
+        }
+        rest = &after[digits.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Bersihkan prefiks driver dari pesan server untuk tooltip.
 pub fn tidy_server_message(message: &str) -> String {
     split_server_code(message).1
@@ -282,6 +306,19 @@ mod tests {
             .as_deref(),
             Some("nmae")
         );
+    }
+
+    #[test]
+    fn mysql_line_is_rebased_to_editor_line() {
+        let msg = "You have an error in your SQL syntax; check the manual that corresponds \
+                   to your MySQL server version for the right syntax to use near '' at line 8";
+        assert!(rebase_line_numbers(msg, 28).ends_with("near '' at line 35"));
+        assert_eq!(rebase_line_numbers(msg, 1), msg);
+        assert_eq!(
+            rebase_line_numbers("near 'x' at line 2; also at line 3", 10),
+            "near 'x' at line 11; also at line 12"
+        );
+        assert_eq!(rebase_line_numbers("at line ", 5), "at line ");
     }
 
     #[test]
