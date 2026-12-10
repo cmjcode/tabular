@@ -10,6 +10,7 @@ pub mod api_impact;
 pub mod github;
 pub mod gitlab;
 pub mod http;
+pub mod insights;
 pub mod local;
 pub mod prompt;
 pub mod sql_in_diff;
