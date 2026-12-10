@@ -231,6 +231,11 @@ pub mod rfd {
         pub fn pick_folder(self) -> Option<PathBuf> {
             None
         }
+
+        /// Pilih banyak folder sekaligus; belum didukung di Android.
+        pub fn pick_folders(self) -> Option<Vec<PathBuf>> {
+            None
+        }
     }
 
     #[derive(Default, Clone)]
