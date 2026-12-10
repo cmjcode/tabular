@@ -314,7 +314,7 @@ git commit -m "feat(integration-test): job membaca repository dengan pengecekan 
 - [ ] **Step 1: Implementasi**
 
 - `project_repo`: folder workspace project (filter sama `project_catalogs`, rekursif `children`): pertama `local_repo_path()` yang `is_dir()`, lalu `shared_repo_url()`, lalu `suite_project(..).repo_url`. `label` = path atau URL lewat `repo_scan::redact`.
-- `start_repo_plan`: tolak bila job suite jalan ("The AI is already reading the repository"), tanpa project ("Add the suite to a project to read its repository"), tanpa repo ("The project has no repository. Set one on an API folder or in the project settings."), katalog kosong (`NO_API_MESSAGE`), `backend(t)` gagal. `vars` = `project_vars` + `suite.variables` (suite menimpa). `skip_checks = is_production(..)`.
+- `start_repo_plan`: tolak bila job suite jalan ("The AI is already reading the repository"), tanpa project ("Add the suite to a project to read its repository"), tanpa repo ("The project has no repository. Set one on an API folder or in the project settings."), katalog kosong (`NO_API_MESSAGE`), `backend(t)` gagal. (`env_vars`/`suite_vars` dipisah, lihat bullet berikut). `skip_checks = is_production(..)`.
 - `start_repo_plan` juga: `env_vars = project_vars(..)`, `suite_vars = suite.variables.clone()`.
 - `take_repo_plan`: pada `Ok(plan)`, sebelum dikembalikan panggil `plan.set.inherit_ids(&business_flows::load_set(project_id))` (K11) supaya UI menerima id stabil.
 - `tick`: kuras `rx`; `Progress` → `status`; `Finished(r)` → `result`. Job selesai milik suite tanpa tab terbuka dibuang.
