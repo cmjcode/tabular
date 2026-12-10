@@ -116,6 +116,15 @@ pub struct GitSettings {
     /// Pull memakai `--rebase` alih-alih `--ff-only`.
     #[serde(default)]
     pub pull_rebase: bool,
+    /// Backend AI untuk review MR; `None` = default AI Assistant.
+    #[serde(default)]
+    pub review_target: Option<crate::config::ChatTarget>,
+    /// Fetch head MR ke clone lokal dan hitung konflik/behind.
+    #[serde(default = "yes")]
+    pub review_local_checks: bool,
+    /// Agen CLI boleh membaca kode MR lewat worktree sementara.
+    #[serde(default = "yes")]
+    pub review_worktree: bool,
     // ── Git Graph ──
     #[serde(default)]
     pub graph_order: crate::git::history::CommitOrder,
@@ -198,6 +207,9 @@ impl Default for GitSettings {
             auto_refresh_min: default_refresh_min(),
             show_closed: false,
             pull_rebase: false,
+            review_target: None,
+            review_local_checks: true,
+            review_worktree: true,
             graph_order: Default::default(),
             graph_style: GraphStyle::default(),
             date_format: DateFormat::default(),

@@ -23,6 +23,7 @@ use eframe::egui;
 
 use super::git_graph_jobs::{self, GraphJob, GraphState};
 use crate::agent::harness::{AgentEvent, CancelHandle};
+use crate::config::ChatTarget;
 use crate::git::branch::BranchInfo;
 use crate::git::diff::DiffRow;
 use crate::git::graph::GraphRow;
@@ -30,6 +31,7 @@ use crate::git::history::DiffRange;
 use crate::git::history_ops::RepoState;
 use crate::git::log::CommitInfo;
 use crate::git::repos::{GitRepoStore, LinkKind, LinkSource, RepoEntry, RepoPrefs};
+use crate::git::review::insights::{InsightsInput, ReviewConnection, ReviewInsights};
 use crate::git::review::{
     self, ChangedFile, MergeMethod, MergeRequest, Provider, ProviderAccess, Recommendation,
 };
@@ -116,6 +118,13 @@ pub struct GitTabState {
     /// Aksi jaringan MR yang sedang berjalan (merge/close/comment).
     pub busy: Option<String>,
     pub show_ai: bool,
+    /// Hasil cek Tabular (merge lokal, schema, SQL, API, test) untuk MR ini.
+    pub insights: Option<Arc<ReviewInsights>>,
+    pub insights_loading: bool,
+    pub insights_error: Option<String>,
+    pub show_insights: bool,
+    /// Pembatalan job insights yang sedang berjalan.
+    pub insights_cancel: Arc<AtomicBool>,
 }
 
 impl GitTabState {
@@ -140,6 +149,11 @@ impl GitTabState {
             confirm: None,
             busy: None,
             show_ai: true,
+            insights: None,
+            insights_loading: false,
+            insights_error: None,
+            show_insights: true,
+            insights_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -226,6 +240,11 @@ pub struct ReviewRun {
     pub status_line: String,
     pub started: Instant,
     pub md_cache: egui_commonmark::CommonMarkCache,
+    /// Worktree yang dibuat untuk review ini: (repo, dest). Thread review
+    /// yang membuatnya juga menghapusnya saat selesai atau dibatalkan.
+    pub worktree: Option<(PathBuf, PathBuf)>,
+    /// Sinyal berhenti untuk thread review ber-worktree.
+    pub stop: Arc<AtomicBool>,
 }
 
 impl ReviewRun {
@@ -367,6 +386,12 @@ pub enum JobResult {
     MrDetails {
         tab_id: usize,
         res: Result<(MergeRequest, Vec<ChangedFile>), GitError>,
+    },
+    /// Insights MR; `cancel` = flag job ini (hasil job lama diabaikan).
+    MrInsights {
+        tab_id: usize,
+        cancel: Arc<AtomicBool>,
+        res: Result<ReviewInsights, String>,
     },
     MrAction {
         tab_id: usize,
@@ -1582,7 +1607,133 @@ pub fn load_mrs(t: &mut Tabular, key: Option<String>) {
     });
 }
 
-/// Mulai review AI untuk tab MR memakai backend AI Tabular.
+/// Pilih backend review: tersimpan bila masih enabled, selain itu `default`.
+pub fn pick_review_target(
+    saved: Option<ChatTarget>,
+    enabled: &[ChatTarget],
+    default: ChatTarget,
+) -> ChatTarget {
+    saved.filter(|t| enabled.contains(t)).unwrap_or(default)
+}
+
+/// Target review efektif: `settings.review_target` bila masih enabled, else
+/// `effective_default_target()`.
+pub fn review_target(t: &Tabular) -> ChatTarget {
+    pick_review_target(
+        t.git.store.settings.review_target,
+        &t.enabled_chat_targets(),
+        t.effective_default_target(),
+    )
+}
+
+/// Kunci repository (`host/owner/name`, lowercase) untuk MR.
+pub fn mr_repo_key(provider: Provider, full_name: &str, gitlab_host: &str) -> String {
+    let host = match provider {
+        Provider::GitHub => "github.com",
+        Provider::GitLab if gitlab_host.trim().is_empty() => "gitlab.com",
+        Provider::GitLab => gitlab_host.trim(),
+    };
+    format!(
+        "{}/{}",
+        host.to_ascii_lowercase(),
+        full_name.trim_matches('/').to_ascii_lowercase()
+    )
+}
+
+/// Entri repository lokal untuk MR ini (kunci `host/full_name`,
+/// `RepoEntry.path` ada di disk).
+pub fn local_repo_for(t: &mut Tabular, mr: &MergeRequest) -> Option<(String, PathBuf)> {
+    let host = t.git.provider_access().gitlab_host();
+    let key = mr_repo_key(mr.provider, &mr.repo_full_name, &host);
+    let path = t.git.path_of(&key).filter(|p| p.is_dir())?;
+    Some((key, path))
+}
+
+/// Koneksi project aktif yang berdialek SQL, untuk korelasi database.
+pub fn review_connections(t: &Tabular) -> Vec<ReviewConnection> {
+    let project = active_project(t).map(|(id, _)| id);
+    super::project_ui::scoped_connections(t, project.as_deref())
+        .into_iter()
+        .filter(|c| crate::query_diagnostics::dialect_for_type(&c.connection_type).is_some())
+        .filter_map(|c| {
+            Some(ReviewConnection {
+                id: c.id?,
+                name: c.name.clone(),
+                db_type: c.connection_type.clone(),
+                database: (!c.database.trim().is_empty()).then(|| c.database.clone()),
+            })
+        })
+        .collect()
+}
+
+/// Jalankan cek Tabular untuk tab MR di thread latar; job sebelumnya dibatalkan.
+pub fn start_insights(t: &mut Tabular, tab_id: usize, st: &mut GitTabState) {
+    let GitView::MergeRequest { mr } = &st.view else {
+        return;
+    };
+    let mr = mr.clone();
+    st.insights_cancel.store(true, Ordering::SeqCst);
+    let cancel = Arc::new(AtomicBool::new(false));
+    st.insights_cancel = cancel.clone();
+    st.insights_loading = true;
+    st.insights_error = None;
+    let gitlab_host = t.git.provider_access().gitlab_host();
+    let input = InsightsInput {
+        repo_key: mr_repo_key(mr.provider, &mr.repo_full_name, &gitlab_host),
+        repo_path: local_repo_for(t, &mr).map(|(_, p)| p),
+        files: st.mr_files.clone(),
+        mr,
+        gitlab_host,
+        data_dir: crate::config::get_data_dir(),
+        cache_pool: t.db_pool.as_deref().cloned(),
+        connections: review_connections(t),
+        project_id: active_project(t).map(|(id, _)| id),
+        local_checks: t.git.store.settings.review_local_checks,
+        workspaces: None,
+    };
+    t.git.spawn(move || {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            review::insights::build_insights(input, &cancel)
+        }))
+        .map_err(|_| {
+            log::error!("[GIT] merge request checks panicked");
+            "Tabular's checks stopped unexpectedly".to_string()
+        });
+        JobResult::MrInsights {
+            tab_id,
+            cancel,
+            res,
+        }
+    });
+}
+
+/// Checkout head MR ke branch lokal `review/<number>` di clone lokal.
+pub fn start_checkout(t: &mut Tabular, st: &GitTabState) {
+    let GitView::MergeRequest { mr } = &st.view else {
+        return;
+    };
+    let Some(head) = st
+        .insights
+        .as_ref()
+        .and_then(|i| i.local.as_ref())
+        .map(|f| f.head_sha.clone())
+    else {
+        t.toasts
+            .info("Wait until Tabular has fetched this request into your local clone");
+        return;
+    };
+    let mr = mr.clone();
+    let Some((key, _)) = local_repo_for(t, &mr) else {
+        t.toasts
+            .error("This repository has no local folder on this computer");
+        return;
+    };
+    run_op(t, &key, "Check out review branch", move |p, _| {
+        review::local::checkout_head(p, &mr, &head)
+    });
+}
+
+/// Mulai review AI untuk tab MR memakai backend review (Preferences > Git).
 pub fn start_review(t: &mut Tabular, tab_id: usize, st: &mut GitTabState) {
     let GitView::MergeRequest { mr } = &st.view else {
         return;
@@ -1591,7 +1742,8 @@ pub fn start_review(t: &mut Tabular, tab_id: usize, st: &mut GitTabState) {
         t.toasts.info("Wait until the changed files are loaded");
         return;
     }
-    let target = t.effective_default_target();
+    let mr = mr.clone();
+    let target = review_target(t);
     if let Err(e) = crate::ai_assistant::backend_ready_for(t, target) {
         t.toasts.error(format!("AI is not configured: {e}"));
         return;
@@ -1599,34 +1751,72 @@ pub fn start_review(t: &mut Tabular, tab_id: usize, st: &mut GitTabState) {
     let cfg = crate::ai_assistant::chat_backend_for(t, target);
     let backend_label = crate::ai_assistant::backend_label_for(t, target);
     let language = t.git.store.settings.review_language.clone();
-    let system = review::prompt::review_system_prompt(&language);
-    let user = review::prompt::review_user_prompt(mr, &st.mr_files);
+    // Worktree hanya untuk agen CLI: agen membaca kode MR lewat Read/Grep/Glob.
+    let head = st
+        .insights
+        .as_ref()
+        .and_then(|i| i.local.as_ref())
+        .map(|f| f.head_sha.clone());
+    let worktree = match (target, t.git.store.settings.review_worktree, head) {
+        (ChatTarget::Cli(_), true, Some(sha)) => local_repo_for(t, &mr).map(|(_, repo)| {
+            let dest = review::local::worktree_dir(&crate::config::get_data_dir(), &mr);
+            (repo, dest, sha)
+        }),
+        _ => None,
+    };
+    let insights_md = st
+        .insights
+        .as_deref()
+        .map(|i| review::insights::to_markdown(i, review::insights::MAX_INSIGHTS_CHARS))
+        .unwrap_or_default();
+    let system = review::prompt::review_system_prompt_with(&language, worktree.is_some());
+    let user = review::prompt::review_user_prompt_with(&mr, &st.mr_files, &insights_md);
     st.show_ai = true;
     cancel_review(t, tab_id);
-    // Review tidak butuh tool atau MCP: seluruh diff ada di prompt.
-    let workspace = crate::ai_assistant::ChatWorkspace {
-        cwd: None,
-        allowed_tools: Vec::new(),
-        without_mcp: true,
+    drop_review_worktree(t, tab_id);
+    let stop = Arc::new(AtomicBool::new(false));
+    let (rx, cancel, error, worktree) = match worktree {
+        Some((repo, dest, sha)) => {
+            let rx = spawn_worktree_review(
+                cfg,
+                system,
+                user,
+                (repo.clone(), dest.clone(), sha),
+                stop.clone(),
+            );
+            (Some(rx), None, None, Some((repo, dest)))
+        }
+        None => {
+            // Tanpa worktree: tidak butuh tool atau MCP, seluruh diff ada di prompt.
+            let workspace = crate::ai_assistant::ChatWorkspace {
+                cwd: None,
+                allowed_tools: Vec::new(),
+                without_mcp: true,
+            };
+            match crate::ai_assistant::start_chat_in(&cfg, system, user, None, workspace) {
+                Ok((rx, cancel)) => (Some(rx), cancel, None, None),
+                Err(e) => (None, None, Some(e), None),
+            }
+        }
     };
-    let (rx, cancel, error) =
-        match crate::ai_assistant::start_chat_in(&cfg, system, user, None, workspace) {
-            Ok((rx, cancel)) => (Some(rx), cancel, None),
-            Err(e) => (None, None, Some(e)),
-        };
     log::info!(
-        "[GIT] AI review of {} {} via {backend_label}",
+        "[GIT] AI review of {} {} via {backend_label}{}",
         mr.repo_full_name,
-        mr.display_number()
+        mr.display_number(),
+        if worktree.is_some() {
+            " (reads the code)"
+        } else {
+            ""
+        }
     );
     t.git.reviews.insert(
         tab_id,
         ReviewRun {
             text: String::new(),
-            status_line: if rx.is_some() {
-                "Starting…".to_string()
-            } else {
-                String::new()
+            status_line: match (&rx, &worktree) {
+                (Some(_), Some(_)) => "Preparing the code of this request…".to_string(),
+                (Some(_), None) => "Starting…".to_string(),
+                _ => String::new(),
             },
             rx,
             cancel,
@@ -1635,12 +1825,74 @@ pub fn start_review(t: &mut Tabular, tab_id: usize, st: &mut GitTabState) {
             backend_label,
             started: Instant::now(),
             md_cache: Default::default(),
+            worktree,
+            stop,
         },
     );
 }
 
+/// Thread review ber-worktree: buat worktree di head MR, jalankan agen CLI
+/// dengan `cwd` = worktree dan tool baca saja, teruskan semua event, lalu
+/// hapus worktree saat agen selesai, gagal, atau `stop` diset.
+fn spawn_worktree_review(
+    cfg: crate::ai_assistant::ChatBackend,
+    system: String,
+    user: String,
+    (repo, dest, sha): (PathBuf, PathBuf, String),
+    stop: Arc<AtomicBool>,
+) -> mpsc::Receiver<AgentEvent> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        if let Err(e) = review::local::add_worktree(&repo, &sha, &dest) {
+            review::local::remove_worktree(&repo, &dest);
+            let _ = tx.send(AgentEvent::Error(format!(
+                "Could not prepare the code of this request: {e}"
+            )));
+            return;
+        }
+        if stop.load(Ordering::SeqCst) {
+            review::local::remove_worktree(&repo, &dest);
+            return;
+        }
+        let workspace = crate::ai_assistant::ChatWorkspace {
+            cwd: Some(dest.clone()),
+            allowed_tools: vec!["Read".into(), "Grep".into(), "Glob".into()],
+            without_mcp: true,
+        };
+        match crate::ai_assistant::start_chat_in(&cfg, system, user, None, workspace) {
+            Err(e) => {
+                let _ = tx.send(AgentEvent::Error(e));
+            }
+            Ok((inner, cancel)) => loop {
+                match inner.recv_timeout(Duration::from_millis(200)) {
+                    Ok(ev) => {
+                        if tx.send(ev).is_err() {
+                            if let Some(c) = &cancel {
+                                c.cancel();
+                            }
+                            break;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if stop.load(Ordering::SeqCst) {
+                            if let Some(c) = &cancel {
+                                c.cancel();
+                            }
+                            break;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            },
+        }
+        review::local::remove_worktree(&repo, &dest);
+    });
+    rx
+}
+
 pub fn cancel_review(t: &mut Tabular, tab_id: usize) {
     if let Some(run) = t.git.reviews.get_mut(&tab_id) {
+        run.stop.store(true, Ordering::SeqCst);
         if let Some(c) = run.cancel.take() {
             c.cancel();
         }
@@ -1648,6 +1900,30 @@ pub fn cancel_review(t: &mut Tabular, tab_id: usize) {
             run.status_line = "Cancelled".to_string();
         }
     }
+}
+
+/// Lepas worktree review tab ini: thread review yang memilikinya berhenti
+/// dan menghapusnya (dipanggil `start_review`, akhir review, dan saat tab
+/// MR ditutup).
+pub fn drop_review_worktree(t: &mut Tabular, tab_id: usize) {
+    if let Some(run) = t.git.reviews.get_mut(&tab_id) {
+        run.stop.store(true, Ordering::SeqCst);
+        if let Some((_, dest)) = run.worktree.take() {
+            log::debug!("[GIT] releasing review worktree {}", dest.display());
+        }
+    }
+}
+
+/// Tab Git `tab_id` akan ditutup: hentikan review dan insights, lalu buang
+/// state runtime-nya.
+pub fn on_tab_closed(t: &mut Tabular, tab_id: usize) {
+    cancel_review(t, tab_id);
+    drop_review_worktree(t, tab_id);
+    if let Some(st) = tab_by_id(t, tab_id) {
+        st.insights_cancel.store(true, Ordering::SeqCst);
+    }
+    t.git.reviews.remove(&tab_id);
+    t.git.graphs.remove(&tab_id);
 }
 
 fn poll_reviews(git: &mut GitUiState) {
@@ -1689,6 +1965,8 @@ fn poll_reviews(git: &mut GitUiState) {
         if finished {
             run.rx = None;
             run.cancel = None;
+            // Thread review menghapus worktree sendiri saat agen selesai.
+            run.worktree = None;
             run.recommendation = review::prompt::parse_recommendation(&run.text);
         }
     }
@@ -1931,8 +2209,29 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                     if !st.mr_files.is_empty() {
                         select_mr_file(st, 0);
                     }
+                    with_tab_state(t, tab_id, |t, st| start_insights(t, tab_id, st));
                 }
                 Err(e) => st.error = Some(e.to_string()),
+            }
+        }
+        JobResult::MrInsights {
+            tab_id,
+            cancel,
+            res,
+        } => {
+            let Some(st) = tab_by_id(t, tab_id) else {
+                return;
+            };
+            if !Arc::ptr_eq(&st.insights_cancel, &cancel) {
+                return;
+            }
+            st.insights_loading = false;
+            match res {
+                Ok(i) => {
+                    st.insights = Some(Arc::new(i));
+                    st.insights_error = None;
+                }
+                Err(e) => st.insights_error = Some(e),
             }
         }
         JobResult::MrAction {
@@ -2074,4 +2373,55 @@ fn engram_git_note(t: &Tabular, key: &str, label: &str) -> Option<String> {
         text.push_str(&format!(": \"{}\"", msg.lines().next().unwrap_or(msg)));
     }
     Some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ChatTarget, CliAgentKind};
+    use crate::git::repos::GitSettings;
+    use crate::git::review::types::Provider;
+
+    #[test]
+    fn review_target_falls_back_when_disabled() {
+        let enabled = [ChatTarget::Api, ChatTarget::Cli(CliAgentKind::ClaudeCode)];
+        let claude = ChatTarget::Cli(CliAgentKind::ClaudeCode);
+        assert_eq!(
+            pick_review_target(Some(claude), &enabled, ChatTarget::Api),
+            claude
+        );
+        assert_eq!(
+            pick_review_target(
+                Some(ChatTarget::Cli(CliAgentKind::GeminiCli)),
+                &enabled,
+                ChatTarget::Api
+            ),
+            ChatTarget::Api
+        );
+        assert_eq!(pick_review_target(None, &enabled, claude), claude);
+    }
+
+    #[test]
+    fn settings_default_review_fields() {
+        let s: GitSettings = serde_json::from_str("{}").expect("parse");
+        assert_eq!(s.review_target, None);
+        assert!(s.review_local_checks);
+        assert!(s.review_worktree);
+    }
+
+    #[test]
+    fn mr_repo_key_per_provider() {
+        assert_eq!(
+            mr_repo_key(Provider::GitHub, "Org/App", "gitlab.example.com"),
+            "github.com/org/app"
+        );
+        assert_eq!(
+            mr_repo_key(Provider::GitLab, "Grp/Sub/App", "gitlab.example.com"),
+            "gitlab.example.com/grp/sub/app"
+        );
+        assert_eq!(
+            mr_repo_key(Provider::GitLab, "grp/app", ""),
+            "gitlab.com/grp/app"
+        );
+    }
 }

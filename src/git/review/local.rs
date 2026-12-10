@@ -454,6 +454,25 @@ mod tests {
     }
 
     #[test]
+    fn worktree_cleanup_on_cancel() {
+        let Some(repo) = temp_repo("wt-cancel") else {
+            return;
+        };
+        let sha = commit_file(&repo.0, "hello\n", "A");
+        // Dibatalkan sebelum worktree sempat dibuat: hapus tidak boleh panik.
+        let never = unique("wt-never");
+        remove_worktree(&repo.0, &never);
+        assert!(!never.exists());
+        let dest = unique("wt-cancel-dest");
+        add_worktree(&repo.0, &sha, &dest).expect("add");
+        remove_worktree(&repo.0, &dest);
+        remove_worktree(&repo.0, &dest);
+        assert!(!dest.exists());
+        let list = git(&repo.0, &["worktree", "list", "--porcelain"]);
+        assert!(!list.contains("wt-cancel-dest"), "{list}");
+    }
+
+    #[test]
     fn worktree_dir_is_sanitized() {
         let d = worktree_dir(Path::new("/d"), &mr(Provider::GitHub, "org/app", 5));
         assert!(d.ends_with("review_worktrees/github-org-app-5"), "{d:?}");

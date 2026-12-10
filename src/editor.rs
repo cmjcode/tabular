@@ -454,6 +454,11 @@ pub(crate) fn close_tab(tabular: &mut window_egui::Tabular, tab_index: usize) {
         if let Some(session) = tabular.query_tabs[tab_index].session.take() {
             session.close();
         }
+        // Tab Git: hentikan review/insights dan buang state runtime-nya.
+        if tabular.query_tabs[tab_index].git_state.is_some() {
+            let tab_id = tabular.query_tabs[tab_index].id;
+            window_egui::git_jobs::on_tab_closed(tabular, tab_id);
+        }
         tabular.query_tabs.remove(tab_index);
 
         // Adjust active tab index
