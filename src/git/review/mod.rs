@@ -9,6 +9,7 @@
 pub mod github;
 pub mod gitlab;
 pub mod http;
+pub mod local;
 pub mod prompt;
 pub mod types;
 
