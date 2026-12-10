@@ -6,6 +6,7 @@
 //! Semua fungsi jaringan blocking dan dipanggil dari thread latar. Token tidak
 //! pernah masuk log, pesan error, atau prompt.
 
+pub mod api_impact;
 pub mod github;
 pub mod gitlab;
 pub mod http;

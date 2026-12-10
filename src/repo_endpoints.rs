@@ -73,7 +73,7 @@ pub struct RouteScan {
     pub hits: Vec<RouteHit>,
 }
 
-const CODE_EXTS: &[&str] = &[
+pub(crate) const CODE_EXTS: &[&str] = &[
     "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "py", "php", "rb", "go", "rs", "java",
     "kt", "kts", "scala", "groovy", "cs",
 ];
