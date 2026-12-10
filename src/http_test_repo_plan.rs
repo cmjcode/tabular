@@ -1,8 +1,19 @@
 //! Usulan business flow dari repository: prompt untuk AI dan parser balasannya.
 //!
-//! Headless. Job latar belakang dan penerapan hasil ada di tahap berikutnya.
+//! Headless. Juga memuat pengecekan server/login dan job latar belakang
+//! pembacaan repository. Penerapan hasil ada di tahap UI.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 
 use serde_json::Value;
+
+use crate::agent::harness::ProgressStatus;
+use crate::ai_assistant::ChatBackend;
+use crate::models::structs::HttpClientResponse;
+use crate::repo_scan::{RepoJobEvent, RepoScanError};
 
 use crate::business_flows::{BusinessFlow, BusinessFlowSet, FlowLogin, FlowRequest, FlowServer};
 use crate::http_tests::{FolderCatalog, catalog_text};
@@ -251,6 +262,424 @@ pub fn parse_plan_reply(
     Ok(set)
 }
 
+// ─── Pengecekan server dan login ─────────────────────────────────────────────
+
+/// Hasil pengecekan satu server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerCheck {
+    Reachable(u16),
+    Unreachable(String),
+    NotChecked(String),
+}
+
+/// Hasil pengecekan sign-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginCheck {
+    /// Lokasi token, atau "no token".
+    SignedIn(String),
+    Failed(String),
+    NotChecked(String),
+}
+
+/// K13: asal URL efektif, urutan prioritas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UrlSource {
+    Environment,
+    Suite,
+    Repository,
+    SavedRequests,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerRow {
+    pub folder_id: String,
+    pub base_var: String,
+    pub url: String,
+    pub source: UrlSource,
+    pub check: ServerCheck,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Precheck {
+    pub servers: Vec<ServerRow>,
+    pub login: LoginCheck,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoPlan {
+    pub set: BusinessFlowSet,
+    pub precheck: Precheck,
+}
+
+/// URL efektif satu katalog (K13): env, suite, usulan AI, lalu `catalog.base_url`.
+pub fn effective_base_url(
+    catalog: &FolderCatalog,
+    proposal: Option<&str>,
+    env_vars: &HashMap<String, String>,
+    suite_vars: &[(String, String)],
+) -> (String, UrlSource) {
+    let non_empty = |s: &str| !s.trim().is_empty();
+    if let Some(v) = env_vars
+        .get(&catalog.base_var)
+        .filter(|v| non_empty(v.as_str()))
+    {
+        return (v.trim().to_string(), UrlSource::Environment);
+    }
+    if let Some((_, v)) = suite_vars
+        .iter()
+        .find(|(k, v)| *k == catalog.base_var && non_empty(v))
+    {
+        return (v.trim().to_string(), UrlSource::Suite);
+    }
+    if let Some(p) = proposal.filter(|p| non_empty(p)) {
+        return (p.trim().to_string(), UrlSource::Repository);
+    }
+    (catalog.base_url.clone(), UrlSource::SavedRequests)
+}
+
+/// Baris server satu katalog tanpa pengecekan jaringan.
+fn server_row(
+    set: &BusinessFlowSet,
+    c: &FolderCatalog,
+    env_vars: &HashMap<String, String>,
+    suite_vars: &[(String, String)],
+    check: impl FnOnce(&str) -> ServerCheck,
+) -> ServerRow {
+    let proposal = set
+        .servers
+        .iter()
+        .find(|s| s.folder_id == c.folder_id)
+        .map(|s| s.base_url.as_str());
+    let (url, source) = effective_base_url(c, proposal, env_vars, suite_vars);
+    let check = check(&url);
+    ServerRow {
+        folder_id: c.folder_id.clone(),
+        base_var: c.base_var.clone(),
+        url,
+        source,
+        check,
+    }
+}
+
+/// Cek server (GET tanpa auth) dan sign-in. `send` dipisah agar bisa dites.
+pub fn precheck(
+    set: &BusinessFlowSet,
+    catalogs: &[FolderCatalog],
+    env_vars: &HashMap<String, String>,
+    suite_vars: &[(String, String)],
+    send: &dyn Fn(crate::http_send::RequestSpec) -> HttpClientResponse,
+) -> Precheck {
+    let servers = catalogs
+        .iter()
+        .map(|c| {
+            server_row(set, c, env_vars, suite_vars, |url| {
+                if url.trim().is_empty() {
+                    return ServerCheck::NotChecked("no server address".into());
+                }
+                let saved = crate::http_collection::SavedRequest {
+                    method: crate::models::structs::HttpMethod::GET,
+                    url: url.to_string(),
+                    ..Default::default()
+                };
+                let resp = send(crate::http_send::RequestSpec::from_saved(&saved));
+                match resp.error {
+                    Some(e) => ServerCheck::Unreachable(scrub(&e)),
+                    None => ServerCheck::Reachable(resp.status),
+                }
+            })
+        })
+        .collect();
+
+    // Variabel: env ditimpa suite.
+    let mut vars = env_vars.clone();
+    for (k, v) in suite_vars {
+        vars.insert(k.clone(), v.clone());
+    }
+    Precheck {
+        servers,
+        login: login_check(set, catalogs, &vars, send),
+    }
+}
+
+fn login_check(
+    set: &BusinessFlowSet,
+    catalogs: &[FolderCatalog],
+    vars: &HashMap<String, String>,
+    send: &dyn Fn(crate::http_send::RequestSpec) -> HttpClientResponse,
+) -> LoginCheck {
+    use crate::http_test_quick as q;
+    let Some(l) = &set.login else {
+        return LoginCheck::NotChecked("no sign-in request found".into());
+    };
+    if !(vars.contains_key(q::LOGIN_USER_VAR) && vars.contains_key(q::LOGIN_PASSWORD_VAR)) {
+        return LoginCheck::NotChecked("no saved password".into());
+    }
+    let Some((cat, req)) = q::find_request(catalogs, &l.request_id) else {
+        return LoginCheck::NotChecked("no sign-in request found".into());
+    };
+    let cand = q::candidate_for(cat, req);
+    let step = q::login_step(cat, req, &cand, None);
+    match q::probe_login(&step, vars, send) {
+        Ok(p) => LoginCheck::SignedIn(p.token_target.unwrap_or_else(|| "no token".into())),
+        Err(e) => LoginCheck::Failed(e),
+    }
+}
+
+// ─── Petunjuk dari repository ────────────────────────────────────────────────
+
+const HINT_TOTAL_BYTES: usize = 50_000;
+const HINT_FILE_BYTES: usize = 4_000;
+const HINT_MAX_SEED_FILES: usize = 5;
+const HINT_MAX_DEPTH: usize = 3;
+
+fn read_head(path: &Path, max: usize) -> Option<String> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(max as u64)
+        .read_to_end(&mut buf)
+        .ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Potong string di batas karakter, maksimal `max` byte.
+fn cut_bytes(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn push_hint(out: &mut String, title: &str, body: &str) {
+    if out.len() >= HINT_TOTAL_BYTES {
+        return;
+    }
+    // `scrub` juga menyamarkan nilai tanpa kutip (`DB_PASSWORD=x` di file env).
+    let body = scrub(body);
+    let chunk = format!("### {title}\n{body}\n\n");
+    let room = HINT_TOTAL_BYTES - out.len();
+    out.push_str(cut_bytes(&chunk, room));
+}
+
+/// Kumpulkan petunjuk untuk AI yang tidak bisa membaca repository: README,
+/// contoh env, compose, seed/fixture, dan daftar route. Tanpa `.env` asli,
+/// semua lewat `redact_code_secrets`, maksimal 50 000 byte.
+pub fn collect_hints(root: &Path, cancel: &AtomicBool) -> String {
+    let mut out = String::new();
+    let mut seeds = 0usize;
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if cancel.load(Ordering::SeqCst) || out.len() >= HINT_TOTAL_BYTES {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        let mut subdirs = Vec::new();
+        for e in entries {
+            let Ok(ft) = e.file_type() else { continue };
+            let name = e.file_name().to_string_lossy().into_owned();
+            let low = name.to_lowercase();
+            if ft.is_dir() {
+                if depth < HINT_MAX_DEPTH && !crate::repo_scan::SKIP_DIRS.contains(&name.as_str()) {
+                    subdirs.push((e.path(), depth + 1));
+                }
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            let env_example = matches!(low.as_str(), ".env.example" | ".env.sample" | ".env.dist");
+            let wanted = env_example
+                || (depth == 0
+                    && (low.starts_with("readme")
+                        || (low.starts_with("docker-compose")
+                            && (low.ends_with(".yml") || low.ends_with(".yaml")))));
+            let is_seed = !wanted
+                && seeds < HINT_MAX_SEED_FILES
+                && (low.contains("seed") || low.contains("fixture"));
+            if !wanted && !is_seed {
+                continue;
+            }
+            if is_seed {
+                seeds += 1;
+            }
+            if let Some(body) = read_head(&e.path(), HINT_FILE_BYTES) {
+                let path = e.path();
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                push_hint(&mut out, &rel, &body);
+            }
+        }
+        stack.extend(subdirs.into_iter().rev());
+    }
+    if !cancel.load(Ordering::SeqCst)
+        && out.len() < HINT_TOTAL_BYTES
+        && let Ok(scan) = crate::repo_endpoints::scan_routes(root, cancel)
+        && !scan.hits.is_empty()
+    {
+        let lines: Vec<String> = scan
+            .hits
+            .iter()
+            .map(|h| format!("{} {}  {}:{}", h.method, h.path, h.file, h.line))
+            .collect();
+        push_hint(&mut out, "Routes", &lines.join("\n"));
+    }
+    out
+}
+
+// ─── Job latar belakang ──────────────────────────────────────────────────────
+
+pub struct RepoPlanInput {
+    pub project_id: String,
+    pub repo_path: Option<String>,
+    pub repo_url: Option<String>,
+    pub catalogs: Vec<FolderCatalog>,
+    /// Variabel environment project (nama ke nilai); password login ikut di sini
+    /// bila tersimpan di keychain.
+    pub env_vars: HashMap<String, String>,
+    /// `suite.variables` apa adanya (dipisah dari env supaya asal URL bisa dilaporkan, K13).
+    pub suite_vars: Vec<(String, String)>,
+    pub backend: ChatBackend,
+    pub backend_label: String,
+    pub cache_root: PathBuf,
+    /// `true` = lewati pengecekan jaringan (Production atau tes).
+    pub skip_checks: bool,
+}
+
+pub type RepoPlanEvent = RepoJobEvent<RepoPlan>;
+
+pub struct RepoPlanHandle {
+    pub rx: mpsc::Receiver<RepoPlanEvent>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl RepoPlanHandle {
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Jalankan pembacaan repository di thread terpisah.
+pub fn spawn_repo_plan(input: RepoPlanInput) -> RepoPlanHandle {
+    let (tx, rx) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    std::thread::spawn(move || {
+        let result = run_repo_plan(&input, &tx, &flag).map_err(|e| match e {
+            RepoScanError::Cancelled => "Cancelled".to_string(),
+            other => {
+                let msg = crate::repo_scan::redact(&other.to_string());
+                log::warn!("[QUICK_REPO] plan failed: {msg}");
+                msg
+            }
+        });
+        let _ = tx.send(RepoPlanEvent::Finished(result));
+    });
+    RepoPlanHandle { rx, cancel }
+}
+
+fn run_repo_plan(
+    input: &RepoPlanInput,
+    tx: &mpsc::Sender<RepoPlanEvent>,
+    cancel: &AtomicBool,
+) -> Result<RepoPlan, RepoScanError> {
+    use crate::repo_scan::{self, PromptMode, step};
+    let prep = "Preparing the repository";
+    let _ = tx.send(step(1, prep, None, ProgressStatus::Active));
+    let source = repo_scan::choose_source(input.repo_path.as_deref(), input.repo_url.as_deref())?;
+    let resolved = match repo_scan::resolve_repo(&source, &input.cache_root, cancel) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = tx.send(step(1, prep, Some(e.to_string()), ProgressStatus::Error));
+            return Err(e);
+        }
+    };
+    let _ = tx.send(step(1, prep, None, ProgressStatus::Done));
+
+    let (mode, workspace) =
+        repo_scan::ai_workspace(&input.backend, &resolved, &input.cache_root, tx, cancel, 2)?;
+    let hints = if mode == PromptMode::Snippets {
+        let label = "Reading config and routes";
+        let _ = tx.send(step(3, label, None, ProgressStatus::Active));
+        let h = collect_hints(&resolved.root, cancel);
+        let _ = tx.send(step(3, label, None, ProgressStatus::Done));
+        h
+    } else {
+        String::new()
+    };
+    if cancel.load(Ordering::SeqCst) {
+        return Err(RepoScanError::Cancelled);
+    }
+
+    let (system, user) = build_plan_prompts(&input.catalogs, mode, &hints);
+    let ask = format!("Asking {} about the app's flows", input.backend_label);
+    let _ = tx.send(step(4, ask.clone(), None, ProgressStatus::Active));
+    let reply = repo_scan::ask_ai(&input.backend, system, user, workspace, tx, cancel);
+    let mut set = match reply.and_then(|text| {
+        parse_plan_reply(&text, &input.catalogs, &input.project_id).map_err(RepoScanError::Parse)
+    }) {
+        Ok(s) => s,
+        Err(e) => {
+            if !matches!(e, RepoScanError::Cancelled) {
+                let _ = tx.send(step(4, ask, Some(e.to_string()), ProgressStatus::Error));
+            }
+            return Err(e);
+        }
+    };
+    let _ = tx.send(step(
+        4,
+        ask,
+        Some(format!("{} flow(s) proposed", set.flows.len())),
+        ProgressStatus::Done,
+    ));
+    set.repo_key = repo_scan::repo_key_for(input.repo_url.as_deref(), input.repo_path.as_deref());
+    set.generated_at = chrono::Utc::now().to_rfc3339();
+    set.backend = input.backend_label.clone();
+    set.partial = mode == PromptMode::Snippets;
+
+    let precheck = if input.skip_checks {
+        Precheck {
+            servers: input
+                .catalogs
+                .iter()
+                .map(|c| {
+                    server_row(&set, c, &input.env_vars, &input.suite_vars, |_| {
+                        ServerCheck::NotChecked("skipped".into())
+                    })
+                })
+                .collect(),
+            login: LoginCheck::NotChecked("skipped".into()),
+        }
+    } else {
+        let label = "Checking the server and sign-in";
+        let _ = tx.send(step(5, label, None, ProgressStatus::Active));
+        let p = precheck(
+            &set,
+            &input.catalogs,
+            &input.env_vars,
+            &input.suite_vars,
+            &crate::http_send::send_blocking,
+        );
+        let _ = tx.send(step(5, label, None, ProgressStatus::Done));
+        p
+    };
+    if cancel.load(Ordering::SeqCst) {
+        return Err(RepoScanError::Cancelled);
+    }
+    Ok(RepoPlan { set, precheck })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,5 +859,151 @@ mod tests {
         assert!(user.contains("id=r_vendor_create"));
         assert!(sys.contains("Never include passwords"));
         assert!(!sys.contains("one group per flow"));
+    }
+
+    fn resp(status: u16, body: &str, error: Option<&str>) -> HttpClientResponse {
+        HttpClientResponse {
+            status,
+            status_text: String::new(),
+            body: body.into(),
+            headers: Vec::new(),
+            time_ms: 1,
+            size_bytes: body.len(),
+            error: error.map(str::to_string),
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("tabular-plan-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn collect_hints_reads_config_and_routes() {
+        let d = scratch("hints");
+        std::fs::write(d.join("README.md"), "# Shop\nRun it.").unwrap();
+        std::fs::write(d.join(".env.example"), "PORT=8080\nDB_PASSWORD=hunter2\n").unwrap();
+        std::fs::create_dir_all(d.join("routes")).unwrap();
+        std::fs::write(
+            d.join("routes/api.php"),
+            "<?php\nRoute::get('/vendors', [VendorController::class, 'index']);\n",
+        )
+        .unwrap();
+        let h = collect_hints(&d, &AtomicBool::new(false));
+        assert!(h.contains("PORT=8080"), "{h}");
+        assert!(h.contains("/vendors"), "{h}");
+        assert!(!h.contains("hunter2"), "{h}");
+        assert!(h.len() <= 50_000);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn effective_base_url_priority() {
+        let c = catalog();
+        let env: HashMap<String, String> =
+            [("base_url_shop_api".to_string(), "http://env".to_string())].into();
+        let suite = vec![("base_url_shop_api".to_string(), "http://suite".to_string())];
+        let none = HashMap::new();
+        assert_eq!(
+            effective_base_url(&c, Some("http://ai"), &env, &suite),
+            ("http://env".into(), UrlSource::Environment)
+        );
+        assert_eq!(
+            effective_base_url(&c, Some("http://ai"), &none, &suite),
+            ("http://suite".into(), UrlSource::Suite)
+        );
+        assert_eq!(
+            effective_base_url(&c, Some("http://ai"), &none, &[]),
+            ("http://ai".into(), UrlSource::Repository)
+        );
+        assert_eq!(
+            effective_base_url(&c, None, &none, &[]),
+            (
+                "http://staging.example.com".into(),
+                UrlSource::SavedRequests
+            )
+        );
+    }
+
+    fn plan_set() -> BusinessFlowSet {
+        parse_plan_reply(FULL, &[catalog()], "p1").unwrap()
+    }
+
+    #[test]
+    fn precheck_reports_unreachable() {
+        let p = precheck(&plan_set(), &[catalog()], &HashMap::new(), &[], &|_| {
+            resp(0, "", Some("connection refused"))
+        });
+        match &p.servers[0].check {
+            ServerCheck::Unreachable(m) => assert!(m.contains("connection refused")),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(p.login, LoginCheck::NotChecked("no saved password".into()));
+    }
+
+    #[test]
+    fn precheck_uses_env_base_url() {
+        let env: HashMap<String, String> = [(
+            "base_url_shop_api".to_string(),
+            "http://10.0.0.5:9000".to_string(),
+        )]
+        .into();
+        let p = precheck(&plan_set(), &[catalog()], &env, &[], &|_| {
+            resp(404, "", None)
+        });
+        assert_eq!(p.servers[0].url, "http://10.0.0.5:9000");
+        assert_eq!(p.servers[0].source, UrlSource::Environment);
+        assert_eq!(p.servers[0].check, ServerCheck::Reachable(404));
+    }
+
+    #[test]
+    fn precheck_signs_in_with_saved_password() {
+        let mut vars = HashMap::new();
+        vars.insert("login_user".to_string(), "admin@example.com".to_string());
+        vars.insert("login_password".to_string(), "Sup3rSecret".to_string());
+        let p = precheck(&plan_set(), &[catalog()], &vars, &[], &|_| {
+            resp(200, r#"{"token":"abcdefghijkl"}"#, None)
+        });
+        assert_eq!(p.login, LoginCheck::SignedIn("json:$.token".into()));
+    }
+
+    #[test]
+    fn spawn_reports_missing_repo() {
+        let backend = ChatBackend {
+            target: crate::config::ChatTarget::Api,
+            backend: crate::config::AiBackend::Api,
+            provider: crate::config::AiProvider::OpenAI,
+            api_key: String::new(),
+            model: String::new(),
+            base_url: String::new(),
+            cli: Default::default(),
+            mcp_available: false,
+            notes_enabled: false,
+            notes_writable: false,
+        };
+        let h = spawn_repo_plan(RepoPlanInput {
+            project_id: "p1".into(),
+            repo_path: Some("/nonexistent/xyz".into()),
+            repo_url: None,
+            catalogs: vec![catalog()],
+            env_vars: HashMap::new(),
+            suite_vars: Vec::new(),
+            backend,
+            backend_label: "api".into(),
+            cache_root: std::env::temp_dir(),
+            skip_checks: true,
+        });
+        loop {
+            match h.rx.recv_timeout(std::time::Duration::from_secs(20)) {
+                Ok(RepoPlanEvent::Finished(r)) => {
+                    assert!(r.is_err());
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) => panic!("no result: {e}"),
+            }
+        }
     }
 }
