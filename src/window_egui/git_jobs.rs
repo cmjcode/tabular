@@ -786,13 +786,18 @@ pub fn add_folders(t: &mut Tabular, dirs: &[PathBuf]) -> Vec<PathBuf> {
                 .map(|r| r.key.clone())
         })
         .collect();
-    for k in &keys {
+    for k in repos_to_expand(&keys) {
         set_expanded(t, k, true);
-    }
-    if let Some(first) = keys.first() {
-        focus_repo(t, first);
+        focus_repo(t, k);
     }
     roots
+}
+
+/// Hanya satu repository baru yang dibuka dan difokuskan. Membuka puluhan
+/// repository sekaligus berarti puluhan simpan store dan job git, dan status
+/// "expanded" itu memicu refresh semuanya di setiap start.
+fn repos_to_expand(keys: &[String]) -> &[String] {
+    if keys.len() == 1 { keys } else { &[] }
 }
 
 /// Resolusi root repository saja, tanpa menyentuh `Tabular` (agar bisa diuji).
@@ -2113,6 +2118,14 @@ fn engram_git_note(t: &Tabular, key: &str, label: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_single_added_repo_is_expanded() {
+        let one = vec!["a".to_string()];
+        let many = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(repos_to_expand(&one), &one[..]);
+        assert!(repos_to_expand(&many).is_empty());
+    }
 
     #[test]
     fn resolve_roots_dedupes_and_reports_non_repos() {

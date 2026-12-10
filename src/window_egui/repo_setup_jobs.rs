@@ -433,10 +433,17 @@ pub fn start_many(t: &mut Tabular, dirs: &[PathBuf]) {
     queue_setups(t, &roots);
 }
 
+/// `roots` sudah root repository hasil `resolve_roots`: tidak dicek ulang ke git.
 fn queue_setups(t: &mut Tabular, roots: &[PathBuf]) {
     for root in roots {
-        start(t, root, true);
+        if !queue_job(&mut t.repo_setup, root, true, None) {
+            t.toasts.info(format!(
+                "{} is already being scanned. See Background Processes.",
+                root.display()
+            ));
+        }
     }
+    pump(t);
     if roots.len() > 1 {
         t.toasts.info(format!(
             "Setting up {} repositories. See Background Processes.",
@@ -489,15 +496,23 @@ pub fn start_in_project(t: &mut Tabular, dir: &Path, manual: bool, project: Opti
         ));
         return;
     }
-    let st = &mut t.repo_setup;
+    if !queue_job(&mut t.repo_setup, dir, manual, project) {
+        t.toasts
+            .info("This repository is already being scanned. See Background Processes.");
+        return;
+    }
+    pump(t);
+}
+
+/// Antrekan setup untuk `dir` tanpa memanggil git (root sudah diperiksa
+/// pemanggil). `false` bila repository itu sudah dipindai atau menunggu.
+fn queue_job(st: &mut RepoSetupState, dir: &Path, manual: bool, project: Option<String>) -> bool {
     if st
         .jobs
         .iter()
         .any(|j| j.result.is_none() && same_dir(&j.path, dir))
     {
-        t.toasts
-            .info("This repository is already being scanned. See Background Processes.");
-        return;
+        return false;
     }
     let id = st.next();
     let name = dir
@@ -519,7 +534,7 @@ pub fn start_in_project(t: &mut Tabular, dir: &Path, manual: bool, project: Opti
         project,
         spawned: false,
     });
-    pump(t);
+    true
 }
 
 /// Id job yang menunggu dan boleh dijalankan sekarang: urut antrean, tidak
@@ -2247,6 +2262,17 @@ mod queue_tests {
             name: name.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn queue_job_needs_no_git_and_rejects_duplicates() {
+        let mut st = RepoSetupState::default();
+        // Path tidak ada: queue_job tidak boleh memanggil git lagi.
+        let dir = PathBuf::from("/nonexistent/tabular/repo-a");
+        assert!(queue_job(&mut st, &dir, true, None));
+        assert!(!queue_job(&mut st, &dir, true, None));
+        assert_eq!(st.jobs.len(), 1);
+        assert!(!st.jobs[0].spawned);
     }
 
     #[test]

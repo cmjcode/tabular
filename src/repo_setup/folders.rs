@@ -18,7 +18,7 @@ pub struct ExpandedFolders {
 ///
 /// Urutan aturan per folder: punya entri `.git` sendiri → dipakai; punya anak
 /// langsung yang repository → anak-anak itu (urut nama, folder tersembunyi
-/// dilewati); berada di dalam repository → dipakai; selain itu dilewati.
+/// dilewati, submodule repository luar tidak dihitung); berada di dalam repository → dipakai; selain itu dilewati.
 /// Anak diperiksa sebelum induk agar repository dotfiles di home tidak
 /// menelan folder seperti `~/Projects`.
 pub fn expand_repo_folders(selected: &[PathBuf]) -> ExpandedFolders {
@@ -35,7 +35,10 @@ pub fn expand_repo_folders(selected: &[PathBuf]) -> ExpandedFolders {
             push(&mut out, dir.clone());
             continue;
         }
-        let children = child_repos(dir);
+        // Di dalam repository, anak dengan `.git` berupa file adalah submodule
+        // (atau worktree) milik repository luar, bukan repository sendiri.
+        let nested = dir.ancestors().skip(1).any(has_git_entry);
+        let children = child_repos(dir, !nested);
         if !children.is_empty() {
             for c in children {
                 push(&mut out, c);
@@ -58,8 +61,9 @@ fn has_git_entry(dir: &Path) -> bool {
     dir.join(".git").exists()
 }
 
-/// Anak langsung `dir` yang repository git, urut nama; folder tersembunyi dilewati.
-fn child_repos(dir: &Path) -> Vec<PathBuf> {
+/// Anak langsung `dir` yang repository git, urut nama; folder tersembunyi
+/// dilewati. `allow_git_file = false` hanya menerima `.git` berupa direktori.
+fn child_repos(dir: &Path, allow_git_file: bool) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -67,7 +71,10 @@ fn child_repos(dir: &Path) -> Vec<PathBuf> {
         .flatten()
         .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
         .map(|e| e.path())
-        .filter(|p| p.is_dir() && has_git_entry(p))
+        .filter(|p| {
+            let git = p.join(".git");
+            p.is_dir() && (git.is_dir() || (allow_git_file && git.exists()))
+        })
         .collect();
     out.sort();
     out
@@ -130,6 +137,22 @@ mod tests {
         repo(&root.join("a"));
         let out = expand_repo_folders(&[root.clone(), root.join("a")]);
         assert_eq!(out.repos, vec![root.join("a")]);
+    }
+
+    #[test]
+    fn submodules_under_repo_subfolder_stay_with_outer_repo() {
+        let root = scratch("submodules");
+        repo(&root.join("myapp"));
+        for m in ["foo", "bar"] {
+            fs::create_dir_all(root.join("myapp/libs").join(m)).unwrap();
+            fs::write(
+                root.join("myapp/libs").join(m).join(".git"),
+                "gitdir: ../../.git/modules/x",
+            )
+            .unwrap();
+        }
+        let out = expand_repo_folders(&[root.join("myapp/libs")]);
+        assert_eq!(out.repos, vec![root.join("myapp/libs")]);
     }
 
     #[test]
