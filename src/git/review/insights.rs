@@ -20,7 +20,9 @@ use super::api_impact::{
     covering_suites, removed_routes_in_use, route_delta, route_users,
 };
 use super::local::{self, MergeFacts};
-use super::sql_in_diff::{DdlChange, SqlSnippet, ddl_changes, extract_sql, orm_ddl_changes};
+use super::sql_in_diff::{
+    DdlChange, DdlKind, SqlSnippet, ddl_changes, extract_sql, orm_ddl_changes,
+};
 use super::types::{ChangedFile, FileStatus, MergeRequest};
 use crate::agent::schema_snapshot::{
     SqlFinding, cached_database, cached_snapshot, cached_table_names, lint_snippets,
@@ -498,6 +500,14 @@ fn database_section(input: &InsightsInput, i: &mut ReviewInsights, pool: &Sqlite
     if conns.is_empty() {
         return;
     }
+    // Tabel/kolom yang dibuat MR ini belum ada di cache: jangan dilaporkan "unknown".
+    let conns: Vec<Conn> = conns
+        .into_iter()
+        .map(|mut c| {
+            c.snapshot = with_created(&c.snapshot, &i.ddl);
+            c
+        })
+        .collect();
 
     // Tabel tersentuh per koneksi
     let mut first_with_tables: Option<(i64, String, Vec<String>)> = None;
@@ -625,6 +635,40 @@ fn database_section(input: &InsightsInput, i: &mut ReviewInsights, pool: &Sqlite
 
 /// Orkestrasi headless; blocking, dipanggil dari thread latar. Tidak pernah
 /// panic; setiap sumber yang gagal menjadi catatan, bukan error.
+/// `snap` ditambah tabel (`CREATE TABLE`) dan kolom (`ADD COLUMN`) yang dibuat
+/// MR ini. Tabel baru tidak diberi daftar kolom, jadi kolomnya tidak diperiksa;
+/// tabel yang dibuat ulang kehilangan daftar kolom lamanya.
+pub fn with_created(snap: &SchemaSnapshot, ddl: &[DdlChange]) -> SchemaSnapshot {
+    let mut out = snap.clone();
+    for d in ddl {
+        let table = short_lower(&d.table);
+        match d.kind {
+            DdlKind::CreateTable => {
+                if let Some(tables) = &mut out.tables
+                    && !tables.iter().any(|t| short_lower(t) == table)
+                {
+                    tables.push(table.clone());
+                }
+                out.columns.retain(|k, _| short_lower(k) != table);
+            }
+            DdlKind::AddColumn => {
+                let Some(col) = d.column.as_deref() else {
+                    continue;
+                };
+                let col = col.to_ascii_lowercase();
+                for (k, cols) in out.columns.iter_mut() {
+                    if short_lower(k) == table && !cols.iter().any(|c| c.eq_ignore_ascii_case(&col))
+                    {
+                        cols.push(col.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 pub fn build_insights(input: InsightsInput, cancel: &AtomicBool) -> ReviewInsights {
     let started = Instant::now();
     let mut i = ReviewInsights {
@@ -665,7 +709,13 @@ pub fn build_insights(input: InsightsInput, cancel: &AtomicBool) -> ReviewInsigh
         .clone()
         .unwrap_or_else(crate::http_collection::load_workspaces);
     let changed: Vec<String> = input.files.iter().map(|f| f.filename.clone()).collect();
-    i.endpoints = affected_requests(&workspaces, &input.repo_key, &changed, &i.routes);
+    let broken: Vec<String> = i
+        .ddl
+        .iter()
+        .filter(|d| d.kind.is_breaking())
+        .map(|d| d.table.clone())
+        .collect();
+    i.endpoints = affected_requests(&workspaces, &input.repo_key, &changed, &i.routes, &broken);
     if let Some(pid) = input.project_id.as_deref() {
         let suites = crate::http_tests::load_project_suites(pid);
         let flows = crate::business_flows::load_set(pid);
@@ -691,6 +741,53 @@ pub fn build_insights(input: InsightsInput, cancel: &AtomicBool) -> ReviewInsigh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn objects_created_in_the_request_are_known_to_lint() {
+        let mut snap = SchemaSnapshot {
+            tables: Some(vec!["users".into()]),
+            ..Default::default()
+        };
+        snap.columns.insert("users".into(), vec!["id".into()]);
+        let ddl = vec![
+            DdlChange {
+                file: "m.sql".into(),
+                line: 1,
+                kind: DdlKind::CreateTable,
+                table: "public.orders".into(),
+                column: None,
+            },
+            DdlChange {
+                file: "m.sql".into(),
+                line: 2,
+                kind: DdlKind::AddColumn,
+                table: "users".into(),
+                column: Some("email".into()),
+            },
+        ];
+        let got = with_created(&snap, &ddl);
+        let tables = got.tables.clone().unwrap_or_default();
+        assert!(tables.iter().any(|t| t == "orders"), "{tables:?}");
+        // tabel baru: kolomnya tidak diperiksa (belum ada daftar kolom)
+        assert!(!got.columns.contains_key("orders"));
+        assert!(got.columns["users"].iter().any(|c| c == "email"));
+        let found = crate::agent::schema_snapshot::lint_snippets(
+            &[(
+                "a.sql".into(),
+                1,
+                "SELECT email FROM users JOIN orders ON 1 = 1".into(),
+            )],
+            crate::autocomplete::lexer::Dialect::Postgres,
+            &got,
+            10,
+        );
+        assert!(
+            found
+                .iter()
+                .all(|f| !f.message.to_lowercase().contains("unknown")),
+            "{found:?}"
+        );
+    }
     use crate::git::review::api_impact::{CoverageKind, CoverageRef, EndpointRef, RouteDelta};
     use crate::git::review::local::MergeFacts;
     use crate::git::review::sql_in_diff::{DdlChange, DdlKind};

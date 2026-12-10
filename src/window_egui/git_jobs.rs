@@ -161,6 +161,15 @@ impl GitTabState {
         }
     }
 
+    /// Buang hasil cek (MR dimuat ulang: head bisa sudah berubah) dan
+    /// batalkan job yang masih berjalan.
+    pub fn clear_insights(&mut self) {
+        self.insights_cancel.store(true, Ordering::SeqCst);
+        self.insights = None;
+        self.insights_error = None;
+        self.insights_loading = false;
+    }
+
     pub(crate) fn set_patch(&mut self, patch: &str) {
         self.binary = diff::is_binary_patch(patch);
         self.rows = if self.binary {
@@ -466,6 +475,10 @@ impl Default for GitUiState {
 impl GitUiState {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel();
+        // Sisa checkout review dari sesi sebelumnya (aplikasi ditutup di tengah review).
+        std::thread::spawn(|| {
+            review::local::sweep_review_worktrees(&review::local::review_worktree_base())
+        });
         Self {
             store: GitRepoStore::load(GitRepoStore::default_file()),
             repos: Vec::new(),
@@ -1459,6 +1472,7 @@ pub fn reload_merge_request(t: &mut Tabular, tab_id: usize, st: &mut GitTabState
     let mr = mr.clone();
     st.loading = true;
     st.error = None;
+    st.clear_insights();
     t.git.spawn(move || JobResult::MrDetails {
         tab_id,
         res: review::load_details(&access, &mr),
@@ -1750,8 +1764,8 @@ pub fn start_review(t: &mut Tabular, tab_id: usize, st: &mut GitTabState) {
     let GitView::MergeRequest { mr } = &st.view else {
         return;
     };
-    if st.mr_files.is_empty() {
-        t.toasts.info("Wait until the changed files are loaded");
+    if let Some(reason) = review_blocked(st) {
+        t.toasts.info(reason);
         return;
     }
     let mr = mr.clone();
@@ -1763,15 +1777,22 @@ pub fn start_review(t: &mut Tabular, tab_id: usize, st: &mut GitTabState) {
     let cfg = crate::ai_assistant::chat_backend_for(t, target);
     let backend_label = crate::ai_assistant::backend_label_for(t, target);
     let language = t.git.store.settings.review_language.clone();
-    // Worktree hanya untuk agen CLI: agen membaca kode MR lewat Read/Grep/Glob.
+    // Worktree hanya untuk agen CLI yang benar-benar dibatasi baca saja.
     let head = st
         .insights
         .as_ref()
         .and_then(|i| i.local.as_ref())
         .map(|f| f.head_sha.clone());
-    let worktree = match (target, t.git.store.settings.review_worktree, head) {
-        (ChatTarget::Cli(_), true, Some(sha)) => local_repo_for(t, &mr).map(|(_, repo)| {
-            let dest = review::local::worktree_dir(&crate::config::get_data_dir(), &mr);
+    let worktree = match (
+        reads_code_read_only(target),
+        t.git.store.settings.review_worktree,
+        head,
+    ) {
+        (true, true, Some(sha)) => local_repo_for(t, &mr).map(|(_, repo)| {
+            static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let run = RUN.fetch_add(1, Ordering::Relaxed);
+            let dest =
+                review::local::run_worktree_dir(&review::local::review_worktree_base(), &mr, run);
             (repo, dest, sha)
         }),
         _ => None,
@@ -1862,6 +1883,7 @@ fn spawn_worktree_review(
             )));
             return;
         }
+        review::local::strip_agent_files(&dest);
         if stop.load(Ordering::SeqCst) {
             review::local::remove_worktree(&repo, &dest);
             return;
@@ -1875,42 +1897,86 @@ fn spawn_worktree_review(
             Err(e) => {
                 let _ = tx.send(AgentEvent::Error(e));
             }
-            Ok((inner, cancel)) => loop {
-                match inner.recv_timeout(Duration::from_millis(200)) {
-                    Ok(ev) => {
-                        if tx.send(ev).is_err() {
-                            if let Some(c) = &cancel {
-                                c.cancel();
-                            }
-                            break;
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if stop.load(Ordering::SeqCst) {
-                            if let Some(c) = &cancel {
-                                c.cancel();
-                            }
-                            break;
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok((inner, cancel)) => {
+                if forward_events(&inner, &tx, &stop)
+                    && let Some(c) = &cancel
+                {
+                    c.cancel();
                 }
-            },
+            }
         }
         review::local::remove_worktree(&repo, &dest);
     });
     rx
 }
 
+/// Agen yang dibatasi baca saja oleh Tabular sendiri: Claude Code (hanya
+/// `allowedTools` Read/Grep/Glob di print mode) dan Gemini CLI
+/// (`--approval-mode plan`). Antigravity berjalan dengan
+/// `--dangerously-skip-permissions` dan Custom memakai template user, jadi
+/// keduanya (dan API) hanya menerima diff, tanpa checkout kode MR.
+pub fn reads_code_read_only(target: ChatTarget) -> bool {
+    matches!(
+        target,
+        ChatTarget::Cli(crate::config::CliAgentKind::ClaudeCode)
+            | ChatTarget::Cli(crate::config::CliAgentKind::GeminiCli)
+    )
+}
+
+/// Teruskan event agen ke UI sampai `Done`/`Error`, channel putus, UI
+/// berhenti mendengar, atau `stop` diset. `true` = agen harus dihentikan.
+fn forward_events(
+    inner: &mpsc::Receiver<AgentEvent>,
+    tx: &mpsc::Sender<AgentEvent>,
+    stop: &AtomicBool,
+) -> bool {
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return true;
+        }
+        match inner.recv_timeout(Duration::from_millis(200)) {
+            Ok(ev) => {
+                let last = matches!(ev, AgentEvent::Done { .. } | AgentEvent::Error(_));
+                if tx.send(ev).is_err() {
+                    return true;
+                }
+                if last {
+                    return false;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+        }
+    }
+}
+
+/// Alasan tombol review belum boleh dipakai: file belum dimuat, atau cek
+/// Tabular masih berjalan (review tanpa cek kehilangan konteks dan worktree).
+pub fn review_blocked(st: &GitTabState) -> Option<&'static str> {
+    if st.mr_files.is_empty() {
+        Some("Wait until the changed files are loaded")
+    } else if st.insights_loading {
+        Some("Wait until Tabular's checks finish")
+    } else {
+        None
+    }
+}
+
+/// Hentikan satu run: sinyal ke thread review, matikan proses agen bila
+/// dipegang UI, dan berhenti mendengar event.
+fn stop_run(run: &mut ReviewRun) {
+    run.stop.store(true, Ordering::SeqCst);
+    if let Some(c) = run.cancel.take() {
+        c.cancel();
+    }
+    if run.rx.take().is_some() {
+        run.status_line = "Cancelled".to_string();
+    }
+}
+
 pub fn cancel_review(t: &mut Tabular, tab_id: usize) {
     if let Some(run) = t.git.reviews.get_mut(&tab_id) {
-        run.stop.store(true, Ordering::SeqCst);
-        if let Some(c) = run.cancel.take() {
-            c.cancel();
-        }
-        if run.rx.take().is_some() {
-            run.status_line = "Cancelled".to_string();
-        }
+        stop_run(run);
     }
 }
 
@@ -2012,8 +2078,9 @@ pub fn poll(t: &mut Tabular, ctx: &egui::Context) {
     let live: std::collections::HashSet<usize> = t.query_tabs.iter().map(|q| q.id).collect();
     t.git.reviews.retain(|id, run| {
         let keep = live.contains(id);
-        if !keep && let Some(c) = run.cancel.take() {
-            c.cancel();
+        if !keep {
+            // Tab ditutup lewat Close Others/Close All: thread review juga berhenti.
+            stop_run(run);
         }
         keep
     });
@@ -2397,6 +2464,103 @@ fn engram_git_note(t: &Tabular, key: &str, label: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run_for_test() -> ReviewRun {
+        let (_tx, rx) = mpsc::channel();
+        ReviewRun {
+            text: String::new(),
+            rx: Some(rx),
+            cancel: None,
+            error: None,
+            recommendation: None,
+            backend_label: String::new(),
+            status_line: String::new(),
+            started: Instant::now(),
+            md_cache: Default::default(),
+            worktree: None,
+            stop: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[test]
+    fn worktree_review_only_for_read_only_agents() {
+        assert!(reads_code_read_only(ChatTarget::Cli(
+            CliAgentKind::ClaudeCode
+        )));
+        assert!(reads_code_read_only(ChatTarget::Cli(
+            CliAgentKind::GeminiCli
+        )));
+        assert!(!reads_code_read_only(ChatTarget::Cli(
+            CliAgentKind::Antigravity
+        )));
+        assert!(!reads_code_read_only(ChatTarget::Cli(CliAgentKind::Custom)));
+        assert!(!reads_code_read_only(ChatTarget::Api));
+    }
+
+    #[test]
+    fn stop_run_signals_the_review_thread() {
+        let mut run = run_for_test();
+        stop_run(&mut run);
+        assert!(run.stop.load(Ordering::SeqCst));
+        assert!(run.rx.is_none());
+    }
+
+    #[test]
+    fn forward_events_ends_on_done_and_on_stop() {
+        let (inner_tx, inner_rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let stop = AtomicBool::new(false);
+        inner_tx
+            .send(AgentEvent::TextDelta("a".into()))
+            .expect("send");
+        inner_tx
+            .send(AgentEvent::Done {
+                text: "a".into(),
+                usage: None,
+            })
+            .expect("send");
+        // inner_tx tetap hidup: loop harus berhenti karena Done, bukan karena putus
+        assert!(!forward_events(&inner_rx, &tx, &stop));
+        assert_eq!(rx.try_iter().count(), 2);
+
+        let (_keep, idle_rx) = mpsc::channel::<AgentEvent>();
+        stop.store(true, Ordering::SeqCst);
+        assert!(
+            forward_events(&idle_rx, &tx, &stop),
+            "stop asks to cancel the agent"
+        );
+        drop(inner_tx);
+    }
+
+    #[test]
+    fn review_waits_for_files_and_checks() {
+        let mut st = GitTabState::new(GitView::Graph {
+            key: "k".into(),
+            repo: PathBuf::from("/r"),
+        });
+        assert_eq!(
+            review_blocked(&st),
+            Some("Wait until the changed files are loaded")
+        );
+        st.mr_files.push(ChangedFile {
+            filename: "a.rs".into(),
+            old_filename: None,
+            status: review::FileStatus::Modified,
+            additions: 1,
+            deletions: 0,
+            patch: None,
+        });
+        st.insights_loading = true;
+        assert_eq!(
+            review_blocked(&st),
+            Some("Wait until Tabular's checks finish")
+        );
+        st.insights_loading = false;
+        assert_eq!(review_blocked(&st), None);
+        st.insights = Some(Arc::new(ReviewInsights::default()));
+        st.clear_insights();
+        assert!(st.insights.is_none() && st.insights_error.is_none());
+    }
     use crate::config::{ChatTarget, CliAgentKind};
     use crate::git::repos::GitSettings;
     use crate::git::review::types::Provider;

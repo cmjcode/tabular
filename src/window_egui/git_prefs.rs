@@ -200,7 +200,9 @@ pub fn render(t: &mut Tabular, ui: &mut egui::Ui) {
             ui,
             &mut settings.review_worktree,
             "Let CLI agents read the request's code (temporary checkout)",
-            Some("A read-only checkout under Tabular's data folder, removed after the review"),
+            Some(
+                "Claude Code and Gemini CLI only, with read-only tools; the checkout is in the system temp folder and removed after the review",
+            ),
         );
         hint(
             ui,

@@ -219,22 +219,102 @@ fn literals(text: &str) -> Vec<(usize, &str)> {
     out
 }
 
+/// Literal kode yang diawali kata kunci SQL juga harus punya kata kunci
+/// struktural kedua, supaya teks UI seperti "Delete this item?" atau
+/// "Update available" tidak dianggap SQL.
+fn has_sql_shape(content: &str, kind: SqlKind) -> bool {
+    let upper = content.to_ascii_uppercase();
+    let words: std::collections::HashSet<&str> = upper
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let any = |ks: &[&str]| ks.iter().any(|k| words.contains(k));
+    match kind {
+        SqlKind::Select | SqlKind::Delete => any(&["FROM"]),
+        SqlKind::Insert => any(&["INTO"]),
+        SqlKind::Update => any(&["SET"]),
+        SqlKind::Ddl => any(&[
+            "TABLE",
+            "INDEX",
+            "VIEW",
+            "SCHEMA",
+            "DATABASE",
+            "COLUMN",
+            "SEQUENCE",
+            "TRIGGER",
+            "FUNCTION",
+            "PROCEDURE",
+            "TYPE",
+            "EXTENSION",
+            "CONSTRAINT",
+        ]),
+        SqlKind::Other => any(&["INTO", "USING"]),
+    }
+}
+
 fn code_snippets(file: &str, lines: &[(usize, &str)], out: &mut Vec<SqlSnippet>) {
+    let down = down_lines(lines);
     for block in blocks(lines) {
         let joined = Joined::new(&block);
         for (start, content) in literals(&joined.text) {
             let Some(kind) = kind_of(&first_word(content), true) else {
                 continue;
             };
+            if !has_sql_shape(content, kind) {
+                continue;
+            }
             let lead = content.len() - content.trim_start().len();
+            let line = joined.line_at(start + lead);
+            // DDL di langkah rollback (down/downgrade) bukan perubahan schema
+            if kind == SqlKind::Ddl && down.contains(&line) {
+                continue;
+            }
             out.push(SqlSnippet {
                 file: file.to_string(),
-                line: joined.line_at(start + lead),
+                line,
                 sql: truncate_chars(content.trim(), MAX_SNIPPET_CHARS),
                 kind,
             });
         }
     }
+}
+
+/// Nomor baris (di antara baris tambahan) yang berada di fungsi rollback
+/// migrasi: Rails `def down`, Alembic `def downgrade`, Knex `exports.down` /
+/// `export async function down`, TypeORM `public async down(`.
+fn down_lines(lines: &[(usize, &str)]) -> std::collections::HashSet<usize> {
+    static RX: OnceLock<(Regex, Regex)> = OnceLock::new();
+    let (down, up) = RX.get_or_init(|| {
+        let start = |names: &str| {
+            re(&format!(
+                r"^\s*(?:def\s+(?:{names})\b|(?:module\.)?exports\.(?:{names})\s*=|(?:export\s+)?(?:async\s+)?function\s+(?:{names})\b|(?:public\s+|private\s+)?(?:async\s+)?(?:{names})\s*\()"
+            ))
+        };
+        (start("down|downgrade"), start("up|upgrade|change"))
+    });
+    let mut out = std::collections::HashSet::new();
+    let mut in_down = false;
+    for (n, text) in lines {
+        if down.is_match(text) {
+            in_down = true;
+        } else if up.is_match(text) {
+            in_down = false;
+        }
+        if in_down {
+            out.insert(*n);
+        }
+    }
+    out
+}
+
+/// File migrasi rollback (`0002_x.down.sql`, `x_down.sql`, `down/…`).
+fn is_down_migration_path(path: &str) -> bool {
+    let l = path.to_ascii_lowercase();
+    let name = l.rsplit('/').next().unwrap_or(&l);
+    name.contains(".down.")
+        || name.contains("_down.")
+        || name.contains("-down.")
+        || l.split('/').any(|seg| seg == "down")
 }
 
 /// Statement SQL pada baris yang ditambah: isi file `.sql` dipecah per
@@ -639,7 +719,7 @@ fn parse_ddl(sql: &str) -> Vec<(DdlKind, String, Option<String>)> {
 pub fn ddl_changes(snippets: &[SqlSnippet]) -> Vec<DdlChange> {
     snippets
         .iter()
-        .filter(|s| s.kind == SqlKind::Ddl)
+        .filter(|s| s.kind == SqlKind::Ddl && !is_down_migration_path(&s.file))
         .flat_map(|s| {
             parse_ddl(&s.sql)
                 .into_iter()
@@ -758,7 +838,12 @@ pub fn orm_ddl_changes(files: &[ChangedFile]) -> Vec<DdlChange> {
             continue;
         }
         let mut current_table: Option<String> = None;
-        for (line, text) in added_lines(patch) {
+        let lines = added_lines(patch);
+        let down = down_lines(&lines);
+        for (line, text) in lines {
+            if down.contains(&line) {
+                continue;
+            }
             let mut push = |kind: DdlKind, table: &str, column: Option<&str>| {
                 out.push(DdlChange {
                     file: f.filename.clone(),
@@ -809,6 +894,42 @@ pub fn orm_ddl_changes(files: &[ChangedFile]) -> Vec<DdlChange> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prose_strings_are_not_sql() {
+        let f = file(
+            "src/ui/cart.tsx",
+            "@@ -0,0 +1,4 @@\n+const a = \"Delete this item?\";\n+const b = 'Update available';\n+const c = \"Select a country\";\n+const q = \"DELETE FROM cart WHERE id = ?\";\n",
+        );
+        let got = extract_sql(&[f]);
+        let sql: Vec<&str> = got.iter().map(|s| s.sql.as_str()).collect();
+        assert_eq!(sql, vec!["DELETE FROM cart WHERE id = ?"]);
+    }
+
+    #[test]
+    fn down_migrations_are_not_breaking() {
+        let knex = file(
+            "migrations/20240101_add_flag.js",
+            "@@ -0,0 +1,8 @@\n+exports.up = function (knex) {\n+  return knex.schema.alterTable('orders', (t) => {\n+    t.boolean('flag');\n+  });\n+};\n+exports.down = function (knex) {\n+  return knex.schema.alterTable('orders', (t) => { t.dropColumn('flag'); });\n+};\n",
+        );
+        let got = orm_ddl_changes(&[knex]);
+        assert!(
+            got.iter().all(|d| !d.kind.is_breaking()),
+            "down step reported as breaking: {got:?}"
+        );
+        let alembic = file(
+            "alembic/versions/1_add.py",
+            "@@ -0,0 +1,4 @@\n+def upgrade():\n+    op.add_column('users', sa.Column('age', sa.Integer()))\n+def downgrade():\n+    op.drop_column('users', 'age')\n",
+        );
+        // ORM hanya melaporkan perubahan breaking; drop di downgrade() bukan itu
+        let got = orm_ddl_changes(&[alembic]);
+        assert!(got.is_empty(), "{got:?}");
+        let down_sql = file(
+            "db/migrations/0002_flag.down.sql",
+            "@@ -0,0 +1 @@\n+ALTER TABLE orders DROP COLUMN flag;\n",
+        );
+        assert!(ddl_changes(&extract_sql(&[down_sql])).is_empty());
+    }
     use crate::git::review::types::FileStatus;
 
     fn file(name: &str, patch: &str) -> ChangedFile {
@@ -852,13 +973,14 @@ mod tests {
     fn string_literal_sql_in_code_is_found() {
         let f = file(
             "src/orders.ts",
-            "+  const q = `SELECT id, total FROM orders WHERE id = $1`;\n+  log('SELECT nothing here is text');\n+  const s = \"hello SELECT\";",
+            "+  const q = `SELECT id, total FROM orders WHERE id = $1`;\n+  log('SELECT nothing here is text');\n+  const s = \"hello SELECT\";\n+  db.all('SELECT * FROM t');",
         );
         let s = extract_sql(&[f]);
+        // teks tanpa FROM bukan SQL
         assert_eq!(s.len(), 2, "{s:?}");
         assert!(s.iter().all(|x| x.kind == SqlKind::Select));
         assert_eq!(s[0].sql, "SELECT id, total FROM orders WHERE id = $1");
-        assert_eq!((s[0].line, s[1].line), (1, 2));
+        assert_eq!((s[0].line, s[1].line), (1, 4));
     }
 
     #[test]
@@ -885,9 +1007,11 @@ mod tests {
 
     #[test]
     fn snippet_caps_apply() {
-        let patch: String = (0..70).map(|i| format!("+q(\"SELECT {i}\");\n")).collect();
+        let patch: String = (0..70)
+            .map(|i| format!("+q(\"SELECT {i} FROM t\");\n"))
+            .collect();
         assert_eq!(extract_sql(&[file("a.ts", &patch)]).len(), MAX_SNIPPETS);
-        let long = format!("+q(\"SELECT {}\");", "x".repeat(5_000));
+        let long = format!("+q(\"SELECT {} FROM t\");", "x".repeat(5_000));
         let s = extract_sql(&[file("b.ts", &long)]);
         assert_eq!(s.len(), 1);
         assert!(s[0].sql.chars().count() <= MAX_SNIPPET_CHARS);

@@ -27,11 +27,20 @@ lainnya). Rencana: `docs/superpowers/plans/2026-12-10-merge-review-insights.md`.
    clone of this repository on this computer"; bagian lain tetap jalan dari
    diff dan data project. Fetch head MR ke `refs/tabular/review/<provider>/<n>`
    hanya bila *Fetch the request into the local clone* aktif.
-3. **AI tidak pernah mendapat akses tulis.** Agen CLI membaca `git worktree`
-   detached di head MR di `<data dir>/review_worktrees/`, dengan tool `Read`,
-   `Grep`, `Glob` saja dan tanpa MCP. Thread review yang membuat worktree juga
-   menghapusnya saat agen selesai, gagal, dibatalkan, atau tab ditutup. Backend
-   API hanya menerima diff dan hasil cek.
+3. **AI tidak pernah mendapat akses tulis.** Hanya agen yang dibatasi baca
+   saja oleh Tabular sendiri yang membaca kode MR: Claude Code (`allowedTools`
+   Read, Grep, Glob di print mode, tanpa MCP) dan Gemini CLI
+   (`--approval-mode plan`). Antigravity selalu berjalan dengan
+   `--dangerously-skip-permissions` dan Custom memakai template user, jadi
+   keduanya (seperti backend API) hanya menerima diff dan hasil cek
+   (`reads_code_read_only`). Kode MR ditulis orang lain, jadi file
+   instruksi/konfigurasi agen (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
+   `.claude/`, `.gemini/`, `.mcp.json`, …) dihapus dari checkout sebelum agen
+   jalan. Checkout berupa `git worktree` detached di head MR, satu folder per
+   run di `<temp>/tabular-review-worktrees/` (bukan folder data, yang berisi
+   `connections.db` dan cadangan secret). Thread review yang membuatnya juga
+   menghapusnya saat agen selesai, gagal, dibatalkan, atau tab ditutup (juga
+   lewat Close Others/Close All); sisa dari crash dihapus saat start.
 4. **Backend dipilih per review dan diingat** di
    `GitSettings::review_target` (combo di panel AI dan Preferences > Git);
    `None` = target default AI Assistant. Target yang tidak lagi enabled jatuh
@@ -48,9 +57,10 @@ lainnya). Rencana: `docs/superpowers/plans/2026-12-10-merge-review-insights.md`.
 
 - Field baru `GitSettings::{review_target, review_local_checks, review_worktree}`,
   semuanya `serde(default)`; file `git_repos.json` lama tetap terbaca.
-- Folder baru `<data dir>/review_worktrees/`. Bila aplikasi ditutup di tengah
-  review, worktree bisa tertinggal; review berikutnya untuk MR yang sama
-  menghapusnya dulu, dan `git worktree prune` membersihkan catatannya.
+- Folder baru `<temp>/tabular-review-worktrees/`, disapu saat aplikasi start.
+  Catatan `.git/worktrees/<nama>` di repository user yang foldernya sudah hilang
+  dibersihkan `git worktree prune` (dijalankan setiap worktree review dihapus).
+- Review AI menunggu cek Tabular selesai; cek dibuang saat MR dimuat ulang.
 - `git::review` kini bergantung pada `agent` (`schema_snapshot`,
   `HeadlessSession::table_context`); `agent` tetap tidak bergantung pada
   `git::review` atau `window_egui`.

@@ -166,10 +166,16 @@ first-parent only, reflog commits, muted merge commits) and in Preferences > Git
    SUGGESTIONS or REQUEST CHANGES, with sections for database impact, API impact and
    tests to run. Pick the backend in the AI panel or in Preferences > Git (*Backend for
    merge reviews*): an API key, or a CLI agent such as Claude Code, Antigravity or Gemini
-   CLI. A CLI agent can read the request's code in a temporary read-only checkout in the
-   Tabular data folder (`review_worktrees`), with only its Read, Grep and Glob tools; the
-   checkout is removed when the review ends or is cancelled. Other backends get the diff
-   and Tabular's checks. The language is set in Preferences > Git.
+   CLI. Claude Code and Gemini CLI can also read the request's code: Tabular checks it out
+   at the request's head in a temporary folder (`tabular-review-worktrees` in the system
+   temp folder), removes agent instruction and configuration files from it (`CLAUDE.md`,
+   `AGENTS.md`, `GEMINI.md`, `.claude/`, `.gemini/`, `.mcp.json`, …), and runs the agent
+   there with read-only tools only (Claude Code: Read, Grep and Glob; Gemini CLI: plan
+   mode). The checkout is removed when the review ends, is cancelled or its tab is
+   closed; leftovers from a crash are removed at the next start. Antigravity and custom
+   CLI agents run without such limits, so they, like the API backend, get only the diff
+   and Tabular's checks. The **Analyze** button waits until Tabular's checks finish. The
+   language is set in Preferences > Git.
 6. Comment (Markdown, with preview), use the AI review as a comment, **Merge** (merge
    commit, squash, or rebase on GitHub) or **Close**. Merge and close ask for
    confirmation. Draft requests cannot be merged.

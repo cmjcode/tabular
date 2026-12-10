@@ -226,6 +226,78 @@ pub fn worktree_dir(data_dir: &Path, mr: &MergeRequest) -> PathBuf {
     ))
 }
 
+/// Folder induk worktree review: di folder temp sistem, bukan di folder data
+/// Tabular (yang berisi `connections.db` dan cadangan secret).
+pub fn review_worktree_base() -> PathBuf {
+    std::env::temp_dir().join("tabular-review-worktrees")
+}
+
+/// Worktree satu proses review: [`worktree_dir`] + nomor run, supaya review
+/// baru tidak memakai folder yang masih dihapus oleh review sebelumnya.
+pub fn run_worktree_dir(base: &Path, mr: &MergeRequest, run: u64) -> PathBuf {
+    let dir = worktree_dir(base, mr);
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    base.join(format!("{name}-{run}"))
+}
+
+/// File/folder instruksi dan konfigurasi agen yang tidak boleh ikut terbaca
+/// dari kode MR (hook, izin, MCP, instruksi yang bisa disusupkan penulis MR).
+const AGENT_FILES: &[&str] = &[
+    ".claude",
+    ".gemini",
+    ".cursor",
+    ".agent",
+    ".agents",
+    ".mcp.json",
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    "AGENTS.md",
+    "GEMINI.md",
+];
+
+/// Hapus file instruksi/konfigurasi agen di root worktree review.
+pub fn strip_agent_files(dest: &Path) {
+    for name in AGENT_FILES {
+        let p = dest.join(name);
+        let res = if p.is_dir() {
+            std::fs::remove_dir_all(&p)
+        } else if p.exists() {
+            std::fs::remove_file(&p)
+        } else {
+            continue;
+        };
+        if let Err(e) = res {
+            log::warn!(
+                "[GIT] cannot remove {} from review checkout: {e}",
+                p.display()
+            );
+        }
+    }
+}
+
+/// Hapus sisa worktree review (mis. aplikasi ditutup di tengah review).
+/// Catatan `.git/worktrees` di repository dibersihkan `git worktree prune`
+/// berikutnya.
+pub fn sweep_review_worktrees(base: &Path) {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir()
+            && let Err(err) = std::fs::remove_dir_all(&p)
+        {
+            log::warn!(
+                "[GIT] cannot remove leftover review checkout {}: {err}",
+                p.display()
+            );
+        }
+    }
+}
+
 /// `git worktree add --detach <dest> <sha>`; `dest` dihapus dulu bila sudah
 /// ada.
 pub fn add_worktree(repo: &Path, sha: &str, dest: &Path) -> Result<(), GitError> {
@@ -271,6 +343,58 @@ pub fn checkout_head(repo: &Path, mr: &MergeRequest, head_sha: &str) -> Result<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_agent_files_removes_instruction_files() {
+        let d = unique("strip");
+        for f in [
+            "CLAUDE.md",
+            "AGENTS.md",
+            "GEMINI.md",
+            ".mcp.json",
+            "src/a.rs",
+        ] {
+            let p = d.join(f);
+            std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+            std::fs::write(&p, "x").expect("write");
+        }
+        for dir in [".claude", ".gemini", ".cursor"] {
+            std::fs::create_dir_all(d.join(dir)).expect("mkdir");
+            std::fs::write(d.join(dir).join("settings.json"), "{}").expect("write");
+        }
+        strip_agent_files(&d);
+        let mut left: Vec<String> = std::fs::read_dir(&d)
+            .expect("read")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        left.sort();
+        assert_eq!(left, vec!["src".to_string()]);
+        assert!(d.join("src/a.rs").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn run_worktree_dir_is_unique_per_run() {
+        let m = mr(Provider::GitHub, "org/app", 5);
+        let a = run_worktree_dir(Path::new("/b"), &m, 1);
+        let b = run_worktree_dir(Path::new("/b"), &m, 2);
+        assert_ne!(a, b);
+        assert!(a.starts_with("/b"), "{a:?}");
+        assert!(a.to_string_lossy().contains("github-org-app-5"), "{a:?}");
+    }
+
+    #[test]
+    fn sweep_removes_leftover_review_worktrees() {
+        let base = unique("sweep");
+        std::fs::create_dir_all(base.join("github-org-app-5-1/src")).expect("mkdir");
+        std::fs::write(base.join("github-org-app-5-1/src/a.rs"), "x").expect("write");
+        sweep_review_worktrees(&base);
+        assert!(!base.join("github-org-app-5-1").exists());
+        // folder yang tidak ada: tidak panik
+        sweep_review_worktrees(&base.join("missing"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
     use crate::agent::harness;
     use crate::git::refs::RemoteInfo;
     use crate::git::review::types::{MergeRequest, MrState, Provider};

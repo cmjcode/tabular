@@ -339,8 +339,10 @@ fn render_ai_panel(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut G
                 } else {
                     "Analyze with AI"
                 };
+                let blocked = git_jobs::review_blocked(st);
                 if ui
-                    .add_enabled(!st.mr_files.is_empty(), style::btn_primary_ctx(&ctx, label))
+                    .add_enabled(blocked.is_none(), style::btn_primary_ctx(&ctx, label))
+                    .on_disabled_hover_text(blocked.unwrap_or_default())
                     .clicked()
                 {
                     git_jobs::start_review(t, tab_id, st);
@@ -364,11 +366,12 @@ fn render_ai_panel(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut G
         crate::config::ChatTarget::Api => {
             "The diff is sent to your AI provider. Obvious secrets are redacted first."
         }
-        crate::config::ChatTarget::Cli(_)
-            if t.git.store.settings.review_worktree
+        target
+            if git_jobs::reads_code_read_only(target)
+                && t.git.store.settings.review_worktree
                 && st.insights.as_ref().is_some_and(|i| i.local.is_some()) =>
         {
-            "The agent can read the merge request's code in a temporary read-only checkout."
+            "The agent can read the request's code in a temporary checkout, with read-only tools; agent instruction files are removed from it."
         }
         crate::config::ChatTarget::Cli(_) => "The agent gets the diff and Tabular's checks.",
     };

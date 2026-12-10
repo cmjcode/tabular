@@ -119,30 +119,38 @@ fn request_key(r: &SavedRequest) -> String {
     route_key(r.method.label(), &request_path(r))
 }
 
+/// Nama tabel tanpa schema, lowercase.
+fn short_table(name: &str) -> String {
+    name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase()
+}
+
 /// Request tersimpan di folder yang `repo_key()` == `repo_key` (folder anak
 /// ikut repository induknya) yang `source` file-nya berubah, atau
 /// `route_key(method, route|path(url))` ada di `delta.keys()`.
+/// atau salah satu `tables`-nya ada di `tables` (tabel yang diubah secara
+/// breaking oleh MR).
 pub fn affected_requests(
     workspaces: &[HttpWorkspace],
     repo_key: &str,
     changed_files: &[String],
     delta: &RouteDelta,
+    tables: &[String],
 ) -> Vec<EndpointRef> {
     let keys = delta.keys();
     let changed: HashSet<&str> = changed_files.iter().map(String::as_str).collect();
+    let tables: HashSet<String> = tables.iter().map(|t| short_table(t)).collect();
     let mut out = Vec::new();
-    fn walk(
-        folders: &[HttpFolder],
-        inherited: bool,
-        repo_key: &str,
-        keys: &HashSet<String>,
-        changed: &HashSet<&str>,
-        out: &mut Vec<EndpointRef>,
-    ) {
+    struct Want<'a> {
+        repo_key: &'a str,
+        keys: &'a HashSet<String>,
+        changed: &'a HashSet<&'a str>,
+        tables: &'a HashSet<String>,
+    }
+    fn walk(folders: &[HttpFolder], inherited: bool, w: &Want, out: &mut Vec<EndpointRef>) {
         for f in folders {
             let own = f.repo_url.is_some() || f.local_repo_path().is_some();
             let linked = if own {
-                f.repo_key().as_deref() == Some(repo_key)
+                f.repo_key().as_deref() == Some(w.repo_key)
             } else {
                 inherited
             };
@@ -152,8 +160,9 @@ pub fn affected_requests(
                         .source
                         .as_deref()
                         .map(|s| s.rsplit_once(':').map_or(s, |(p, _)| p));
-                    let by_file = file.is_some_and(|p| changed.contains(p));
-                    if by_file || keys.contains(&request_key(r)) {
+                    let by_file = file.is_some_and(|p| w.changed.contains(p));
+                    let by_table = r.tables.iter().any(|t| w.tables.contains(&short_table(t)));
+                    if by_file || by_table || w.keys.contains(&request_key(r)) {
                         out.push(EndpointRef {
                             folder: f.name.clone(),
                             request_id: r.id.clone(),
@@ -165,12 +174,18 @@ pub fn affected_requests(
                     }
                 }
             }
-            walk(&f.children, linked, repo_key, keys, changed, out);
+            walk(&f.children, linked, w, out);
         }
     }
     let repo_key = repo_key.to_ascii_lowercase();
+    let want = Want {
+        repo_key: &repo_key,
+        keys: &keys,
+        changed: &changed,
+        tables: &tables,
+    };
     for ws in workspaces {
-        walk(&ws.folders, false, &repo_key, &keys, &changed, &mut out);
+        walk(&ws.folders, false, &want, &mut out);
     }
     out.sort_by(|a, b| (&a.folder, &a.name).cmp(&(&b.folder, &b.name)));
     out
@@ -328,6 +343,39 @@ pub fn removed_routes_in_use(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requests_reading_a_broken_table_are_affected() {
+        let ws = HttpWorkspace {
+            id: "w".into(),
+            name: "W".into(),
+            folders: vec![folder(
+                "f1",
+                "App API",
+                "https://github.com/org/app",
+                vec![
+                    req(
+                        "r1",
+                        HttpMethod::GET,
+                        "/a",
+                        "src/r.js:3",
+                        &["public.orders"],
+                    ),
+                    req("r2", HttpMethod::GET, "/b", "src/q.js:3", &["users"]),
+                ],
+            )],
+            ..Default::default()
+        };
+        let got = affected_requests(
+            &[ws],
+            "github.com/org/app",
+            &[],
+            &RouteDelta::default(),
+            &["Orders".to_string()],
+        );
+        let ids: Vec<&str> = got.iter().map(|e| e.request_id.as_str()).collect();
+        assert_eq!(ids, vec!["r1"]);
+    }
     use crate::business_flows::{BusinessFlow, BusinessFlowSet, FlowRequest};
     use crate::http_collection::{HttpFolder, HttpWorkspace, SavedRequest};
     use crate::http_tests::{HttpTestStep, HttpTestSuite, StepKind};
@@ -448,7 +496,13 @@ mod tests {
             added: vec![hit("POST", "/b")],
             ..Default::default()
         };
-        let got = affected_requests(&[ws], "github.com/org/app", &["src/r.js".into()], &delta);
+        let got = affected_requests(
+            &[ws],
+            "github.com/org/app",
+            &["src/r.js".into()],
+            &delta,
+            &[],
+        );
         let ids: Vec<&str> = got.iter().map(|e| e.request_id.as_str()).collect();
         assert_eq!(ids, vec!["r1", "r2"]);
         assert_eq!(got[0].folder, "App API");
