@@ -3,7 +3,7 @@
 //! Headless. Juga memuat pengecekan server/login dan job latar belakang
 //! pembacaan repository. Penerapan hasil ada di tahap UI.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -16,7 +16,8 @@ use crate::models::structs::HttpClientResponse;
 use crate::repo_scan::{RepoJobEvent, RepoScanError};
 
 use crate::business_flows::{BusinessFlow, BusinessFlowSet, FlowLogin, FlowRequest, FlowServer};
-use crate::http_tests::{FolderCatalog, catalog_text};
+use crate::http_test_quick::{LOGIN_STEP_ID, QuickDepth, QuickSetup, catalogs_for_flows};
+use crate::http_tests::{FolderCatalog, HttpTestSuite, catalog_text};
 use crate::repo_scan::PromptMode;
 
 /// Jumlah alur maksimum yang diterima dari balasan AI.
@@ -744,6 +745,115 @@ fn run_repo_plan(
     Ok(RepoPlan { set, precheck })
 }
 
+// ─── Menerapkan usulan ───────────────────────────────────────────────────────
+
+/// Yang ditambahkan `apply_plan` di luar `QuickSetup`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlanApplied {
+    /// Variabel suite yang DITAMBAHKAN (K13: hanya bila env dan suite belum punya
+    /// nama itu). Tidak pernah mengganti nilai yang ada.
+    pub set_vars: Vec<(String, String)>,
+    pub user_hint: Option<String>,
+}
+
+/// Isi `setup` dari usulan: login, folder (katalog tempat langkah alur terpilih
+/// ter-resolve), area kosong, depth Flows, `flow_ids` = alur dengan `selected[i]`.
+pub fn apply_plan(
+    plan: &RepoPlan,
+    selected: &[bool],
+    catalogs: &[FolderCatalog],
+    env_vars: &HashSet<String>,
+    suite_vars: &[(String, String)],
+    setup: &mut QuickSetup,
+) -> PlanApplied {
+    let set = &plan.set;
+    let chosen: Vec<&BusinessFlow> = set
+        .flows
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| selected.get(*i).copied().unwrap_or(false))
+        .map(|(_, f)| f)
+        .collect();
+
+    let mut applied = PlanApplied::default();
+    if let Some(login) = &set.login {
+        // Id login dicari persis di katalog lokal; bila tak ada, pilihan lama tetap.
+        if catalogs
+            .iter()
+            .any(|c| c.requests.iter().any(|r| r.id == login.request_id))
+        {
+            setup.login_request_id = Some(login.request_id.clone());
+            setup.login_by_ai = false;
+        }
+        let hint = login.user_hint.trim();
+        if !hint.is_empty() {
+            applied.user_hint = Some(hint.to_string());
+        }
+    }
+
+    // Folder: katalog yang masih punya request alur terpilih (tanpa login).
+    setup.folders = catalogs_for_flows(catalogs, &chosen, None)
+        .into_iter()
+        .filter(|_| !chosen.is_empty())
+        .map(|c| c.folder_id)
+        .collect();
+    setup.areas.clear();
+    setup.depth = QuickDepth::Flows;
+    setup.flow_ids = chosen.iter().map(|f| f.id.clone()).collect();
+
+    for server in &set.servers {
+        let Some(cat) = catalogs.iter().find(|c| c.folder_id == server.folder_id) else {
+            continue;
+        };
+        let known = env_vars.contains(&cat.base_var)
+            || suite_vars.iter().any(|(k, _)| *k == cat.base_var)
+            || applied.set_vars.iter().any(|(k, _)| *k == cat.base_var);
+        if !known && !server.base_url.trim().is_empty() {
+            applied
+                .set_vars
+                .push((cat.base_var.clone(), server.base_url.clone()));
+        }
+    }
+    applied
+}
+
+/// K12: hapus langkah lama yang `group`-nya sama dengan salah satu judul alur,
+/// beserta langkah yang `cleanup_for`-nya menunjuk ke langkah terhapus (menurut
+/// id langkah, seperti `cleanup_target`; nama juga dicocokkan agar suite lama
+/// yang menulis nama tetap bersih). `s_login` tidak disentuh.
+pub fn remove_flow_steps(suite: &mut HttpTestSuite, titles: &[&str]) -> usize {
+    let before = suite.steps.len();
+    let mut removed_ids: Vec<String> = Vec::new();
+    let mut removed_names: Vec<String> = Vec::new();
+    suite.steps.retain(|s| {
+        let hit = s.id != LOGIN_STEP_ID && titles.contains(&s.group.as_str());
+        if hit {
+            if !s.id.is_empty() {
+                removed_ids.push(s.id.clone());
+            }
+            removed_names.push(s.name.clone());
+        }
+        !hit
+    });
+    suite.steps.retain(|s| {
+        if s.id == LOGIN_STEP_ID {
+            return true;
+        }
+        match s.cleanup_for.as_deref() {
+            Some(t) => {
+                !(removed_ids.iter().any(|i| i == t) || removed_names.iter().any(|n| n == t))
+            }
+            None => true,
+        }
+    });
+    before - suite.steps.len()
+}
+
+/// Buang `flow_ids` yang tidak ada di `set`.
+pub fn prune_flow_ids(setup: &mut QuickSetup, set: &BusinessFlowSet) {
+    setup.flow_ids.retain(|id| set.flow(id).is_some());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1155,5 +1265,164 @@ mod tests {
         }
         assert_eq!(scrub("GET /vendors/:id"), "GET /vendors/:id");
         assert_eq!(scrub("PORT=8080"), "PORT=8080");
+    }
+
+    // ─── apply_plan ──────────────────────────────────────────────────────────
+
+    use crate::http_tests::{HttpTestStep, StepPhase};
+
+    fn plan(login: bool) -> RepoPlan {
+        let mut set = parse_plan_reply(FULL, &[catalog()], "p1").unwrap();
+        if !login {
+            set.login = None;
+        }
+        RepoPlan {
+            set,
+            precheck: Precheck {
+                servers: vec![],
+                login: LoginCheck::NotChecked("x".into()),
+            },
+        }
+    }
+
+    fn apply(
+        plan: &RepoPlan,
+        sel: &[bool],
+        env: &[&str],
+        suite: &[(&str, &str)],
+        setup: &mut QuickSetup,
+    ) -> PlanApplied {
+        let env: HashSet<String> = env.iter().map(|s| s.to_string()).collect();
+        let suite: Vec<(String, String)> = suite
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        apply_plan(plan, sel, &[catalog()], &env, &suite, setup)
+    }
+
+    #[test]
+    fn apply_fills_setup_from_plan() {
+        let mut setup = QuickSetup {
+            login_by_ai: true,
+            areas: vec!["f1/x".into()],
+            ..Default::default()
+        };
+        let out = apply(&plan(true), &[true], &[], &[], &mut setup);
+        assert_eq!(setup.login_request_id.as_deref(), Some("r_login"));
+        assert!(!setup.login_by_ai);
+        assert_eq!(setup.depth, QuickDepth::Flows);
+        assert_eq!(setup.folders, ["f1"]);
+        assert!(setup.areas.is_empty());
+        assert_eq!(setup.flow_ids, ["bf_1"]);
+        assert_eq!(
+            out.set_vars,
+            [(
+                "base_url_shop_api".to_string(),
+                "http://localhost:8080".to_string()
+            )]
+        );
+        assert_eq!(out.user_hint.as_deref(), Some("admin@example.com"));
+    }
+
+    #[test]
+    fn apply_keeps_env_base_url() {
+        let mut setup = QuickSetup::default();
+        let out = apply(
+            &plan(true),
+            &[true],
+            &["base_url_shop_api"],
+            &[],
+            &mut setup,
+        );
+        assert!(out.set_vars.is_empty());
+    }
+
+    #[test]
+    fn apply_keeps_suite_base_url() {
+        let mut setup = QuickSetup::default();
+        let out = apply(
+            &plan(true),
+            &[true],
+            &[],
+            &[("base_url_shop_api", "http://mine")],
+            &mut setup,
+        );
+        assert!(out.set_vars.is_empty());
+    }
+
+    #[test]
+    fn apply_unselected_flow_not_in_ids() {
+        let mut setup = QuickSetup::default();
+        apply(&plan(true), &[false], &[], &[], &mut setup);
+        assert!(setup.flow_ids.is_empty());
+    }
+
+    #[test]
+    fn apply_without_login_keeps_choice() {
+        let mut setup = QuickSetup {
+            login_request_id: Some("mine".into()),
+            login_by_ai: true,
+            ..Default::default()
+        };
+        let out = apply(&plan(false), &[true], &[], &[], &mut setup);
+        assert_eq!(setup.login_request_id.as_deref(), Some("mine"));
+        assert!(setup.login_by_ai);
+        assert!(out.user_hint.is_none());
+    }
+
+    #[test]
+    fn apply_keeps_focus() {
+        let mut setup = QuickSetup {
+            focus: "orders".into(),
+            ..Default::default()
+        };
+        apply(&plan(true), &[true], &[], &[], &mut setup);
+        assert_eq!(setup.focus, "orders");
+    }
+
+    fn st(id: &str, name: &str, group: &str, cleanup_for: Option<&str>) -> HttpTestStep {
+        HttpTestStep {
+            id: id.into(),
+            name: name.into(),
+            group: group.into(),
+            cleanup_for: cleanup_for.map(str::to_string),
+            phase: if cleanup_for.is_some() {
+                StepPhase::Cleanup
+            } else {
+                StepPhase::Test
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn remove_flow_steps_drops_group_and_its_cleanup() {
+        let mut suite = HttpTestSuite {
+            steps: vec![
+                st("s_login", "Sign in", "", None),
+                st("s2", "Create vendor", "Create and remove a vendor", None),
+                st("s3", "Delete vendor", "", Some("s2")),
+                st("s4", "Delete by name", "", Some("Create vendor")),
+                st("s5", "List PO", "Other", None),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            remove_flow_steps(&mut suite, &["Create and remove a vendor"]),
+            3
+        );
+        let ids: Vec<&str> = suite.steps.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["s_login", "s5"]);
+    }
+
+    #[test]
+    fn prune_flow_ids_drops_missing() {
+        let set = plan(true).set;
+        let mut setup = QuickSetup {
+            flow_ids: vec!["bf_1".into(), "bf_9".into()],
+            ..Default::default()
+        };
+        prune_flow_ids(&mut setup, &set);
+        assert_eq!(setup.flow_ids, ["bf_1"]);
     }
 }

@@ -16,10 +16,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::business_flows::{BusinessFlow, resolve_step};
 use crate::http_collection::SavedRequest;
 use crate::http_tests::{
-    AssertOp, Assertion, Extract, FolderCatalog, HttpTestStep, StepPhase, is_sensitive_var,
-    read_target,
+    AssertOp, Assertion, Extract, FolderCatalog, HttpTestStep, StepOutcome, StepPhase, TestRun,
+    is_sensitive_var, read_target,
 };
 use crate::models::structs::{HttpAuthType, HttpBodyType, HttpClientResponse, HttpMethod};
 
@@ -65,6 +66,9 @@ pub struct QuickSetup {
     pub depth: QuickDepth,
     #[serde(default)]
     pub focus: String,
+    /// Alur bisnis terpilih (`BusinessFlow::id`); kosong = tanpa alur.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flow_ids: Vec<String>,
 }
 
 // ─── Deteksi login ──────────────────────────────────────────────────────────
@@ -623,6 +627,114 @@ pub fn login_instructions() -> String {
     )
 }
 
+// ─── Alur bisnis terpilih ───────────────────────────────────────────────────
+
+/// Katalog yang hanya berisi request milik alur terpilih ditambah request login.
+/// Langkah di-resolve dengan `resolve_step` (K15); yang tidak ter-resolve
+/// dilewati. Tanpa alur, semua katalog dikembalikan apa adanya.
+pub fn catalogs_for_flows(
+    all: &[FolderCatalog],
+    flows: &[&BusinessFlow],
+    login_request_id: Option<&str>,
+) -> Vec<FolderCatalog> {
+    if flows.is_empty() {
+        return all.to_vec();
+    }
+    // Pasangan (folder_id, request id lokal) yang dipertahankan.
+    let mut keep: Vec<(String, String)> = Vec::new();
+    for flow in flows {
+        for step in &flow.steps {
+            if let Some((cat, req)) = resolve_step(step, all) {
+                keep.push((cat.folder_id.clone(), req.id.clone()));
+            }
+        }
+    }
+    if let Some(login) = login_request_id.filter(|l| !l.is_empty()) {
+        for cat in all {
+            if cat.requests.iter().any(|r| r.id == login) {
+                keep.push((cat.folder_id.clone(), login.to_string()));
+            }
+        }
+    }
+    all.iter()
+        .filter_map(|c| {
+            let mut c = c.clone();
+            c.requests
+                .retain(|r| keep.iter().any(|(f, id)| *f == c.folder_id && *id == r.id));
+            (!c.requests.is_empty()).then_some(c)
+        })
+        .collect()
+}
+
+/// Instruksi untuk generator: satu group per alur, bernama persis judul alur.
+/// Id yang ditulis adalah id request lokal; langkah tak ter-resolve dilewati.
+pub fn flows_instructions(flows: &[&BusinessFlow], catalogs: &[FolderCatalog]) -> String {
+    let mut out = String::from(
+        "Test these user flows. Make one group per flow, named exactly as the flow title:\n",
+    );
+    for (i, flow) in flows.iter().enumerate() {
+        let parts: Vec<String> = flow
+            .steps
+            .iter()
+            .filter_map(|s| {
+                let (_, req) = resolve_step(s, catalogs)?;
+                let purpose = if !s.purpose.trim().is_empty() {
+                    s.purpose.trim()
+                } else if !req.name.trim().is_empty() {
+                    req.name.trim()
+                } else {
+                    req.id.as_str()
+                };
+                Some(format!("{purpose} ({})", req.id))
+            })
+            .collect();
+        out.push_str(&format!(
+            "{}. {} — {}\n",
+            i + 1,
+            flow.title,
+            parts.join(", ")
+        ));
+    }
+    out
+}
+
+/// Hasil satu alur setelah run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FlowOutcome {
+    Passed,
+    /// Nama langkah pertama yang gagal.
+    FailedAt(String),
+    NotRun,
+}
+
+/// Per alur: hasil dari `run.results` dengan `group == flow.title`; tanpa hasil
+/// berarti `NotRun`. Hasil Error/Failed/Blocked pertama menentukan `FailedAt`.
+pub fn flow_outcomes(flows: &[&BusinessFlow], run: &TestRun) -> Vec<(String, FlowOutcome)> {
+    flows
+        .iter()
+        .map(|flow| {
+            let mut any = false;
+            let mut failed: Option<String> = None;
+            for r in run.results.iter().filter(|r| r.group == flow.title) {
+                any = true;
+                if matches!(
+                    r.outcome(),
+                    StepOutcome::Error | StepOutcome::Failed | StepOutcome::Blocked
+                ) {
+                    failed = Some(r.name.clone());
+                    break;
+                }
+            }
+            let outcome = match failed {
+                Some(name) => FlowOutcome::FailedAt(name),
+                None if any => FlowOutcome::Passed,
+                None => FlowOutcome::NotRun,
+            };
+            (flow.id.clone(), outcome)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -899,5 +1011,155 @@ mod tests {
             rebase_url("http://localhost:30001/a", &c),
             "http://localhost:30001/a"
         );
+    }
+
+    // ─── Alur bisnis ────────────────────────────────────────────────────────
+
+    use crate::business_flows::FlowRequest;
+    use crate::http_tests::StepResult;
+
+    fn flow(id: &str, title: &str, steps: Vec<FlowRequest>) -> BusinessFlow {
+        BusinessFlow {
+            id: id.into(),
+            title: title.into(),
+            why: String::new(),
+            steps,
+        }
+    }
+
+    fn fstep(id: &str, method: &str, path: &str, purpose: &str) -> FlowRequest {
+        FlowRequest {
+            request_id: id.into(),
+            method: method.into(),
+            path: path.into(),
+            purpose: purpose.into(),
+        }
+    }
+
+    fn vendor_flow() -> BusinessFlow {
+        flow(
+            "bf_1",
+            "Create and remove a vendor",
+            vec![fstep(
+                "r_vendor_create",
+                "POST",
+                "/vendors",
+                "create a vendor",
+            )],
+        )
+    }
+
+    fn flow_catalog() -> FolderCatalog {
+        let mut c = catalog(vec![
+            req("r_login", HttpMethod::POST, "http://x/auth/login", ""),
+            req("r_vendor_create", HttpMethod::POST, "http://x/vendors", ""),
+            req("r_other", HttpMethod::GET, "http://x/other", ""),
+        ]);
+        for r in &mut c.requests {
+            r.route = Some(r.url.trim_start_matches("http://x").to_string());
+        }
+        c
+    }
+
+    #[test]
+    fn old_setup_json_without_flow_ids_loads() {
+        let s: QuickSetup = serde_json::from_str(r#"{"folders":["f1"],"depth":"flows"}"#).unwrap();
+        assert!(s.flow_ids.is_empty());
+        let out = serde_json::to_string(&s).unwrap();
+        assert!(!out.contains("flow_ids"));
+    }
+
+    #[test]
+    fn catalogs_for_flows_keeps_flow_requests_and_login() {
+        let f = vendor_flow();
+        let out = catalogs_for_flows(&[flow_catalog()], &[&f], Some("r_login"));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].folder_id, "f1");
+        let ids: Vec<&str> = out[0].requests.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["r_login", "r_vendor_create"]);
+    }
+
+    #[test]
+    fn catalogs_for_flows_empty_returns_all() {
+        let all = [flow_catalog()];
+        let out = catalogs_for_flows(&all, &[], Some("r_login"));
+        assert_eq!(out[0].requests.len(), 3);
+    }
+
+    fn local_catalog() -> FolderCatalog {
+        let mut r = req("srv_9", HttpMethod::POST, "http://x/vendors", "");
+        r.route = Some("/vendors".into());
+        catalog(vec![r])
+    }
+
+    #[test]
+    fn flows_instructions_names_groups_by_title() {
+        let f = vendor_flow();
+        let text = flows_instructions(&[&f], &[flow_catalog()]);
+        assert!(text.contains("named exactly as the flow title"), "{text}");
+        assert!(
+            text.contains("1. Create and remove a vendor — create a vendor (r_vendor_create)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn flows_instructions_uses_local_ids() {
+        let f = flow(
+            "bf_1",
+            "Vendors",
+            vec![fstep("author_1", "POST", "/vendors", "create a vendor")],
+        );
+        let text = flows_instructions(&[&f], &[local_catalog()]);
+        assert!(text.contains("(srv_9)"), "{text}");
+        assert!(!text.contains("author_1"), "{text}");
+    }
+
+    #[test]
+    fn catalogs_for_flows_resolves_by_route() {
+        let f = flow(
+            "bf_1",
+            "Vendors",
+            vec![fstep("author_1", "POST", "/vendors", "create a vendor")],
+        );
+        let out = catalogs_for_flows(&[local_catalog()], &[&f], None);
+        assert_eq!(out[0].requests[0].id, "srv_9");
+    }
+
+    fn result(name: &str, group: &str, failed: bool) -> StepResult {
+        StepResult {
+            name: name.into(),
+            group: group.into(),
+            error: failed.then(|| "boom".to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn flow_outcomes_maps_groups() {
+        let f1 = vendor_flow();
+        let f2 = flow("bf_2", "Other flow", vec![]);
+        let run = TestRun {
+            results: vec![
+                result("Create vendor", "Create and remove a vendor", false),
+                result("Delete vendor", "Create and remove a vendor", true),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            flow_outcomes(&[&f1, &f2], &run),
+            vec![
+                (
+                    "bf_1".to_string(),
+                    FlowOutcome::FailedAt("Delete vendor".into())
+                ),
+                ("bf_2".to_string(), FlowOutcome::NotRun),
+            ]
+        );
+        let ok = TestRun {
+            results: vec![result("Create vendor", "Create and remove a vendor", false)],
+            ..Default::default()
+        };
+        assert_eq!(flow_outcomes(&[&f1], &ok)[0].1, FlowOutcome::Passed);
     }
 }
