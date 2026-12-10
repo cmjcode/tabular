@@ -137,16 +137,47 @@ first-parent only, reflog commits, muted merge commits) and in Preferences > Git
    Tokens are stored in the OS keychain.
 2. Open a repository section and choose **Review**. **This repository** lists the
    requests of that repository. **Assigned to me** lists open requests where you are a
-   requested reviewer, an assignee or the author, across all repositories.
+   requested reviewer, an assignee or the author, across all repositories. **View >
+   Merge Requests Assigned to Me** opens that list from anywhere.
 3. Click a request to open it in the editor area: changed files, side-by-side diff,
    description, labels and reviewers.
-4. **Analyze with AI** reviews every changed file and ends with APPROVE, APPROVE WITH
-   SUGGESTIONS or REQUEST CHANGES. It uses the backend chosen in Preferences > AI
-   Assistant (an API key or a CLI agent such as Claude Code). The language is set in
-   Preferences > Git.
-5. Comment (Markdown, with preview), use the AI review as a comment, **Merge** (merge
+4. **Review checks** run as soon as the files are loaded. The card above the diff shows:
+   - **Merge**: whether the request merges cleanly into its target, the conflicting
+     files, and how many commits it is ahead and behind. Tabular fetches the request into
+     your local clone of the repository (a ref under `refs/tabular/review/`; nothing is
+     pushed). Without a local clone this row says so.
+   - **Schema**: tables and columns created, dropped, renamed or altered by SQL
+     migrations and by Rails, Alembic, Knex and TypeORM migrations. Dropped and renamed
+     objects are marked as breaking.
+   - **SQL**: statements found in `.sql` files and in string literals of changed code,
+     checked against the cached schema of the active project's connections (unknown
+     tables and columns, syntax, style).
+   - **Tables**: known tables that the change touches, with the connection they belong to.
+   - **API**: routes added, removed or changed, and the saved HTTP requests that call
+     them.
+   - **Tests**: integration test suites and business flows that cover those routes.
+     **Open** opens a suite.
+   - Warnings for conflicts, a branch far behind its target, breaking schema changes,
+     removed routes still used by tests, and SQL errors.
+
+   **Refresh checks** runs them again. **Check out branch** checks out the request's head
+   as branch `review/<number>` in your local clone.
+5. **Analyze with AI** reviews every changed file and ends with APPROVE, APPROVE WITH
+   SUGGESTIONS or REQUEST CHANGES, with sections for database impact, API impact and
+   tests to run. Pick the backend in the AI panel or in Preferences > Git (*Backend for
+   merge reviews*): an API key, or a CLI agent such as Claude Code, Antigravity or Gemini
+   CLI. A CLI agent can read the request's code in a temporary read-only checkout in the
+   Tabular data folder (`review_worktrees`), with only its Read, Grep and Glob tools; the
+   checkout is removed when the review ends or is cancelled. Other backends get the diff
+   and Tabular's checks. The language is set in Preferences > Git.
+6. Comment (Markdown, with preview), use the AI review as a comment, **Merge** (merge
    commit, squash, or rebase on GitHub) or **Close**. Merge and close ask for
    confirmation. Draft requests cannot be merged.
+7. **Approve** or **Request changes** submits your review on GitHub or GitLab, with the
+   comment as its text. Request changes needs a comment with your reasons. GitLab has no
+   "request changes" state: Tabular removes your approval, if any, and posts the comment
+   starting with **Changes requested**. Draft requests cannot be approved. Both ask for
+   confirmation.
 
 The list refreshes every 5 minutes by default; change it or turn it off in
 Preferences > Git.
@@ -157,6 +188,10 @@ Preferences > Git.
   Tabular, and the AI Assistant switch in Preferences > Privacy blocks them.
 - The first 40,000 characters of the diff go into the review prompt; later files are
   listed as not shown.
+- Tabular's checks (merge status, schema changes, SQL findings, affected endpoints and
+  tests) are added to the review prompt, redacted like the diff. Fetching the request
+  into your clone only happens when *Fetch the request into the local clone* is on
+  (Preferences > Git).
 - Git and the GitHub/GitLab API are contacted only for actions you start, listed under
   Preferences > Privacy > Always initiated by you.
 - Author avatars are initials by default. If you choose **Gravatar** in Preferences >

@@ -67,6 +67,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Toggle Auto-Hide Menu Bar", "View: Toggle Auto-Hide Menu Bar", None),
         Item("Query Insights", "Query: Insights (Most Run / Slowest)", None),
         Item("Harness History…", "History: Harness History", None),
+        Item("Merge Requests Assigned to Me", "Git: Merge Requests Assigned to Me", None),
         Item("Recommend Queries…", "History: Recommend Queries", None),
         Separator,
         Item("Next Tab", "Tabs: Next Tab", Some(Action::NextTab)),
@@ -226,6 +227,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "History: Harness History",
         "Turn the queries you run most often into documented query files, grouped by table",
+    ),
+    (
+        "Git: Merge Requests Assigned to Me",
+        "Open the Git sidebar with the pull and merge requests waiting for your review",
     ),
     (
         "History: Recommend Queries",
@@ -576,6 +581,15 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         }
         "History: Harness History" => {
             super::history_harness_ui::open(t);
+        }
+        "Git: Merge Requests Assigned to Me" => {
+            t.selected_menu = "Git".to_string();
+            t.sidebar_visible = true;
+            for u in t.git.repo_ui.values_mut() {
+                u.sub = super::git_jobs::GitSubMenu::Review;
+                u.mrs_mine = true;
+            }
+            super::git_jobs::load_mrs(t, None);
         }
         "History: Recommend Queries" => {
             let target = t.menu_target();
