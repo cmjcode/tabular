@@ -58,7 +58,7 @@ impl PlannedConnection {
 }
 
 /// Hasil discovery satu repository.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SetupPlan {
     pub root: PathBuf,
     pub name: String,

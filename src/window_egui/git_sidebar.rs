@@ -157,6 +157,14 @@ fn link_summary(entry: &RepoEntry) -> String {
     parts.join(" · ")
 }
 
+/// Dialog pilih banyak folder; `None` bila dibatalkan.
+fn pick_repo_folders(title: &str) -> Option<Vec<std::path::PathBuf>> {
+    crate::rfd::FileDialog::new()
+        .set_title(title)
+        .pick_folders()
+        .filter(|dirs| !dirs.is_empty())
+}
+
 /// Menu tambah repository (dipakai juga oleh tombol ➕ di bawah sidebar).
 pub fn repo_menu(t: &mut Tabular, ui: &mut egui::Ui) {
     ui.set_min_width(220.0);
@@ -169,36 +177,36 @@ pub fn repo_menu(t: &mut Tabular, ui: &mut egui::Ui) {
     }
     if ui
         .button(format!(
-            "{} Add local folder…",
+            "{} Add local folders…",
             i::ICON_FOLDER_OPEN.codepoint
         ))
-        .clicked()
-    {
-        ui.close();
-        if let Some(dir) = crate::rfd::FileDialog::new()
-            .set_title("Select a git repository")
-            .pick_folder()
-        {
-            git_jobs::add_folder(t, &dir);
-        }
-    }
-    if ui
-        .button(format!(
-            "{} Add folder & set up everything…",
-            i::ICON_AUTO_AWESOME.codepoint
-        ))
         .on_hover_text(
-            "Add a repository and create its database connections (from .env, docker-compose and config files), API folders and diagrams. Tabular keeps them in sync with git.",
+            "Select several repositories at once, or one parent folder that contains your repositories.",
         )
         .clicked()
     {
         ui.close();
-        if let Some(dir) = crate::rfd::FileDialog::new()
-            .set_title("Select a git repository to set up")
-            .pick_folder()
-        {
-            git_jobs::add_folder(t, &dir);
-            super::repo_setup_jobs::start(t, &dir, true);
+        if let Some(dirs) = pick_repo_folders("Select git repositories (or a folder that contains them)") {
+            let expanded = crate::repo_setup::folders::expand_repo_folders(&dirs);
+            super::repo_setup_jobs::report_skipped(t, &expanded.skipped);
+            git_jobs::add_folders(t, &expanded.repos);
+        }
+    }
+    if ui
+        .button(format!(
+            "{} Add folders & set up everything…",
+            i::ICON_AUTO_AWESOME.codepoint
+        ))
+        .on_hover_text(
+            "Add repositories and create their database connections (from .env, docker-compose and config files), API folders and diagrams. Tabular keeps them in sync with git. Select several folders at once, or one parent folder that contains your repositories.",
+        )
+        .clicked()
+    {
+        ui.close();
+        if let Some(dirs) = pick_repo_folders("Select git repositories to set up (or a folder that contains them)") {
+            let expanded = crate::repo_setup::folders::expand_repo_folders(&dirs);
+            super::repo_setup_jobs::report_skipped(t, &expanded.skipped);
+            super::repo_setup_jobs::start_many(t, &expanded.repos);
         }
     }
     if ui

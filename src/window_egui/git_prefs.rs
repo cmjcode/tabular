@@ -267,7 +267,7 @@ pub fn render(t: &mut Tabular, ui: &mut egui::Ui) {
     section(ui, "Repository setup", |ui| {
         hint(
             ui,
-            "Repositories added with \"Add folder & set up everything\" get their database connections, API folders and diagrams from .env, docker-compose and config files. Tabular checks them for git changes in the background.",
+            "Repositories added with \"Add folders & set up everything\" get their database connections, API folders and diagrams from .env, docker-compose and config files. Tabular checks them for git changes in the background.",
         );
         let settings = &mut t.repo_setup.store.settings;
         row(
