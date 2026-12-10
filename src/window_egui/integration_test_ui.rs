@@ -395,7 +395,7 @@ fn snapshot(t: &mut Tabular, st: &IntegrationTestTabState, need_catalog: bool) -
         live.project_read_only = p.is_read_only();
     }
     if st.view == View::Start {
-        live.repo_label = jobs::project_repo(t, &st.suite).map(|r| r.label);
+        live.repo_label = st.quick_form.repo.as_ref().map(|r| r.label.clone());
         live.repo_status = jobs::repo_plan_status(t, &st.suite.id);
         let form = &st.quick_form;
         if form.plan.is_some() || !form.open_flows.is_empty() {
@@ -568,6 +568,8 @@ fn load_quick_form(t: &mut Tabular, st: &mut IntegrationTestTabState, live: &Liv
         None => Default::default(),
     };
     crate::http_test_repo_plan::prune_flow_ids(&mut st.quick_form.setup, &st.quick_form.flows);
+    // Sekali per muat: `project_repo` memeriksa folder di disk.
+    st.quick_form.repo = jobs::project_repo(t, &st.suite);
 }
 
 fn quick_view(
@@ -990,7 +992,12 @@ fn sync_repo_plan(t: &mut Tabular, st: &mut IntegrationTestTabState) {
         return;
     }
     // Dibaca hanya selama menunggu: status Failed menetap selama jendelanya ada.
-    let Some(folder_id) = jobs::project_repo(t, &st.suite).and_then(|r| r.folder_id) else {
+    let Some(folder_id) = st
+        .quick_form
+        .repo
+        .as_ref()
+        .and_then(|r| r.folder_id.clone())
+    else {
         st.quick_form.pending_repo_plan = false;
         return;
     };
@@ -1061,7 +1068,14 @@ fn quick_accept_plan(t: &mut Tabular, st: &mut IntegrationTestTabState, run: boo
 /// Cari endpoint di repository (folder API repo project), lalu baca
 /// repository begitu selesai (`pending_repo_plan`).
 fn quick_find_endpoints(t: &mut Tabular, st: &mut IntegrationTestTabState) {
-    let Some(folder_id) = jobs::project_repo(t, &st.suite).and_then(|r| r.folder_id) else {
+    // Dihitung ulang saat klik; folder ini yang ditunggu `sync_repo_plan`.
+    st.quick_form.repo = jobs::project_repo(t, &st.suite);
+    let Some(folder_id) = st
+        .quick_form
+        .repo
+        .as_ref()
+        .and_then(|r| r.folder_id.clone())
+    else {
         t.toasts
             .error("Set the repository on an API folder to find endpoints");
         return;
@@ -4641,9 +4655,6 @@ fn owner_color(ctx: &egui::Context, owner: Owner) -> egui::Color32 {
     }
 }
 
-/// "What to fix": satu kartu per penyebab, dengan pemilik masalah dan satu
-/// tombol perbaikan. Langkah yang tidak terkirim karena penyebab itu ikut
-/// disebut di kartunya, bukan sebagai kartu sendiri.
 /// Kartu "Flows": hasil tiap alur bisnis terpilih pada run terakhir.
 fn flow_results(ui: &mut egui::Ui, st: &IntegrationTestTabState, live: &Live) {
     section_header(
@@ -4682,6 +4693,9 @@ fn flow_results(ui: &mut egui::Ui, st: &IntegrationTestTabState, live: &Live) {
     });
 }
 
+/// "What to fix": satu kartu per penyebab, dengan pemilik masalah dan satu
+/// tombol perbaikan. Langkah yang tidak terkirim karena penyebab itu ikut
+/// disebut di kartunya, bukan sebagai kartu sendiri.
 fn findings_section(
     ui: &mut egui::Ui,
     st: &mut IntegrationTestTabState,
@@ -5589,6 +5603,7 @@ fn apply(
         Act::QuickStart => with_taken_state(t, idx, quick_start),
         Act::QuickCheckSignIn => with_taken_state(t, idx, quick_check_sign_in),
         Act::QuickReadRepo => with_taken_state(t, idx, |t, st| {
+            st.quick_form.repo = jobs::project_repo(t, &st.suite);
             if jobs::project_catalogs(t, &st.suite).is_empty() {
                 quick_find_endpoints(t, st);
                 return;

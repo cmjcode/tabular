@@ -60,6 +60,10 @@ pub struct QuickForm {
     pub open_flows: HashSet<String>,
     /// Setelah "Find endpoints": mulai membaca repo begitu katalog terisi.
     pub pending_repo_plan: bool,
+    /// Repository project, dihitung di `load_quick_form` dan saat tombol
+    /// repository diklik (bukan per frame: `project_repo` memeriksa disk).
+    /// `folder_id`-nya folder yang ditunggu selama `pending_repo_plan`.
+    pub repo: Option<super::integration_test_jobs::RepoRef>,
 }
 
 impl QuickForm {
@@ -138,33 +142,38 @@ impl QuickForm {
         (set, applied)
     }
 
-    /// Alasan "Use this and run" ditahan menurut pengecekan usulan: server
-    /// tidak menjawab atau sign-in gagal. `NotChecked` tidak menahan.
+    /// [`plan_run_blocker`] untuk usulan yang sedang ditampilkan.
     pub fn run_blocker(&self) -> Option<String> {
-        let plan = self.plan.as_ref()?;
-        if let Some(row) = plan
-            .precheck
-            .servers
-            .iter()
-            .find(|r| matches!(r.check, ServerCheck::Unreachable(_)))
-        {
-            return Some(format!(
-                "The server at {} is not responding. Start it or fix the address first.",
-                row.url
-            ));
-        }
-        if let LoginCheck::Failed(e) = &plan.precheck.login {
-            return Some(format!(
-                "The sign-in failed ({e}). Fix the account under Sign in first."
-            ));
-        }
-        None
+        plan_run_blocker(self.plan.as_ref()?)
     }
 
     /// Jumlah alur usulan yang dicentang.
     fn plan_checked(&self) -> usize {
         self.plan_selected.iter().filter(|b| **b).count()
     }
+}
+
+/// Alasan "Use this and run" ditahan menurut pengecekan usulan: server
+/// tidak menjawab atau sign-in gagal. `NotChecked` tidak menahan. Fungsi
+/// murni atas `plan` karena kartu memegang usulan yang diambil dari form.
+pub fn plan_run_blocker(plan: &RepoPlan) -> Option<String> {
+    if let Some(row) = plan
+        .precheck
+        .servers
+        .iter()
+        .find(|r| matches!(r.check, ServerCheck::Unreachable(_)))
+    {
+        return Some(format!(
+            "The server at {} is not responding. Start it or fix the address first.",
+            row.url
+        ));
+    }
+    if let LoginCheck::Failed(e) = &plan.precheck.login {
+        return Some(format!(
+            "The sign-in failed ({e}). Fix the account under Sign in first."
+        ));
+    }
+    None
 }
 
 /// Data dari aplikasi untuk satu frame.
@@ -804,11 +813,23 @@ fn plan_card_body(
         weak(ui, "The AI found no flows to test.");
     }
     for (i, flow) in set.flows.iter().enumerate() {
+        let resolved = resolved_count(flow, view.catalogs);
+        // K15: alur tanpa request lokal tidak bisa dites di komputer ini.
+        if resolved == 0
+            && let Some(b) = form.plan_selected.get_mut(i)
+        {
+            *b = false;
+        }
         let mut on = form.plan_selected.get(i).copied().unwrap_or(false);
         let open = form.open_flows.contains(&flow.id);
         ui.horizontal(|ui| {
-            let resp = ui.checkbox(&mut on, flow.title.as_str());
-            let resp = if flow.why.trim().is_empty() {
+            let resp = ui.add_enabled(
+                resolved > 0,
+                egui::Checkbox::new(&mut on, flow.title.as_str()),
+            );
+            let resp = if resolved == 0 {
+                resp.on_disabled_hover_text(NO_RESOLVED_HOVER)
+            } else if flow.why.trim().is_empty() {
                 resp
             } else {
                 resp.on_hover_text(flow.why.trim())
@@ -822,7 +843,7 @@ fn plan_card_body(
                 toggle_open(&mut form.open_flows, &flow.id);
             }
             if !open {
-                weak(ui, format!("{} request(s)", flow.steps.len()));
+                weak(ui, request_count(resolved, flow.steps.len()));
             }
         });
         if open {
@@ -858,7 +879,7 @@ fn plan_card_body(
         Some("The active environment is Production".to_string())
     } else if checked == 0 {
         Some("Check at least one flow".to_string())
-    } else if let Some(why) = form.run_blocker() {
+    } else if let Some(why) = plan_run_blocker(plan) {
         Some(why)
     } else if !login_ready {
         Some(
@@ -907,86 +928,99 @@ fn short_date(rfc3339: &str) -> String {
         .unwrap_or_else(|_| rfc3339.chars().take(10).collect())
 }
 
+const NO_RESOLVED_HOVER: &str = "None of this flow's requests are in your API workspace. Sync HTTP requests or find endpoints in the repository.";
+
+/// "n request(s)" atau "r of n request(s)" bila sebagian belum ada lokal.
+fn request_count(resolved: usize, n: usize) -> String {
+    if resolved < n {
+        format!("{resolved} of {n} request(s)")
+    } else {
+        format!("{n} request(s)")
+    }
+}
+
 /// Daftar alur project di bagian 3, di atas checklist folder. `Some(n)` bila
 /// ada alur dicentang (n = jumlah request alur yang ada di workspace API).
+/// Alur hanya berlaku untuk "Full flows"; pada "Quick check" daftar diredupkan
+/// dan hasilnya `None` (jumlah folder yang dipakai).
 fn flow_list(ui: &mut egui::Ui, form: &mut QuickForm, view: &QuickView) -> Option<usize> {
     if form.flows.flows.is_empty() {
         return None;
     }
+    let flows_on = form.setup.depth == QuickDepth::Flows;
     // Dipindah sementara agar `setup`/`open_flows` bisa diubah dalam loop.
     let flows = std::mem::take(&mut form.flows);
-    for flow in &flows.flows {
-        let resolved = resolved_count(flow, view.catalogs);
-        let mut on = form.setup.flow_ids.contains(&flow.id);
-        let open = form.open_flows.contains(&flow.id);
-        ui.horizontal(|ui| {
-            let resp = ui.add_enabled(
-                resolved > 0,
-                egui::Checkbox::new(&mut on, flow.title.as_str()),
-            );
-            let resp = if resolved == 0 {
-                resp.on_disabled_hover_text(
-                    "None of this flow's requests are in your API workspace. Sync HTTP requests or find endpoints in the repository.",
-                )
-            } else if !flow.why.trim().is_empty() {
-                resp.on_hover_text(flow.why.trim())
-            } else {
-                resp
-            };
-            if resp.changed() {
-                // Urutan mengikuti urutan alur di set.
-                form.setup.flow_ids = flows
-                    .flows
-                    .iter()
-                    .filter(|f| {
-                        if f.id == flow.id {
-                            on
-                        } else {
-                            form.setup.flow_ids.contains(&f.id)
-                        }
-                    })
-                    .map(|f| f.id.clone())
-                    .collect();
-            }
-            if chevron(ui, open, "Show the requests of this flow") {
-                toggle_open(&mut form.open_flows, &flow.id);
-            }
-            match view.flow_outcomes.iter().find(|(id, _)| *id == flow.id) {
-                Some((_, FlowOutcome::Passed)) => {
-                    ui.label(
-                        egui::RichText::new("Passed")
-                            .small()
-                            .color(style::theme_success(ui.ctx())),
-                    );
-                }
-                Some((_, FlowOutcome::FailedAt(step))) => {
-                    ui.label(
-                        egui::RichText::new(format!("Failed at: {step}"))
-                            .small()
-                            .color(style::theme_danger(ui.ctx())),
-                    );
-                }
-                _ => {}
-            }
-            if !open {
-                let n = flow.steps.len();
-                if resolved < n {
-                    weak(ui, format!("{resolved} of {n} request(s)"));
+    ui.add_enabled_ui(flows_on, |ui| {
+        for flow in &flows.flows {
+            let resolved = resolved_count(flow, view.catalogs);
+            let mut on = form.setup.flow_ids.contains(&flow.id);
+            let open = form.open_flows.contains(&flow.id);
+            ui.horizontal(|ui| {
+                let resp = ui.add_enabled(
+                    resolved > 0,
+                    egui::Checkbox::new(&mut on, flow.title.as_str()),
+                );
+                let resp = if resolved == 0 {
+                    resp.on_disabled_hover_text(NO_RESOLVED_HOVER)
+                } else if !flow.why.trim().is_empty() {
+                    resp.on_hover_text(flow.why.trim())
                 } else {
-                    weak(ui, format!("{n} request(s)"));
+                    resp
+                };
+                if resp.changed() {
+                    // Urutan mengikuti urutan alur di set.
+                    form.setup.flow_ids = flows
+                        .flows
+                        .iter()
+                        .filter(|f| {
+                            if f.id == flow.id {
+                                on
+                            } else {
+                                form.setup.flow_ids.contains(&f.id)
+                            }
+                        })
+                        .map(|f| f.id.clone())
+                        .collect();
                 }
-            }
-        });
-        if open {
-            ui.indent(("it_quick_flow", flow.id.as_str()), |ui| {
-                flow_steps(ui, flow, view)
+                if chevron(ui, open, "Show the requests of this flow") {
+                    toggle_open(&mut form.open_flows, &flow.id);
+                }
+                match view.flow_outcomes.iter().find(|(id, _)| *id == flow.id) {
+                    Some((_, FlowOutcome::Passed)) => {
+                        ui.label(
+                            egui::RichText::new("Passed")
+                                .small()
+                                .color(style::theme_success(ui.ctx())),
+                        );
+                    }
+                    Some((_, FlowOutcome::FailedAt(step))) => {
+                        ui.label(
+                            egui::RichText::new(format!("Failed at: {step}"))
+                                .small()
+                                .color(style::theme_danger(ui.ctx())),
+                        );
+                    }
+                    _ => {}
+                }
+                if !open {
+                    weak(ui, request_count(resolved, flow.steps.len()));
+                }
             });
+            if open {
+                ui.indent(("it_quick_flow", flow.id.as_str()), |ui| {
+                    flow_steps(ui, flow, view)
+                });
+            }
         }
+    });
+    if flows_on {
+        weak(
+            ui,
+            "Flows from the repository. The folders below are used when no flow is checked.",
+        );
+    } else {
+        weak(ui, "Flows are used with Full flows.");
     }
-    weak(
-        ui,
-        "Flows from the repository. The folders below are used when no flow is checked.",
-    );
     if view.project_shared && !flows.backend.trim().is_empty() {
         weak(
             ui,
@@ -1010,7 +1044,7 @@ fn flow_list(ui: &mut egui::Ui, form: &mut QuickForm, view: &QuickView) -> Optio
             .sum()
     });
     form.flows = flows;
-    n
+    n.filter(|_| flows_on)
 }
 
 /// Alasan tombol "Generate and run" belum bisa dipakai.
@@ -1490,5 +1524,45 @@ mod tests {
         ));
         assert!(f.run_blocker().is_none());
         assert!(QuickForm::default().run_blocker().is_none());
+    }
+
+    #[test]
+    fn card_gate_uses_plan_taken_from_form() {
+        // Kartu mengambil usulan dari form sebelum menggambar; gerbangnya
+        // harus tetap melihat hasil pengecekan.
+        let cases = [
+            (
+                plan(
+                    ServerCheck::Unreachable("connection refused".into()),
+                    LoginCheck::SignedIn("no token".into()),
+                ),
+                Some("server"),
+            ),
+            (
+                plan(
+                    ServerCheck::Reachable(200),
+                    LoginCheck::Failed("HTTP 401".into()),
+                ),
+                Some("sign-in"),
+            ),
+            (ok_plan(), None),
+            (
+                plan(
+                    ServerCheck::NotChecked("production".into()),
+                    LoginCheck::NotChecked("no saved password".into()),
+                ),
+                None,
+            ),
+        ];
+        for (p, want) in cases {
+            let mut f = QuickForm::default();
+            f.set_plan(p);
+            let taken = f.plan.take().expect("plan");
+            let got = plan_run_blocker(&taken);
+            match want {
+                Some(word) => assert!(got.is_some_and(|m| m.contains(word))),
+                None => assert!(got.is_none()),
+            }
+        }
     }
 }
