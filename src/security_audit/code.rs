@@ -268,6 +268,19 @@ pub fn is_test_path(rel: &str) -> bool {
 /// Samarkan literal rahasia dan token berbentuk dikenal di satu baris, lalu
 /// potong ke [`EXCERPT_CHARS`].
 pub fn redact_line(line: &str) -> String {
+    let out = redact_secrets(line);
+    let trimmed = out.trim();
+    if trimmed.chars().count() > EXCERPT_CHARS {
+        let cut: String = trimmed.chars().take(EXCERPT_CHARS).collect();
+        format!("{cut}…")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Samarkan literal rahasia, token berbentuk dikenal dan password di URL
+/// database, tanpa memotong teks.
+pub(crate) fn redact_secrets(line: &str) -> String {
     let red = crate::http_ai::REDACTED;
     let mut out = SECRET_ASSIGN
         .replace_all(line, |c: &regex::Captures| {
@@ -294,14 +307,7 @@ pub fn redact_line(line: &str) -> String {
             }
         })
         .into_owned();
-    let out = crate::repo_endpoints::redact_code_secrets(&out);
-    let trimmed = out.trim();
-    if trimmed.chars().count() > EXCERPT_CHARS {
-        let cut: String = trimmed.chars().take(EXCERPT_CHARS).collect();
-        format!("{cut}…")
-    } else {
-        trimmed.to_string()
-    }
+    crate::repo_endpoints::redact_code_secrets(&out)
 }
 
 fn is_comment(line: &str) -> bool {

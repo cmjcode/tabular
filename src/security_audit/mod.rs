@@ -6,6 +6,7 @@
 pub mod ai;
 pub mod api;
 pub mod code;
+pub mod code_ai;
 pub mod db_checks;
 pub mod db_facts;
 pub mod model;
