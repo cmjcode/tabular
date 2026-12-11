@@ -310,18 +310,17 @@ impl Tabular {
     /// Gambar menu bar. Dipanggil sekali per frame dari `ui()`.
     pub(crate) fn render_app_menu_bar(&mut self, root_ui: &mut egui::Ui) {
         let mut chosen: Option<&'static str> = None;
-        let mut toggle_auto_hide = false;
 
         let ctx = root_ui.ctx().clone();
 
         if crate::window_chrome::integrated_title_bar() {
             // macOS: baris menu sekaligus title bar, tempat traffic lights.
-            self.render_integrated_header(root_ui, &ctx, &mut chosen, &mut toggle_auto_hide);
+            self.render_integrated_header(root_ui, &ctx, &mut chosen);
         } else if !self.auto_hide_menu_bar {
             egui::Panel::top("app_menu_bar")
                 .resizable(false)
                 .show(root_ui, |ui| {
-                    self.render_menu_bar_content(ui, true, &mut chosen, &mut toggle_auto_hide);
+                    self.render_menu_bar_content(ui, true, &mut chosen);
                 });
         } else {
             let hover_pos = ctx.input(|i| i.pointer.hover_pos());
@@ -364,33 +363,9 @@ impl Tabular {
                             .inner_margin(egui::Margin::symmetric(8, 3))
                             .show(ui, |ui| {
                                 ui.set_width(screen_width);
-                                self.render_menu_bar_content(
-                                    ui,
-                                    true,
-                                    &mut chosen,
-                                    &mut toggle_auto_hide,
-                                );
+                                self.render_menu_bar_content(ui, true, &mut chosen);
                             });
                     });
-            }
-        }
-
-        if toggle_auto_hide {
-            self.auto_hide_menu_bar = !self.auto_hide_menu_bar;
-            self.prefs_dirty = true;
-            if self.auto_hide_menu_bar {
-                if crate::window_chrome::integrated_title_bar() {
-                    self.toasts.info(
-                        "Menu items are now set to auto-hide. Hover over the title bar to reveal them.",
-                    );
-                } else {
-                    self.toasts.info(
-                        "Menu bar is now set to auto-hide. Move cursor to the top edge to reveal it.",
-                    );
-                }
-            } else {
-                self.menu_bar_revealed = false;
-                self.toasts.info("Menu bar is now pinned.");
             }
         }
 
@@ -409,7 +384,6 @@ impl Tabular {
         root_ui: &mut egui::Ui,
         ctx: &egui::Context,
         chosen: &mut Option<&'static str>,
-        toggle_auto_hide: &mut bool,
     ) {
         use crate::window_chrome;
 
@@ -474,18 +448,18 @@ impl Tabular {
                 // Pojok kiri, tepat setelah traffic lights: project + environment.
                 crate::window_egui::project_ui::render_switcher(self, &mut left);
                 left.add_space(6.0);
-                self.render_menu_bar_content(&mut left, show_menus, chosen, toggle_auto_hide);
+                self.render_menu_bar_content(&mut left, show_menus, chosen);
             });
     }
 
     /// Render isi baris menu beserta tombol pin/auto-hide di sebelah kanan.
-    /// `show_menus = false` hanya menampilkan tombol pin/auto-hide.
+    /// `show_menus = false` tidak menampilkan apa pun (auto-hide). Pin/auto-hide
+    /// diatur lewat View > Toggle Auto-Hide Menu Bar.
     fn render_menu_bar_content(
         &self,
         ui: &mut egui::Ui,
         show_menus: bool,
         chosen: &mut Option<&'static str>,
-        toggle_auto_hide: &mut bool,
     ) {
         egui::MenuBar::new().ui(ui, |ui| {
             let menus: &[(&str, &[Entry])] = if show_menus { MENUS } else { &[] };
@@ -511,31 +485,6 @@ impl Tabular {
                     }
                 });
             }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (icon, label, tooltip) = if self.auto_hide_menu_bar {
-                    (
-                        egui_icons::icons::ICON_PUSH_PIN.codepoint,
-                        "Pin Menu",
-                        "Auto-hide is enabled: click to keep menu bar pinned",
-                    )
-                } else {
-                    (
-                        egui_icons::icons::ICON_VISIBILITY_OFF.codepoint,
-                        "Auto-hide",
-                        "Menu bar is pinned: click to automatically hide it",
-                    )
-                };
-                let btn = egui::Button::new(
-                    egui::RichText::new(format!("{} {}", icon, label))
-                        .size(11.0)
-                        .color(ui.visuals().weak_text_color()),
-                )
-                .frame(false);
-                if ui.add(btn).on_hover_text(tooltip).clicked() {
-                    *toggle_auto_hide = true;
-                }
-            });
         });
     }
 }
@@ -736,9 +685,15 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             t.auto_hide_menu_bar = !t.auto_hide_menu_bar;
             t.prefs_dirty = true;
             if t.auto_hide_menu_bar {
-                t.toasts.info(
-                    "Menu bar is now set to auto-hide. Move cursor to the top edge to reveal it.",
-                );
+                if crate::window_chrome::integrated_title_bar() {
+                    t.toasts.info(
+                        "Menu items are now set to auto-hide. Hover over the title bar to reveal them.",
+                    );
+                } else {
+                    t.toasts.info(
+                        "Menu bar is now set to auto-hide. Move cursor to the top edge to reveal it.",
+                    );
+                }
             } else {
                 t.menu_bar_revealed = false;
                 t.toasts.info("Menu bar is now pinned.");

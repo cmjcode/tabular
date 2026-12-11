@@ -1605,7 +1605,11 @@ impl Tabular {
                     if crate::window_chrome::integrated_title_bar() {
                         // macOS: switcher project dan akun ada di header; grup
                         // kanan tinggal tombol AI dan Integration Testing.
-                        selectors_width = if metrics.is_touch { 110.0 } else { 80.0 };
+                        // Picker koneksi/database pindah ke sini, di samping AI.
+                        let pickers =
+                            crate::window_egui::db_context_bar::inline_width(self, ctx);
+                        let base = if metrics.is_touch { 110.0 } else { 80.0 };
+                        selectors_width = (base + pickers).min((available_width - 180.0).max(base));
                         left_width = available_width - selectors_width;
                     }
                     let (bar_rect, _resp) = ui.allocate_exact_size(
@@ -2427,6 +2431,11 @@ impl Tabular {
                                 self.show_ai_panel = !self.show_ai_panel;
                             }
 
+                            // macOS: picker koneksi/database di samping tombol AI.
+                            if crate::window_chrome::integrated_title_bar() {
+                                crate::window_egui::db_context_bar::render_inline(self, ui, &metrics);
+                            }
+
                             add_divider(ui);
 
                             // 3. Switcher project (paling kiri di grup kanan). Picker koneksi/database
@@ -2484,7 +2493,9 @@ impl Tabular {
                         egui::pos2(bar_rect.left(), bar_rect.bottom()),
                         ui.max_rect().right_bottom(),
                     );
-                    crate::window_egui::db_context_bar::render(self, ui, db_context_rect, &metrics);
+                    if !crate::window_chrome::integrated_title_bar() {
+                        crate::window_egui::db_context_bar::render(self, ui, db_context_rect, &metrics);
+                    }
                     crate::window_egui::history_panel::set_anchor(ui.ctx(), db_context_rect);
 
                     if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index)

@@ -4,6 +4,9 @@
 //! aktif. Picker ini hanya relevan untuk Database Client, jadi tidak lagi
 //! menempati header kanan (header kanan kini dipakai switcher project) dan
 //! disembunyikan pada tab HTTP.
+//!
+//! Di macOS (title bar terintegrasi) picker yang sama tampil langsung di baris
+//! tab, di samping tombol AI ([`render_inline`]), bukan sebagai kartu melayang.
 
 use eframe::egui;
 
@@ -56,6 +59,50 @@ pub fn render(
                     ui.horizontal(|ui| render_pickers(t, ui, metrics));
                 });
         });
+}
+
+/// Id penyimpanan lebar picker inline dari frame sebelumnya.
+fn inline_width_id() -> egui::Id {
+    egui::Id::new("db_context_inline_width")
+}
+
+/// Lebar picker inline yang terukur di frame sebelumnya (perkiraan awal 0
+/// bila tab aktif tidak memakai konteks database).
+pub fn inline_width(t: &Tabular, ctx: &egui::Context) -> f32 {
+    if !tab_uses_db_context(t) {
+        return 0.0;
+    }
+    ctx.data(|d| d.get_temp(inline_width_id()))
+        .unwrap_or(INLINE_FIRST_GUESS)
+}
+
+/// Perkiraan lebar picker sebelum sempat diukur.
+const INLINE_FIRST_GUESS: f32 = 320.0;
+
+/// Picker konteks database langsung di baris tab (macOS: di samping tombol
+/// AI), bukan sebagai kartu melayang. Dipanggil dari layout kanan-ke-kiri:
+/// isinya tetap kiri-ke-kanan, dengan lebar dari pengukuran frame sebelumnya.
+pub fn render_inline(t: &mut Tabular, ui: &mut egui::Ui, metrics: &DeviceUiMetrics) {
+    if !tab_uses_db_context(t) {
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let width = inline_width(t, &ctx).min(ui.available_width()).max(0.0);
+    let height = ui.available_height();
+    let inner = ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            render_pickers(t, ui, metrics);
+            ui.min_rect().width()
+        },
+    );
+    let used = inner.inner;
+    let previous: Option<f32> = ctx.data(|d| d.get_temp(inline_width_id()));
+    if previous.is_none_or(|w| (w - used).abs() > 0.5) {
+        ctx.data_mut(|d| d.insert_temp(inline_width_id(), used));
+        ctx.request_repaint();
+    }
 }
 
 /// Isi kartu: badge environment, koneksi, database, lalu schema (kiri ke kanan).
