@@ -1,4 +1,4 @@
-//! Jendela "Security Audit" per project: memilih scope (database, REST API,
+//! Tab "Security Audit" per project: memilih scope (database, REST API,
 //! kode sumber), menjalankan audit di thread latar dengan tinjauan AI
 //! opsional, menampilkan temuan, menerima risiko dengan alasan, dan
 //! mengekspor laporan (PDF, Markdown, HTML, JSON).
@@ -12,14 +12,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
+use egui_icons::icons as ic;
 
 use super::{Tabular, style};
 use crate::security_audit::code::{CodeFacts, RepoTarget};
 use crate::security_audit::model::{
-    AiStatus, AuditRun, AuditSettings, Finding, FindingSource, RunDiff, Scope, Severity, Skipped,
-    diff,
+    AiStatus, AuditRun, AuditSettings, AuditSetup, Finding, FindingSource, RunDiff, Scope,
+    Severity, Skipped, diff,
 };
-use crate::security_audit::run::{AuditRequest, Stage};
+use crate::security_audit::run::{AuditRequest, Progress, Stage};
 use crate::security_audit::{code, report, run, store};
 
 type Slot<T> = Arc<Mutex<Option<T>>>;
@@ -34,9 +35,14 @@ struct Loaded {
     repo_skips: Vec<Skipped>,
 }
 
+/// Penanda tab Security Audit; state lengkapnya ada di memori egui per project.
+#[derive(Clone, Debug)]
+pub struct SecurityAuditTabState {
+    pub project_id: String,
+}
+
 #[derive(Clone)]
 struct State {
-    open: bool,
     project_id: Option<String>,
     load_job: Option<Slot<Loaded>>,
     loaded: bool,
@@ -45,8 +51,14 @@ struct State {
     db: bool,
     api: bool,
     code: bool,
+    /// AI hanya membaca kode yang berubah sejak tinjauan AI terakhir.
+    changed_only: bool,
     run_job: Option<Slot<Result<AuditRun, String>>>,
-    stage: Arc<Mutex<Option<Stage>>>,
+    /// Kemajuan audit yang sedang berjalan, ditulis thread latar.
+    live: Arc<Mutex<Live>>,
+    /// Daftar langkah audit yang sedang berjalan (dibuat saat mulai).
+    plan: Vec<PlanStep>,
+    started: Option<std::time::Instant>,
     cancel: Arc<AtomicBool>,
     confirm_production: bool,
     filter_scope: Option<Scope>,
@@ -62,7 +74,6 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            open: false,
             project_id: None,
             load_job: None,
             loaded: false,
@@ -71,8 +82,11 @@ impl Default for State {
             db: true,
             api: true,
             code: true,
+            changed_only: true,
             run_job: None,
-            stage: Arc::new(Mutex::new(None)),
+            live: Arc::new(Mutex::new(Live::default())),
+            plan: Vec::new(),
+            started: None,
             cancel: Arc::new(AtomicBool::new(false)),
             confirm_production: false,
             filter_scope: None,
@@ -86,16 +100,47 @@ impl Default for State {
     }
 }
 
-fn state_id() -> egui::Id {
-    egui::Id::new("security_audit_state")
+/// State semua project yang pernah dibuka, per id project.
+#[derive(Clone, Default)]
+struct States(std::collections::HashMap<String, State>);
+
+fn states_id() -> egui::Id {
+    egui::Id::new("security_audit_states")
 }
 
-fn load(ctx: &egui::Context) -> State {
-    ctx.data_mut(|d| d.get_temp::<State>(state_id()).unwrap_or_default())
+fn load(ctx: &egui::Context, project_id: &str) -> State {
+    ctx.data_mut(|d| {
+        d.get_temp::<States>(states_id())
+            .and_then(|all| all.0.get(project_id).cloned())
+    })
+    .unwrap_or_default()
 }
 
 fn store_state(ctx: &egui::Context, st: State) {
-    ctx.data_mut(|d| d.insert_temp(state_id(), st));
+    let Some(id) = st.project_id.clone() else {
+        return;
+    };
+    ctx.data_mut(|d| {
+        let mut all = d.get_temp::<States>(states_id()).unwrap_or_default();
+        all.0.insert(id, st);
+        d.insert_temp(states_id(), all);
+    });
+}
+
+fn project_ids(ctx: &egui::Context) -> Vec<String> {
+    ctx.data_mut(|d| {
+        d.get_temp::<States>(states_id())
+            .map(|all| all.0.keys().cloned().collect())
+            .unwrap_or_default()
+    })
+}
+
+/// Ada audit yang sedang berjalan (ikon header menyala).
+pub fn is_running(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| {
+        d.get_temp::<States>(states_id())
+            .is_some_and(|all| all.0.values().any(|s| s.run_job.is_some()))
+    })
 }
 
 fn take<T>(slot: &Option<Slot<T>>) -> Option<T> {
@@ -117,14 +162,177 @@ fn spawn<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Slot<T> {
 
 // ─── Helper murni (dites) ───────────────────────────────────────────────────
 
-fn stage_label(stage: &Stage) -> &'static str {
-    match stage {
-        Stage::Databases => "Reading databases…",
-        Stage::Api => "Probing API…",
-        Stage::Code => "Scanning source code…",
-        Stage::Ai => "AI review…",
-        Stage::CodeAi => "AI is reading the code…",
-        Stage::Done => "Finishing…",
+/// Satu baris di daftar langkah audit.
+#[derive(Clone, Debug, PartialEq)]
+struct PlanStep {
+    stage: Stage,
+    /// Indeks item (repository) bila tahap punya satu baris per item.
+    item: Option<usize>,
+    title: String,
+    detail: String,
+}
+
+/// Kemajuan yang dilaporkan runner: tahap yang sudah dimulai dan kabar terakhir.
+#[derive(Clone, Debug, Default)]
+struct Live {
+    seen: Vec<Stage>,
+    last: Option<Progress>,
+}
+
+impl Live {
+    fn push(&mut self, p: Progress) {
+        let stage = match &p {
+            Progress::Stage(s) | Progress::Item { stage: s, .. } => *s,
+        };
+        if !self.seen.contains(&stage) {
+            self.seen.push(stage);
+        }
+        self.last = Some(p);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepState {
+    Pending,
+    Running,
+    Done,
+    Skipped,
+}
+
+/// Langkah yang akan dijalankan, urut sesuai `run::run_audit`.
+fn plan_steps(db: bool, api: bool, code: bool, repos: &[RepoTarget], ai: bool) -> Vec<PlanStep> {
+    let step = |stage, item, title: String, detail: &str| PlanStep {
+        stage,
+        item,
+        title,
+        detail: detail.to_string(),
+    };
+    let mut out = Vec::new();
+    if db {
+        out.push(step(
+            Stage::Databases,
+            None,
+            "Database configuration".into(),
+            "Users, privileges, transport encryption and table settings",
+        ));
+    }
+    if api || code {
+        let detail = if code {
+            "Secrets, risky code patterns, dependencies and routes"
+        } else {
+            "Routes for the API inventory"
+        };
+        for (i, r) in repos.iter().enumerate() {
+            out.push(step(
+                Stage::Code,
+                Some(i),
+                format!("Scan {}", r.label),
+                detail,
+            ));
+        }
+    }
+    if api {
+        out.push(step(
+            Stage::Api,
+            None,
+            "REST API".into(),
+            "Saved GET requests, sent with and without credentials",
+        ));
+    }
+    if ai && (db || api) {
+        out.push(step(
+            Stage::Ai,
+            None,
+            "AI review of databases and API".into(),
+            "Confirms the findings and suggests what the rules missed",
+        ));
+    }
+    if ai && code {
+        for (i, r) in repos.iter().enumerate() {
+            out.push(step(
+                Stage::CodeAi,
+                Some(i),
+                format!("AI reads {}", r.label),
+                "A private copy of the last commit",
+            ));
+        }
+    }
+    out
+}
+
+/// Keterangan langkah "AI reads": hanya perubahan sejak commit tinjauan
+/// sebelumnya, atau seluruh repository bila belum pernah ditinjau.
+fn describe_code_review(plan: &mut [PlanStep], repos: &[RepoTarget], latest: Option<&AuditRun>) {
+    for step in plan.iter_mut().filter(|p| p.stage == Stage::CodeAi) {
+        let Some(repo) = step.item.and_then(|i| repos.get(i)) else {
+            continue;
+        };
+        let since = latest.and_then(|r| {
+            r.code_basis
+                .iter()
+                .find(|b| b.repo == repo.label && b.ai_reviewed)
+                .and_then(|b| b.commit.clone())
+        });
+        step.detail = match since {
+            Some(c) => format!("Only files changed since commit {c}"),
+            None => "First review: the whole repository (private copy of the last commit)".into(),
+        };
+    }
+}
+
+/// Keadaan tiap langkah, pecahan untuk progress bar, dan keterangan item
+/// yang sedang dikerjakan (mis. nama koneksi) bila langkahnya tidak per item.
+fn step_states(plan: &[PlanStep], live: &Live) -> (Vec<StepState>, f32, Option<String>) {
+    let n = plan.len();
+    let mut sub = 0.0f32;
+    let mut note = None;
+    let current = match &live.last {
+        None => None,
+        Some(Progress::Stage(Stage::Done)) => Some(n),
+        Some(Progress::Stage(s)) => plan.iter().position(|p| p.stage == *s),
+        Some(Progress::Item {
+            stage,
+            index,
+            total,
+            label,
+        }) => plan
+            .iter()
+            .position(|p| p.stage == *stage && p.item == Some(*index))
+            .or_else(|| {
+                let i = plan
+                    .iter()
+                    .position(|p| p.stage == *stage && p.item.is_none())?;
+                sub = *index as f32 / (*total).max(1) as f32;
+                note = Some(format!("{label} ({} of {total})", index + 1));
+                Some(i)
+            }),
+    };
+    let states = (0..n)
+        .map(|i| match current {
+            Some(c) if i < c => {
+                if live.seen.contains(&plan[i].stage) {
+                    StepState::Done
+                } else {
+                    StepState::Skipped
+                }
+            }
+            Some(c) if i == c => StepState::Running,
+            _ => StepState::Pending,
+        })
+        .collect();
+    let fraction = match current {
+        Some(c) if n > 0 => ((c as f32 + sub) / n as f32).min(1.0),
+        Some(_) => 1.0,
+        None => 0.0,
+    };
+    (states, fraction, note)
+}
+
+fn elapsed_text(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}m {:02}s", secs / 60, secs % 60)
     }
 }
 
@@ -180,7 +388,29 @@ fn ai_status_line(label: &str, s: &AiStatus) -> String {
 
 // ─── Buka / muat ────────────────────────────────────────────────────────────
 
-/// Buka jendela untuk project aktif (menu bar / command palette).
+/// Muat settings, dua run terakhir dan daftar repository di thread latar.
+fn begin_load(t: &Tabular, st: &mut State, project: &crate::project::Project) {
+    st.loaded = false;
+    let workspaces = t.yaak_workspaces.clone();
+    let project = project.clone();
+    st.load_job = Some(spawn(move || {
+        let dir = store::audit_dir();
+        let settings = store::load_settings_in(&dir, &project.id);
+        let mut runs = store::load_runs_in(&dir, &project.id, 2).into_iter();
+        let setups = crate::repo_setup::store::RepoSetupStore::default().setups;
+        let (repos, repo_skips) = code::project_repos(&project, &workspaces, &setups);
+        Loaded {
+            settings,
+            latest: runs.next(),
+            previous: runs.next(),
+            repos,
+            repo_skips,
+        }
+    }));
+}
+
+/// Buka tab Security Audit project aktif (ikon header, menu bar, palette).
+/// Tab yang sudah ada untuk project itu diaktifkan saja.
 pub fn open_for_active_project(t: &mut Tabular, ctx: &egui::Context) {
     super::project_ui::ensure_loaded(t);
     let Some(p) = super::project_ui::active(t).cloned() else {
@@ -188,38 +418,35 @@ pub fn open_for_active_project(t: &mut Tabular, ctx: &egui::Context) {
             .error("Select a project first: a Security Audit belongs to a project.".to_string());
         return;
     };
-    let mut st = load(ctx);
-    if st.project_id.as_deref() != Some(p.id.as_str()) {
+    if let Some(idx) = t.query_tabs.iter().position(|tab| {
+        tab.security_audit_state
+            .as_ref()
+            .is_some_and(|s| s.project_id == p.id)
+    }) {
+        crate::editor::switch_to_tab(t, idx);
+        return;
+    }
+    let mut st = load(ctx, &p.id);
+    if st.project_id.is_none() {
         st = State {
             project_id: Some(p.id.clone()),
             env: p.active_environment().map(|e| e.name.clone()),
             ..Default::default()
         };
     }
-    st.open = true;
     if st.run_job.is_none() {
-        st.loaded = false;
-        let workspaces = t.yaak_workspaces.clone();
-        let project = p.clone();
-        st.load_job = Some(spawn(move || {
-            let dir = store::audit_dir();
-            let settings = store::load_settings_in(&dir, &project.id);
-            let mut runs = store::load_runs_in(&dir, &project.id, 2).into_iter();
-            let setups = crate::repo_setup::store::RepoSetupStore::default().setups;
-            let (repos, repo_skips) = code::project_repos(&project, &workspaces, &setups);
-            Loaded {
-                settings,
-                latest: runs.next(),
-                previous: runs.next(),
-                repos,
-                repo_skips,
-            }
-        }));
+        begin_load(t, &mut st, &p);
     }
     store_state(ctx, st);
+    crate::editor::create_new_tab(t, format!("Security Audit: {}", p.name), String::new());
+    if let Some(tab) = t.query_tabs.get_mut(t.active_tab_index) {
+        tab.security_audit_state = Some(SecurityAuditTabState {
+            project_id: p.id.clone(),
+        });
+    }
 }
 
-// ─── Render ─────────────────────────────────────────────────────────────────
+// ─── Job latar ──────────────────────────────────────────────────────────────
 
 enum Action {
     Run,
@@ -244,13 +471,26 @@ fn ai_availability(t: &Tabular) -> Result<String, String> {
     Ok(crate::ai_assistant::backend_label_for(t, target))
 }
 
-pub fn render(t: &mut Tabular, ctx: &egui::Context) {
-    let mut st = load(ctx);
-    if !st.open {
-        return;
-    }
+/// Ambil hasil job yang sudah selesai (muat, audit, ekspor).
+fn collect_jobs(t: &mut Tabular, st: &mut State) {
     if let Some(data) = take(&st.load_job) {
         st.load_job = None;
+        // Setup tersimpan dipulihkan; environment hanya bila masih ada.
+        if let (Some(setup), None) = (&data.settings.setup, &st.run_job) {
+            st.db = setup.databases;
+            st.api = setup.api;
+            st.code = setup.code;
+            st.changed_only = setup.changed_code_only;
+            if let Some(env) = &setup.environment
+                && let Some(p) = st
+                    .project_id
+                    .as_deref()
+                    .and_then(|id| t.projects.list.iter().find(|p| p.id == id))
+                && p.env(env).is_some()
+            {
+                st.env = Some(env.clone());
+            }
+        }
         st.data = data;
         st.loaded = true;
     }
@@ -286,44 +526,95 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
             Err(e) => t.toasts.error(format!("Export report: {e}")),
         }
     }
-    if st.run_job.is_some() || st.load_job.is_some() || st.export_job.is_some() {
-        ctx.request_repaint_after(std::time::Duration::from_millis(250));
-    }
-    let project = st
-        .project_id
-        .as_deref()
-        .and_then(|id| t.projects.list.iter().find(|p| p.id == id))
-        .cloned();
-    let Some(project) = project else {
-        st.open = false;
+}
+
+/// Dipanggil tiap frame: menyelesaikan job semua project (juga saat tab
+/// tidak aktif) dan menampilkan konfirmasi probe Production.
+pub fn poll(t: &mut Tabular, ctx: &egui::Context) {
+    for id in project_ids(ctx) {
+        let mut st = load(ctx, &id);
+        let busy = st.load_job.is_some() || st.run_job.is_some() || st.export_job.is_some();
+        if !busy && !st.confirm_production {
+            continue;
+        }
+        collect_jobs(t, &mut st);
+        if st.run_job.is_some() || st.load_job.is_some() || st.export_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        if st.confirm_production {
+            let answer = match style::confirm_dialog(
+                ctx,
+                &format!("security_audit_production_{id}"),
+                "Probe a Production API?",
+                "Security Audit will send the saved GET requests of this project to the Production servers, each once with and once without credentials. Nothing is written.",
+                "Probe Production",
+            ) {
+                style::ConfirmChoice::Pending => None,
+                style::ConfirmChoice::Confirmed => Some(true),
+                style::ConfirmChoice::Cancelled => Some(false),
+            };
+            if let Some(allow) = answer
+                && let Some(project) = t.projects.list.iter().find(|p| p.id == id).cloned()
+            {
+                apply(t, &mut st, &project, Action::ProductionAnswer(allow));
+            }
+        }
         store_state(ctx, st);
+    }
+}
+
+// ─── Render tab ─────────────────────────────────────────────────────────────
+
+pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
+    let Some(id) = t
+        .query_tabs
+        .get(t.active_tab_index)
+        .and_then(|tab| tab.security_audit_state.as_ref())
+        .map(|s| s.project_id.clone())
+    else {
         return;
     };
-
+    let ctx = ui.ctx().clone();
+    let Some(project) = t.projects.list.iter().find(|p| p.id == id).cloned() else {
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| ui.label("This project no longer exists."));
+        return;
+    };
+    let mut st = load(&ctx, &id);
+    if st.project_id.is_none() {
+        st.project_id = Some(id.clone());
+        st.env = project.active_environment().map(|e| e.name.clone());
+        begin_load(t, &mut st, &project);
+    }
     let ai = ai_availability(t);
     let mut actions: Vec<Action> = Vec::new();
-
-    if st.confirm_production {
-        match style::confirm_dialog(
-            ctx,
-            "security_audit_production",
-            "Probe a Production API?",
-            "Security Audit will send the saved GET requests of this project to the Production servers, each once with and once without credentials. Nothing is written.",
-            "Probe Production",
-        ) {
-            style::ConfirmChoice::Pending => {}
-            style::ConfirmChoice::Confirmed => actions.push(Action::ProductionAnswer(true)),
-            style::ConfirmChoice::Cancelled => actions.push(Action::ProductionAnswer(false)),
-        }
+    page(ui, &mut st, &project, &ai, &mut actions);
+    for a in actions {
+        apply(t, &mut st, &project, a);
     }
+    persist_setup(t, &mut st, &project);
+    store_state(&ctx, st);
+}
 
-    let mut open = st.open;
-    egui::Window::new(format!("Security Audit: {}", project.name))
-        .id(egui::Id::new("security_audit_window"))
-        .open(&mut open)
-        .default_size([860.0, 600.0])
-        .resizable(true)
-        .show(ctx, |ui| {
+fn page(
+    ui: &mut egui::Ui,
+    st: &mut State,
+    project: &crate::project::Project,
+    ai: &Result<String, String>,
+    actions: &mut Vec<Action>,
+) {
+    egui::Frame::NONE
+        .inner_margin(egui::Margin {
+            left: 16,
+            right: 16,
+            top: 12,
+            bottom: 8,
+        })
+        .show(ui, |ui| {
+            header(ui, st, project, actions);
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(8.0);
             if !st.loaded {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -331,30 +622,155 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
                 });
                 return;
             }
-            top_bar(ui, &mut st, &project, &ai, &mut actions);
-            ui.separator();
-            let Some(run) = st.data.latest.clone() else {
-                ui.label("No audit has run for this project yet. Choose what to check and press Run audit.");
-                return;
-            };
-            let changes = diff(st.data.previous.as_ref(), &run);
-            result_header(ui, &st, &run, &changes, &mut actions);
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    findings_list(ui, &mut st, &run, &changes, &mut actions);
-                    lower_sections(ui, &mut st, &run, &mut actions);
-                });
+            let avail = ui.available_size();
+            let setup_w = 300.0_f32.min((avail.x * 0.4).max(240.0));
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(setup_w, avail.y),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("sa_setup_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| setup_panel(ui, st, project, ai, actions));
+                    },
+                );
+                ui.add_space(12.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), avail.y),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("sa_main_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                if st.run_job.is_some() {
+                                    progress_panel(ui, st);
+                                } else if let Some(run) = st.data.latest.clone() {
+                                    let changes = diff(st.data.previous.as_ref(), &run);
+                                    summary_card(ui, st, &run, &changes);
+                                    ui.add_space(12.0);
+                                    findings_list(ui, st, &run, &changes, actions);
+                                    ui.add_space(12.0);
+                                    lower_sections(ui, st, &run, actions);
+                                } else {
+                                    empty_state(ui);
+                                }
+                            });
+                    },
+                );
+            });
         });
-    st.open = open;
-    for a in actions {
-        apply(t, &mut st, &project, a);
-    }
-    store_state(ctx, st);
 }
 
-fn top_bar(
+fn header(
+    ui: &mut egui::Ui,
+    st: &State,
+    project: &crate::project::Project,
+    actions: &mut Vec<Action>,
+) {
+    let running = st.run_job.is_some();
+    let muted = style::theme_muted_text(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(ic::ICON_SECURITY.codepoint)
+                .size(26.0)
+                .color(style::theme_accent(ui.ctx())),
+        );
+        ui.vertical(|ui| {
+            ui.label(egui::RichText::new("Security Audit").strong().size(18.0));
+            ui.label(
+                egui::RichText::new(format!(
+                    "{}  ·  read-only checks of databases, REST API and source code",
+                    project.name
+                ))
+                .size(12.0)
+                .color(muted),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if running {
+                if ui
+                    .add_enabled(
+                        !st.cancel.load(Ordering::SeqCst),
+                        egui::Button::new(format!("{} Cancel", ic::ICON_STOP.codepoint)),
+                    )
+                    .on_hover_text("Stop after the current step. Checks already done are kept.")
+                    .clicked()
+                {
+                    actions.push(Action::Cancel);
+                }
+                return;
+            }
+            let any = st.loaded && (st.db || st.api || (st.code && !st.data.repos.is_empty()));
+            if ui
+                .add_enabled(
+                    any,
+                    style::btn_primary_ctx(
+                        ui.ctx(),
+                        format!("{} Run audit", ic::ICON_PLAY_ARROW.codepoint),
+                    ),
+                )
+                .on_disabled_hover_text("Choose at least one area to check")
+                .clicked()
+            {
+                actions.push(Action::Run);
+            }
+            #[cfg(not(target_os = "ios"))]
+            if st.data.latest.is_some()
+                && ui
+                    .add_enabled(
+                        st.export_job.is_none(),
+                        egui::Button::new(format!(
+                            "{} Export report…",
+                            ic::ICON_DOWNLOAD.codepoint
+                        )),
+                    )
+                    .on_hover_text("PDF, Markdown, HTML or JSON")
+                    .clicked()
+            {
+                actions.push(Action::Export);
+            }
+            if st.last_export.is_some()
+                && ui
+                    .button(format!("{} Open report", ic::ICON_OPEN_IN_NEW.codepoint))
+                    .on_hover_text(
+                        st.last_export
+                            .as_ref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_default(),
+                    )
+                    .clicked()
+            {
+                actions.push(Action::OpenExport);
+            }
+        });
+    });
+}
+
+fn section_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(
+        egui::RichText::new(text)
+            .size(11.0)
+            .strong()
+            .color(style::theme_muted_text(ui.ctx())),
+    );
+    ui.add_space(2.0);
+}
+
+fn hint(ui: &mut egui::Ui, text: &str) {
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(text)
+                .size(11.5)
+                .color(style::theme_muted_text(ui.ctx())),
+        )
+        .wrap(),
+    );
+}
+
+/// Kolom kiri: environment, scope, repository, AI.
+fn setup_panel(
     ui: &mut egui::Ui,
     st: &mut State,
     project: &crate::project::Project,
@@ -362,143 +778,425 @@ fn top_bar(
     actions: &mut Vec<Action>,
 ) {
     let running = st.run_job.is_some();
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Environment");
-        egui::ComboBox::from_id_salt("security_audit_env")
-            .selected_text(st.env.clone().unwrap_or_else(|| "All".to_string()))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut st.env, None, "All");
-                for e in &project.environments {
-                    ui.selectable_value(&mut st.env, Some(e.name.clone()), &e.name);
-                }
-            });
-        ui.add_space(8.0);
+    style::theme_card_frame(ui.ctx()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(egui::RichText::new("Audit setup").strong().size(14.0));
+        hint(ui, "Saved for this project and restored next time.");
+        ui.add_space(10.0);
         ui.add_enabled_ui(!running, |ui| {
-            ui.checkbox(&mut st.db, "Databases");
-            ui.checkbox(&mut st.api, "REST API");
+            section_label(ui, "ENVIRONMENT");
+            egui::ComboBox::from_id_salt("security_audit_env")
+                .width(ui.available_width() - 8.0)
+                .selected_text(st.env.clone().unwrap_or_else(|| "All".to_string()))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut st.env, None, "All");
+                    for e in &project.environments {
+                        ui.selectable_value(&mut st.env, Some(e.name.clone()), &e.name);
+                    }
+                });
+            let production = st
+                .env
+                .as_deref()
+                .and_then(|n| project.env(n))
+                .and_then(|e| e.environment())
+                == Some(crate::connection_env::Environment::Production);
+            if production {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    let c = style::theme_warning(ui.ctx());
+                    style::render_badge(ui, "PRODUCTION", c.gamma_multiply(0.2), c);
+                    hint(ui, "API probes ask for confirmation first");
+                });
+            }
+            ui.add_space(12.0);
+
+            section_label(ui, "SCOPE");
             let has_repos = !st.data.repos.is_empty();
-            ui.add_enabled_ui(has_repos, |ui| {
-                ui.checkbox(&mut st.code, "Source code");
-            });
-            if has_repos {
-                let names: Vec<&str> = st.data.repos.iter().map(|r| r.label.as_str()).collect();
-                ui.weak(names.join(", "));
-            } else {
-                ui.weak("No local repository folder in this project");
+            let scope_row = |ui: &mut egui::Ui, value: &mut bool, label: &str, desc: &str, on: bool| {
+                ui.add_enabled_ui(on, |ui| {
+                    ui.checkbox(value, egui::RichText::new(label).strong());
+                    ui.indent(label, |ui| hint(ui, desc));
+                });
+                ui.add_space(4.0);
+            };
+            scope_row(
+                ui,
+                &mut st.db,
+                "Databases",
+                "Users, privileges, transport encryption, table settings",
+                true,
+            );
+            scope_row(
+                ui,
+                &mut st.api,
+                "REST API",
+                "Saved GET requests, with and without credentials",
+                true,
+            );
+            scope_row(
+                ui,
+                &mut st.code,
+                "Source code",
+                if has_repos {
+                    "Secrets, risky code patterns, dependencies"
+                } else {
+                    "No local repository folder in this project"
+                },
+                has_repos,
+            );
+            ui.add_space(8.0);
+
+            section_label(ui, "REPOSITORIES");
+            if !has_repos {
+                hint(ui, "None. Set one up with Project > Set Up from Git Folder.");
+            }
+            for r in &st.data.repos {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(ic::ICON_FOLDER.codepoint)
+                            .color(style::theme_muted_text(ui.ctx())),
+                    );
+                    ui.label(&r.label)
+                        .on_hover_text(r.root.display().to_string());
+                });
+            }
+            ui.add_space(12.0);
+
+            section_label(ui, "AI REVIEW");
+            let mut use_ai = st.data.settings.use_ai;
+            match ai {
+                Ok(label) => {
+                    if ui
+                        .checkbox(&mut use_ai, egui::RichText::new("Use AI review").strong())
+                        .changed()
+                    {
+                        actions.push(Action::SetUseAi(use_ai));
+                    }
+                    ui.indent("sa_ai_label", |ui| hint(ui, label));
+                    ui.add_space(4.0);
+                    ui.add_enabled_ui(use_ai && st.code && has_repos, |ui| {
+                        ui.checkbox(&mut st.changed_only, "Only code changed since the last review");
+                        ui.indent("sa_changed_hint", |ui| {
+                            hint(
+                                ui,
+                                "The AI reads only files changed since the commit it last reviewed. Rule checks still scan every file, locally.",
+                            )
+                        });
+                    });
+                }
+                Err(reason) => {
+                    let mut off = false;
+                    ui.add_enabled(false, egui::Checkbox::new(&mut off, "Use AI review"));
+                    ui.indent("sa_ai_reason", |ui| hint(ui, reason));
+                }
             }
         });
-    });
-    ui.horizontal_wrapped(|ui| {
-        let mut use_ai = st.data.settings.use_ai;
-        match ai {
-            Ok(label) => {
-                if ui
-                    .add_enabled(!running, egui::Checkbox::new(&mut use_ai, "AI review"))
-                    .changed()
-                {
-                    actions.push(Action::SetUseAi(use_ai));
-                }
-                ui.weak(label);
-            }
-            Err(reason) => {
-                let mut off = false;
-                ui.add_enabled(false, egui::Checkbox::new(&mut off, "AI review"));
-                ui.weak(reason);
-            }
-        }
         ui.add_space(12.0);
-        if running {
-            if ui.button("Cancel").clicked() {
-                actions.push(Action::Cancel);
-            }
-            ui.spinner();
-            let stage = st.stage.lock().ok().and_then(|g| *g);
-            ui.label(stage.as_ref().map(stage_label).unwrap_or("Starting…"));
-        } else {
-            let any = st.db || st.api || (st.code && !st.data.repos.is_empty());
-            if ui
-                .add_enabled(any, egui::Button::new("Run audit"))
-                .clicked()
-            {
-                actions.push(Action::Run);
-            }
-        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new(ic::ICON_INFO.codepoint)
+                    .color(style::theme_muted_text(ui.ctx())),
+            );
+            hint(
+                ui,
+                "Nothing is written. Secrets, row values and response bodies never reach the AI or the report.",
+            );
+        });
     });
-    if let Ok(label) = ai
-        && st.code
-        && st.data.settings.use_ai
-        && !st.data.repos.is_empty()
-    {
-        let names: Vec<&str> = st.data.repos.iter().map(|r| r.label.as_str()).collect();
-        ui.weak(format!(
-            "The AI ({label}) will read a private copy of the last commit of: {}.",
-            names.join(", ")
-        ));
-    }
 }
 
-fn result_header(
+/// Tampilan sebelum audit pertama.
+fn empty_state(ui: &mut egui::Ui) {
+    let muted = style::theme_muted_text(ui.ctx());
+    ui.add_space(60.0);
+    ui.vertical_centered(|ui| {
+        ui.label(
+            egui::RichText::new(ic::ICON_SHIELD.codepoint)
+                .size(48.0)
+                .color(muted),
+        );
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("No audit yet").strong().size(17.0));
+        ui.add_space(2.0);
+        ui.label(
+            egui::RichText::new("Choose what to check on the left, then press Run audit.")
+                .color(muted),
+        );
+    });
+}
+
+/// Panel kemajuan selama audit berjalan: progress bar dan daftar langkah.
+fn progress_panel(ui: &mut egui::Ui, st: &State) {
+    let live = st.live.lock().map(|g| g.clone()).unwrap_or_default();
+    let (states, fraction, note) = step_states(&st.plan, &live);
+    let finished = states
+        .iter()
+        .filter(|s| matches!(s, StepState::Done | StepState::Skipped))
+        .count();
+    let cancelling = st.cancel.load(Ordering::SeqCst);
+    let muted = style::theme_muted_text(ui.ctx());
+    let accent = style::theme_info(ui.ctx());
+    let elapsed = st.started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+
+    style::theme_card_frame(ui.ctx()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(ic::ICON_SECURITY.codepoint)
+                    .size(18.0)
+                    .color(accent),
+            );
+            ui.label(
+                egui::RichText::new(if cancelling {
+                    "Cancelling audit…"
+                } else {
+                    "Audit in progress"
+                })
+                .strong()
+                .size(16.0),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} {}",
+                        ic::ICON_TIMER.codepoint,
+                        elapsed_text(elapsed)
+                    ))
+                    .color(muted),
+                );
+            });
+        });
+        ui.label(
+            egui::RichText::new(
+                "Read-only checks. You can keep working; the result appears here when it is done.",
+            )
+            .size(12.0)
+            .color(muted),
+        );
+        ui.add_space(8.0);
+        ui.add(egui::ProgressBar::new(fraction).fill(accent).text(format!(
+            "Step {} of {}  ·  {:.0}%",
+            (finished + 1).min(st.plan.len().max(1)),
+            st.plan.len(),
+            fraction * 100.0
+        )));
+        ui.add_space(10.0);
+
+        egui::ScrollArea::vertical()
+            .max_height(ui.available_height().max(160.0))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for (i, (step, state)) in st.plan.iter().zip(&states).enumerate() {
+                    if i > 0 {
+                        ui.add_space(2.0);
+                    }
+                    step_row(ui, step, *state, note.as_deref(), muted);
+                }
+            });
+    });
+}
+
+fn step_row(
     ui: &mut egui::Ui,
-    st: &State,
-    run: &AuditRun,
-    changes: &RunDiff,
-    actions: &mut Vec<Action>,
+    step: &PlanStep,
+    state: StepState,
+    note: Option<&str>,
+    muted: egui::Color32,
 ) {
-    let settings = &st.data.settings;
-    let verdict = run.verdict(settings);
-    let color = match verdict {
+    let ctx = ui.ctx().clone();
+    let (fill, title) = match state {
+        StepState::Running => (
+            style::theme_info(&ctx).gamma_multiply(0.12),
+            egui::RichText::new(&step.title).strong(),
+        ),
+        StepState::Pending => (
+            egui::Color32::TRANSPARENT,
+            egui::RichText::new(&step.title).color(muted),
+        ),
+        _ => (egui::Color32::TRANSPARENT, egui::RichText::new(&step.title)),
+    };
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(20.0, 18.0),
+                    egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                    |ui| match state {
+                        StepState::Running => {
+                            ui.add(egui::Spinner::new().size(14.0));
+                        }
+                        StepState::Done => {
+                            ui.label(
+                                egui::RichText::new(ic::ICON_CHECK_CIRCLE.codepoint)
+                                    .color(style::theme_success(&ctx)),
+                            );
+                        }
+                        StepState::Skipped => {
+                            ui.label(
+                                egui::RichText::new(ic::ICON_DO_NOT_DISTURB_ON.codepoint)
+                                    .color(muted),
+                            );
+                        }
+                        StepState::Pending => {
+                            ui.label(
+                                egui::RichText::new(ic::ICON_RADIO_BUTTON_UNCHECKED.codepoint)
+                                    .color(muted),
+                            );
+                        }
+                    },
+                );
+                ui.vertical(|ui| {
+                    ui.label(title);
+                    let detail = match (state, note) {
+                        (StepState::Running, Some(n)) if step.item.is_none() => {
+                            format!("{} · now: {n}", step.detail)
+                        }
+                        _ => step.detail.clone(),
+                    };
+                    ui.label(egui::RichText::new(detail).size(11.5).color(muted));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (text, color) = match state {
+                        StepState::Running => ("Running", style::theme_info(&ctx)),
+                        StepState::Done => ("Done", style::theme_success(&ctx)),
+                        StepState::Skipped => ("Skipped", muted),
+                        StepState::Pending => ("Waiting", muted),
+                    };
+                    ui.label(egui::RichText::new(text).size(12.0).color(color));
+                });
+            });
+        });
+}
+
+/// Waktu RFC 3339 dalam zona lokal, mis. "11 Dec 2026, 14:03".
+fn local_time(rfc: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(rfc)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%d %b %Y, %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|_| rfc.to_string())
+}
+
+fn verdict_color(verdict: &str) -> egui::Color32 {
+    match verdict {
         "At risk" => severity_color(Severity::High),
         "Attention" | "Incomplete" => severity_color(Severity::Medium),
         _ => egui::Color32::from_rgb(46, 140, 87),
-    };
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            egui::RichText::new(verdict)
-                .strong()
-                .size(18.0)
-                .color(color),
-        );
-        ui.label(summary_line(run, settings));
-    });
-    ui.horizontal_wrapped(|ui| {
-        if st.data.previous.is_some() {
-            let new = run
-                .open_findings(settings)
-                .iter()
-                .filter(|f| changes.new.contains(&f.fingerprint))
-                .count();
-            ui.label(format!(
-                "{new} new, {} fixed since the previous run",
-                changes.fixed.len()
-            ));
-        } else {
-            ui.label("First audit of this project");
-        }
-        ui.weak(format!("Run {} at {}", run.run_id, run.finished_at));
-    });
-    let mut lines = Vec::new();
-    if run.scopes.contains(&Scope::Database) || run.scopes.contains(&Scope::Api) {
-        lines.push(ai_status_line("Databases and API", &run.ai));
     }
-    if run.scopes.contains(&Scope::Code) {
-        lines.push(ai_status_line("Source code", &run.ai_code));
-    }
-    for l in lines {
-        ui.weak(l);
-    }
-    ui.horizontal(|ui| {
-        #[cfg(not(target_os = "ios"))]
-        if ui
-            .add_enabled(st.export_job.is_none(), egui::Button::new("Export report…"))
-            .clicked()
-        {
-            actions.push(Action::Export);
-        }
-        if let Some(p) = &st.last_export {
-            if ui.button("Open report").clicked() {
-                actions.push(Action::OpenExport);
+}
+
+/// Kartu ringkasan: verdict, jumlah per severity, perubahan sejak run lalu.
+fn summary_card(ui: &mut egui::Ui, st: &State, run: &AuditRun, changes: &RunDiff) {
+    let settings = &st.data.settings;
+    let verdict = run.verdict(settings);
+    let color = verdict_color(verdict);
+    let muted = style::theme_muted_text(ui.ctx());
+    let open = run.open_findings(settings);
+    style::theme_card_frame(ui.ctx()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let icon = if verdict == "Clean" {
+                ic::ICON_GPP_GOOD.codepoint
+            } else {
+                ic::ICON_POLICY.codepoint
+            };
+            ui.label(egui::RichText::new(icon).size(30.0).color(color));
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new(verdict)
+                        .strong()
+                        .size(20.0)
+                        .color(color),
+                );
+                let changed = if st.data.previous.is_some() {
+                    let new = open
+                        .iter()
+                        .filter(|f| changes.new.contains(&f.fingerprint))
+                        .count();
+                    format!(
+                        "{new} new, {} fixed since the previous run",
+                        changes.fixed.len()
+                    )
+                } else {
+                    "First audit of this project".to_string()
+                };
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{}  ·  {}{}",
+                        local_time(&run.finished_at),
+                        run.environment
+                            .as_deref()
+                            .map(|e| format!("{e}  ·  "))
+                            .unwrap_or_default(),
+                        changed
+                    ))
+                    .size(12.0)
+                    .color(muted),
+                );
+            });
+        });
+        ui.add_space(10.0);
+        ui.columns(Severity::ALL.len(), |cols| {
+            for (col, sev) in cols.iter_mut().zip(Severity::ALL.iter()) {
+                let n = open.iter().filter(|f| f.severity == *sev).count();
+                let c = severity_color(*sev);
+                egui::Frame::new()
+                    .fill(c.gamma_multiply(if n > 0 { 0.18 } else { 0.06 }))
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        c.gamma_multiply(if n > 0 { 0.6 } else { 0.2 }),
+                    ))
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(col, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            egui::RichText::new(n.to_string())
+                                .strong()
+                                .size(20.0)
+                                .color(if n > 0 { c } else { muted }),
+                        );
+                        ui.label(egui::RichText::new(sev.label()).size(11.5).color(muted));
+                    });
             }
-            ui.weak(p.display().to_string());
+        });
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} connection(s)  ·  {} request(s)  ·  {} repository(ies)  ·  {} not checked",
+                    run.counts.connections,
+                    run.counts.requests,
+                    run.counts.repositories,
+                    run.skipped.len()
+                ))
+                .size(12.0)
+                .color(muted),
+            );
+        });
+        let mut lines = Vec::new();
+        if run.scopes.contains(&Scope::Database) || run.scopes.contains(&Scope::Api) {
+            lines.push(ai_status_line("Databases and API", &run.ai));
+        }
+        if run.scopes.contains(&Scope::Code) {
+            lines.push(ai_status_line("Source code", &run.ai_code));
+        }
+        lines.extend(run.code_basis.iter().map(|b| b.describe()));
+        if !lines.is_empty() {
+            egui::CollapsingHeader::new(egui::RichText::new("Review details").size(12.0))
+                .id_salt("sa_review_details")
+                .show(ui, |ui| {
+                    for l in lines {
+                        hint(ui, &l);
+                    }
+                    hint(ui, &format!("Run {}", run.run_id));
+                });
         }
     });
 }
@@ -506,7 +1204,7 @@ fn result_header(
 fn finding_body(ui: &mut egui::Ui, f: &Finding) {
     egui::Grid::new(("sa_finding_grid", &f.fingerprint))
         .num_columns(2)
-        .spacing([12.0, 4.0])
+        .spacing([14.0, 6.0])
         .show(ui, |ui| {
             for (k, v) in [
                 ("Category", f.category.label().to_string()),
@@ -515,41 +1213,131 @@ fn finding_body(ui: &mut egui::Ui, f: &Finding) {
                 ("Recommendation", f.advice.clone()),
                 ("Reference", f.reference.clone()),
             ] {
-                ui.strong(k);
+                if v.is_empty() {
+                    continue;
+                }
+                ui.label(
+                    egui::RichText::new(k)
+                        .size(12.0)
+                        .color(style::theme_muted_text(ui.ctx())),
+                );
                 ui.add(egui::Label::new(v).wrap());
                 ui.end_row();
             }
         });
     if let Some(note) = &f.ai {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.strong(format!("AI review ({})", note.verdict.label()));
-            if !note.note.is_empty() {
-                ui.add(egui::Label::new(&note.note).wrap());
-            }
-            if !note.fix.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(mono(&note.fix));
-                    if ui.small_button("Copy fix").clicked() {
-                        ui.ctx().copy_text(note.fix.clone());
-                    }
+        ui.add_space(6.0);
+        let accent = style::theme_info(ui.ctx());
+        egui::Frame::new()
+            .fill(accent.gamma_multiply(0.08))
+            .stroke(egui::Stroke::new(1.0, accent.gamma_multiply(0.35)))
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(ic::ICON_AUTO_AWESOME.codepoint).color(accent));
+                    ui.label(
+                        egui::RichText::new(format!("AI review: {}", note.verdict.label()))
+                            .strong(),
+                    );
                 });
-            }
-            if let Some(s) = note.severity
-                && s != f.severity
-            {
-                ui.weak(format!("AI proposed severity: {}", s.label()));
-            }
-        });
+                if !note.note.is_empty() {
+                    ui.add(egui::Label::new(&note.note).wrap());
+                }
+                if !note.fix.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(mono(&note.fix));
+                        if ui.small_button("Copy fix").clicked() {
+                            ui.ctx().copy_text(note.fix.clone());
+                        }
+                    });
+                }
+                if let Some(s) = note.severity
+                    && s != f.severity
+                {
+                    hint(ui, &format!("AI proposed severity: {}", s.label()));
+                }
+            });
     }
 }
 
 fn severity_tag(ui: &mut egui::Ui, s: Severity) {
-    ui.label(
-        egui::RichText::new(format!(" {} ", s.label()))
-            .color(egui::Color32::WHITE)
-            .background_color(severity_color(s))
-            .strong(),
-    );
+    let c = severity_color(s);
+    egui::Frame::new()
+        .fill(c)
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(s.label().to_uppercase())
+                    .size(10.5)
+                    .strong()
+                    .color(egui::Color32::WHITE),
+            );
+        });
+}
+
+/// Satu baris temuan dalam kartu; klik judul untuk membuka detail.
+fn finding_row(
+    ui: &mut egui::Ui,
+    f: &Finding,
+    expanded: &mut bool,
+    is_new: bool,
+    trailing: impl FnOnce(&mut egui::Ui),
+) {
+    let muted = style::theme_muted_text(ui.ctx());
+    let frame = egui::Frame::new()
+        .fill(if *expanded {
+            ui.visuals().faint_bg_color
+        } else {
+            egui::Color32::TRANSPARENT
+        })
+        .stroke(egui::Stroke::new(
+            1.0,
+            ui.visuals().widgets.noninteractive.bg_stroke.color,
+        ))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(10, 8));
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            severity_tag(ui, f.severity);
+            let arrow = if *expanded {
+                ic::ICON_EXPAND_LESS.codepoint
+            } else {
+                ic::ICON_EXPAND_MORE.codepoint
+            };
+            if ui
+                .add(
+                    egui::Label::new(egui::RichText::new(format!("{}  {arrow}", f.title)).strong())
+                        .sense(egui::Sense::click()),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                *expanded = !*expanded;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                trailing(ui);
+                if is_new {
+                    let c = severity_color(Severity::Low);
+                    style::render_badge(ui, "NEW", c.gamma_multiply(0.2), c);
+                }
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(mono(&f.check).size(11.5).color(muted));
+            ui.label(egui::RichText::new("·").color(muted));
+            ui.label(egui::RichText::new(&f.target).size(11.5).color(muted));
+        });
+        if *expanded {
+            ui.add_space(6.0);
+            ui.separator();
+            finding_body(ui, f);
+        }
+    });
+    ui.add_space(4.0);
 }
 
 fn findings_list(
@@ -559,62 +1347,69 @@ fn findings_list(
     changes: &RunDiff,
     actions: &mut Vec<Action>,
 ) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Scope");
-        egui::ComboBox::from_id_salt("security_audit_scope")
-            .selected_text(st.filter_scope.map(|s| s.label()).unwrap_or("All"))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut st.filter_scope, None, "All");
-                for s in [Scope::Database, Scope::Api, Scope::Code] {
-                    ui.selectable_value(&mut st.filter_scope, Some(s), s.label());
-                }
-            });
-        ui.label("Minimum severity");
-        egui::ComboBox::from_id_salt("security_audit_min")
-            .selected_text(st.min_severity.label())
-            .show_ui(ui, |ui| {
-                for s in Severity::ALL.iter().rev() {
-                    ui.selectable_value(&mut st.min_severity, *s, s.label());
-                }
-            });
-        ui.add(
-            egui::TextEdit::singleline(&mut st.search)
-                .hint_text("Search")
-                .desired_width(180.0),
-        );
-    });
     let open = run.open_findings(&st.data.settings);
     let shown: Vec<&&Finding> = open
         .iter()
         .filter(|f| matches_filter(f, st.filter_scope, st.min_severity, &st.search))
         .collect();
-    ui.strong(format!("Findings ({})", shown.len()));
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(format!("Findings  {}", shown.len()))
+                .strong()
+                .size(15.0),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut st.search)
+                    .hint_text(format!("{} Search", ic::ICON_SEARCH.codepoint))
+                    .desired_width(180.0),
+            );
+            egui::ComboBox::from_id_salt("security_audit_min")
+                .selected_text(format!("Min: {}", st.min_severity.label()))
+                .show_ui(ui, |ui| {
+                    for s in Severity::ALL.iter().rev() {
+                        ui.selectable_value(&mut st.min_severity, *s, s.label());
+                    }
+                });
+            egui::ComboBox::from_id_salt("security_audit_scope")
+                .selected_text(st.filter_scope.map(|s| s.label()).unwrap_or("All scopes"))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut st.filter_scope, None, "All scopes");
+                    for s in [Scope::Database, Scope::Api, Scope::Code] {
+                        ui.selectable_value(&mut st.filter_scope, Some(s), s.label());
+                    }
+                });
+        });
+    });
+    ui.add_space(6.0);
     if shown.is_empty() {
-        ui.weak("None.");
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(ic::ICON_CHECK_CIRCLE.codepoint)
+                    .color(style::theme_success(ui.ctx())),
+            );
+            hint(ui, "No open finding matches the filter.");
+        });
     }
     for f in shown {
         let fp = f.fingerprint.clone();
         let mut expanded = st.expanded.contains(&fp);
-        ui.horizontal_wrapped(|ui| {
-            severity_tag(ui, f.severity);
-            ui.label(mono(&f.check));
+        let is_new = st.data.previous.is_some() && changes.new.contains(&fp);
+        let mut accept = false;
+        finding_row(ui, f, &mut expanded, is_new, |ui| {
             if ui
-                .selectable_label(expanded, egui::RichText::new(&f.title).strong())
+                .small_button("Accept risk…")
+                .on_hover_text("Keep this finding out of the verdict, with a reason")
                 .clicked()
             {
-                expanded = !expanded;
-            }
-            ui.weak(&f.target);
-            if st.data.previous.is_some() && changes.new.contains(&fp) {
-                ui.label(egui::RichText::new("New").color(severity_color(Severity::Low)));
-            }
-            if ui.small_button("Accept…").clicked() {
-                st.accepting = Some((fp.clone(), String::new()));
+                accept = true;
             }
         });
+        if accept {
+            st.accepting = Some((fp.clone(), String::new()));
+        }
         if expanded {
             st.expanded.insert(fp.clone());
-            ui.indent(("sa_detail", &fp), |ui| finding_body(ui, f));
         } else {
             st.expanded.remove(&fp);
         }
@@ -636,12 +1431,12 @@ fn findings_list(
                         actions.push(Action::Accept(String::new(), String::new()));
                     }
                     if !ok {
-                        ui.weak("at least 10 characters");
+                        hint(ui, "at least 10 characters");
                     }
                 });
             });
+            ui.add_space(4.0);
         }
-        ui.add_space(2.0);
     }
 }
 
@@ -651,67 +1446,122 @@ fn lower_sections(ui: &mut egui::Ui, st: &mut State, run: &AuditRun, actions: &m
         .iter()
         .filter(|f| f.source == FindingSource::Ai)
         .collect();
-    egui::CollapsingHeader::new(format!(
-        "AI suggestions (verify before acting) ({})",
-        suggestions.len()
-    ))
+    egui::CollapsingHeader::new(
+        egui::RichText::new(format!("AI suggestions  {}", suggestions.len()))
+            .strong()
+            .size(14.0),
+    )
+    .id_salt("sa_ai_suggestions")
     .default_open(!suggestions.is_empty())
     .show(ui, |ui| {
+        hint(
+            ui,
+            "Found by the AI, not by a rule: verify before acting. They do not change the verdict.",
+        );
+        ui.add_space(4.0);
         if suggestions.is_empty() {
-            ui.weak("None.");
+            hint(ui, "None.");
         }
         for f in suggestions {
-            ui.horizontal_wrapped(|ui| {
-                severity_tag(ui, f.severity);
-                ui.strong(&f.title);
-                ui.weak(&f.target);
-            });
-            ui.indent(("sa_sugg", &f.fingerprint), |ui| finding_body(ui, f));
+            let key = format!("ai:{}", f.fingerprint);
+            let mut expanded = st.expanded.contains(&key);
+            finding_row(ui, f, &mut expanded, false, |_| {});
+            if expanded {
+                st.expanded.insert(key);
+            } else {
+                st.expanded.remove(&key);
+            }
         }
     });
+    ui.add_space(6.0);
     let accepted: Vec<&Finding> = run
         .findings
         .iter()
         .filter(|f| f.source == FindingSource::Rule && st.data.settings.is_accepted(&f.fingerprint))
         .collect();
-    egui::CollapsingHeader::new(format!("Accepted ({})", accepted.len())).show(ui, |ui| {
+    egui::CollapsingHeader::new(
+        egui::RichText::new(format!("Accepted risks  {}", accepted.len()))
+            .strong()
+            .size(14.0),
+    )
+    .id_salt("sa_accepted")
+    .show(ui, |ui| {
         if accepted.is_empty() {
-            ui.weak("None.");
+            hint(ui, "None.");
         }
         for f in accepted {
             let entry = st.data.settings.accepted_entry(&f.fingerprint).cloned();
-            ui.horizontal_wrapped(|ui| {
-                severity_tag(ui, f.severity);
-                ui.label(mono(&f.check));
-                ui.label(&f.title);
-                ui.weak(&f.target);
+            let key = format!("acc:{}", f.fingerprint);
+            let mut expanded = st.expanded.contains(&key);
+            let mut reopen = false;
+            finding_row(ui, f, &mut expanded, false, |ui| {
                 if ui.small_button("Reopen").clicked() {
-                    actions.push(Action::Reopen(f.fingerprint.clone()));
+                    reopen = true;
                 }
             });
+            if reopen {
+                actions.push(Action::Reopen(f.fingerprint.clone()));
+            }
+            if expanded {
+                st.expanded.insert(key);
+            } else {
+                st.expanded.remove(&key);
+            }
             if let Some(e) = entry {
                 ui.indent(("sa_acc", &f.fingerprint), |ui| {
-                    ui.weak(format!("{} ({})", e.reason, e.at));
+                    hint(ui, &format!("Accepted {}: {}", e.at, e.reason));
                 });
             }
         }
     });
-    egui::CollapsingHeader::new(format!("Not checked ({})", run.skipped.len())).show(ui, |ui| {
+    ui.add_space(6.0);
+    egui::CollapsingHeader::new(
+        egui::RichText::new(format!("Not checked  {}", run.skipped.len()))
+            .strong()
+            .size(14.0),
+    )
+    .id_salt("sa_skipped")
+    .show(ui, |ui| {
         if run.skipped.is_empty() {
-            ui.weak("None.");
+            hint(ui, "None.");
         }
-        egui::Grid::new("sa_skipped").striped(true).show(ui, |ui| {
-            for s in &run.skipped {
-                ui.label(mono(&s.check));
-                ui.label(&s.target);
-                ui.add(egui::Label::new(&s.reason).wrap());
-                ui.end_row();
-            }
-        });
+        egui::Grid::new("sa_skipped_grid")
+            .striped(true)
+            .spacing([14.0, 6.0])
+            .show(ui, |ui| {
+                for s in &run.skipped {
+                    ui.label(mono(&s.check));
+                    ui.label(&s.target);
+                    ui.add(egui::Label::new(&s.reason).wrap());
+                    ui.end_row();
+                }
+            });
     });
 }
 
 // ─── Aksi ───────────────────────────────────────────────────────────────────
+
+/// Simpan setup saat berubah, supaya jendela berikutnya terbuka dengan
+/// pilihan yang sama. Hanya ditulis bila berbeda dari yang tersimpan.
+fn persist_setup(t: &mut Tabular, st: &mut State, project: &crate::project::Project) {
+    if !st.loaded || st.run_job.is_some() {
+        return;
+    }
+    let setup = AuditSetup {
+        environment: st.env.clone(),
+        databases: st.db,
+        api: st.api,
+        code: st.code,
+        changed_code_only: st.changed_only,
+    };
+    if st.data.settings.setup.as_ref() == Some(&setup) {
+        return;
+    }
+    let mut next = st.data.settings.clone();
+    next.project_id = project.id.clone();
+    next.setup = Some(setup);
+    save_settings(t, st, next);
+}
 
 fn save_settings(t: &mut Tabular, st: &mut State, next: AuditSettings) {
     match store::save_settings_in(&store::audit_dir(), &next) {
@@ -849,15 +1699,28 @@ fn start_run(t: &mut Tabular, st: &mut State, project: &crate::project::Project,
         repos: st.data.repos.clone(),
         operator: crate::http_tests::operator_and_host().0,
         extra_skipped: st.data.repo_skips.clone(),
+        previous: st.data.latest.clone(),
+        changed_code_only: st.changed_only,
     };
+    st.plan = plan_steps(
+        req.scopes.contains(&Scope::Database),
+        req.scopes.contains(&Scope::Api),
+        req.scopes.contains(&Scope::Code),
+        &req.repos,
+        backend.is_some(),
+    );
+    if st.changed_only {
+        describe_code_review(&mut st.plan, &req.repos, st.data.latest.as_ref());
+    }
+    st.started = Some(std::time::Instant::now());
     st.cancel = Arc::new(AtomicBool::new(false));
-    st.stage = Arc::new(Mutex::new(None));
+    st.live = Arc::new(Mutex::new(Live::default()));
     let cancel = st.cancel.clone();
-    let stage = st.stage.clone();
+    let live = st.live.clone();
     st.run_job = Some(spawn(move || {
-        let mut progress = |s: Stage| {
-            if let Ok(mut g) = stage.lock() {
-                *g = Some(s);
+        let mut progress = |p: Progress| {
+            if let Ok(mut g) = live.lock() {
+                g.push(p);
             }
         };
         let Some((label, backend)) = backend else {
@@ -997,11 +1860,110 @@ mod tests {
     }
 
     #[test]
-    fn stage_labels() {
-        assert_eq!(stage_label(&Stage::Databases), "Reading databases…");
-        assert_eq!(stage_label(&Stage::Api), "Probing API…");
-        assert_eq!(stage_label(&Stage::Code), "Scanning source code…");
-        assert_eq!(stage_label(&Stage::Ai), "AI review…");
-        assert_eq!(stage_label(&Stage::CodeAi), "AI is reading the code…");
+    fn plan_lists_one_row_per_repository_in_run_order() {
+        let repos = vec![
+            RepoTarget {
+                label: "api".into(),
+                root: PathBuf::from("/x/api"),
+            },
+            RepoTarget {
+                label: "web".into(),
+                root: PathBuf::from("/x/web"),
+            },
+        ];
+        let plan = plan_steps(true, true, true, &repos, true);
+        let keys: Vec<(Stage, Option<usize>)> = plan.iter().map(|p| (p.stage, p.item)).collect();
+        assert_eq!(
+            keys,
+            [
+                (Stage::Databases, None),
+                (Stage::Code, Some(0)),
+                (Stage::Code, Some(1)),
+                (Stage::Api, None),
+                (Stage::Ai, None),
+                (Stage::CodeAi, Some(0)),
+                (Stage::CodeAi, Some(1)),
+            ]
+        );
+        assert_eq!(plan[2].title, "Scan web");
+        // Tanpa AI dan tanpa kode: hanya database.
+        assert_eq!(plan_steps(true, false, false, &repos, false).len(), 1);
+    }
+
+    #[test]
+    fn step_states_follow_progress_and_mark_skipped_stages() {
+        let repos = vec![RepoTarget {
+            label: "api".into(),
+            root: PathBuf::from("/x/api"),
+        }];
+        let plan = plan_steps(true, true, true, &repos, true);
+        let mut live = Live::default();
+        let (s, f, _) = step_states(&plan, &live);
+        assert!(s.iter().all(|x| *x == StepState::Pending));
+        assert_eq!(f, 0.0);
+
+        live.push(Progress::Stage(Stage::Databases));
+        live.push(Progress::Item {
+            stage: Stage::Databases,
+            index: 1,
+            total: 2,
+            label: "main".into(),
+        });
+        let (s, f, note) = step_states(&plan, &live);
+        assert_eq!(s[0], StepState::Running);
+        assert_eq!(note.as_deref(), Some("main (2 of 2)"));
+        assert!(f > 0.0 && f < 1.0 / plan.len() as f32);
+
+        // Tahap Ai dilewati runner: langsung ke CodeAi.
+        live.push(Progress::Stage(Stage::Code));
+        live.push(Progress::Stage(Stage::Api));
+        live.push(Progress::Item {
+            stage: Stage::CodeAi,
+            index: 0,
+            total: 1,
+            label: "api".into(),
+        });
+        let (s, _, _) = step_states(&plan, &live);
+        assert_eq!(
+            s,
+            [
+                StepState::Done,
+                StepState::Done,
+                StepState::Done,
+                StepState::Skipped,
+                StepState::Running,
+            ]
+        );
+        live.push(Progress::Stage(Stage::Done));
+        let (s, f, _) = step_states(&plan, &live);
+        assert_eq!(s[4], StepState::Done);
+        assert_eq!(f, 1.0);
+    }
+
+    #[test]
+    fn saved_setup_round_trips_and_old_files_still_load() {
+        let mut settings = AuditSettings {
+            project_id: "p1".into(),
+            ..Default::default()
+        };
+        settings.setup = Some(AuditSetup {
+            environment: Some("Production".into()),
+            databases: false,
+            api: true,
+            code: true,
+            changed_code_only: false,
+        });
+        let json = serde_json::to_string(&settings).unwrap();
+        let back: AuditSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, settings);
+        let old: AuditSettings =
+            serde_json::from_str(r#"{"project_id":"p1","accepted":[],"use_ai":true}"#).unwrap();
+        assert!(old.setup.is_none());
+    }
+
+    #[test]
+    fn elapsed_is_short() {
+        assert_eq!(elapsed_text(7), "7s");
+        assert_eq!(elapsed_text(125), "2m 05s");
     }
 }

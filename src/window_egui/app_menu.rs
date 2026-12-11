@@ -427,10 +427,15 @@ impl Tabular {
                 flat_header_buttons(ui);
                 let metrics =
                     crate::window_egui::device_profile::DeviceUiMetrics::compute(ctx, self.ui_mode);
-                // Pojok kanan: avatar akun / gear. Sisanya untuk switcher
-                // project, menu, dan tombol pin.
+                // Pojok kanan: avatar akun / gear, lalu Diagram, Integration
+                // Testing dan Security Audit. Sisanya untuk switcher project dan menu.
                 let full = ui.max_rect();
-                let account_width = if metrics.is_touch { 46.0 } else { 32.0 };
+                // Avatar + tiga tombol alat (lebar tombol + jarak antar-widget).
+                let account_width = if metrics.is_touch {
+                    46.0 + 3.0 * 46.0
+                } else {
+                    32.0 + 3.0 * 30.0
+                };
                 let (left_rect, right_rect) =
                     full.split_left_right_at_x(full.right() - account_width);
                 let mut right = ui.new_child(
@@ -439,6 +444,7 @@ impl Tabular {
                         .layout(egui::Layout::right_to_left(egui::Align::Center)),
                 );
                 self.render_account_button(&mut right, &metrics);
+                self.render_project_tool_buttons(&mut right, &metrics);
                 let mut left = ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(left_rect)

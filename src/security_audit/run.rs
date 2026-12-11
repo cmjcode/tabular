@@ -15,7 +15,9 @@ use super::code::{CodeFacts, CodeHit, RepoTarget, check_code};
 use super::code_ai::{MAX_CODE_REVIEWED, apply_code_reply};
 use super::db_checks::check_db;
 use super::db_facts::DbFacts;
-use super::model::{AiStatus, AuditRun, Finding, Scope, Skipped, finding_order};
+use super::model::{
+    AiStatus, AuditRun, CodeBasis, Finding, FindingSource, Scope, Skipped, finding_order,
+};
 
 /// Fungsi AI untuk fakta database/API: (system, user) -> balasan.
 pub type AiFn<'a> = &'a dyn Fn(String, String) -> Result<String, String>;
@@ -34,6 +36,10 @@ pub struct AuditRequest {
     pub operator: String,
     /// Lewatan yang sudah diketahui sebelum audit (mis. project hanya punya URL repo).
     pub extra_skipped: Vec<Skipped>,
+    /// Run sebelumnya: dasar tinjauan AI kode yang hanya membaca perubahan.
+    pub previous: Option<AuditRun>,
+    /// AI hanya membaca file yang berubah sejak tinjauan AI sebelumnya.
+    pub changed_code_only: bool,
 }
 
 pub struct AuditDeps<'a> {
@@ -47,6 +53,74 @@ pub struct AuditDeps<'a> {
     pub ai: Option<(&'a str, AiFn<'a>)>,
     /// Giliran AI membaca kode, per repository. None = tidak diminta.
     pub ai_code: Option<(&'a str, CodeAiFn<'a>)>,
+    /// File yang berubah antara commit dan HEAD; None = tidak diketahui
+    /// (AI lalu membaca seluruh repository).
+    pub changed_since: ChangedFn<'a>,
+}
+
+/// (root repository, commit dasar) -> file yang berubah sejak commit itu.
+pub type ChangedFn<'a> = &'a dyn Fn(&std::path::Path, &str, &AtomicBool) -> Option<Vec<String>>;
+
+/// Dasar tinjauan AI sebelumnya untuk repository ini: commit-nya, bila
+/// tinjauan itu lengkap.
+fn previous_basis<'r>(previous: Option<&'r AuditRun>, repo: &str) -> Option<&'r CodeBasis> {
+    previous?
+        .code_basis
+        .iter()
+        .find(|b| b.repo == repo && b.ai_reviewed && b.commit.is_some())
+}
+
+/// Bawa hasil AI run sebelumnya untuk file yang tidak berubah: catatan AI
+/// pada temuan aturan yang sama (fingerprint) dan saran AI di file yang
+/// masih ada. File di `changed` ditinjau ulang, jadi tidak dibawa.
+fn carry_ai_results(
+    previous: &AuditRun,
+    facts: &CodeFacts,
+    changed: &[String],
+    findings: &mut Vec<Finding>,
+) -> usize {
+    let prefix = format!("{} / ", facts.repo);
+    let unchanged = |target: &str| {
+        target.starts_with(&prefix)
+            && super::code::finding_file(target).is_some_and(|f| {
+                !changed.iter().any(|c| c == f) && facts.files.iter().any(|(x, _)| x == f)
+            })
+    };
+    let mut carried = 0;
+    for old in previous
+        .findings
+        .iter()
+        .filter(|f| f.scope == Scope::Code && f.target.starts_with(&prefix))
+    {
+        match old.source {
+            FindingSource::Ai => {
+                if unchanged(&old.target)
+                    && !findings.iter().any(|f| f.fingerprint == old.fingerprint)
+                {
+                    findings.push(old.clone());
+                    carried += 1;
+                }
+            }
+            FindingSource::Rule => {
+                let Some(note) = &old.ai else { continue };
+                // Temuan tanpa file (tingkat repository) juga dibawa: isinya
+                // tidak bergantung pada satu file yang berubah.
+                let keep =
+                    super::code::finding_file(&old.target).is_none() || unchanged(&old.target);
+                if !keep {
+                    continue;
+                }
+                if let Some(f) = findings
+                    .iter_mut()
+                    .find(|f| f.fingerprint == old.fingerprint && f.ai.is_none())
+                {
+                    f.ai = Some(note.clone());
+                    carried += 1;
+                }
+            }
+        }
+    }
+    carried
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,16 +133,32 @@ pub enum Stage {
     Done,
 }
 
+/// Kabar kemajuan audit untuk UI/CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Progress {
+    /// Tahap dimulai.
+    Stage(Stage),
+    /// Item ke-`index` (mulai 0) dari `total` di tahap `stage` mulai dikerjakan:
+    /// satu koneksi database, satu repository yang dipindai, atau satu
+    /// repository yang dibaca AI.
+    Item {
+        stage: Stage,
+        index: usize,
+        total: usize,
+        label: String,
+    },
+}
+
 const CANCELLED: &str = super::model::CANCELLED_REASON;
 
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-fn finish(mut run: AuditRun, progress: &mut dyn FnMut(Stage)) -> AuditRun {
+fn finish(mut run: AuditRun, progress: &mut dyn FnMut(Progress)) -> AuditRun {
     run.findings.sort_by(finding_order);
     run.finished_at = now();
-    progress(Stage::Done);
+    progress(Progress::Stage(Stage::Done));
     run
 }
 
@@ -88,7 +178,7 @@ fn cancelled(cancel: &AtomicBool, run: &mut AuditRun) -> bool {
 pub fn run_audit(
     req: &AuditRequest,
     deps: &AuditDeps<'_>,
-    progress: &mut dyn FnMut(Stage),
+    progress: &mut dyn FnMut(Progress),
     cancel: &AtomicBool,
 ) -> AuditRun {
     let started = chrono::Utc::now();
@@ -114,7 +204,7 @@ pub fn run_audit(
 
     // 1. Database.
     if has(Scope::Database) {
-        progress(Stage::Databases);
+        progress(Progress::Stage(Stage::Databases));
         match (deps.db_facts)(&req.project, req.environment.as_deref()) {
             Ok(facts) => {
                 for f in &facts {
@@ -140,12 +230,18 @@ pub fn run_audit(
     // 2. Repository: route untuk inventaris API, temuan hanya untuk scope Code.
     if has(Scope::Api) || has(Scope::Code) {
         if !req.repos.is_empty() {
-            progress(Stage::Code);
+            progress(Progress::Stage(Stage::Code));
         }
-        for target in &req.repos {
+        for (index, target) in req.repos.iter().enumerate() {
             if cancel.load(Ordering::SeqCst) {
                 break;
             }
+            progress(Progress::Item {
+                stage: Stage::Code,
+                index,
+                total: req.repos.len(),
+                label: target.label.clone(),
+            });
             let (facts, hits) = (deps.code)(target, cancel);
             if has(Scope::Code) {
                 run.targets.push(match &facts.commit {
@@ -175,7 +271,7 @@ pub fn run_audit(
 
     // 3. API.
     if has(Scope::Api) {
-        progress(Stage::Api);
+        progress(Progress::Stage(Stage::Api));
         let requests = (deps.requests)(&req.project);
         let routes: Vec<(String, String, String)> = repos
             .iter()
@@ -217,7 +313,7 @@ pub fn run_audit(
     // 4. AI atas fakta database dan API.
     if let Some((label, ask)) = deps.ai {
         if !db.is_empty() || api.as_ref().is_some_and(|a| !a.requests.is_empty()) {
-            progress(Stage::Ai);
+            progress(Progress::Stage(Stage::Ai));
             let reviewed: Vec<Finding> = run
                 .findings
                 .iter()
@@ -246,31 +342,92 @@ pub fn run_audit(
         }
     }
 
-    // 5. AI yang membaca kode, per repository.
+    // 5. AI yang membaca kode, per repository. Dengan `changed_code_only`
+    // AI hanya membaca file yang berubah sejak tinjauan AI sebelumnya;
+    // hasil AI untuk file lain dibawa dari run sebelumnya.
+    if has(Scope::Code) {
+        run.code_basis = repos
+            .iter()
+            .map(|(f, _)| CodeBasis {
+                repo: f.repo.clone(),
+                commit: f.commit.clone(),
+                ..Default::default()
+            })
+            .collect();
+    }
     if let (Some((label, ask)), true) = (deps.ai_code, has(Scope::Code)) {
         if !repos.is_empty() {
-            progress(Stage::CodeAi);
+            progress(Progress::Stage(Stage::CodeAi));
             let mut used = false;
             let mut first_error: Option<String> = None;
-            for (facts, _) in &repos {
+            let previous = req.previous.as_ref().filter(|_| req.changed_code_only);
+            for (index, (facts, _)) in repos.iter().enumerate() {
                 if cancel.load(Ordering::SeqCst) {
                     break;
+                }
+                progress(Progress::Item {
+                    stage: Stage::CodeAi,
+                    index,
+                    total: repos.len(),
+                    label: facts.repo.clone(),
+                });
+                // Hanya perubahan bila ada dasar dan git bisa menyebut bedanya.
+                let delta = previous_basis(previous, &facts.repo).and_then(|b| {
+                    let since = b.commit.clone()?;
+                    let changed = if facts.commit.as_deref() == Some(since.as_str()) {
+                        Vec::new()
+                    } else {
+                        (deps.changed_since)(&facts.root, &since, cancel)?
+                    };
+                    Some((since, changed))
+                });
+                let mut focused = facts.clone();
+                if let (Some((since, changed)), Some(prev)) = (&delta, previous) {
+                    carry_ai_results(prev, facts, changed, &mut run.findings);
+                    focused.focus = Some(changed.clone());
+                    focused.focus_since = Some(since.clone());
                 }
                 let prefix = format!("{} / ", facts.repo);
                 let mine: Vec<Finding> = run
                     .findings
                     .iter()
-                    .filter(|f| f.scope == Scope::Code && f.target.starts_with(&prefix))
+                    .filter(|f| {
+                        f.scope == Scope::Code
+                            && f.source == FindingSource::Rule
+                            && f.target.starts_with(&prefix)
+                            && match super::code::finding_file(&f.target) {
+                                Some(file) => focused.in_focus(file),
+                                None => f.ai.is_none(),
+                            }
+                    })
                     .cloned()
                     .collect();
+                let basis = run.code_basis.iter_mut().find(|b| b.repo == facts.repo);
+                if let (Some(b), Some((since, changed))) = (basis, &delta) {
+                    b.since = Some(since.clone());
+                    b.changed_files = changed.len();
+                }
+                // Tidak ada yang berubah dan tidak ada temuan baru: AI tidak dipanggil.
+                if delta.as_ref().is_some_and(|(_, c)| c.is_empty()) && mine.is_empty() {
+                    used = true;
+                    if let Some(b) = run.code_basis.iter_mut().find(|b| b.repo == facts.repo) {
+                        b.ai_reviewed = true;
+                    }
+                    continue;
+                }
                 let ids: Vec<String> = review_order(&mine)
                     .into_iter()
                     .take(MAX_CODE_REVIEWED)
                     .collect();
-                match ask(facts, &mine)
-                    .and_then(|reply| apply_code_reply(&reply, &mut run.findings, &ids, facts))
+                match ask(&focused, &mine)
+                    .and_then(|reply| apply_code_reply(&reply, &mut run.findings, &ids, &focused))
                 {
-                    Ok(_) => used = true,
+                    Ok(_) => {
+                        used = true;
+                        if let Some(b) = run.code_basis.iter_mut().find(|b| b.repo == facts.repo) {
+                            b.ai_reviewed = true;
+                        }
+                    }
                     Err(e) => {
                         first_error.get_or_insert(e);
                     }
@@ -298,11 +455,15 @@ pub fn run_and_save(
     req: &AuditRequest,
     ai: Option<(&str, AiFn<'_>)>,
     ai_code: Option<(&str, CodeAiFn<'_>)>,
-    progress: &mut dyn FnMut(Stage),
+    progress: &mut dyn FnMut(Progress),
     cancel: &AtomicBool,
 ) -> Result<AuditRun, String> {
+    // Kemajuan dipakai bersama oleh runner dan pembaca fakta database (per
+    // koneksi); keduanya tidak pernah memanggilnya bersamaan.
+    let progress = std::cell::RefCell::new(progress);
     let db_facts = |project: &crate::project::Project, env: Option<&str>| {
-        crate::runtime::block_on(async {
+        let unavailable = || "async runtime unavailable".to_string();
+        let (session, conns) = crate::runtime::block_on(async {
             let pool = crate::agent::core::open_cache_pool()
                 .await
                 .map_err(|e| e.to_string())?;
@@ -311,13 +472,24 @@ pub fn run_and_save(
                 .audit_project_connections(project, env)
                 .await
                 .map_err(|e| e.to_string())?;
-            let mut out = Vec::with_capacity(conns.len());
-            for (id, _name) in conns {
-                out.push(session.audit_db_facts(id).await);
-            }
-            Ok::<_, String>(out)
+            Ok::<_, String>((session, conns))
         })
-        .ok_or_else(|| "async runtime unavailable".to_string())?
+        .ok_or_else(unavailable)??;
+        // Per koneksi di luar blok async: callback kemajuan bukan `Send`.
+        let total = conns.len();
+        let mut out = Vec::with_capacity(total);
+        for (index, (id, name)) in conns.into_iter().enumerate() {
+            if let Ok(mut p) = progress.try_borrow_mut() {
+                (*p)(Progress::Item {
+                    stage: Stage::Databases,
+                    index,
+                    total,
+                    label: name,
+                });
+            }
+            out.push(crate::runtime::block_on(session.audit_db_facts(id)).ok_or_else(unavailable)?);
+        }
+        Ok::<_, String>(out)
     };
     let requests = |project: &crate::project::Project| {
         super::api::project_requests(project, &crate::http_collection::load_workspaces())
@@ -329,8 +501,18 @@ pub fn run_and_save(
         code: &super::code::scan_repo,
         ai,
         ai_code,
+        changed_since: &crate::repo_scan::changed_files,
     };
-    let run = run_audit(req, &deps, progress, cancel);
+    let run = run_audit(
+        req,
+        &deps,
+        &mut |p| {
+            if let Ok(mut f) = progress.try_borrow_mut() {
+                (*f)(p);
+            }
+        },
+        cancel,
+    );
     super::store::save_run_in(&super::store::audit_dir(), &run)?;
     Ok(run)
 }
@@ -457,12 +639,17 @@ mod tests {
             code,
             ai,
             ai_code,
+            changed_since: &|_, _, _| None,
         };
         let stages = RefCell::new(Vec::new());
         let run = run_audit(
             req,
             &deps,
-            &mut |s| stages.borrow_mut().push(s),
+            &mut |p| {
+                if let Progress::Stage(s) = p {
+                    stages.borrow_mut().push(s);
+                }
+            },
             &AtomicBool::new(false),
         );
         (run, stages.into_inner())
@@ -520,6 +707,194 @@ mod tests {
         assert!(run.targets.contains(&"api: https://api.test".to_string()));
         assert_eq!(run.project_name, "Shop");
         assert!(!run.run_id.is_empty() && !run.finished_at.is_empty());
+    }
+
+    /// Repo "shop" dengan dua file; temuan injeksi di a.py.
+    fn shop_scan(
+        commit: &'static str,
+    ) -> impl Fn(&RepoTarget, &AtomicBool) -> (CodeFacts, Vec<CodeHit>) {
+        move |t: &RepoTarget, _: &AtomicBool| {
+            let facts = CodeFacts {
+                repo: t.label.clone(),
+                files: vec![("src/a.py".into(), 20), ("src/b.py".into(), 20)],
+                tracked: Some(vec![]),
+                commit: Some(commit.into()),
+                ..Default::default()
+            };
+            let hits = crate::security_audit::code::scan_text(
+                "src/a.py",
+                "q = \"SELECT * FROM t WHERE id = \" + uid",
+            );
+            (facts, hits)
+        }
+    }
+
+    fn shop_request(previous: Option<AuditRun>) -> AuditRequest {
+        let mut req = request(vec![Scope::Code]);
+        req.repos = vec![RepoTarget {
+            label: "shop".into(),
+            root: PathBuf::from("/nonexistent/shop"),
+        }];
+        req.previous = previous;
+        req.changed_code_only = true;
+        req
+    }
+
+    fn run_code(
+        req: &AuditRequest,
+        commit: &'static str,
+        changed: &dyn Fn(&std::path::Path, &str, &AtomicBool) -> Option<Vec<String>>,
+        ai: &dyn Fn(&CodeFacts, &[Finding]) -> Result<String, String>,
+    ) -> AuditRun {
+        let scan = shop_scan(commit);
+        let deps = AuditDeps {
+            db_facts: &|_, _| panic!("no db"),
+            requests: &|_| panic!("no api"),
+            send: &|_| panic!("no send"),
+            code: &scan,
+            ai: None,
+            ai_code: Some(("Agent", ai)),
+            changed_since: changed,
+        };
+        run_audit(req, &deps, &mut |_| {}, &AtomicBool::new(false))
+    }
+
+    #[test]
+    fn changed_code_only_reviews_changes_and_keeps_earlier_ai_results() {
+        // Run pertama: tanpa dasar, AI membaca seluruh repository.
+        let first_ai = |f: &CodeFacts, findings: &[Finding]| -> Result<String, String> {
+            assert!(f.focus.is_none());
+            assert_eq!(findings.len(), 1);
+            Ok(r#"{"review":[{"id":"c1","verdict":"confirmed","note":"n","fix":"x"}],
+                   "suggestions":[{"category":"access","severity":"medium","title":"No owner check","file":"src/b.py","line":3,"evidence":"e","advice":"a"}]}"#.into())
+        };
+        let first = run_code(
+            &shop_request(None),
+            "aaaaaaaaaaaa",
+            &|_, _, _| panic!("no base"),
+            &first_ai,
+        );
+        assert_eq!(first.code_basis[0].commit.as_deref(), Some("aaaaaaaaaaaa"));
+        assert!(first.code_basis[0].ai_reviewed && first.code_basis[0].since.is_none());
+
+        // Commit sama: AI tidak dipanggil, hasil lama dibawa.
+        let same = run_code(
+            &shop_request(Some(first.clone())),
+            "aaaaaaaaaaaa",
+            &|_, _, _| panic!("no diff needed"),
+            &|_, _| panic!("AI must not run"),
+        );
+        assert!(same.findings.iter().any(|f| f.check == "AI"));
+        assert!(
+            same.findings
+                .iter()
+                .any(|f| f.check == "CODE-INJ-001" && f.ai.is_some())
+        );
+        assert_eq!(same.code_basis[0].since.as_deref(), Some("aaaaaaaaaaaa"));
+        assert!(same.code_basis[0].ai_reviewed);
+
+        // b.py berubah: AI hanya membaca b.py; catatan a.py dibawa, saran lama di b.py tidak.
+        let calls = Cell::new(0);
+        let second_ai = |f: &CodeFacts, findings: &[Finding]| -> Result<String, String> {
+            calls.set(calls.get() + 1);
+            assert_eq!(f.focus.as_deref(), Some(&["src/b.py".to_string()][..]));
+            assert!(findings.is_empty(), "a.py did not change");
+            Ok(r#"{"review":[],"suggestions":[{"category":"access","severity":"low","title":"Other","file":"src/a.py","line":2,"evidence":"e","advice":"a"}]}"#.into())
+        };
+        let second = run_code(
+            &shop_request(Some(first.clone())),
+            "bbbbbbbbbbbb",
+            &|_, since, _| {
+                assert_eq!(since, "aaaaaaaaaaaa");
+                Some(vec!["src/b.py".into()])
+            },
+            &second_ai,
+        );
+        assert_eq!(calls.get(), 1);
+        let inj = second
+            .findings
+            .iter()
+            .find(|f| f.check == "CODE-INJ-001")
+            .unwrap();
+        assert!(inj.ai.is_some(), "note on the unchanged file is kept");
+        // Saran di luar file yang berubah ditolak; saran lama di b.py dibuang.
+        assert!(
+            !second
+                .findings
+                .iter()
+                .any(|f| f.source == FindingSource::Ai)
+        );
+        assert_eq!(second.code_basis[0].changed_files, 1);
+
+        // Tanpa pilihan "only changed": seluruh repository lagi.
+        let mut full = shop_request(Some(first));
+        full.changed_code_only = false;
+        let full_run = run_code(
+            &full,
+            "bbbbbbbbbbbb",
+            &|_, _, _| panic!("no diff"),
+            &|f, _| {
+                assert!(f.focus.is_none());
+                Ok(r#"{"review":[],"suggestions":[]}"#.into())
+            },
+        );
+        assert!(full_run.code_basis[0].since.is_none());
+    }
+
+    #[test]
+    fn progress_reports_each_repository_for_scan_and_ai() {
+        let mut req = request(vec![Scope::Code]);
+        req.repos = ["api", "web"]
+            .iter()
+            .map(|l| RepoTarget {
+                label: (*l).into(),
+                root: PathBuf::from(format!("/nonexistent/{l}")),
+            })
+            .collect();
+        let code = |t: &RepoTarget, _: &AtomicBool| {
+            let facts = CodeFacts {
+                repo: t.label.clone(),
+                ..Default::default()
+            };
+            (facts, Vec::new())
+        };
+        let ai_code = |_f: &CodeFacts, _: &[Finding]| -> Result<String, String> {
+            Ok(r#"{"review":[],"suggestions":[]}"#.into())
+        };
+        let deps = AuditDeps {
+            db_facts: &|_, _| panic!("no db"),
+            requests: &|_| panic!("no api"),
+            send: &|_| panic!("no send"),
+            code: &code,
+            ai: None,
+            ai_code: Some(("Agent", &ai_code)),
+            changed_since: &|_, _, _| None,
+        };
+        let events = RefCell::new(Vec::new());
+        run_audit(
+            &req,
+            &deps,
+            &mut |p| events.borrow_mut().push(p),
+            &AtomicBool::new(false),
+        );
+        let item = |stage, index: usize, label: &str| Progress::Item {
+            stage,
+            index,
+            total: 2,
+            label: label.into(),
+        };
+        assert_eq!(
+            events.into_inner(),
+            vec![
+                Progress::Stage(Stage::Code),
+                item(Stage::Code, 0, "api"),
+                item(Stage::Code, 1, "web"),
+                Progress::Stage(Stage::CodeAi),
+                item(Stage::CodeAi, 0, "api"),
+                item(Stage::CodeAi, 1, "web"),
+                Progress::Stage(Stage::Done),
+            ]
+        );
     }
 
     #[test]
@@ -838,13 +1213,14 @@ mod tests {
             code: &no_code,
             ai: None,
             ai_code: None,
+            changed_since: &|_, _, _| None,
         };
         let cancel = AtomicBool::new(false);
         let run = run_audit(
             &request(vec![Scope::Database, Scope::Api]),
             &deps,
-            &mut |s| {
-                if s == Stage::Databases {
+            &mut |p| {
+                if p == Progress::Stage(Stage::Databases) {
                     cancel.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
             },

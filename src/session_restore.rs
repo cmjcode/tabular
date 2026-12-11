@@ -75,6 +75,7 @@ fn is_plain_query_tab(tab: &crate::models::structs::QueryTab) -> bool {
         && tab.compare_state.is_none()
         && tab.integration_test_state.is_none()
         && tab.file_viewer_state.is_none()
+        && tab.security_audit_state.is_none()
         && !tab.is_table_browse_mode
 }
 

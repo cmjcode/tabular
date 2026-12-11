@@ -570,6 +570,7 @@ pub(crate) fn open_query_file(
         compare_state: None,
         integration_test_state: None,
         file_viewer_state: None,
+        security_audit_state: None,
         tx_mode: false,
         tx_active: false,
         session: None,

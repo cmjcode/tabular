@@ -225,6 +225,9 @@ pub struct AuditRun {
     pub ai_code: AiStatus,
     #[serde(default)]
     pub counts: RunCounts,
+    /// Per repository: commit yang diaudit dan seberapa banyak yang dibaca AI.
+    #[serde(default)]
+    pub code_basis: Vec<CodeBasis>,
 }
 
 /// Urutan tampilan temuan: severity turun, lalu check, lalu target.
@@ -399,6 +402,75 @@ pub struct AuditSettings {
     pub accepted: Vec<Accepted>,
     #[serde(default = "yes")]
     pub use_ai: bool,
+    /// Pilihan terakhir di jendela audit, dipulihkan saat dibuka lagi.
+    #[serde(default)]
+    pub setup: Option<AuditSetup>,
+}
+
+/// Setup audit yang disimpan per project.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuditSetup {
+    #[serde(default)]
+    pub environment: Option<String>,
+    #[serde(default = "yes")]
+    pub databases: bool,
+    #[serde(default = "yes")]
+    pub api: bool,
+    #[serde(default = "yes")]
+    pub code: bool,
+    /// AI hanya membaca kode yang berubah sejak tinjauan AI terakhir.
+    #[serde(default = "yes")]
+    pub changed_code_only: bool,
+}
+
+impl Default for AuditSetup {
+    fn default() -> Self {
+        Self {
+            environment: None,
+            databases: true,
+            api: true,
+            code: true,
+            changed_code_only: true,
+        }
+    }
+}
+
+/// Dasar giliran AI kode untuk satu repository dalam satu run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CodeBasis {
+    pub repo: String,
+    /// HEAD pendek yang dipindai; None bila bukan repo git.
+    #[serde(default)]
+    pub commit: Option<String>,
+    /// Commit tinjauan AI sebelumnya bila hanya perubahan yang dibaca;
+    /// None = AI membaca seluruh repository (atau tidak membaca sama sekali).
+    #[serde(default)]
+    pub since: Option<String>,
+    /// Jumlah file yang berubah sejak `since`.
+    #[serde(default)]
+    pub changed_files: usize,
+    /// Tinjauan AI untuk repository ini lengkap sampai `commit` (dipakai
+    /// sebagai dasar run berikutnya).
+    #[serde(default)]
+    pub ai_reviewed: bool,
+}
+
+impl CodeBasis {
+    /// Kalimat untuk UI dan laporan.
+    pub fn describe(&self) -> String {
+        match (&self.since, self.ai_reviewed) {
+            (Some(since), true) if self.changed_files == 0 => format!(
+                "{}: no change since {since}, the previous AI review was kept",
+                self.repo
+            ),
+            (Some(since), true) => format!(
+                "{}: AI read {} file(s) changed since {since}",
+                self.repo, self.changed_files
+            ),
+            (None, true) => format!("{}: AI read the whole repository", self.repo),
+            _ => format!("{}: no AI review", self.repo),
+        }
+    }
 }
 
 impl Default for AuditSettings {
@@ -407,6 +479,7 @@ impl Default for AuditSettings {
             project_id: String::new(),
             accepted: Vec::new(),
             use_ai: true,
+            setup: None,
         }
     }
 }

@@ -109,6 +109,31 @@ pub struct CodeFacts {
     pub commit: Option<String>,
     pub truncated: bool,
     pub skipped: Vec<Skipped>,
+    /// Bila Some: hanya file ini (berubah sejak `focus_since`) yang ditinjau AI.
+    #[serde(skip)]
+    pub focus: Option<Vec<String>>,
+    #[serde(skip)]
+    pub focus_since: Option<String>,
+}
+
+impl CodeFacts {
+    /// File ini termasuk yang ditinjau AI (semua file bila tanpa fokus).
+    pub fn in_focus(&self, file: &str) -> bool {
+        self.focus
+            .as_ref()
+            .is_none_or(|f| f.iter().any(|x| x == file))
+    }
+}
+
+/// Path file dari target temuan kode "repo / path:line" atau "repo / path".
+pub fn finding_file(target: &str) -> Option<&str> {
+    let rest = target.split_once(" / ")?.1;
+    let file = rest
+        .rsplit_once(':')
+        .filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit()))
+        .map_or(rest, |(p, _)| p);
+    let file = file.split(" # ").next().unwrap_or(file);
+    (!file.is_empty()).then_some(file)
 }
 
 #[derive(Debug, Clone, PartialEq)]

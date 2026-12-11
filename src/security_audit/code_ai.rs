@@ -103,17 +103,39 @@ pub fn build_code_prompts(
         }
         _ => system.push_str("You cannot open files. Work only from the source code below."),
     }
+    if facts.focus.is_some() {
+        let _ = write!(
+            system,
+            "\nThis is a follow-up review: only the files listed under \"Changed files\" changed since the last review (commit {}). Read those files, and other files only when you need them to understand a change. Report suggestions only in the changed files.",
+            facts.focus_since.as_deref().unwrap_or("unknown")
+        );
+    }
     let ids: Vec<String> = review_order(findings)
         .into_iter()
         .take(MAX_CODE_REVIEWED)
         .collect();
     let mut user = format!("Repository: {}\n\n", facts.repo);
+    if let Some(focus) = &facts.focus {
+        user.push_str("## Changed files\n");
+        for f in focus.iter().take(MAX_ROUTES_IN_PROMPT) {
+            let _ = writeln!(user, "{}", one_line(f));
+        }
+        if focus.len() > MAX_ROUTES_IN_PROMPT {
+            let _ = writeln!(user, "(and {} more)", focus.len() - MAX_ROUTES_IN_PROMPT);
+        }
+        user.push('\n');
+    }
     user.push_str(&findings_section(findings, &ids, 'c'));
     user.push_str("\n## Routes\n");
-    if facts.routes.is_empty() {
+    let routes: Vec<&(String, String, String)> = facts
+        .routes
+        .iter()
+        .filter(|(_, _, src)| facts.in_focus(crate::repo_endpoints::source_file(src)))
+        .collect();
+    if routes.is_empty() {
         user.push_str("(none found)\n");
     }
-    for (m, p, src) in facts.routes.iter().take(MAX_ROUTES_IN_PROMPT) {
+    for (m, p, src) in routes.into_iter().take(MAX_ROUTES_IN_PROMPT) {
         let _ = writeln!(user, "{m} {} | {src}", one_line(p));
     }
     if mode == PromptMode::Snippets && !snippets.is_empty() {
@@ -165,7 +187,7 @@ pub fn apply_code_reply(
         let known = facts
             .files
             .iter()
-            .find(|(f, _)| f == file)
+            .find(|(f, _)| f == file && facts.in_focus(f))
             .filter(|(_, n)| line >= 1 && line <= i64::from(*n));
         let (Some(category), Some(severity), Some((file, _))) = (category, severity, known) else {
             dropped += 1;
@@ -230,7 +252,8 @@ pub(crate) fn snippet_files(facts: &CodeFacts, findings: &[Finding]) -> Vec<Stri
     files.sort();
     files.dedup();
     files.retain(|f| {
-        !crate::security_audit::code::is_secret_file(f)
+        facts.in_focus(f)
+            && !crate::security_audit::code::is_secret_file(f)
             && facts
                 .tracked
                 .as_ref()
@@ -351,6 +374,34 @@ mod tests {
         assert!(ws.allowed_tools.is_empty());
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn changed_files_lists_only_files_changed_since_a_commit() {
+        let repo = tmp("changed");
+        std::fs::write(repo.join("a.py"), "a = 1\n").unwrap();
+        std::fs::write(repo.join("b.py"), "b = 1\n").unwrap();
+        git(&repo, &["init", "--quiet"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "--quiet", "-m", "one"]);
+        let cancel = AtomicBool::new(false);
+        let base = crate::repo_scan::head_commit(&repo, &cancel).expect("head");
+        std::fs::write(repo.join("b.py"), "b = 2\n").unwrap();
+        git(&repo, &["commit", "--quiet", "-am", "two"]);
+        assert_eq!(
+            crate::repo_scan::changed_files(&repo, &base, &cancel),
+            Some(vec!["b.py".to_string()])
+        );
+        // Bukan hash atau commit yang tidak ada: tidak diketahui.
+        assert_eq!(
+            crate::repo_scan::changed_files(&repo, "--all", &cancel),
+            None
+        );
+        assert_eq!(
+            crate::repo_scan::changed_files(&repo, "0123456789ab", &cancel),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     #[test]

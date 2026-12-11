@@ -333,6 +333,9 @@ pub fn build(run: &AuditRun, settings: &AuditSettings, previous: Option<&AuditRu
     }
     if ran(Scope::Code) {
         ai_lines.push(ai_line("AI review of source code", &run.ai_code));
+        if ai_ran(&run.ai_code) {
+            ai_lines.extend(run.code_basis.iter().map(|b| b.describe()));
+        }
     }
 
     let fixed = previous
@@ -1221,6 +1224,7 @@ mod tests {
             code: &code,
             ai: None,
             ai_code: None,
+            changed_since: &|_, _, _| None,
         };
         let run = run_audit(&req, &deps, &mut |_| {}, &AtomicBool::new(false));
         assert!(run.findings.iter().any(|f| f.check.starts_with("CODE-SEC")));

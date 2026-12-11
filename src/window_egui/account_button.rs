@@ -9,6 +9,105 @@ use super::Tabular;
 use crate::window_egui::device_profile::DeviceUiMetrics;
 
 impl Tabular {
+    /// Tombol Diagram, Integration Testing dan Security Audit project aktif,
+    /// dipasang di samping avatar (layout kanan-ke-kiri: Diagram paling
+    /// dekat ke avatar). Menyala saat tabnya aktif, berwarna aksen saat
+    /// sedang berjalan.
+    pub(crate) fn render_project_tool_buttons(
+        &mut self,
+        ui: &mut egui::Ui,
+        metrics: &DeviceUiMetrics,
+    ) {
+        let size = if metrics.is_touch {
+            [42.0, 38.0]
+        } else {
+            [28.0, 26.0]
+        };
+        let icon_size = if metrics.is_touch { 18.0 } else { 14.0 };
+        // Rapat dengan avatar dan satu sama lain.
+        ui.spacing_mut().item_spacing.x = if metrics.is_touch { 4.0 } else { 2.0 };
+        let tab = self.query_tabs.get(self.active_tab_index);
+        let it_active = tab.is_some_and(|t| t.integration_test_state.is_some());
+        let dg_active = tab.is_some_and(|t| t.diagram_state.is_some());
+        let sa_active = tab.is_some_and(|t| t.security_audit_state.is_some());
+        let it_running = self.integration_tests.runs.values().any(|j| j.is_running());
+        let sa_running = super::security_audit_ui::is_running(ui.ctx());
+
+        let tool =
+            |ui: &mut egui::Ui, icon: &egui_icons::MaterialIcon, active: bool, running: bool| {
+                let accent = super::style::theme_accent(ui.ctx());
+                let label = icon.rich_text().size(icon_size).color(if active {
+                    egui::Color32::WHITE
+                } else if running {
+                    accent
+                } else {
+                    ui.visuals().text_color()
+                });
+                ui.add_sized(
+                    size,
+                    egui::Button::new(label)
+                        .fill(if active {
+                            accent
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
+                        .stroke(egui::Stroke::NONE)
+                        .corner_radius(egui::CornerRadius::same(5)),
+                )
+            };
+
+        if tool(ui, &egui_icons::icons::ICON_SCHEMA, dg_active, false)
+            .on_hover_text("Database diagram of this project")
+            .clicked()
+        {
+            self.open_project_diagram();
+        }
+        if tool(
+            ui,
+            &egui_icons::icons::ICON_FACT_CHECK,
+            it_active,
+            it_running,
+        )
+        .on_hover_text(if it_running {
+            "Integration Testing (a run is in progress)"
+        } else {
+            "Integration Testing for this project"
+        })
+        .clicked()
+        {
+            super::integration_test_ui::open_for_active_project(self);
+        }
+        if tool(ui, &egui_icons::icons::ICON_SECURITY, sa_active, sa_running)
+            .on_hover_text(if sa_running {
+                "Security Audit (an audit is running)"
+            } else {
+                "Security Audit for this project"
+            })
+            .clicked()
+        {
+            let ctx = ui.ctx().clone();
+            super::security_audit_ui::open_for_active_project(self, &ctx);
+        }
+    }
+
+    /// Buka diagram database bawaan project aktif
+    /// ([`crate::project::Project::default_diagram_target`]).
+    fn open_project_diagram(&mut self) {
+        super::project_ui::ensure_loaded(self);
+        let Some(p) = super::project_ui::active(self).cloned() else {
+            self.toasts
+                .error("Select a project first: the diagram belongs to a project.".to_string());
+            return;
+        };
+        match p.default_diagram_target(&self.connections) {
+            Some((conn_id, db)) => self.open_database_diagram(conn_id, db),
+            None => self.toasts.info(format!(
+                "{} has no SQL connection with a default database. Set the database on one of its connections.",
+                p.name
+            )),
+        }
+    }
+
     /// Gambar tombol avatar (bila login) atau gear, dan popup menunya.
     pub(crate) fn render_account_button(&mut self, ui: &mut egui::Ui, metrics: &DeviceUiMetrics) {
         // 1. Gear menu or User Avatar button (Rightmost)

@@ -27,6 +27,7 @@ fn tab_uses_db_context(t: &Tabular) -> bool {
             && tab.compare_state.is_none()
             && tab.integration_test_state.is_none()
             && tab.file_viewer_state.is_none()
+            && tab.security_audit_state.is_none()
     })
 }
 

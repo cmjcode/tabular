@@ -1604,11 +1604,13 @@ impl Tabular {
                     }
                     if crate::window_chrome::integrated_title_bar() {
                         // macOS: switcher project dan akun ada di header; grup
-                        // kanan tinggal tombol AI dan Integration Testing.
+                        // kanan tinggal tombol AI (Integration Testing dan Security Audit
+                        // di header, di samping avatar).
                         // Picker koneksi/database pindah ke sini, di samping AI.
                         let pickers =
                             crate::window_egui::db_context_bar::inline_width(self, ctx);
-                        let base = if metrics.is_touch { 110.0 } else { 80.0 };
+                        // Hanya tombol AI; Integration Testing dan Security Audit di header.
+                        let base = if metrics.is_touch { 64.0 } else { 50.0 };
                         selectors_width = (base + pickers).min((available_width - 180.0).max(base));
                         left_width = available_width - selectors_width;
                     }
@@ -2395,6 +2397,8 @@ impl Tabular {
                             // 1. Tombol akun (avatar) / gear, paling kanan. Di macOS pindah ke header.
                             if !crate::window_chrome::integrated_title_bar() {
                                 self.render_account_button(ui, &metrics);
+                                // Security Audit dan Integration Testing di samping avatar.
+                                self.render_project_tool_buttons(ui, &metrics);
                                 add_divider(ui);
                             }
 
@@ -2444,47 +2448,6 @@ impl Tabular {
                                 crate::window_egui::project_ui::render_switcher(self, ui);
                             }
 
-                            // 4. Integration Testing, tepat di sebelah nama project.
-                            let it_active = self
-                                .query_tabs
-                                .get(self.active_tab_index)
-                                .is_some_and(|t| t.integration_test_state.is_some());
-                            let it_running = self
-                                .integration_tests
-                                .runs
-                                .values()
-                                .any(|j| j.is_running());
-                            let it_label = egui_icons::icons::ICON_FACT_CHECK
-                                .rich_text()
-                                .size(ai_icon_size)
-                                .color(if it_active {
-                                    egui::Color32::WHITE
-                                } else if it_running {
-                                    style::theme_accent(ui.ctx())
-                                } else {
-                                    ui.visuals().text_color()
-                                });
-                            if ui
-                                .add_sized(
-                                    ai_btn_size,
-                                    egui::Button::new(it_label)
-                                        .fill(if it_active {
-                                            style::theme_accent(ui.ctx())
-                                        } else {
-                                            egui::Color32::TRANSPARENT
-                                        })
-                                        .stroke(egui::Stroke::NONE)
-                                        .corner_radius(egui::CornerRadius::same(5)),
-                                )
-                                .on_hover_text(if it_running {
-                                    "Integration Testing (a run is in progress)"
-                                } else {
-                                    "Integration Testing for this project"
-                                })
-                                .clicked()
-                            {
-                                crate::window_egui::integration_test_ui::open_for_active_project(self);
-                            }
                         },
                     );
                     // Kartu melayang konteks database (koneksi/database/schema) di pojok
@@ -3453,6 +3416,17 @@ impl Tabular {
                                 .is_some_and(|t| t.integration_test_state.is_some())
                         {
                             crate::window_egui::integration_test_ui::render_active_tab(self, ui);
+                            rendered_compare = true;
+                        }
+
+                        // Tab Security Audit.
+                        if !rendered_compare
+                            && self
+                                .query_tabs
+                                .get(self.active_tab_index)
+                                .is_some_and(|t| t.security_audit_state.is_some())
+                        {
+                            crate::window_egui::security_audit_ui::render_active_tab(self, ui);
                             rendered_compare = true;
                         }
 
@@ -5534,7 +5508,7 @@ impl App for Tabular {
         crate::window_egui::multi_compare_jobs::tick(self, ctx);
         crate::window_egui::integration_test_jobs::tick(self, ctx);
         crate::window_egui::data_health_ui::render(self, ctx);
-        crate::window_egui::security_audit_ui::render(self, ctx);
+        crate::window_egui::security_audit_ui::poll(self, ctx);
 
         self.render_query_insights(ctx);
         #[cfg(not(any(target_os = "ios", target_os = "android")))]

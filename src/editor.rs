@@ -95,6 +95,7 @@ pub(crate) fn create_new_tab(
         compare_state: None,
         integration_test_state: None,
         file_viewer_state: None,
+        security_audit_state: None,
         tx_mode: false,
         tx_active: false,
         session: None,
@@ -294,6 +295,7 @@ pub(crate) fn remember_closed_tab(tabular: &mut window_egui::Tabular, index: usi
         || tab.compare_state.is_some()
         || tab.integration_test_state.is_some()
         || tab.file_viewer_state.is_some()
+        || tab.security_audit_state.is_some()
         || tab.dba_special_mode.is_some();
     // Isi tab aktif hidup di buffer editor, bukan di `tab.content`.
     let content = if index == tabular.active_tab_index {
@@ -426,6 +428,7 @@ pub(crate) fn close_tab(tabular: &mut window_egui::Tabular, tab_index: usize) {
             tab.dba_special_mode = None;
             tab.object_ddl = None;
             tab.file_viewer_state = None;
+            tab.security_audit_state = None;
         }
         tabular.editor.set_text(String::new());
         tabular.highlight_cache.clear();
@@ -834,6 +837,7 @@ pub(crate) fn find_unsaved_query_tab_for_connection(
             && tab.redis_browser_state.is_none()
             && tab.dba_monitor_state.is_none()
             && tab.file_viewer_state.is_none()
+            && tab.security_audit_state.is_none()
     })
 }
 

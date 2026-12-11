@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use crate::http_test_cli::{environment, find_project, projects};
 use crate::security_audit::code::project_repos;
-use crate::security_audit::run::{AuditRequest, Stage, run_and_save};
+use crate::security_audit::run::{AuditRequest, Progress, Stage, run_and_save};
 use crate::security_audit::{AuditRun, AuditSettings, Scope, Severity, report, store};
 
 pub const USAGE: &str = "\
@@ -159,16 +159,26 @@ pub fn run(rest: &[String]) -> Result<(), String> {
         repos,
         operator: crate::http_tests::operator_and_host().0,
         extra_skipped: repo_skips,
+        previous: None,
+        changed_code_only: false,
     };
     let cancel = AtomicBool::new(false);
     let run = run_and_save(
         &req,
         None,
         None,
-        &mut |s| {
-            if let Some(t) = stage_text(s) {
-                eprintln!("{t}");
+        &mut |p| match p {
+            Progress::Stage(s) => {
+                if let Some(t) = stage_text(s) {
+                    eprintln!("{t}");
+                }
             }
+            Progress::Item {
+                index,
+                total,
+                label,
+                ..
+            } => eprintln!("  [{}/{total}] {label}", index + 1),
         },
         &cancel,
     )?;

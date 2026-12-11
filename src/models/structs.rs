@@ -1997,6 +1997,8 @@ pub struct QueryTab {
         Option<crate::window_egui::integration_test_ui::IntegrationTestTabState>,
     /// Tab File Viewer (gambar, SVG, Markdown, CSV/XLSX, PDF, source code).
     pub file_viewer_state: Option<crate::window_egui::file_viewer_ui::FileViewerTabState>,
+    /// Tab Security Audit satu project.
+    pub security_audit_state: Option<crate::window_egui::security_audit_ui::SecurityAuditTabState>,
 
     // Manual-commit (transaction) mode — see connection/session.rs
     pub tx_mode: bool,
@@ -3288,6 +3290,7 @@ mod tests {
             compare_state: None,
             integration_test_state: None,
             file_viewer_state: None,
+            security_audit_state: None,
             tx_mode: false,
             tx_active: false,
             session: None,

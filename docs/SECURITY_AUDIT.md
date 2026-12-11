@@ -134,6 +134,20 @@ severity, but the finding keeps the rule's severity. An answer that is wrong or 
 inside the audited systems can therefore add noise, but cannot hide a finding or turn "At risk"
 into "Clean".
 
+**Only changed code.** With *Only code changed since the last review* on (the default), each
+repository's AI turn reads only the files changed between the commit the AI last reviewed in full
+and the current `HEAD` (`git diff --name-only <commit>..HEAD`). The AI's earlier notes on findings
+in unchanged files, and its earlier suggestions in files that still exist and did not change, are
+carried into the new run. When nothing changed and no new rule finding appeared, the AI is not
+called at all. The rule checks still scan every file: they run locally and cost nothing. A
+repository falls back to a full read when there is no earlier complete review, the earlier commit
+is gone (for example after a rebase), or the folder is not a git repository. Each run records the
+basis per repository (`code_basis`), shown under the result and in the report.
+
+**Progress.** While the audit runs the window shows a progress bar and the list of steps (database
+configuration, a scan per repository, REST API, AI review, an AI read per repository), each marked
+waiting, running, done or skipped.
+
 ## Production consent
 
 When the chosen environment is Production and REST API is ticked, Tabular asks
@@ -219,7 +233,7 @@ bodies. Review the findings with the user before acting on them.
 
 | What | Where |
 |---|---|
-| Settings per project (AI review on/off, accepted findings) | `<data dir>/security_audit/<project id>.settings.json` |
+| Settings per project (AI review on/off, accepted findings, the last setup: environment, scopes, only changed code) | `<data dir>/security_audit/<project id>.settings.json` |
 | Runs (newest 50 per project) | `<data dir>/security_audit/runs/<project id>/<run id>.json` |
 | Private repository copies for the AI | the AI agent workspace cache (`repos` folder) |
 

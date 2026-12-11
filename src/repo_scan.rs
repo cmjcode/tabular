@@ -668,6 +668,41 @@ pub(crate) fn head_commit(root: &Path, cancel: &AtomicBool) -> Option<String> {
     (!head.is_empty()).then_some(head)
 }
 
+/// File yang berubah antara commit `since` dan HEAD (`git diff --name-only`),
+/// relatif ke root dengan pemisah `/`. `None` bila bukan repository git,
+/// `since` bukan hash, atau commit itu tidak ada lagi (mis. setelah rebase).
+pub(crate) fn changed_files(root: &Path, since: &str, cancel: &AtomicBool) -> Option<Vec<String>> {
+    if since.len() < 7 || !since.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    if find_git_dir(root).is_none() || harness::resolve_binary("git").is_none() {
+        return None;
+    }
+    let root_s = root.to_string_lossy().to_string();
+    let range = format!("{since}..HEAD");
+    let out = run_git_output(
+        &[
+            "-C",
+            &root_s,
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            &range,
+            "--",
+        ],
+        cancel,
+    )
+    .ok()?;
+    let mut files: Vec<String> = out
+        .split(|b| *b == 0)
+        .filter(|r| !r.is_empty())
+        .map(|r| String::from_utf8_lossy(r).to_string())
+        .collect();
+    files.sort();
+    Some(files)
+}
+
 /// Kumpulkan file yang layak dibaca, urut dan deterministik.
 fn collect_files(root: &Path, cancel: &AtomicBool) -> Result<(Vec<PathBuf>, bool), RepoScanError> {
     let mut files = Vec::new();

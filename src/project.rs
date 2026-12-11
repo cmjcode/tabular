@@ -385,6 +385,37 @@ impl Project {
         preferred.or(candidates.first()).and_then(|c| c.id)
     }
 
+    /// Diagram database bawaan project: `(connection_id, database)` dari
+    /// koneksi relasional (MySQL, PostgreSQL, SQLite, SQL Server) yang punya
+    /// database default. Koneksi environment aktif didahulukan, lalu koneksi
+    /// project lain (urut nama).
+    pub fn default_diagram_target(
+        &self,
+        connections: &[ConnectionConfig],
+    ) -> Option<(i64, String)> {
+        use crate::models::enums::DatabaseType as D;
+        let members: Vec<&ConnectionConfig> = self
+            .member_connections(connections)
+            .into_iter()
+            .filter(|c| {
+                matches!(
+                    c.connection_type,
+                    D::MySQL | D::PostgreSQL | D::SQLite | D::MsSQL
+                ) && c.id.is_some()
+                    && !c.database.trim().is_empty()
+            })
+            .collect();
+        let in_env = |c: &&&ConnectionConfig| {
+            self.active_environment()
+                .is_some_and(|e| e.connections.iter().any(|n| n == &c.name))
+        };
+        members
+            .iter()
+            .find(in_env)
+            .or(members.first())
+            .and_then(|c| Some((c.id?, c.database.trim().to_string())))
+    }
+
     /// Tanda environment koneksi `(connection_id, env)` sesuai pemetaan
     /// koneksi per environment; dipakai untuk strip warna tab.
     pub fn environment_marks(&self, connections: &[ConnectionConfig]) -> Vec<(i64, Environment)> {
@@ -736,6 +767,34 @@ mod tests {
         delete(&dir, &p).unwrap();
         assert!(load_all(&dir).is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn default_diagram_prefers_active_environment_sql_connection() {
+        let mut p = Project::new("Shop");
+        p.environments[2].connections = vec!["shop-prod-pg".into(), "shop-prod-redis".into()];
+        p.active_env = Some(p.environments[2].name.clone());
+        let mut a = conn(1, "a-dev-mysql", "Shop", DatabaseType::MySQL);
+        a.database = "shop_dev".into();
+        let mut redis = conn(2, "shop-prod-redis", "Shop", DatabaseType::Redis);
+        redis.database = "0".into();
+        let mut prod = conn(3, "shop-prod-pg", "Shop", DatabaseType::PostgreSQL);
+        prod.database = "shop".into();
+        let nodb = conn(4, "b-no-db", "Shop", DatabaseType::PostgreSQL);
+        let other = {
+            let mut c = conn(5, "other", "Other", DatabaseType::MySQL);
+            c.database = "x".into();
+            c
+        };
+        let conns = vec![a, redis, prod, nodb, other];
+        assert_eq!(p.default_diagram_target(&conns), Some((3, "shop".into())));
+        // Tanpa koneksi di environment aktif: koneksi SQL pertama yang punya database.
+        p.active_env = Some(p.environments[0].name.clone());
+        assert_eq!(
+            p.default_diagram_target(&conns),
+            Some((1, "shop_dev".into()))
+        );
+        assert_eq!(Project::new("Empty").default_diagram_target(&conns), None);
     }
 
     #[test]
