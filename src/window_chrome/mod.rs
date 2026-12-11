@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use eframe::egui;
 
+#[cfg(target_os = "macos")]
+mod appkit;
+
 /// Tinggi header (baris menu) dalam point egui; ikut skala zoom egui.
 pub const HEADER_HEIGHT: f32 = 38.0;
 
@@ -127,6 +130,80 @@ pub(crate) fn spacing(close: Option<f64>, minimize: Option<f64>) -> f64 {
     }
 }
 
+/// Id penyimpanan nomor jendela viewport di `ctx.data`.
+#[cfg(target_os = "macos")]
+fn window_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::new("tabular-window-chrome").with(ctx.viewport_id())
+}
+
+/// Tengahkan traffic lights secara vertikal di header setinggi
+/// `header_height` point egui (ikut zoom). Panggil setiap frame: AppKit
+/// mengembalikan posisi tombol saat layout ulang (resize, zoom). Hanya untuk
+/// viewport root; tidak melakukan apa pun saat layar penuh dan di luar macOS.
+pub fn align_traffic_lights(frame: &eframe::Frame, ctx: &egui::Context, header_height: f32) {
+    #[cfg(target_os = "macos")]
+    {
+        if ctx.viewport_id() != egui::ViewportId::ROOT {
+            return;
+        }
+        if let Some(number) = appkit::window_number(frame) {
+            // Di luar closure: closure memegang lock context.
+            let id = window_id(ctx);
+            ctx.data_mut(|data| data.insert_temp(id, number));
+        }
+        if !is_fullscreen(ctx) {
+            appkit::align(
+                frame,
+                f64::from(header_height * ctx.zoom_factor()),
+                BUTTON_LEFT,
+            );
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (frame, ctx, header_height);
+}
+
+/// Jadikan `rect` area drag jendela: tekan lalu geser memindah jendela,
+/// double-click mengikuti setelan sistem. Daftarkan sebelum widget lain di
+/// header supaya klik pada widget tetap milik widget itu. Tidak melakukan apa
+/// pun di luar macOS dan saat layar penuh.
+pub fn drag_area(ui: &mut egui::Ui, rect: egui::Rect) {
+    if !integrated_title_bar() || is_fullscreen(ui.ctx()) {
+        return;
+    }
+    let response = ui.interact(
+        rect,
+        ui.id().with("tabular-titlebar-drag"),
+        egui::Sense::click_and_drag(),
+    );
+    // Klik cepat bisa ditekan dan dilepas dalam satu pass.
+    let (pressed, down) = ui.input(|input| {
+        (
+            input.pointer.primary_pressed(),
+            input.pointer.primary_down(),
+        )
+    });
+    if pressed
+        && (response.is_pointer_button_down_on() || response.clicked())
+        && title_bar_press(ui.ctx(), down)
+    {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+}
+
+/// Teruskan klik header ke AppKit; `true` bila pemanggil masih perlu `StartDrag`.
+#[cfg(target_os = "macos")]
+fn title_bar_press(ctx: &egui::Context, down: bool) -> bool {
+    appkit::record_presses();
+    let id = window_id(ctx);
+    appkit::title_bar_press(ctx.data(|data| data.get_temp(id)), down)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn title_bar_press(_ctx: &egui::Context, down: bool) -> bool {
+    down
+}
+
 /// Aksi double-click title bar dari System Settings (Desktop & Dock).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,6 +284,25 @@ mod tests {
         );
         assert_eq!(parse_double_click(None, true), DoubleClick::Minimize);
         assert_eq!(parse_double_click(None, false), DoubleClick::Zoom);
+    }
+
+    #[test]
+    fn drag_area_without_input_starts_no_drag() {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let rect = ui.max_rect();
+            drag_area(ui, rect);
+        });
+        let mut output = output;
+        output.textures_delta.clear();
+        let root = output.viewport_output.get(&egui::ViewportId::ROOT);
+        // egui sendiri mengirim `SetTheme` di frame pertama; yang diuji hanya
+        // bahwa tanpa klik tidak ada drag jendela.
+        assert!(root.is_none_or(|v| {
+            !v.commands
+                .iter()
+                .any(|c| matches!(c, egui::ViewportCommand::StartDrag))
+        }));
     }
 
     #[test]

@@ -207,9 +207,29 @@ objc2-foundation = { version = "0.3", features = [
        "NSDictionary",
        "NSLocale",
        "NSObject",
+       "NSDate",
+       "NSGeometry",
+       "NSObjCRuntime",
+       "NSRunLoop",
        "NSString",
        "NSUserActivity",
+       "NSUserDefaults",
 ] }
+# Title bar terintegrasi (src/window_chrome/): memindah traffic lights dan drag
+# jendela. Keduanya sudah ditarik eframe/winit pada versi yang sama.
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+       "std",
+       "block2",
+       "NSApplication",
+       "NSButton",
+       "NSControl",
+       "NSEvent",
+       "NSGraphicsContext",
+       "NSResponder",
+       "NSView",
+       "NSWindow",
+] }
+raw-window-handle = "0.6"
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 # Renderer cadangan OpenGL (glow). Dipakai bila wgpu gagal membuat device/surface,
