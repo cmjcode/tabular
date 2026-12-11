@@ -95,6 +95,7 @@ after moving `Tabular.app` is repointed on the next start.
 | `get_test_run` | One run in detail: the request of each step (secret headers redacted), what was sent, the response, failed assertions, database rows and every response of a concurrent burst. Both this tool and `run_test_suite` return `findings`: what to fix, one entry per cause, with the owner (`environment`, `api`, `test` or `unknown`), the advice and the steps that were not sent because of it. |
 | `list_data_checks` | A project's data checks (queries that should return no rows) with the last status. |
 | `run_data_checks` | Run a project's data checks against an environment: rows that violate each rule, trend and up to 20 sample rows. Read-only, so allowed on Production. Same result as `tabular check run`. |
+| `run_security_audit` | Read-only Security Audit of a project: database catalogs (only connections this client may use), saved GET/HEAD requests and the local repository folders, checked by fixed rules with OWASP/CWE references. Returns findings, verdict and what could not be checked; never secrets, row values or response bodies. A Production API is probed only with `allow_production`. Same checks as `tabular audit`; see [SECURITY_AUDIT.md](SECURITY_AUDIT.md). |
 | `save_data_check` | Add or replace a data check. The user approves it in Tabular before it is saved. |
 
 Every tool declares a `title`, behavior annotations and an `outputSchema`:

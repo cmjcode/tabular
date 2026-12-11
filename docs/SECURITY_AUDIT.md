@@ -1,0 +1,222 @@
+# Security Audit
+
+Security Audit checks a project's databases, REST API and source code for security and
+governance problems, and writes a report you can hand to a reviewer. Open it from
+**Project > Security Audit** (or the command palette: "Project: Security Audit"), run it in a
+terminal or CI with `tabular audit`, or let an agent call the MCP tool `run_security_audit`.
+
+Every check is read-only. Fixed rules decide the verdict. When you turn on **AI review**, the AI
+assistant you configured reviews the rule findings, proposes further ones, and can read your source
+code from a private copy of the last commit. Its proposals are listed separately and never change
+the verdict.
+
+## Scopes
+
+| Scope | What is read | What is sent |
+|---|---|---|
+| Databases | Catalog views of each connection of the project (users, grants, settings, table and column names) with read-only statements, at most 5,000 columns per connection | Nothing besides those statements |
+| REST API | The project's saved requests | Only saved `GET` and `HEAD` requests, once with and once without credentials, at most 200 per run |
+| Source code | The files of the project's local repository folders (at most 5 repositories, 20,000 files, 1 MB per file) | Nothing |
+
+The repository folders come from the project's repository setup (Project > Set Up from Git Folder)
+and from the HTTP API folders of the project that point at a local git checkout. A project that
+only knows a repository URL is listed under "Not checked".
+
+## What is checked
+
+### Databases
+
+| ID | Check | Severity | Reference |
+|---|---|---|---|
+| DB-TRN-001 | Remote connection without encryption | High on Production, else Medium | Encryption in transit |
+| DB-TRN-002 | TLS without server certificate verification | Medium | Encryption in transit |
+| DB-TRN-003 | SSH tunnel accepts unknown host keys | Medium | Host authenticity |
+| DB-ACC-001 | Connection uses a superuser account | High on Production, else Medium | Least privilege |
+| DB-ACC-002 | Many superuser accounts can log in | Medium | Least privilege |
+| DB-ACC-003 | Account can log in from any host | Medium | Network exposure |
+| DB-ACC-004 | Account with an empty password | Critical | Authentication |
+| DB-ACC-005 | Tables granted to PUBLIC | Medium | Least privilege |
+| DB-ACC-006 | Default sa login is enabled | Medium | Default accounts |
+| DB-ACC-007 | Remote server without a password | High | Authentication |
+| DB-CFG-001 | Server accepts unencrypted connections | Medium | Encryption in transit |
+| DB-CFG-002 | Weak password hashing on the server | Medium | Credential storage |
+| DB-CFG-003 | Dangerous server feature is enabled | High | Attack surface |
+| DB-CFG-004 | Connections are not logged on Production | Low | Audit logging |
+| DB-SEN-001 | Column looks like it stores a secret in plain text | Medium | Credential storage |
+| DB-SEN-002 | Table holds personal data | Info | Data classification |
+| DB-GOV-001 | Tables without a primary key | Low | Data integrity |
+| DB-GOV-002 | Tenant table without row-level security | Low | Tenant isolation |
+| DB-GOV-003 | Tables without change timestamps | Info | Change traceability |
+
+### REST API
+
+| ID | Check | Severity | Reference |
+|---|---|---|---|
+| API-TRN-001 | API reached over plain HTTP | High | OWASP API8:2023 Security Misconfiguration |
+| API-HDR-001 | HTTPS responses without HSTS | Low | OWASP API8:2023 Security Misconfiguration |
+| API-HDR-002 | Responses without X-Content-Type-Options | Low | OWASP API8:2023 Security Misconfiguration |
+| API-HDR-003 | Server version disclosed in headers | Low | OWASP API8:2023 Security Misconfiguration |
+| API-CRS-001 | CORS allows any origin with credentials | High | OWASP API8:2023 Security Misconfiguration |
+| API-CRS-002 | CORS reflects any origin | Low | OWASP API8:2023 Security Misconfiguration |
+| API-CKE-001 | Cookie without security attributes | Medium | OWASP API8:2023 Security Misconfiguration |
+| API-AUT-001 | Endpoint works without authentication | High | OWASP API2:2023 Broken Authentication |
+| API-AUT-002 | Write request saved without authentication | Medium | OWASP API2:2023 Broken Authentication |
+| API-ERR-001 | Error response reveals internal details | Medium | OWASP API8:2023 Security Misconfiguration |
+| API-EXP-001 | Response exposes a sensitive field | Medium | OWASP API3:2023 Broken Object Property Level Authorization |
+| API-GOV-001 | Routes in the code have no saved request | Info | OWASP API9:2023 Improper Inventory Management |
+| API-GOV-002 | Secret written directly in a saved request | Low | Secret management |
+
+### Source code
+
+| ID | Check | Severity | Reference |
+|---|---|---|---|
+| CODE-SEC-001 | Secret written in the source code | High | OWASP A07:2021 Identification and Authentication Failures; CWE-798 |
+| CODE-SEC-002 | Secret file committed to the repository | High | CWE-540 |
+| CODE-INJ-001 | SQL built from values | Medium | OWASP A03:2021 Injection; CWE-89 |
+| CODE-INJ-002 | Shell command built from values | Medium | OWASP A03:2021 Injection; CWE-78 |
+| CODE-INJ-003 | Unsafe deserialization | Medium | OWASP A08:2021 Software and Data Integrity Failures; CWE-502 |
+| CODE-CRY-001 | Weak hash used for passwords | Medium | OWASP A02:2021 Cryptographic Failures; CWE-916 |
+| CODE-CFG-001 | TLS certificate verification turned off | Medium | OWASP A02:2021 Cryptographic Failures; CWE-295 |
+| CODE-CFG-002 | Debug mode enabled | Low | OWASP A05:2021 Security Misconfiguration |
+| CODE-CFG-003 | CORS allows any origin | Medium (Low when credentials are not allowed) | OWASP A05:2021 Security Misconfiguration; CWE-942 |
+| CODE-AUT-001 | Token signature or expiry not verified | High | OWASP API2:2023 Broken Authentication; CWE-347 |
+| CODE-GOV-001 | Dependency manifest without a lockfile | Info | OWASP A06:2021 Vulnerable and Outdated Components |
+
+A source code match in a test folder is reported as Info. Each check lists at most 50 matches;
+the rest are counted under "Not checked". Secret values are never stored: the evidence shows the
+variable name and `«redacted»`.
+
+## What is never done
+
+- No write to a database, no statement other than catalog reads, no table data read.
+- No `POST`, `PUT`, `PATCH` or `DELETE` request; no request to a Production API without consent
+  (see below).
+- No response body is kept: only status codes, response headers with credentials and cookies redacted, and the names of JSON keys.
+- No AI agent runs in your repository folder. The AI only sees a private copy (see below).
+- No secret, row value or response body reaches the AI, the saved run or the report.
+
+## How the AI is used
+
+AI review is optional (the **AI review** checkbox, saved per project). It uses the assistant
+chosen in Settings > AI Assistant. With an API provider it also needs AI network access in Privacy
+settings. The AI gets two separate turns.
+
+**Turn 1: databases and REST API.** The AI receives the rule findings (check, title, target,
+evidence) and the collected facts: connection names and settings, user names and their
+privileges, table and column names, request methods and paths, status codes, header names and
+JSON key names (header values with credentials redacted). It does not receive passwords, tokens, cookies, row values or response bodies. It
+returns a review per finding (confirmed, likely false positive, needs review, with a note and a
+fix) and up to 15 suggestions. Suggestions must name a target that exists in the facts; others are
+dropped.
+
+**Turn 2: source code.** With a CLI agent (Claude Code, Gemini CLI, ...) Tabular makes a private
+copy of the last commit of each repository in its own cache folder (never your working folder) and
+starts the agent there with read-only tools (Claude Code: Read, Grep, Glob, LS) and without the
+Tabular MCP server. With an API provider the AI receives short, redacted excerpts of the files that
+the findings and the API routes point at. This turn does not receive any database or API fact. It
+returns a review per code finding and up to 20 suggestions; each suggestion must name a file and
+line that exist in the repository, and text is cleaned before it is stored.
+
+A turn that fails (timeout, no backend, unreadable answer) is reported as "AI review did not
+complete" and the rule findings stay as they are.
+
+**Why the AI cannot change the verdict.** The verdict is computed from the open rule findings
+only. AI suggestions are shown in their own section and an AI review can propose a different
+severity, but the finding keeps the rule's severity. An answer that is wrong or manipulated by text
+inside the audited systems can therefore add noise, but cannot hide a finding or turn "At risk"
+into "Clean".
+
+## Production consent
+
+When the chosen environment is Production and REST API is ticked, Tabular asks
+"Probe a Production API?" before sending anything. If you decline, the API checks that need no
+request (for example a write request saved without authentication) still run, and the report lists
+"probing a Production API needs --allow-production" under "Not checked". The CLI and the MCP tool
+need `--allow-production` / `allow_production: true`.
+
+## Accepting findings
+
+A rule finding can be accepted with a written reason of at least 10 characters (**Accept...** in
+the list). Accepted findings no longer count towards the verdict or the CLI exit code, stay visible
+in the "Accepted" section and in the report's "Accepted risks", and can be reopened. Acceptance is
+stored per project and matched by a fingerprint of the check and its target, so it survives later
+runs.
+
+## Comparing runs
+
+Every run is saved. The window and the report show how many findings are new and how many were
+fixed since the previous run; the report lists the fixed ones in "Fixed since the previous audit".
+
+## The report
+
+**Export report...** writes the latest run as PDF, Markdown, HTML or JSON; the format follows the
+file extension. All four come from the same document and have the same sections:
+
+1. Cover: project, environment, date, run id, operator, a confidentiality line.
+2. Executive summary: verdict, counts per severity and per scope, new and fixed since the previous
+   audit, top risks.
+3. Scope and method, including the limitations of an automated review.
+4. Findings overview (one table).
+5. Detailed findings: evidence, recommendation, reference and the AI review when present.
+6. AI suggestions (verify before acting).
+7. Accepted risks.
+8. Fixed since the previous audit.
+9. Not checked.
+10. Appendix A (checks performed) and Appendix B (severity scale).
+
+The PDF is written by Tabular with the standard PDF fonts (Helvetica and Courier). These fonts
+cover Latin-1 only: other characters, such as CJK table names, print as `?` in the PDF. Markdown,
+HTML and JSON keep every character. The HTML file is self-contained and prints cleanly from a
+browser.
+
+## Command line
+
+```
+tabular audit <project> [--env NAME] [--scope db,api,code] [--allow-production]
+              [--fail-on info|low|medium|high|critical] [--report FILE]...
+```
+
+The CLI runs the rules only (AI review is available in the app). It prints one line per open
+finding, the summary, and writes each `--report` file. The exit code is 1 when an open finding is
+at or above `--fail-on` (default `high`).
+
+CI example:
+
+```yaml
+- name: Security audit
+  run: |
+    tabular audit "Shop" --env Staging --scope db,api \
+      --fail-on high --report audit.pdf --report audit.md
+- uses: actions/upload-artifact@v4
+  if: always()
+  with:
+    name: security-audit
+    path: audit.*
+```
+
+## MCP tool
+
+`run_security_audit(project, env?, scopes?, allow_production?)` runs the same rules as the CLI
+and returns the findings, the verdict and the "Not checked" list. Database facts are read only for
+connections the calling agent may use (Settings > Agent Access); a blocked connection stays hidden
+and is only counted in "Not checked". The tool never returns secrets, row values or response
+bodies. Review the findings with the user before acting on them.
+
+## Storage
+
+| What | Where |
+|---|---|
+| Settings per project (AI review on/off, accepted findings) | `<data dir>/security_audit/<project id>.settings.json` |
+| Runs (newest 50 per project) | `<data dir>/security_audit/runs/<project id>/<run id>.json` |
+| Private repository copies for the AI | the AI agent workspace cache (`repos` folder) |
+
+## Not yet covered
+
+- Access tests with two different users (horizontal and vertical privilege checks).
+- Rate-limit and injection probes against the API.
+- Scheduled audits.
+- Sampling values to confirm sensitive data (today only column and field names are used).
+- AI review from the CLI and the MCP tool.
+- Dependency vulnerability scanning.
+- Secrets in the git history (today only the last commit's files).
+- Repositories known only by URL.

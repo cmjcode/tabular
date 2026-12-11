@@ -546,6 +546,21 @@ pub struct RunDataChecksArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RunSecurityAuditArgs {
+    /// Project name or id (from list_projects).
+    pub project: String,
+    /// Project environment to audit (default: the active one).
+    #[serde(default)]
+    pub env: Option<String>,
+    /// Any of "db", "api", "code"; omit to check all three.
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// Send the saved GET requests to a Production API (default false: static API checks only).
+    #[serde(default)]
+    pub allow_production: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SaveDataCheckArgs {
     /// Project name or id (from list_projects).
     pub project: String,
@@ -2153,6 +2168,32 @@ impl TabularMcp {
     }
 
     #[tool(
+        title = "Run security audit",
+        description = "Run a read-only Security Audit of a project: reads the catalogs of the project's database connections (no table data), sends only the project's saved GET and HEAD requests (once with and once without credentials), and scans the project's local repository folders with fixed patterns. Returns rule findings with OWASP/CWE references; it never returns secrets, row values or response bodies. The caller should review the findings with the user before acting. Production APIs are probed only with allow_production. Same checks as `tabular audit`.",
+        annotations(title = "Run security audit", read_only_hint = true, open_world_hint = true),
+        output_schema = out::<super::test_tools::SecurityAuditReport>()
+    )]
+    async fn run_security_audit(
+        &self,
+        Parameters(p): Parameters<RunSecurityAuditArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let client = self.client_name();
+        self.guard(
+            "run_security_audit",
+            None,
+            None,
+            self.session.run_security_audit(
+                &client,
+                &p.project,
+                p.env.as_deref(),
+                p.scopes.clone(),
+                p.allow_production,
+            ),
+        )
+        .await
+    }
+
+    #[tool(
         title = "Save data check",
         description = "Add or replace a data check in a project: one SELECT returning the rows that violate a business rule (empty = healthy). The user approves it in Tabular before it is saved. Use table_context or describe_table first so the SQL matches the schema.",
         annotations(title = "Save data check", read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false),
@@ -2662,6 +2703,7 @@ pub(super) mod tests {
                 "refresh_schema_cache",
                 "run_data_checks",
                 "run_query",
+                "run_security_audit",
                 "run_test_suite",
                 "sample_rows",
                 "save_data_check",
@@ -2891,7 +2933,7 @@ pub(super) mod tests {
 
         // tools/list
         let tools = client.list_all_tools().await.expect("tools/list");
-        assert_eq!(tools.len(), 37);
+        assert_eq!(tools.len(), 38);
         let tool = |name: &str| {
             tools
                 .iter()

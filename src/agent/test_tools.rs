@@ -402,6 +402,34 @@ pub fn execute_suite_run(
     }
 }
 
+/// Hasil `run_security_audit`: temuan aturan saja (tanpa AI), tanpa rahasia.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct SecurityAuditReport {
+    pub run_id: String,
+    pub project: String,
+    pub environment: Option<String>,
+    /// "Clean" | "Attention" | "At risk"
+    pub verdict: String,
+    pub findings: Vec<SecurityAuditFinding>,
+    /// "check target: alasan" untuk cek yang tidak bisa dijalankan.
+    pub not_checked: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct SecurityAuditFinding {
+    pub check: String,
+    pub severity: String,
+    pub scope: String,
+    pub category: String,
+    pub title: String,
+    pub target: String,
+    pub evidence: String,
+    pub advice: String,
+    pub reference: String,
+    /// Diterima user dengan alasan tertulis; tidak memengaruhi verdict.
+    pub accepted: bool,
+}
+
 /// Jalankan `f` di thread biasa dan tunggu hasilnya secara async.
 pub async fn on_thread<T, F>(f: F) -> Result<T, AgentError>
 where
@@ -691,6 +719,145 @@ impl HeadlessSession {
         })
     }
 
+    /// Security Audit read-only atas nama `client` (aturan saja, tanpa AI).
+    /// Fakta database hanya dari koneksi yang boleh dilihat klien; koneksi
+    /// yang diblokir tetap tersembunyi dan hanya dihitung di `not_checked`.
+    pub async fn run_security_audit(
+        &self,
+        client: &str,
+        project: &str,
+        env: Option<&str>,
+        scopes: Vec<String>,
+        allow_production: bool,
+    ) -> Result<SecurityAuditReport, AgentError> {
+        use crate::security_audit::run::{AuditDeps, AuditRequest, run_audit};
+        use crate::security_audit::{FindingSource, Scope, Skipped, code, store};
+
+        let p = self.find_project(project)?;
+        let mut wanted: Vec<Scope> = Vec::new();
+        for s in scopes.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            let scope = Scope::parse(s).ok_or_else(|| {
+                AgentError::Refused(format!("unknown scope '{s}': use db, api or code"))
+            })?;
+            if !wanted.contains(&scope) {
+                wanted.push(scope);
+            }
+        }
+        if wanted.is_empty() {
+            wanted = vec![Scope::Database, Scope::Api, Scope::Code];
+        }
+        let (env_name, kind, vars) = env_of(Some(&p), env)?;
+        let production = kind == Some(Environment::Production);
+
+        let mut db = Vec::new();
+        let mut skipped: Vec<Skipped> = Vec::new();
+        if wanted.contains(&Scope::Database) {
+            let mut hidden = 0usize;
+            for (id, name) in self
+                .audit_project_connections(&p, env_name.as_deref())
+                .await?
+            {
+                match self.ensure_access(client, id).await {
+                    Ok(_) => db.push(self.audit_db_facts(id).await),
+                    Err(AgentError::ConnectionNotFound(_)) => hidden += 1,
+                    Err(e) => skipped.push(Skipped {
+                        check: "facts".into(),
+                        target: name,
+                        reason: e.to_string(),
+                    }),
+                }
+            }
+            if hidden > 0 {
+                skipped.push(Skipped {
+                    check: "facts".into(),
+                    target: "databases".into(),
+                    reason: format!(
+                        "{hidden} connection(s) of this project are not available to this agent"
+                    ),
+                });
+            }
+        }
+
+        let app_dir = self.app_dir().to_path_buf();
+        let dir = app_dir.join("security_audit");
+        let settings = store::load_settings_in(&dir, &p.id);
+        let project_copy = p.clone();
+        let operator = format!("{client} (agent)");
+        let run = on_thread(move || {
+            let needs_repos = wanted.contains(&Scope::Api) || wanted.contains(&Scope::Code);
+            let workspaces = if needs_repos {
+                crate::http_collection::load_workspaces()
+            } else {
+                Vec::new()
+            };
+            let (repos, repo_skips) = if needs_repos {
+                let setups = crate::repo_setup::store::RepoSetupStore::load(
+                    app_dir.join(crate::repo_setup::store::FILE_NAME),
+                )
+                .setups;
+                code::project_repos(&project_copy, &workspaces, &setups)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            skipped.extend(repo_skips);
+            let req = AuditRequest {
+                project: project_copy,
+                environment: env_name,
+                vars,
+                production,
+                scopes: wanted,
+                allow_production_probes: allow_production,
+                repos,
+                operator,
+                extra_skipped: skipped,
+            };
+            let db_facts = move |_: &Project, _: Option<&str>| Ok(db.clone());
+            let requests =
+                |p: &Project| crate::security_audit::api::project_requests(p, &workspaces);
+            let deps = AuditDeps {
+                db_facts: &db_facts,
+                requests: &requests,
+                send: &crate::security_audit::api::no_redirect_send,
+                code: &code::scan_repo,
+                ai: None,
+                ai_code: None,
+            };
+            let run = run_audit(&req, &deps, &mut |_| {}, &AtomicBool::new(false));
+            store::save_run_in(&dir, &run).map(|()| run)
+        })
+        .await?
+        .map_err(AgentError::Query)?;
+
+        Ok(SecurityAuditReport {
+            run_id: run.run_id.clone(),
+            project: run.project_name.clone(),
+            environment: run.environment.clone(),
+            verdict: run.verdict(&settings).to_string(),
+            findings: run
+                .findings
+                .iter()
+                .filter(|f| f.source == FindingSource::Rule)
+                .map(|f| SecurityAuditFinding {
+                    check: f.check.clone(),
+                    severity: f.severity.label().to_string(),
+                    scope: f.scope.label().to_string(),
+                    category: f.category.label().to_string(),
+                    title: f.title.clone(),
+                    target: f.target.clone(),
+                    evidence: f.evidence.clone(),
+                    advice: f.advice.clone(),
+                    reference: f.reference.clone(),
+                    accepted: settings.is_accepted(&f.fingerprint),
+                })
+                .collect(),
+            not_checked: run
+                .skipped
+                .iter()
+                .map(|s| format!("{} {}: {}", s.check, s.target, s.reason))
+                .collect(),
+        })
+    }
+
     /// Validasi definisi check dari agent; belum menyimpan.
     pub fn prepare_data_check(
         &self,
@@ -744,5 +911,131 @@ impl HeadlessSession {
             name,
             replaced: existed,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::access::{self, AccessLevel, ConnectionAccess};
+
+    const CONN_SCHEMA: &str = "CREATE TABLE connections (id INTEGER PRIMARY KEY, name TEXT, host TEXT, port TEXT, \
+         username TEXT, password TEXT, database_name TEXT, connection_type TEXT, folder TEXT, \
+         ssh_enabled INTEGER, ssh_host TEXT, ssh_port TEXT, ssh_username TEXT, ssh_auth_method TEXT, \
+         ssh_private_key TEXT, ssh_password TEXT, ssh_accept_unknown_host_keys INTEGER, ssh_jump_host TEXT, \
+         ssl_enabled INTEGER, ssl_ca_cert TEXT, ssl_client_cert TEXT, ssl_client_key TEXT, \
+         ssl_key_passphrase TEXT, ssl_verify_server INTEGER); \
+         CREATE TABLE query_history (id INTEGER PRIMARY KEY AUTOINCREMENT, query_text TEXT NOT NULL, \
+         connection_id INTEGER NOT NULL, connection_name TEXT NOT NULL, executed_at DATETIME DEFAULT CURRENT_TIMESTAMP);";
+
+    struct Fx {
+        session: HeadlessSession,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for Fx {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    async fn fixture(tag: &str) -> Fx {
+        let dir = std::env::temp_dir().join(format!("tabular-sa-mcp-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let cache = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("cache");
+        sqlx::query(CONN_SCHEMA)
+            .execute(&cache)
+            .await
+            .expect("schema");
+        let db_file = dir.join("shop.db");
+        sqlx::query(
+            "INSERT INTO connections (id, name, host, port, username, password, database_name, connection_type, folder) \
+             VALUES (7, 'shopdb', ?, '', '', 'pw-77ab91', '', 'SQLite', NULL)",
+        )
+        .bind(db_file.to_string_lossy().to_string())
+        .execute(&cache)
+        .await
+        .expect("insert");
+        {
+            let target = sqlx::sqlite::SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect(&format!("sqlite://{}?mode=rwc", db_file.to_string_lossy()))
+                .await
+                .expect("target");
+            sqlx::query("CREATE TABLE accounts (id INTEGER, password TEXT)")
+                .execute(&target)
+                .await
+                .expect("seed");
+        }
+        let project = Project {
+            id: "shop".into(),
+            name: "Shop".into(),
+            linked_connections: vec!["shopdb".into()],
+            ..Default::default()
+        };
+        crate::project::save(&dir, &project).expect("project");
+        Fx {
+            session: HeadlessSession::new(cache).with_app_dir(dir.clone()),
+            dir,
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_audit_reports_rule_findings_without_secrets() {
+        let fx = fixture("rules").await;
+        let report = fx
+            .session
+            .run_security_audit("test-agent", "Shop", None, vec!["db".into()], false)
+            .await
+            .expect("audit");
+        let checks: Vec<&str> = report.findings.iter().map(|f| f.check.as_str()).collect();
+        assert!(checks.contains(&"DB-GOV-001"), "{checks:?}");
+        assert!(checks.contains(&"DB-SEN-001"), "{checks:?}");
+        assert_eq!(report.verdict, "Attention");
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("pw-77ab91"));
+        // Run tersimpan di folder data sesi, bukan di data user.
+        assert!(fx.dir.join("security_audit").join("runs").exists());
+        let bad = fx
+            .session
+            .run_security_audit("test-agent", "Shop", None, vec!["files".into()], false)
+            .await;
+        assert!(bad.is_err());
+    }
+
+    #[tokio::test]
+    async fn mcp_audit_respects_blocked_connections() {
+        let fx = fixture("blocked").await;
+        access::save(
+            fx.session.cache_pool(),
+            7,
+            &ConnectionAccess {
+                level: AccessLevel::Blocked,
+                allowed_clients: None,
+            },
+        )
+        .await
+        .expect("access");
+        let report = fx
+            .session
+            .run_security_audit("test-agent", "Shop", None, vec!["db".into()], false)
+            .await
+            .expect("audit");
+        assert!(report.findings.is_empty(), "{:?}", report.findings.len());
+        assert!(
+            report
+                .not_checked
+                .iter()
+                .any(|n| n.contains("not available to this agent")),
+            "{:?}",
+            report.not_checked
+        );
+        // Koneksi yang diblokir tetap tersembunyi: namanya tidak disebut.
+        assert!(!serde_json::to_string(&report).unwrap().contains("shopdb"));
     }
 }

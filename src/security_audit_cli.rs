@@ -1,0 +1,307 @@
+//! Subcommand `tabular audit`: Security Audit project dari terminal atau CI.
+//! Hanya aturan deterministik (tanpa AI); tinjauan AI ada di aplikasi.
+//! Headless: tidak menyentuh `window_egui`.
+
+use std::sync::atomic::AtomicBool;
+
+use crate::http_test_cli::{environment, find_project, projects};
+use crate::security_audit::code::project_repos;
+use crate::security_audit::run::{AuditRequest, Stage, run_and_save};
+use crate::security_audit::{AuditRun, AuditSettings, Scope, Severity, report, store};
+
+pub const USAGE: &str = "\
+USAGE:
+  tabular audit <project> [options]
+
+OPTIONS:
+  --env <name>                 project environment to audit (default: the active one)
+  --scope db,api,code          what to check (default: db,api,code)
+  --allow-production           send the saved GET requests to a Production API
+  --fail-on <severity>         exit 1 when an open finding is at or above this
+                               severity: info, low, medium, high, critical (default: high)
+  --report <file>              write a report; format from the extension
+                               (.pdf, .md, .json, otherwise HTML); repeatable
+
+Every check is read-only: database catalogs are read with SELECT statements, only the
+saved GET and HEAD requests are sent, and the project's local repository folders are
+scanned with fixed patterns. AI review is available in the app (Project > Security Audit).
+";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditArgs {
+    pub project: String,
+    pub env: Option<String>,
+    pub scopes: Vec<Scope>,
+    pub allow_production: bool,
+    pub fail_on: Severity,
+    pub reports: Vec<String>,
+}
+
+fn value(rest: &[String], i: &mut usize, name: &str) -> Result<String, String> {
+    *i += 1;
+    rest.get(*i)
+        .filter(|v| !v.starts_with("--"))
+        .cloned()
+        .ok_or_else(|| format!("{name} needs a value\n\n{USAGE}"))
+}
+
+pub fn parse_args(rest: &[String]) -> Result<AuditArgs, String> {
+    let mut project: Option<String> = None;
+    let mut args = AuditArgs {
+        project: String::new(),
+        env: None,
+        scopes: vec![Scope::Database, Scope::Api, Scope::Code],
+        allow_production: false,
+        fail_on: Severity::High,
+        reports: Vec::new(),
+    };
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--env" => args.env = Some(value(rest, &mut i, "--env")?),
+            "--scope" => {
+                let v = value(rest, &mut i, "--scope")?;
+                let mut scopes = Vec::new();
+                for part in v.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+                    let s = Scope::parse(part).ok_or_else(|| {
+                        format!("unknown scope '{part}': use db, api or code\n\n{USAGE}")
+                    })?;
+                    if !scopes.contains(&s) {
+                        scopes.push(s);
+                    }
+                }
+                if scopes.is_empty() {
+                    return Err(format!("--scope needs db, api or code\n\n{USAGE}"));
+                }
+                args.scopes = scopes;
+            }
+            "--allow-production" => args.allow_production = true,
+            "--fail-on" => {
+                let v = value(rest, &mut i, "--fail-on")?;
+                args.fail_on = Severity::parse(&v).ok_or_else(|| {
+                    format!("unknown severity '{v}': use info, low, medium, high or critical")
+                })?;
+            }
+            "--report" => args.reports.push(value(rest, &mut i, "--report")?),
+            flag if flag.starts_with('-') => {
+                return Err(format!("unknown option {flag}\n\n{USAGE}"));
+            }
+            name => {
+                if project.is_some() {
+                    return Err(format!(
+                        "only one project can be audited at a time\n\n{USAGE}"
+                    ));
+                }
+                project = Some(name.to_string());
+            }
+        }
+        i += 1;
+    }
+    args.project = project.ok_or_else(|| format!("name the project to audit\n\n{USAGE}"))?;
+    Ok(args)
+}
+
+/// Err bila ada temuan aturan terbuka pada atau di atas `fail_on`.
+fn exit_result(run: &AuditRun, settings: &AuditSettings, fail_on: Severity) -> Result<(), String> {
+    let n = run
+        .open_findings(settings)
+        .iter()
+        .filter(|f| f.severity >= fail_on)
+        .count();
+    if n > 0 {
+        Err(format!("{n} finding(s) at or above {}", fail_on.label()))
+    } else {
+        Ok(())
+    }
+}
+
+fn stage_text(s: Stage) -> Option<&'static str> {
+    match s {
+        Stage::Databases => Some("Reading databases..."),
+        Stage::Api => Some("Probing API..."),
+        Stage::Code => Some("Scanning source code..."),
+        _ => None,
+    }
+}
+
+/// Titik masuk `tabular audit …`.
+pub fn run(rest: &[String]) -> Result<(), String> {
+    if matches!(rest.first().map(String::as_str), Some("--help" | "-h")) {
+        print!("{USAGE}");
+        return Ok(());
+    }
+    let args = parse_args(rest)?;
+    let all = projects();
+    let project = find_project(&all, &args.project)
+        .cloned()
+        .ok_or_else(|| format!("project '{}' not found", args.project))?;
+    let (env, vars, production) = environment(Some(&project), args.env.as_deref())?;
+    let needs_repos = args.scopes.contains(&Scope::Api) || args.scopes.contains(&Scope::Code);
+    let (repos, repo_skips) = if needs_repos {
+        let workspaces = crate::http_collection::load_workspaces();
+        let setups = crate::repo_setup::store::RepoSetupStore::default().setups;
+        project_repos(&project, &workspaces, &setups)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let dir = store::audit_dir();
+    let settings = store::load_settings_in(&dir, &project.id);
+    let previous = store::load_runs_in(&dir, &project.id, 1).into_iter().next();
+    let req = AuditRequest {
+        project: project.clone(),
+        environment: env,
+        vars,
+        production,
+        scopes: args.scopes.clone(),
+        allow_production_probes: args.allow_production,
+        repos,
+        operator: crate::http_tests::operator_and_host().0,
+        extra_skipped: repo_skips,
+    };
+    let cancel = AtomicBool::new(false);
+    let run = run_and_save(
+        &req,
+        None,
+        None,
+        &mut |s| {
+            if let Some(t) = stage_text(s) {
+                eprintln!("{t}");
+            }
+        },
+        &cancel,
+    )?;
+    for f in run.open_findings(&settings) {
+        println!(
+            "[{}] {} {}  {}",
+            f.severity.label().to_ascii_uppercase(),
+            f.check,
+            f.target,
+            f.title
+        );
+    }
+    let doc = report::build(&run, &settings, previous.as_ref());
+    for s in &doc.summary {
+        println!("{s}");
+    }
+    if !run.skipped.is_empty() {
+        println!(
+            "{} check(s) could not run; see the report's Not checked section.",
+            run.skipped.len()
+        );
+    }
+    println!("AI review is available in the app (Project > Security Audit)");
+    for path in &args.reports {
+        std::fs::write(path, report::render_for_path(path, &doc))
+            .map_err(|e| format!("cannot write report {path}: {e}"))?;
+        println!("Report written to {path}");
+    }
+    exit_result(&run, &settings, args.fail_on)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::security_audit::model::{Category, Finding, FindingSource, fingerprint};
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn args_parse_with_defaults() {
+        let a = parse_args(&s(&["shop"])).unwrap();
+        assert_eq!(
+            (a.scopes, a.fail_on, a.allow_production),
+            (
+                vec![Scope::Database, Scope::Api, Scope::Code],
+                Severity::High,
+                false
+            )
+        );
+        let a = parse_args(&s(&[
+            "shop",
+            "--scope",
+            "api",
+            "--fail-on",
+            "medium",
+            "--report",
+            "out.pdf",
+            "--report",
+            "out.md",
+        ]))
+        .unwrap();
+        assert_eq!(
+            (a.scopes, a.fail_on, a.reports),
+            (
+                vec![Scope::Api],
+                Severity::Medium,
+                vec!["out.pdf".to_string(), "out.md".to_string()]
+            )
+        );
+        let a = parse_args(&s(&[
+            "shop",
+            "--env",
+            "Prod",
+            "--allow-production",
+            "--scope",
+            "db,code",
+        ]))
+        .unwrap();
+        assert_eq!(a.env.as_deref(), Some("Prod"));
+        assert!(a.allow_production);
+        assert_eq!(a.scopes, vec![Scope::Database, Scope::Code]);
+        assert!(parse_args(&[]).is_err());
+        assert!(parse_args(&s(&["shop", "--scope", "files"])).is_err());
+        assert!(parse_args(&s(&["shop", "--fail-on"])).is_err());
+        assert!(parse_args(&s(&["shop", "--bogus"])).is_err());
+    }
+
+    fn finding(sev: Severity, target: &str, source: FindingSource) -> Finding {
+        Finding {
+            check: "DB-ACC-001".into(),
+            fingerprint: fingerprint("DB-ACC-001", target),
+            scope: Scope::Database,
+            category: Category::Access,
+            severity: sev,
+            target: target.into(),
+            source,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn exit_follows_fail_on() {
+        let settings = AuditSettings::default();
+        let run = AuditRun {
+            findings: vec![finding(Severity::High, "a", FindingSource::Rule)],
+            ..Default::default()
+        };
+        assert_eq!(
+            exit_result(&run, &settings, Severity::High),
+            Err("1 finding(s) at or above High".to_string())
+        );
+        let run = AuditRun {
+            findings: vec![finding(Severity::Medium, "a", FindingSource::Rule)],
+            ..Default::default()
+        };
+        assert_eq!(exit_result(&run, &settings, Severity::High), Ok(()));
+        let crit = AuditRun {
+            findings: vec![finding(Severity::Critical, "c", FindingSource::Rule)],
+            ..Default::default()
+        };
+        let mut accepted = AuditSettings::default();
+        accepted
+            .accept(
+                &crit.findings[0].fingerprint,
+                "tracked in the risk register",
+                "2026-12-10",
+            )
+            .unwrap();
+        assert_eq!(exit_result(&crit, &accepted, Severity::High), Ok(()));
+        let ai = AuditRun {
+            findings: vec![finding(Severity::Critical, "x", FindingSource::Ai)],
+            ..Default::default()
+        };
+        assert_eq!(exit_result(&ai, &settings, Severity::Info), Ok(()));
+    }
+}

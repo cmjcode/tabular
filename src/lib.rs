@@ -151,6 +151,7 @@ pub mod schema_objects;
 pub mod search_match;
 pub mod secrets;
 pub mod security_audit;
+pub mod security_audit_cli;
 pub mod self_update;
 pub mod server_metrics;
 pub mod session_restore;
