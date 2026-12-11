@@ -10,6 +10,7 @@ pub mod code_ai;
 pub mod db_checks;
 pub mod db_facts;
 pub mod model;
+pub mod run;
 pub mod store;
 
 pub use model::*;

@@ -73,7 +73,7 @@ impl RequestFact {
         format!("{} {}", self.method, self.path)
     }
 
-    fn origin(&self) -> Option<String> {
+    pub fn origin(&self) -> Option<String> {
         origin_of(&self.url)
     }
 
