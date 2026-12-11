@@ -856,6 +856,21 @@ pub fn to_json(doc: &ReportDoc) -> String {
     serde_json::to_string_pretty(doc).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
 }
 
+/// Isi berkas menurut ekstensi path: .pdf, .md, .json, selain itu HTML.
+pub fn render_for_path(path: &str, doc: &ReportDoc) -> Vec<u8> {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "pdf" => super::pdf::render(doc),
+        "md" | "markdown" => to_markdown(doc).into_bytes(),
+        "json" => to_json(doc).into_bytes(),
+        _ => to_html(doc).into_bytes(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
