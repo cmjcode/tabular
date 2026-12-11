@@ -174,6 +174,7 @@ pub mod vector_index;
 #[cfg(feature = "query_ast")]
 pub mod query_ast;
 pub mod syntax_ts;
+pub mod window_chrome;
 pub mod window_egui; // re-enabled syntax highlighting helpers
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -430,6 +431,8 @@ fn build_native_options() -> eframe::NativeOptions {
     if let Some(icon) = modules::load_icon() {
         options.viewport.icon = Some(std::sync::Arc::new(icon));
     }
+    // macOS: traffic lights masuk ke baris menu (title bar terintegrasi).
+    options.viewport = window_chrome::apply_viewport(options.viewport);
     options
 }
 
