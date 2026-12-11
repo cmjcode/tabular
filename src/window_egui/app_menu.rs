@@ -450,10 +450,31 @@ impl Tabular {
                 drag_rect.max.x += f32::from(SIDE_MARGIN);
                 window_chrome::drag_area(ui, drag_rect);
                 let inset = window_chrome::traffic_light_inset(ctx) - f32::from(SIDE_MARGIN);
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add_space(inset.max(0.0));
-                    self.render_menu_bar_content(ui, show_menus, chosen, toggle_auto_hide);
-                });
+                flat_header_buttons(ui);
+                let metrics =
+                    crate::window_egui::device_profile::DeviceUiMetrics::compute(ctx, self.ui_mode);
+                // Pojok kanan: avatar akun / gear. Sisanya untuk switcher
+                // project, menu, dan tombol pin.
+                let full = ui.max_rect();
+                let account_width = if metrics.is_touch { 46.0 } else { 32.0 };
+                let (left_rect, right_rect) =
+                    full.split_left_right_at_x(full.right() - account_width);
+                let mut right = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(right_rect)
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                );
+                self.render_account_button(&mut right, &metrics);
+                let mut left = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(left_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                left.add_space(inset.max(0.0));
+                // Pojok kiri, tepat setelah traffic lights: project + environment.
+                crate::window_egui::project_ui::render_switcher(self, &mut left);
+                left.add_space(6.0);
+                self.render_menu_bar_content(&mut left, show_menus, chosen, toggle_auto_hide);
             });
     }
 
@@ -516,6 +537,23 @@ impl Tabular {
                 }
             });
         });
+    }
+}
+
+/// Tombol di header tampil datar (tanpa latar/garis saat diam), seperti
+/// grup kanan tab bar, supaya menyatu dengan title bar.
+fn flat_header_buttons(ui: &mut egui::Ui) {
+    let widgets = &mut ui.style_mut().visuals.widgets;
+    widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
+    widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+    widgets.inactive.bg_stroke = egui::Stroke::NONE;
+    for w in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        w.corner_radius = egui::CornerRadius::same(5);
     }
 }
 
