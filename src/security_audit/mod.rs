@@ -4,6 +4,7 @@
 //! Modul ini headless: tidak bergantung pada `Tabular` atau egui.
 
 pub mod api;
+pub mod code;
 pub mod db_checks;
 pub mod db_facts;
 pub mod model;

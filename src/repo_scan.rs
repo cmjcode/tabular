@@ -38,7 +38,7 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 /// Batas waktu satu giliran AI.
 const AI_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Tool Claude Code yang diizinkan saat membaca repository (semuanya read-only).
-const READ_ONLY_TOOLS: [&str; 4] = ["Read", "Grep", "Glob", "LS"];
+pub(crate) const READ_ONLY_TOOLS: [&str; 4] = ["Read", "Grep", "Glob", "LS"];
 
 /// Direktori yang tidak pernah berisi kode aplikasi yang relevan.
 pub(crate) const SKIP_DIRS: &[&str] = &[
@@ -638,6 +638,34 @@ fn git_listed_files(
     }
     files.sort();
     Ok(Some((files, false)))
+}
+
+/// File yang ter-track git (`git ls-files -z --cached`), relatif ke root
+/// dengan pemisah `/`. `None` bila bukan repository git atau git tidak ada.
+pub(crate) fn tracked_files(root: &Path, cancel: &AtomicBool) -> Option<Vec<String>> {
+    if find_git_dir(root).is_none() || harness::resolve_binary("git").is_none() {
+        return None;
+    }
+    let root_s = root.to_string_lossy().to_string();
+    let out = run_git_output(&["-C", &root_s, "ls-files", "-z", "--cached"], cancel).ok()?;
+    let mut files: Vec<String> = out
+        .split(|b| *b == 0)
+        .filter(|r| !r.is_empty())
+        .map(|r| String::from_utf8_lossy(r).to_string())
+        .collect();
+    files.sort();
+    Some(files)
+}
+
+/// Commit HEAD pendek (12 hex). `None` bila bukan repository git.
+pub(crate) fn head_commit(root: &Path, cancel: &AtomicBool) -> Option<String> {
+    if find_git_dir(root).is_none() || harness::resolve_binary("git").is_none() {
+        return None;
+    }
+    let root_s = root.to_string_lossy().to_string();
+    let out = run_git_output(&["-C", &root_s, "rev-parse", "--short=12", "HEAD"], cancel).ok()?;
+    let head = String::from_utf8_lossy(&out).trim().to_string();
+    (!head.is_empty()).then_some(head)
 }
 
 /// Kumpulkan file yang layak dibaca, urut dan deterministik.

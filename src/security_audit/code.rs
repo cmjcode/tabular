@@ -1,0 +1,1151 @@
+//! Cek keamanan kode sumber di repository lokal project. Semua berjalan di
+//! mesin ini; nilai rahasia yang ditemukan disamarkan sebelum disimpan.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+use super::db_checks::{CheckInfo, list_some};
+use super::model::{Category, Finding, FindingSource, Scope, Severity, Skipped, fingerprint};
+use crate::http_collection::HttpWorkspace;
+use crate::repo_setup::store::RepoSetup;
+
+pub const MAX_REPOS: usize = 5;
+/// Per repository, per cek.
+pub const MAX_HITS_PER_CHECK: usize = 50;
+pub const EXCERPT_CHARS: usize = 160;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepoTarget {
+    /// Nama folder.
+    pub label: String,
+    pub root: PathBuf,
+}
+
+/// Folder lokal repository milik project: `RepoSetup` ber-`project_id` ini,
+/// lalu folder API workspace project. Unik menurut path kanonik, maks
+/// [`MAX_REPOS`].
+pub fn project_repos(
+    project: &crate::project::Project,
+    workspaces: &[HttpWorkspace],
+    setups: &[RepoSetup],
+) -> (Vec<RepoTarget>, Vec<Skipped>) {
+    let folders: Vec<String> = workspaces
+        .iter()
+        .filter(|w| project.http_workspace_id.as_deref() == Some(w.id.as_str()))
+        .flat_map(|w| w.folders.iter())
+        .filter_map(|f| f.local_repo_path())
+        .collect();
+    project_repos_from(project, &folders, setups)
+}
+
+/// Versi murni [`project_repos`]: `folder_paths` = folder repo lokal milik
+/// folder API project.
+pub fn project_repos_from(
+    project: &crate::project::Project,
+    folder_paths: &[String],
+    setups: &[RepoSetup],
+) -> (Vec<RepoTarget>, Vec<Skipped>) {
+    let candidates = setups
+        .iter()
+        .filter(|s| s.project_id.as_deref() == Some(project.id.as_str()))
+        .map(|s| s.path.clone())
+        .chain(folder_paths.iter().cloned());
+    let mut out: Vec<RepoTarget> = Vec::new();
+    let mut skipped = Vec::new();
+    for raw in candidates {
+        let Ok(root) = crate::repo_scan::expand_home(raw.trim()).canonicalize() else {
+            continue;
+        };
+        if !root.is_dir() || out.iter().any(|t| t.root == root) {
+            continue;
+        }
+        if out.len() >= MAX_REPOS {
+            skipped.push(Skipped {
+                check: "code".into(),
+                target: root.display().to_string(),
+                reason: format!("only the first {MAX_REPOS} repositories are scanned"),
+            });
+            continue;
+        }
+        let label = root
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| root.display().to_string());
+        out.push(RepoTarget { label, root });
+    }
+    if out.is_empty()
+        && let Some(url) = project
+            .repo_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+    {
+        skipped.push(Skipped {
+            check: "code".into(),
+            target: crate::repo_scan::redact(url),
+            reason: "the repository is known only by its URL; add a local folder to scan it".into(),
+        });
+    }
+    (out, skipped)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CodeFacts {
+    pub repo: String,
+    #[serde(skip)]
+    pub root: PathBuf,
+    /// Path relatif (pemisah "/"), jumlah baris.
+    pub files: Vec<(String, u32)>,
+    /// None = bukan repo git.
+    pub tracked: Option<Vec<String>>,
+    /// method, path, file:line
+    pub routes: Vec<(String, String, String)>,
+    /// HEAD pendek (12 hex), None bila bukan repo git.
+    pub commit: Option<String>,
+    pub truncated: bool,
+    pub skipped: Vec<Skipped>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodeHit {
+    pub check: &'static str,
+    pub file: String,
+    pub line: u32,
+    pub excerpt: String,
+    pub key: String,
+    pub in_tests: bool,
+    pub raised: bool,
+}
+
+// ─── Pola ───────────────────────────────────────────────────────────────────
+
+fn re(p: &str) -> Regex {
+    Regex::new(p).expect("pola regex valid")
+}
+
+static SECRET_ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r#"(?i)\b([a-z0-9_.\-]*?(?:password|passwd|pwd|secret|token|api_key|apikey|access_key|private_key)[a-z0-9_]*)["']?\s*(?:=>|:=|=|:)\s*["'`]([^"'`]{8,})["'`]"#,
+    )
+});
+static TOKEN_SHAPES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
+    vec![
+        ("aws_access_key", re(r"AKIA[0-9A-Z]{16}")),
+        (
+            "private_key_block",
+            re(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----"),
+        ),
+        ("github_token", re(r"ghp_[A-Za-z0-9]{36}")),
+        ("slack_token", re(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
+        ("stripe_live_key", re(r"sk_live_[A-Za-z0-9]{16,}")),
+        ("google_api_key", re(r"AIza[0-9A-Za-z_\-]{35}")),
+    ]
+});
+static DB_URL: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r#"(?i)\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp)://([^:/\s@'"]+):([^@/\s'"]+)@"#,
+    )
+});
+static SQL: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\b(?:select\s.+\sfrom\b|insert\s+into\b|update\s+\w+\s+set\b|delete\s+from\b)")
+});
+static VALUE_BUILD: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r#"["']\s*\+\s*[A-Za-z_$]"#,
+        r#"|[A-Za-z0-9_)\]]\s*\+\s*["']"#,
+        r"|\$\{",
+        r#"|\bf"[^"]*\{|\bf'[^']*\{"#,
+        r"|%\s*\(",
+        r"|\.format\(",
+        r"|\bformat!\(",
+        r"|fmt\.Sprintf\(",
+        r#"|\$""#,
+        r"|#\{",
+        r#"|"[^"]*\$[A-Za-z_]"#,
+        r#"|["']\s*\.\s*\$"#,
+    ))
+});
+static CMD_CALL: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"\b(?:os\.system|subprocess\.(?:run|call|Popen|check_output)|child_process\.exec(?:Sync)?|execSync|shell_exec|passthru|popen|Runtime\.getRuntime\(\)\.exec|exec\.Command)\s*\(",
+    )
+});
+static CMD_DOLLAR: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:system|exec|eval)\s*\(\s*\$"));
+static DESER: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"\bpickle\.loads?\(|\byaml\.load\(|\bunserialize\(\s*\$|\bObjectInputStream\(|\bMarshal\.load\(",
+    )
+});
+static WEAK_HASH: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r#"(?i)\bmd5\s*\(|\bsha1\s*\(|hashlib\.(?:md5|sha1)\b|createHash\(\s*['"](?:md5|sha1)['"]|getInstance\(\s*"(?:md5|sha-1|sha1)"|\bmd5::|\bsha1::"#,
+    )
+});
+static PASSWORD_WORD: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)password|passwd|pwd"));
+static TLS_OFF: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r#"\bverify\s*=\s*False\b|rejectUnauthorized\s*:\s*false|InsecureSkipVerify\s*:\s*true|danger_accept_invalid_certs\(\s*true|CURLOPT_SSL_VERIFYPEER\s*,\s*(?:false|0)\b|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0"#,
+    )
+});
+static DJANGO_DEBUG: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*DEBUG\s*=\s*True\b"));
+static DEBUG_ON: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)app\.run\(.*debug\s*=\s*true|app\.debug\s*=\s*true|display_errors\s*=\s*(?:on|1)\b")
+});
+static CORS_ANY: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r#"(?i)access-control-allow-origin["']?\s*[,:]\s*["']\*["']|allow_origins\s*=\s*\[\s*["']\*["']|AllowAllOrigins\s*:\s*true|\.allowedOrigins\(\s*"\*"|CorsLayer::permissive\(\)|allow_origin\(\s*Any\s*\)"#,
+    )
+});
+static CORS_CALL: LazyLock<Regex> = LazyLock::new(|| re(r"\bcors\s*\("));
+static CORS_ORIGIN: LazyLock<Regex> =
+    LazyLock::new(|| re(r#"\borigin\s*:\s*(?:true\b|["']\*["'])"#));
+static CORS_CREDS: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)credentials\s*:\s*true|allow_credentials\s*=\s*true|AllowCredentials\s*:\s*true|allowCredentials\(\s*true",
+    )
+});
+static JWT_OFF: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r#"(?i)algorithms?["']?\s*[=:]\s*\[?\s*["']none["']|verify_signature["']?\s*:\s*false|jwt\.decode\(.*verify\s*=\s*false|ignoreExpiration\s*:\s*true|insecure_disable_signature_validation|ParseUnverified\("#,
+    )
+});
+
+/// Nilai contoh, variabel, atau kosong: bukan rahasia sungguhan.
+pub fn is_placeholder(value: &str) -> bool {
+    let v = value.trim();
+    let l = v.to_ascii_lowercase();
+    if v.is_empty() || ["{{", "${", "<", "%s"].iter().any(|m| v.contains(m)) || l.starts_with("env")
+    {
+        return true;
+    }
+    let mut chars = v.chars();
+    let first = chars.next();
+    if chars.all(|c| Some(c) == first) {
+        return true;
+    }
+    [
+        "changeme",
+        "change_me",
+        "example",
+        "placeholder",
+        "your",
+        "xxxx",
+        "dummy",
+    ]
+    .iter()
+    .any(|w| l.contains(w))
+        || ["password", "secret", "test", "testing"].contains(&l.as_str())
+}
+
+pub fn is_test_path(rel: &str) -> bool {
+    const DIRS: &[&str] = &[
+        "test",
+        "tests",
+        "__tests__",
+        "spec",
+        "specs",
+        "fixtures",
+        "testdata",
+        "mocks",
+        "examples",
+        "docs",
+    ];
+    let lower = rel.to_ascii_lowercase();
+    let mut parts: Vec<&str> = lower.split('/').collect();
+    let file = parts.pop().unwrap_or("");
+    parts.iter().any(|p| DIRS.contains(p))
+        || file.contains(".test.")
+        || file.contains(".spec.")
+        || file.contains("_test.")
+        || file.starts_with("test_")
+}
+
+/// Samarkan literal rahasia dan token berbentuk dikenal di satu baris, lalu
+/// potong ke [`EXCERPT_CHARS`].
+pub fn redact_line(line: &str) -> String {
+    let red = crate::http_ai::REDACTED;
+    let mut out = SECRET_ASSIGN
+        .replace_all(line, |c: &regex::Captures| {
+            let whole = c.get(0).map(|m| m.as_str()).unwrap_or("");
+            let value = c.get(2).map(|m| m.as_str()).unwrap_or("");
+            if value.is_empty() || is_placeholder(value) {
+                whole.to_string()
+            } else {
+                whole.replacen(value, red, 1)
+            }
+        })
+        .into_owned();
+    for (_, shape) in TOKEN_SHAPES.iter() {
+        out = shape.replace_all(&out, red).into_owned();
+    }
+    out = DB_URL
+        .replace_all(&out, |c: &regex::Captures| {
+            let whole = c.get(0).map(|m| m.as_str()).unwrap_or("");
+            let pw = c.get(2).map(|m| m.as_str()).unwrap_or("");
+            if is_placeholder(pw) {
+                whole.to_string()
+            } else {
+                whole.replacen(&format!(":{pw}@"), &format!(":{red}@"), 1)
+            }
+        })
+        .into_owned();
+    let out = crate::repo_endpoints::redact_code_secrets(&out);
+    let trimmed = out.trim();
+    if trimmed.chars().count() > EXCERPT_CHARS {
+        let cut: String = trimmed.chars().take(EXCERPT_CHARS).collect();
+        format!("{cut}…")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn is_comment(line: &str) -> bool {
+    let t = line.trim_start();
+    ["//", "#", "*", "--", "<!--", "/*"]
+        .iter()
+        .any(|p| t.starts_with(p))
+}
+
+fn line_key(redacted: &str) -> String {
+    redacted
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Kunci CODE-SEC-001 di satu baris: nama variabel atau jenis token.
+fn secret_key(line: &str) -> Option<String> {
+    for c in SECRET_ASSIGN.captures_iter(line) {
+        let value = c.get(2).map(|m| m.as_str()).unwrap_or("");
+        if !is_placeholder(value) {
+            let name = c.get(1).map(|m| m.as_str()).unwrap_or("secret");
+            return Some(
+                name.trim_matches(|ch| ch == '.' || ch == '-')
+                    .to_lowercase(),
+            );
+        }
+    }
+    for (kind, shape) in TOKEN_SHAPES.iter() {
+        if shape.is_match(line) {
+            return Some(kind.to_string());
+        }
+    }
+    for c in DB_URL.captures_iter(line) {
+        if !is_placeholder(c.get(2).map(|m| m.as_str()).unwrap_or("")) {
+            return Some("database_url_password".into());
+        }
+    }
+    None
+}
+
+fn file_name(rel: &str) -> &str {
+    rel.rsplit('/').next().unwrap_or(rel)
+}
+
+/// Aturan per baris untuk satu file. Murni.
+pub fn scan_text(rel: &str, text: &str) -> Vec<CodeHit> {
+    let lines: Vec<&str> = text.lines().collect();
+    let in_tests = is_test_path(rel);
+    let name = file_name(rel).to_ascii_lowercase();
+    let django_settings = name.starts_with("settings") && name.ends_with(".py");
+    let mut out = Vec::new();
+    let window = |i: usize, before: usize, after: usize| -> String {
+        let start = i.saturating_sub(before);
+        let end = (i + after + 1).min(lines.len());
+        lines[start..end].join("\n")
+    };
+    for (i, raw) in lines.iter().enumerate() {
+        if raw.len() > crate::repo_scan::MAX_LINE_BYTES {
+            continue;
+        }
+        let mut push = |check: &'static str, key: Option<String>, raised: bool| {
+            let excerpt = redact_line(raw);
+            let key = key.unwrap_or_else(|| line_key(&excerpt));
+            out.push(CodeHit {
+                check,
+                file: rel.to_string(),
+                line: (i + 1) as u32,
+                excerpt,
+                key,
+                in_tests,
+                raised,
+            });
+        };
+        if let Some(k) = secret_key(raw) {
+            push("CODE-SEC-001", Some(k), false);
+        }
+        if is_comment(raw) {
+            continue;
+        }
+        let builds_value = VALUE_BUILD.is_match(raw);
+        if SQL.is_match(raw) && builds_value {
+            push("CODE-INJ-001", None, false);
+        }
+        if (CMD_CALL.is_match(raw) && (builds_value || raw.contains("shell=True")))
+            || CMD_DOLLAR.is_match(raw)
+        {
+            push("CODE-INJ-002", None, false);
+        }
+        if DESER.is_match(raw) {
+            let yaml_safe = raw.contains("yaml.load(")
+                && (raw.contains("Loader=") || raw.contains("SafeLoader"));
+            let only_yaml = !raw.contains("pickle.")
+                && !raw.contains("unserialize(")
+                && !raw.contains("ObjectInputStream(")
+                && !raw.contains("Marshal.load(");
+            if !(yaml_safe && only_yaml) {
+                push("CODE-INJ-003", None, false);
+            }
+        }
+        if WEAK_HASH.is_match(raw) && PASSWORD_WORD.is_match(&window(i, 2, 2)) {
+            push("CODE-CRY-001", None, false);
+        }
+        if TLS_OFF.is_match(raw) && !raw.to_ascii_lowercase().contains("jwt") {
+            push("CODE-CFG-001", None, false);
+        }
+        if (django_settings && DJANGO_DEBUG.is_match(raw)) || DEBUG_ON.is_match(raw) {
+            push("CODE-CFG-002", None, false);
+        }
+        let cors_origin = CORS_ORIGIN.is_match(raw)
+            && (0..=3).any(|back| i >= back && CORS_CALL.is_match(lines[i - back]));
+        if CORS_ANY.is_match(raw) || cors_origin {
+            let raised = CORS_CREDS.is_match(&window(i, 5, 5));
+            push("CODE-CFG-003", None, raised);
+        }
+        if JWT_OFF.is_match(raw) {
+            push("CODE-AUT-001", None, false);
+        }
+    }
+    out
+}
+
+/// Baca repository: file yang layak (git-listed bila ada), pola per baris,
+/// route, daftar file ter-track dan commit HEAD.
+pub fn scan_repo(target: &RepoTarget, cancel: &AtomicBool) -> (CodeFacts, Vec<CodeHit>) {
+    let mut facts = CodeFacts {
+        repo: target.label.clone(),
+        root: target.root.clone(),
+        ..Default::default()
+    };
+    let mut hits = Vec::new();
+    let (files, truncated) = match crate::repo_scan::list_repo_files(&target.root, cancel) {
+        Ok(r) => r,
+        Err(e) => {
+            facts.skipped.push(Skipped {
+                check: "code".into(),
+                target: target.label.clone(),
+                reason: e.to_string(),
+            });
+            return (facts, hits);
+        }
+    };
+    facts.truncated = truncated;
+    if truncated {
+        facts.skipped.push(Skipped {
+            check: "code".into(),
+            target: target.label.clone(),
+            reason: format!(
+                "only the first {} files were read",
+                crate::repo_scan::MAX_FILES
+            ),
+        });
+    }
+    for path in files {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if meta.len() > crate::repo_scan::MAX_FILE_BYTES {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(rel) = path.strip_prefix(&target.root) else {
+            continue;
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        facts.files.push((rel.clone(), text.lines().count() as u32));
+        hits.extend(scan_text(&rel, &text));
+    }
+    facts.files.sort();
+    if let Ok(scan) = crate::repo_endpoints::scan_routes(&target.root, cancel) {
+        facts.routes = scan
+            .hits
+            .iter()
+            .map(|h| (h.method.clone(), h.path.clone(), h.source()))
+            .collect();
+    }
+    facts.tracked = crate::repo_scan::tracked_files(&target.root, cancel);
+    facts.commit = crate::repo_scan::head_commit(&target.root, cancel);
+    (facts, hits)
+}
+
+/// Fingerprint temuan kode: tanpa nomor baris, supaya tetap sama saat kode
+/// di atasnya bergeser.
+pub fn code_fingerprint(
+    check: &str,
+    repo: &str,
+    file: &str,
+    key: &str,
+    occurrence: usize,
+) -> String {
+    fingerprint(check, &format!("{repo} / {file} # {key} # {occurrence}"))
+}
+
+const fn c(
+    id: &'static str,
+    title: &'static str,
+    category: Category,
+    reference: &'static str,
+    advice: &'static str,
+) -> CheckInfo {
+    CheckInfo {
+        id,
+        title,
+        category,
+        reference,
+        advice,
+    }
+}
+
+pub const CODE_CHECKS: &[CheckInfo] = &[
+    c(
+        "CODE-SEC-001",
+        "Secret written in the source code",
+        Category::Secrets,
+        "OWASP A07:2021 Identification and Authentication Failures; CWE-798",
+        "Move the value to an environment variable or a secret manager, rotate it (it is in the git history), and read it at run time.",
+    ),
+    c(
+        "CODE-SEC-002",
+        "Secret file committed to the repository",
+        Category::Secrets,
+        "CWE-540",
+        "Remove the file from git (git rm --cached <file>), add it to .gitignore, and rotate every credential it held; it stays in the history until rewritten.",
+    ),
+    c(
+        "CODE-INJ-001",
+        "SQL built from values",
+        Category::Injection,
+        "OWASP A03:2021 Injection; CWE-89",
+        "Pass values as bound parameters (?, $1, :name) instead of joining them into the SQL text.",
+    ),
+    c(
+        "CODE-INJ-002",
+        "Shell command built from values",
+        Category::Injection,
+        "OWASP A03:2021 Injection; CWE-78",
+        "Call the program with an argument list and no shell (subprocess.run([...]), execFile), and validate the values against an allow list.",
+    ),
+    c(
+        "CODE-INJ-003",
+        "Unsafe deserialization",
+        Category::Injection,
+        "OWASP A08:2021 Software and Data Integrity Failures; CWE-502",
+        "Use a safe loader (yaml.safe_load, JSON) for data that can come from outside, never pickle, unserialize or Java serialization.",
+    ),
+    c(
+        "CODE-CRY-001",
+        "Weak hash used for passwords",
+        Category::Cryptography,
+        "OWASP A02:2021 Cryptographic Failures; CWE-916",
+        "Hash passwords with bcrypt, scrypt or Argon2 through the framework's password hasher, never MD5 or SHA-1.",
+    ),
+    c(
+        "CODE-CFG-001",
+        "TLS certificate verification turned off",
+        Category::Configuration,
+        "OWASP A02:2021 Cryptographic Failures; CWE-295",
+        "Keep certificate verification on; for a private CA, give the CA bundle instead of turning verification off.",
+    ),
+    c(
+        "CODE-CFG-002",
+        "Debug mode enabled",
+        Category::Configuration,
+        "OWASP A05:2021 Security Misconfiguration",
+        "Read the debug flag from the environment and make sure it is off in production.",
+    ),
+    c(
+        "CODE-CFG-003",
+        "CORS allows any origin",
+        Category::Configuration,
+        "OWASP A05:2021 Security Misconfiguration; CWE-942",
+        "List the trusted origins explicitly; never combine a wildcard or reflected origin with credentials.",
+    ),
+    c(
+        "CODE-AUT-001",
+        "Token signature or expiry not verified",
+        Category::Authentication,
+        "OWASP API2:2023 Broken Authentication; CWE-347",
+        "Verify the JWT signature with a fixed algorithm list and keep expiry checks on.",
+    ),
+    c(
+        "CODE-GOV-001",
+        "Dependency manifest without a lockfile",
+        Category::Governance,
+        "OWASP A06:2021 Vulnerable and Outdated Components",
+        "Commit the lockfile (package-lock.json, composer.lock, Gemfile.lock, go.sum) so builds use reviewed dependency versions.",
+    ),
+];
+
+fn info(id: &str) -> &'static CheckInfo {
+    CODE_CHECKS
+        .iter()
+        .find(|c| c.id == id)
+        .expect("cek terdaftar di CODE_CHECKS")
+}
+
+fn base_severity(check: &str, raised: bool) -> Severity {
+    match check {
+        "CODE-SEC-001" | "CODE-SEC-002" | "CODE-AUT-001" => Severity::High,
+        "CODE-CFG-002" => Severity::Low,
+        "CODE-CFG-003" if !raised => Severity::Low,
+        "CODE-GOV-001" => Severity::Info,
+        _ => Severity::Medium,
+    }
+}
+
+fn describe(hit: &CodeHit) -> String {
+    let what = match hit.check {
+        "CODE-SEC-001" => format!("literal secret in `{}`", hit.key),
+        "CODE-CFG-003" if hit.raised => "wildcard origin together with credentials".to_string(),
+        _ => String::new(),
+    };
+    let mut s = if what.is_empty() {
+        hit.excerpt.clone()
+    } else {
+        format!("{what}: {}", hit.excerpt)
+    };
+    if hit.in_tests {
+        s.push_str(" (test or example code)");
+    }
+    s
+}
+
+fn is_secret_file(rel: &str) -> bool {
+    let name = file_name(rel).to_ascii_lowercase();
+    if name == ".env" {
+        return true;
+    }
+    if let Some(rest) = name.strip_prefix(".env.") {
+        return !["example", "sample", "template", "dist"].contains(&rest);
+    }
+    if ["id_rsa", "id_dsa", "id_ed25519", "credentials.json"].contains(&name.as_str())
+        || (name.starts_with("service-account") && name.ends_with(".json"))
+    {
+        return true;
+    }
+    [".pem", ".p12", ".pfx", ".key", ".keystore", ".jks"]
+        .iter()
+        .any(|e| name.ends_with(e))
+}
+
+/// Folder manifest tanpa lockfile pasangannya.
+fn manifests_without_lock(tracked: &[String]) -> Vec<String> {
+    const PAIRS: &[(&str, &[&str])] = &[
+        (
+            "package.json",
+            &[
+                "package-lock.json",
+                "yarn.lock",
+                "pnpm-lock.yaml",
+                "bun.lock",
+                "bun.lockb",
+            ],
+        ),
+        ("composer.json", &["composer.lock"]),
+        ("Gemfile", &["Gemfile.lock"]),
+        ("go.mod", &["go.sum"]),
+    ];
+    let skip = |rel: &str| {
+        rel.split('/')
+            .any(|d| crate::repo_scan::SKIP_DIRS.contains(&d))
+    };
+    let mut out = Vec::new();
+    for rel in tracked.iter().filter(|r| !skip(r)) {
+        let (dir, name) = match rel.rsplit_once('/') {
+            Some((d, n)) => (d, n),
+            None => ("", rel.as_str()),
+        };
+        let Some((_, locks)) = PAIRS.iter().find(|(m, _)| *m == name) else {
+            continue;
+        };
+        let has_lock = locks.iter().any(|l| {
+            let want = if dir.is_empty() {
+                l.to_string()
+            } else {
+                format!("{dir}/{l}")
+            };
+            tracked.contains(&want)
+        });
+        if !has_lock {
+            let shown = if dir.is_empty() { "." } else { dir };
+            out.push(format!("{shown} ({name})"));
+        }
+    }
+    out
+}
+
+pub fn check_code(facts: &CodeFacts, hits: &[CodeHit]) -> (Vec<Finding>, Vec<Skipped>) {
+    let repo = facts.repo.as_str();
+    let mut out = Vec::new();
+    let mut skipped = facts.skipped.clone();
+
+    // Temuan per baris, dibatasi per cek.
+    let mut sorted: Vec<&CodeHit> = hits.iter().collect();
+    sorted.sort_by(|a, b| {
+        a.check
+            .cmp(b.check)
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.line.cmp(&b.line))
+    });
+    let mut per_check: HashMap<&str, usize> = HashMap::new();
+    let mut occurrences: HashMap<(String, String, String), usize> = HashMap::new();
+    for hit in sorted {
+        let n = per_check.entry(hit.check).or_default();
+        *n += 1;
+        let occ_key = (hit.check.to_string(), hit.file.clone(), hit.key.clone());
+        let occ = occurrences.entry(occ_key).or_default();
+        let occurrence = *occ;
+        *occ += 1;
+        if *n > MAX_HITS_PER_CHECK {
+            continue;
+        }
+        let i = info(hit.check);
+        let severity = if hit.in_tests {
+            Severity::Info
+        } else {
+            base_severity(hit.check, hit.raised)
+        };
+        let target = format!("{repo} / {}:{}", hit.file, hit.line);
+        out.push(Finding {
+            check: i.id.to_string(),
+            fingerprint: code_fingerprint(i.id, repo, &hit.file, &hit.key, occurrence),
+            scope: Scope::Code,
+            category: i.category,
+            severity,
+            title: i.title.to_string(),
+            target,
+            evidence: describe(hit),
+            advice: i.advice.to_string(),
+            reference: i.reference.to_string(),
+            source: FindingSource::Rule,
+            ai: None,
+        });
+    }
+    let mut over: Vec<(&str, usize)> = per_check
+        .into_iter()
+        .filter(|(_, n)| *n > MAX_HITS_PER_CHECK)
+        .collect();
+    over.sort();
+    for (check, n) in over {
+        skipped.push(Skipped {
+            check: check.to_string(),
+            target: repo.to_string(),
+            reason: format!("{} more matches are not listed", n - MAX_HITS_PER_CHECK),
+        });
+    }
+
+    // Cek berbasis daftar file git.
+    match &facts.tracked {
+        None => {
+            for id in ["CODE-SEC-002", "CODE-GOV-001"] {
+                skipped.push(Skipped {
+                    check: id.into(),
+                    target: repo.to_string(),
+                    reason: "not a git repository".into(),
+                });
+            }
+        }
+        Some(tracked) => {
+            for rel in tracked.iter().filter(|r| is_secret_file(r)) {
+                let i = info("CODE-SEC-002");
+                let target = format!("{repo} / {rel}");
+                out.push(Finding {
+                    check: i.id.to_string(),
+                    fingerprint: fingerprint(i.id, &target),
+                    scope: Scope::Code,
+                    category: i.category,
+                    severity: Severity::High,
+                    title: i.title.to_string(),
+                    target,
+                    evidence: format!("{rel} is tracked by git (its content was not read)"),
+                    advice: i.advice.to_string(),
+                    reference: i.reference.to_string(),
+                    source: FindingSource::Rule,
+                    ai: None,
+                });
+            }
+            let missing = manifests_without_lock(tracked);
+            if !missing.is_empty() {
+                let i = info("CODE-GOV-001");
+                out.push(Finding {
+                    check: i.id.to_string(),
+                    fingerprint: fingerprint(i.id, repo),
+                    scope: Scope::Code,
+                    category: i.category,
+                    severity: Severity::Info,
+                    title: i.title.to_string(),
+                    target: repo.to_string(),
+                    evidence: format!(
+                        "manifest without a lockfile in: {}",
+                        list_some(&missing, 20)
+                    ),
+                    advice: i.advice.to_string(),
+                    reference: i.reference.to_string(),
+                    source: FindingSource::Rule,
+                    ai: None,
+                });
+            }
+        }
+    }
+    (out, skipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::security_audit::model::{FindingSource, Scope, Severity, Skipped};
+
+    fn checks(rel: &str, text: &str) -> Vec<&'static str> {
+        scan_text(rel, text).iter().map(|h| h.check).collect()
+    }
+
+    fn facts(repo: &str) -> CodeFacts {
+        CodeFacts {
+            repo: repo.into(),
+            tracked: Some(Vec::new()),
+            ..Default::default()
+        }
+    }
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "tabular_code_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn hardcoded_secrets_are_found_and_never_kept() {
+        let hits = scan_text(
+            "src/config.py",
+            "DB_PASSWORD = \"s3cret-Pa55w0rd\"\naws = 'AKIAABCDEFGHIJKLMNOP'\nurl = \"postgres://app:hunter2hunter2@db.internal/shop\"\n",
+        );
+        assert_eq!(
+            hits.iter().filter(|h| h.check == "CODE-SEC-001").count(),
+            3,
+            "{hits:?}"
+        );
+        for h in &hits {
+            for s in ["s3cret-Pa55w0rd", "AKIAABCDEFGHIJKLMNOP", "hunter2hunter2"] {
+                assert!(!h.excerpt.contains(s) && !h.key.contains(s), "{h:?}");
+            }
+        }
+        assert_eq!(hits[0].key, "db_password");
+        assert_eq!(hits[0].line, 1);
+        assert_eq!(hits[2].line, 3);
+    }
+
+    #[test]
+    fn placeholders_and_lookups_are_not_secrets() {
+        for line in [
+            "password = \"changeme\"",
+            "api_key = \"{{api_key}}\"",
+            "token = os.environ[\"TOKEN\"]",
+            "secret = \"${SECRET}\"",
+            "password = \"\"",
+            "PASSWORD_MIN_LENGTH = 12",
+            "token = \"<your token here>\"",
+        ] {
+            assert!(checks("app/settings.py", line).is_empty(), "{line}");
+        }
+        assert!(is_placeholder("xxxxxxxx"));
+        assert!(!is_placeholder("s3cret-Pa55w0rd"));
+    }
+
+    #[test]
+    fn injection_checks() {
+        assert_eq!(
+            checks(
+                "a.js",
+                "db.query(\"SELECT * FROM users WHERE id = \" + req.params.id)"
+            ),
+            ["CODE-INJ-001"]
+        );
+        assert_eq!(
+            checks(
+                "a.py",
+                "cur.execute(f\"DELETE FROM orders WHERE id = {order_id}\")"
+            ),
+            ["CODE-INJ-001"]
+        );
+        assert_eq!(
+            checks(
+                "a.rs",
+                "let q = format!(\"UPDATE t SET a = {} WHERE id = {}\", a, id);"
+            ),
+            ["CODE-INJ-001"]
+        );
+        assert!(
+            checks(
+                "a.js",
+                "db.query(\"SELECT * FROM users WHERE id = ?\", [id])"
+            )
+            .is_empty()
+        );
+        assert!(
+            checks(
+                "a.py",
+                "cur.execute(\"SELECT * FROM users WHERE id = %s\", (uid,))"
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            checks("a.py", "subprocess.run(f\"convert {name}\", shell=True)"),
+            ["CODE-INJ-002"]
+        );
+        assert!(checks("a.py", "subprocess.run([\"convert\", name])").is_empty());
+        assert_eq!(checks("a.py", "data = yaml.load(body)"), ["CODE-INJ-003"]);
+        assert!(checks("a.py", "data = yaml.load(body, Loader=yaml.SafeLoader)").is_empty());
+    }
+
+    #[test]
+    fn config_crypto_and_jwt_checks() {
+        assert_eq!(
+            checks("a.py", "requests.get(url, verify=False)"),
+            ["CODE-CFG-001"]
+        );
+        assert_eq!(
+            checks("a.go", "tls.Config{InsecureSkipVerify: true}"),
+            ["CODE-CFG-001"]
+        );
+        assert_eq!(checks("shop/settings.py", "DEBUG = True"), ["CODE-CFG-002"]);
+        assert!(checks("shop/views.py", "DEBUG = True").is_empty());
+        assert_eq!(checks("a.php", "$h = md5($password);"), ["CODE-CRY-001"]);
+        assert!(checks("a.php", "$etag = md5($body);").is_empty());
+        assert_eq!(
+            checks(
+                "a.py",
+                "jwt.decode(t, options={\"verify_signature\": False})"
+            ),
+            ["CODE-AUT-001"]
+        );
+    }
+
+    #[test]
+    fn cors_wildcard_is_raised_with_credentials() {
+        let h = scan_text(
+            "a.js",
+            "app.use(cors({\n  origin: true,\n  credentials: true,\n}))",
+        );
+        assert_eq!(h.len(), 1, "{h:?}");
+        assert_eq!((h[0].check, h[0].raised), ("CODE-CFG-003", true));
+        let h = scan_text(
+            "a.js",
+            "res.setHeader(\"Access-Control-Allow-Origin\", \"*\")",
+        );
+        assert_eq!(h.len(), 1);
+        assert!(!h[0].raised);
+    }
+
+    #[test]
+    fn comments_are_skipped_except_for_secrets() {
+        assert!(checks("a.py", "# requests.get(url, verify=False)").is_empty());
+        assert_eq!(
+            checks("a.py", "# password = \"s3cret-Pa55w0rd\""),
+            ["CODE-SEC-001"]
+        );
+    }
+
+    #[test]
+    fn test_code_is_info() {
+        let line = "db.query(\"SELECT * FROM users WHERE id = \" + id)";
+        let t = scan_text("tests/test_api.py", line);
+        assert!(t[0].in_tests);
+        let s = scan_text("src/api.py", line);
+        assert!(!s[0].in_tests);
+        let (ft, _) = check_code(&facts("r"), &t);
+        assert_eq!(ft[0].severity, Severity::Info);
+        assert!(ft[0].evidence.ends_with(" (test or example code)"));
+        let (fs, _) = check_code(&facts("r"), &s);
+        assert_eq!(fs[0].severity, Severity::Medium);
+        for p in [
+            "src/__tests__/a.js",
+            "a.spec.ts",
+            "pkg/x_test.go",
+            "test_x.py",
+            "docs/a.md",
+        ] {
+            assert!(is_test_path(p), "{p}");
+        }
+        assert!(!is_test_path("src/latest/a.py"));
+    }
+
+    #[test]
+    fn fingerprint_survives_moved_lines() {
+        let code = "a\nq = \"SELECT * FROM t WHERE id = \" + id";
+        let moved = format!("{}{code}", "\n".repeat(10));
+        let (a, _) = check_code(&facts("r"), &scan_text("x.py", code));
+        let (b, _) = check_code(&facts("r"), &scan_text("x.py", &moved));
+        assert_ne!(a[0].target, b[0].target);
+        assert_eq!(a[0].fingerprint, b[0].fingerprint);
+        let twice = format!("{code}\n{code}");
+        let (c, _) = check_code(&facts("r"), &scan_text("x.py", &twice));
+        assert_eq!(c.len(), 2);
+        assert_ne!(c[0].fingerprint, c[1].fingerprint);
+    }
+
+    #[test]
+    fn tracked_secret_files_and_lockfiles() {
+        let mut f = facts("shop");
+        f.tracked = Some(
+            [
+                ".env",
+                ".env.example",
+                "deploy/server.pem",
+                "web/package.json",
+                "api/package.json",
+                "api/package-lock.json",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+        );
+        let (found, _) = check_code(&f, &[]);
+        let sec2: Vec<&str> = found
+            .iter()
+            .filter(|x| x.check == "CODE-SEC-002")
+            .map(|x| x.target.as_str())
+            .collect();
+        assert_eq!(sec2, ["shop / .env", "shop / deploy/server.pem"]);
+        let gov: Vec<&Finding> = found.iter().filter(|x| x.check == "CODE-GOV-001").collect();
+        assert_eq!(gov.len(), 1);
+        assert!(gov[0].evidence.contains("web") && !gov[0].evidence.contains("api"));
+        assert_eq!(gov[0].target, "shop");
+
+        let mut f = facts("shop");
+        f.tracked = None;
+        let (found, skipped) = check_code(&f, &[]);
+        assert!(found.is_empty());
+        for id in ["CODE-SEC-002", "CODE-GOV-001"] {
+            let s = skipped.iter().find(|s| s.check == id).expect(id);
+            assert_eq!(s.reason, "not a git repository");
+        }
+    }
+
+    #[test]
+    fn hit_cap_per_check() {
+        let hits: Vec<CodeHit> = (0..70)
+            .map(|i| CodeHit {
+                check: "CODE-INJ-001",
+                file: format!("src/f{i:02}.py"),
+                line: 1,
+                excerpt: "q".into(),
+                key: "q".into(),
+                in_tests: false,
+                raised: false,
+            })
+            .collect();
+        let (found, skipped) = check_code(&facts("r"), &hits);
+        assert_eq!(found.len(), 50);
+        assert_eq!(found[0].target, "r / src/f00.py:1");
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.check == "CODE-INJ-001" && s.reason == "20 more matches are not listed"),
+            "{skipped:?}"
+        );
+    }
+
+    #[test]
+    fn scan_repo_reads_a_real_folder() {
+        let root = tmp("scan");
+        let line = "q = \"SELECT * FROM t WHERE id = \" + uid\n";
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules")).unwrap();
+        std::fs::write(root.join("src/a.py"), format!("x = 1\n{line}")).unwrap();
+        std::fs::write(root.join("node_modules/x.js"), line).unwrap();
+        std::fs::write(root.join("big.min.js"), line).unwrap();
+        std::fs::write(root.join("data.txt"), line.repeat(60_000)).unwrap();
+        let target = RepoTarget {
+            label: "shop".into(),
+            root: root.clone(),
+        };
+        let (f, hits) = scan_repo(&target, &AtomicBool::new(false));
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].file, "src/a.py");
+        assert_eq!(f.files, vec![("src/a.py".to_string(), 2)]);
+        assert_eq!(f.tracked, None);
+        assert_eq!(f.commit, None);
+        assert_eq!(f.repo, "shop");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn project_repos_are_unique_and_capped() {
+        let a = tmp("repa");
+        let b = tmp("repb");
+        let project = crate::project::Project {
+            id: "p1".into(),
+            repo_url: Some("https://user:pw@git.example.com/shop.git".into()),
+            ..Default::default()
+        };
+        let setup = |pid: &str, path: &Path| {
+            let mut s = RepoSetup::new("k", &path.to_string_lossy(), "n");
+            s.project_id = Some(pid.into());
+            s
+        };
+        let setups = vec![setup("p1", &a), setup("p1", &a), setup("other", &b)];
+        let folders = vec![
+            b.to_string_lossy().to_string(),
+            "/does/not/exist".to_string(),
+        ];
+        let (targets, skipped) = project_repos_from(&project, &folders, &setups);
+        assert_eq!(targets.len(), 2, "{targets:?}");
+        assert!(skipped.is_empty());
+
+        let (targets, skipped) = project_repos_from(&project, &[], &[]);
+        assert!(targets.is_empty());
+        assert_eq!(skipped.len(), 1);
+        assert!(!skipped[0].target.contains("pw"), "{}", skipped[0].target);
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn every_code_finding_uses_a_registered_check() {
+        let mut seen = std::collections::HashSet::new();
+        for c in CODE_CHECKS {
+            assert!(seen.insert(c.id), "duplicate {}", c.id);
+        }
+        assert_eq!(CODE_CHECKS.len(), 11);
+        let text = "password = \"s3cret-Pa55w0rd\"\nq = \"SELECT * FROM t WHERE a = \" + b\nrequests.get(u, verify=False)\n";
+        let mut f = facts("r");
+        f.tracked = Some(vec![".env".into(), "package.json".into()]);
+        let (found, _) = check_code(&f, &scan_text("src/x.py", text));
+        assert_eq!(found.len(), 5, "{found:?}");
+        for x in &found {
+            assert!(CODE_CHECKS.iter().any(|c| c.id == x.check), "{}", x.check);
+            assert_eq!(x.scope, Scope::Code);
+            assert_eq!(x.source, FindingSource::Rule);
+            assert!(!x.title.is_empty() && !x.advice.is_empty() && !x.reference.is_empty());
+        }
+        let _: Option<Skipped> = None;
+    }
+}
