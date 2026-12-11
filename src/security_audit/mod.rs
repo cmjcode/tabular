@@ -3,6 +3,7 @@
 //! lalu AI meninjau dan memberi saran. Verdict hanya dari temuan aturan.
 //! Modul ini headless: tidak bergantung pada `Tabular` atau egui.
 
+pub mod api;
 pub mod db_checks;
 pub mod db_facts;
 pub mod model;
