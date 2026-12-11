@@ -23,6 +23,7 @@
 //! CLI disembunyikan dari pengaturan.
 
 pub mod access;
+pub mod audit_tools;
 pub mod bound_query;
 pub mod classify;
 pub mod context;

@@ -882,7 +882,42 @@ impl HeadlessSession {
         }
         // Pertahanan berlapis: classifier sudah meloloskan statement ini sebagai
         // baca, tetapi engine tetap diminta menolak tulisan apa pun.
-        self.execute_job(id, sql, database, max_rows, true).await
+        self.execute_job(id, sql, database, max_rows, true, None)
+            .await
+    }
+
+    /// Gerbang read-only yang sama dengan [`Self::run_query`], untuk pemanggil
+    /// internal yang memakai batasnya sendiri dan tidak mencatat history.
+    pub(crate) fn refuse_unless_read(conn: &ConnectionConfig, sql: &str) -> Result<(), AgentError> {
+        let report = build_safety_report(&conn.connection_type, sql);
+        if report.allowed_for_agent {
+            return Ok(());
+        }
+        let kinds: Vec<String> = report
+            .statements
+            .iter()
+            .filter(|s| !s.read_only)
+            .map(|s| format!("{:?}", s.kind).to_lowercase())
+            .collect();
+        Err(AgentError::Refused(format!(
+            "only read-only statements are allowed here; statement kind(s) {} are not",
+            kinds.join(", ")
+        )))
+    }
+
+    /// Eksekusi read-only dengan batas sendiri (`limits`) dan tanpa
+    /// mencatat ke query history. Pemanggil wajib sudah lewat
+    /// [`Self::refuse_unless_read`].
+    pub(crate) async fn execute_read_with_limits(
+        &self,
+        id: i64,
+        sql: &str,
+        database: Option<&str>,
+        limits: AgentLimits,
+    ) -> Result<AgentQueryResult, AgentError> {
+        let max_rows = limits.max_rows;
+        self.execute_job(id, sql, database, Some(max_rows), true, Some(limits))
+            .await
     }
 
     /// Eksekusi tanpa gerbang read-only. Pemanggil **wajib** sudah memutuskan
@@ -894,10 +929,13 @@ impl HeadlessSession {
         database: Option<&str>,
         max_rows: Option<usize>,
     ) -> Result<AgentQueryResult, AgentError> {
-        self.execute_job(id, sql, database, max_rows, false).await
+        self.execute_job(id, sql, database, max_rows, false, None)
+            .await
     }
 
     /// `read_only` meneruskan `QueryExecutionOptions::read_only` ke eksekutor.
+    /// `own_limits` = batas khusus pemanggil internal; bila diisi, query tidak
+    /// dicatat ke history.
     async fn execute_job(
         &self,
         id: i64,
@@ -905,7 +943,10 @@ impl HeadlessSession {
         database: Option<&str>,
         max_rows: Option<usize>,
         read_only: bool,
+        own_limits: Option<AgentLimits>,
     ) -> Result<AgentQueryResult, AgentError> {
+        let record = own_limits.is_none();
+        let limits = own_limits.unwrap_or_else(|| self.limits.clone());
         let (conn, pool) = self.pool_for(id).await?;
         let database = match conn.connection_type {
             DatabaseType::SQLite => None,
@@ -920,8 +961,8 @@ impl HeadlessSession {
         };
 
         let max_rows = max_rows
-            .unwrap_or(self.limits.max_rows)
-            .clamp(1, self.limits.max_rows.max(1));
+            .unwrap_or(limits.max_rows)
+            .clamp(1, limits.max_rows.max(1));
         let job_id = self.next_job_id.fetch_add(1, Ordering::Relaxed);
         let options = QueryExecutionOptions {
             connection_id: id,
@@ -938,7 +979,7 @@ impl HeadlessSession {
             split_result_sets: false,
             ast_enabled: false,
             job_id,
-            query_timeout: Some(self.limits.query_timeout),
+            query_timeout: Some(limits.query_timeout),
             max_rows: max_rows + 1,
             backend_pids: Default::default(),
             read_only,
@@ -953,7 +994,9 @@ impl HeadlessSession {
         };
 
         let msg = crate::connection::execute::execute_query_job(job).await;
-        self.record_history(&conn, sql).await;
+        if record {
+            self.record_history(&conn, sql).await;
+        }
 
         if !msg.success {
             return Err(AgentError::Query(
@@ -993,7 +1036,7 @@ impl HeadlessSession {
                 .warnings
                 .push(format!("driver reported {n} affected rows"));
         }
-        truncate_result(&mut result, max_rows, &self.limits);
+        truncate_result(&mut result, max_rows, &limits);
         Ok(result)
     }
 
