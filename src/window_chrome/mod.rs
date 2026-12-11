@@ -9,6 +9,32 @@
 //! Diporting dari `fastframe-titlebar` v0.19.0
 //! (<https://github.com/crmne/fastframe>), Copyright (c) Carmine Paolino,
 //! lisensi MIT, dipangkas khusus macOS dan disesuaikan ke eframe 0.36.
+//!
+//! Lisensi kode asal (`appkit.rs` sebagian besar salinan langsung):
+//!
+//! ```text
+//! MIT License
+//!
+//! Copyright (c) 2026 Carmine Paolino
+//!
+//! Permission is hereby granted, free of charge, to any person obtaining a copy
+//! of this software and associated documentation files (the "Software"), to deal
+//! in the Software without restriction, including without limitation the rights
+//! to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+//! copies of the Software, and to permit persons to whom the Software is
+//! furnished to do so, subject to the following conditions:
+//!
+//! The above copyright notice and this permission notice shall be included in all
+//! copies or substantial portions of the Software.
+//!
+//! THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+//! IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+//! FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+//! AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+//! LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+//! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+//! SOFTWARE.
+//! ```
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -183,7 +209,14 @@ pub fn drag_area(ui: &mut egui::Ui, rect: egui::Rect) {
             input.pointer.primary_down(),
         )
     });
+    // Widget klik-saja (tombol menu) di atas area drag tetap membuat egui
+    // melaporkan area ini sebagai target drag; jangan memulai drag bila klik
+    // milik widget lain.
+    let other_widget = ui
+        .ctx()
+        .viewport(|vp| vp.hits.click.is_some_and(|w| w.id != response.id));
     if pressed
+        && !other_widget
         && (response.is_pointer_button_down_on() || response.clicked())
         && title_bar_press(ui.ctx(), down)
     {
@@ -284,6 +317,60 @@ mod tests {
         );
         assert_eq!(parse_double_click(None, true), DoubleClick::Minimize);
         assert_eq!(parse_double_click(None, false), DoubleClick::Zoom);
+    }
+
+    /// Dua pass egui di atas header berisi area drag dan satu tombol di
+    /// atasnya; pass kedua menekan tombol mouse di `press`. `true` bila
+    /// pass kedua mengirim `StartDrag`.
+    fn press_starts_drag(press: egui::Pos2) -> bool {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 100.0));
+        let header = |ui: &mut egui::Ui| {
+            let rect = ui.max_rect();
+            drag_area(ui, rect);
+            ui.put(
+                egui::Rect::from_min_size(egui::pos2(100.0, 10.0), egui::vec2(60.0, 20.0)),
+                egui::Button::new("File"),
+            );
+        };
+        let input = |events| egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let mut first = ctx.run_ui(input(vec![egui::Event::PointerMoved(press)]), header);
+        first.textures_delta.clear();
+        let mut second = ctx.run_ui(
+            input(vec![egui::Event::PointerButton {
+                pos: press,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            }]),
+            header,
+        );
+        second.textures_delta.clear();
+        second
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|v| {
+                v.commands
+                    .iter()
+                    .any(|c| matches!(c, egui::ViewportCommand::StartDrag))
+            })
+    }
+
+    #[test]
+    fn pressing_a_button_in_the_header_does_not_drag_the_window() {
+        assert!(!press_starts_drag(egui::pos2(130.0, 20.0)));
+    }
+
+    #[test]
+    fn pressing_empty_header_space_drags_the_window_on_macos() {
+        assert_eq!(
+            press_starts_drag(egui::pos2(300.0, 20.0)),
+            cfg!(target_os = "macos")
+        );
     }
 
     #[test]

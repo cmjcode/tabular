@@ -415,25 +415,23 @@ impl Tabular {
 
         let height = window_chrome::header_height(ctx);
         if self.auto_hide_menu_bar {
-            let hover_pos = ctx.input(|i| i.pointer.hover_pos());
-            let alt_pressed = ctx.input(|i| {
-                i.key_pressed(egui::Key::F10)
-                    || (i.modifiers.alt && !i.modifiers.command && !i.modifiers.shift)
+            // Option polos tidak dipakai di macOS: tombol itu terus dipakai
+            // di editor (lompat kata, karakter khusus). F10 membuka/menutup.
+            let keyboard_id = egui::Id::new("app_menu_header_revealed_by_keyboard");
+            let state = HeaderReveal {
+                revealed: self.menu_bar_revealed,
+                by_keyboard: ctx.data(|d| d.get_temp(keyboard_id).unwrap_or(false)),
+            };
+            let popup_open = egui::Popup::is_any_open(ctx);
+            let input = ctx.input(|i| RevealInput {
+                f10_pressed: i.key_pressed(egui::Key::F10),
+                escape_pressed: i.key_pressed(egui::Key::Escape),
+                pointer_in_header: i.pointer.hover_pos().is_some_and(|p| p.y <= height + 4.0),
+                popup_open,
             });
-            if alt_pressed {
-                self.menu_bar_revealed = !self.menu_bar_revealed;
-            }
-            let any_popup_open = egui::Popup::is_any_open(ctx);
-            let in_trigger_zone = hover_pos.is_some_and(|p| p.y <= height);
-            let in_menu_bar_zone = hover_pos.is_some_and(|p| p.y <= height + 4.0);
-            if in_trigger_zone {
-                self.menu_bar_revealed = true;
-            } else if self.menu_bar_revealed && !in_menu_bar_zone && !any_popup_open {
-                self.menu_bar_revealed = false;
-            }
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !any_popup_open {
-                self.menu_bar_revealed = false;
-            }
+            let state = state.next(input);
+            self.menu_bar_revealed = state.revealed;
+            ctx.data_mut(|d| d.insert_temp(keyboard_id, state.by_keyboard));
         }
         let show_menus = header_shows_menus(self.auto_hide_menu_bar, self.menu_bar_revealed);
 
@@ -518,6 +516,53 @@ impl Tabular {
                 }
             });
         });
+    }
+}
+
+/// Masukan satu frame untuk [`HeaderReveal::next`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RevealInput {
+    pub f10_pressed: bool,
+    pub escape_pressed: bool,
+    /// Pointer berada di baris header (bukan di luar jendela atau di bawahnya).
+    pub pointer_in_header: bool,
+    /// Ada popup (mis. menu File) yang terbuka.
+    pub popup_open: bool,
+}
+
+/// Status tampil item menu di header macOS saat auto-hide aktif.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HeaderReveal {
+    pub revealed: bool,
+    /// Dibuka lewat F10: tetap tampil sampai Esc, F10 lagi, atau perintah
+    /// dipilih, walau pointer berada di tempat lain.
+    pub by_keyboard: bool,
+}
+
+impl HeaderReveal {
+    pub(crate) fn next(self, input: RevealInput) -> Self {
+        let hidden = Self::default();
+        let by_keyboard = self.revealed && self.by_keyboard;
+        if input.f10_pressed {
+            return if self.revealed {
+                hidden
+            } else {
+                Self {
+                    revealed: true,
+                    by_keyboard: true,
+                }
+            };
+        }
+        if input.escape_pressed && !input.popup_open {
+            return hidden;
+        }
+        if input.pointer_in_header || input.popup_open || by_keyboard {
+            return Self {
+                revealed: input.pointer_in_header || self.revealed,
+                by_keyboard,
+            };
+        }
+        hidden
     }
 }
 
@@ -717,14 +762,53 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn header_shows_menus_cases() {
-        assert!(super::header_shows_menus(false, false));
-        assert!(super::header_shows_menus(true, true));
-        assert!(!super::header_shows_menus(true, false));
+        assert!(header_shows_menus(false, false));
+        assert!(header_shows_menus(true, true));
+        assert!(!header_shows_menus(true, false));
     }
 
-    use super::*;
+    fn reveal(f10: bool, escape: bool, in_header: bool, popup: bool) -> RevealInput {
+        RevealInput {
+            f10_pressed: f10,
+            escape_pressed: escape,
+            pointer_in_header: in_header,
+            popup_open: popup,
+        }
+    }
+
+    #[test]
+    fn f10_reveals_and_stays_while_pointer_is_elsewhere() {
+        let mut state = HeaderReveal::default();
+        state = state.next(reveal(true, false, false, false));
+        assert!(state.revealed);
+        // Pointer di bawah header: menu tetap tampil karena dibuka keyboard.
+        state = state.next(reveal(false, false, false, false));
+        assert!(state.revealed);
+        // F10 lagi menutup.
+        state = state.next(reveal(true, false, false, false));
+        assert!(!state.revealed);
+    }
+
+    #[test]
+    fn escape_closes_a_keyboard_reveal() {
+        let state = HeaderReveal::default().next(reveal(true, false, false, false));
+        assert!(!state.next(reveal(false, true, false, false)).revealed);
+        // Esc milik popup yang terbuka tidak menutup header.
+        assert!(state.next(reveal(false, true, false, true)).revealed);
+    }
+
+    #[test]
+    fn hover_reveals_and_leaving_hides() {
+        let state = HeaderReveal::default().next(reveal(false, false, true, false));
+        assert!(state.revealed);
+        assert!(!state.next(reveal(false, false, false, false)).revealed);
+        // Menu popup yang terbuka menahan header saat pointer turun ke popup.
+        assert!(state.next(reveal(false, false, false, true)).revealed);
+    }
 
     #[test]
     fn every_menu_label_is_unique_within_its_menu_and_dialogs_use_ellipsis() {

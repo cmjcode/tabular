@@ -149,7 +149,8 @@ pub(super) fn record_presses() {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSEventMask};
 
-    if MONITOR.replace(true) {
+    // AppKit hanya boleh dipakai dari main thread (tes berjalan di thread lain).
+    if MainThreadMarker::new().is_none() || MONITOR.replace(true) {
         return;
     }
     let block = RcBlock::new(|event: NonNull<NSEvent>| {
