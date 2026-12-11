@@ -210,6 +210,35 @@ pub fn apply_code_reply(
     })
 }
 
+/// File yang boleh dikutip ke AI pada mode Snippets: hanya file yang
+/// di-commit (bila repo git) dan bukan file rahasia (`.env`, kunci, ...),
+/// supaya isi rahasia dan file yang belum di-commit tidak terkirim.
+pub(crate) fn snippet_files(facts: &CodeFacts, findings: &[Finding]) -> Vec<String> {
+    let mut files: Vec<String> = findings
+        .iter()
+        .filter_map(|f| {
+            let rest = f.target.split_once(" / ")?.1;
+            Some(rest.rsplit_once(':').map_or(rest, |(p, _)| p).to_string())
+        })
+        .collect();
+    files.extend(
+        facts
+            .routes
+            .iter()
+            .map(|(_, _, src)| crate::repo_endpoints::source_file(src).to_string()),
+    );
+    files.sort();
+    files.dedup();
+    files.retain(|f| {
+        !crate::security_audit::code::is_secret_file(f)
+            && facts
+                .tracked
+                .as_ref()
+                .is_none_or(|t| t.iter().any(|x| x == f))
+    });
+    files
+}
+
 /// Satu giliran lengkap untuk satu repository; dipanggil dari thread job.
 pub fn ask(
     backend: &ChatBackend,
@@ -221,20 +250,7 @@ pub fn ask(
     let (mode, workspace) =
         code_workspace(backend, &facts.root, cache_root, cancel).map_err(|e| e.to_string())?;
     let snippets = if mode == PromptMode::Snippets {
-        let mut files: Vec<String> = findings
-            .iter()
-            .filter_map(|f| {
-                let rest = f.target.split_once(" / ")?.1;
-                Some(rest.rsplit_once(':').map_or(rest, |(p, _)| p).to_string())
-            })
-            .collect();
-        files.extend(
-            facts
-                .routes
-                .iter()
-                .map(|(_, _, src)| crate::repo_endpoints::source_file(src).to_string()),
-        );
-        files.dedup();
+        let files = snippet_files(facts, findings);
         let refs: Vec<&str> = files.iter().map(String::as_str).collect();
         crate::repo_endpoints::file_snippets(&facts.root, &refs)
     } else {
@@ -514,5 +530,51 @@ mod tests {
         .unwrap();
         assert_eq!((out.reviewed, out.suggestions), (0, 0));
         assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn snippet_files_skip_secret_and_untracked_files() {
+        use crate::security_audit::model::{Finding, fingerprint};
+        let facts = CodeFacts {
+            repo: "repo".into(),
+            tracked: Some(vec![
+                "src/a.py".into(),
+                "config/.env".into(),
+                "deploy/server.pem".into(),
+            ]),
+            routes: vec![
+                ("GET".into(), "/x".into(), "src/a.py:9".into()),
+                ("GET".into(), "/y".into(), "src/untracked.js:3".into()),
+            ],
+            ..Default::default()
+        };
+        let f = |check: &str, target: &str| Finding {
+            check: check.into(),
+            fingerprint: fingerprint(check, target),
+            target: target.into(),
+            ..Default::default()
+        };
+        let findings = vec![
+            f("CODE-SEC-002", "repo / config/.env"),
+            f("CODE-SEC-002", "repo / deploy/server.pem"),
+            f("CODE-INJ-001", "repo / src/a.py:3"),
+            f("CODE-SEC-001", "repo / local.env.py:1"),
+        ];
+        assert_eq!(
+            snippet_files(&facts, &findings),
+            vec!["src/a.py".to_string()]
+        );
+        // Bukan repo git: tidak ada daftar tracked, file rahasia tetap tidak dikutip.
+        let loose = CodeFacts {
+            tracked: None,
+            ..facts.clone()
+        };
+        let files = snippet_files(&loose, &findings);
+        assert!(
+            !files
+                .iter()
+                .any(|f| f.ends_with(".env") || f.ends_with(".pem")),
+            "{files:?}"
+        );
     }
 }

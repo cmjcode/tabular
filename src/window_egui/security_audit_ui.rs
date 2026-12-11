@@ -448,7 +448,7 @@ fn result_header(
     let verdict = run.verdict(settings);
     let color = match verdict {
         "At risk" => severity_color(Severity::High),
-        "Attention" => severity_color(Severity::Medium),
+        "Attention" | "Incomplete" => severity_color(Severity::Medium),
         _ => egui::Color32::from_rgb(46, 140, 87),
     };
     ui.horizontal_wrapped(|ui| {

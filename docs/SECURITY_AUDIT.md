@@ -82,7 +82,9 @@ only knows a repository URL is listed under "Not checked".
 | CODE-AUT-001 | Token signature or expiry not verified | High | OWASP API2:2023 Broken Authentication; CWE-347 |
 | CODE-GOV-001 | Dependency manifest without a lockfile | Info | OWASP A06:2021 Vulnerable and Outdated Components |
 
-A source code match in a test folder is reported as Info. Each check lists at most 50 matches;
+Files over 1 MB, files that are not UTF-8 text and lines longer than 2,000 bytes (minified code)
+are not read; their number is listed under "Not checked". A source code match in a test folder is
+reported as Info. Each check lists at most 50 matches;
 the rest are counted under "Not checked". Secret values are never stored: the evidence shows the
 variable name and `«redacted»`.
 
@@ -113,12 +115,18 @@ dropped.
 copy of the last commit of each repository in its own cache folder (never your working folder) and
 starts the agent there with read-only tools (Claude Code: Read, Grep, Glob, LS) and without the
 Tabular MCP server. With an API provider the AI receives short, redacted excerpts of the files that
-the findings and the API routes point at. This turn does not receive any database or API fact. It
+the findings and the API routes point at; files that hold secrets (`.env`, keys, credential
+files) and files that are not committed are never quoted. This turn does not receive any database or API fact. It
 returns a review per code finding and up to 20 suggestions; each suggestion must name a file and
 line that exist in the repository, and text is cleaned before it is stored.
 
 A turn that fails (timeout, no backend, unreadable answer) is reported as "AI review did not
 complete" and the rule findings stay as they are.
+
+**Verdicts.** "At risk" when an open rule finding is High or Critical, "Attention" for lower
+open findings, "Clean" when none is open, and "Incomplete" when none is open but part of the audit
+could not run (a connection could not be reached, the database facts could not be read, or the run
+was cancelled). A declined Production probe is your choice and does not make a run incomplete.
 
 **Why the AI cannot change the verdict.** The verdict is computed from the open rule findings
 only. AI suggestions are shown in their own section and an AI review can propose a different
@@ -131,8 +139,10 @@ into "Clean".
 When the chosen environment is Production and REST API is ticked, Tabular asks
 "Probe a Production API?" before sending anything. If you decline, the API checks that need no
 request (for example a write request saved without authentication) still run, and the report lists
-"probing a Production API needs --allow-production" under "Not checked". The CLI and the MCP tool
-need `--allow-production` / `allow_production: true`.
+"probing a Production API needs --allow-production" under "Not checked". The CLI needs
+`--allow-production`. The MCP tool never probes a Production API: an agent cannot give this
+consent on the user's behalf, so a call with `allow_production: true` on a Production environment is
+refused, and without it the static API checks run.
 
 ## Accepting findings
 
@@ -146,6 +156,9 @@ runs.
 
 Every run is saved. The window and the report show how many findings are new and how many were
 fixed since the previous run; the report lists the fixed ones in "Fixed since the previous audit".
+A finding counts as fixed only when its area was checked again: a connection that could not be
+reached, a scope that did not run, a declined Production probe or a cancelled run never turns the
+previous findings into "fixed".
 
 ## The report
 
@@ -178,7 +191,7 @@ tabular audit <project> [--env NAME] [--scope db,api,code] [--allow-production]
 
 The CLI runs the rules only (AI review is available in the app). It prints one line per open
 finding, the summary, and writes each `--report` file. The exit code is 1 when an open finding is
-at or above `--fail-on` (default `high`).
+at or above `--fail-on` (default `high`), or when the audit is incomplete.
 
 CI example:
 

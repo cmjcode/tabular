@@ -133,6 +133,13 @@ static SECRET_ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
         r#"(?i)\b([a-z0-9_.\-]*?(?:password|passwd|pwd|secret|token|api_key|apikey|access_key|private_key)[a-z0-9_]*)["']?\s*(?:=>|:=|=|:)\s*["'`]([^"'`]{8,})["'`]"#,
     )
 });
+/// Nilai tanpa tanda kutip untuk nama yang terdengar rahasia (`.env`, YAML,
+/// teks AI): `JWT_SECRET=abc`, `password: abc`.
+static SECRET_UNQUOTED: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r#"(?i)\b([a-z0-9_.\-]*?(?:password|passwd|pwd|secret|token|api_key|apikey|access_key|private_key)[a-z0-9_]*)\s*(?:=|:)\s*([^\s"'`,;)}\]]{6,})"#,
+    )
+});
 static TOKEN_SHAPES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
     vec![
         ("aws_access_key", re(r"AKIA[0-9A-Z]{16}")),
@@ -287,6 +294,17 @@ pub(crate) fn redact_secrets(line: &str) -> String {
             let whole = c.get(0).map(|m| m.as_str()).unwrap_or("");
             let value = c.get(2).map(|m| m.as_str()).unwrap_or("");
             if value.is_empty() || is_placeholder(value) {
+                whole.to_string()
+            } else {
+                whole.replacen(value, red, 1)
+            }
+        })
+        .into_owned();
+    out = SECRET_UNQUOTED
+        .replace_all(&out, |c: &regex::Captures| {
+            let whole = c.get(0).map(|m| m.as_str()).unwrap_or("");
+            let value = c.get(2).map(|m| m.as_str()).unwrap_or("");
+            if value.contains(red) || is_placeholder(value) || value.parse::<f64>().is_ok() {
                 whole.to_string()
             } else {
                 whole.replacen(value, red, 1)
@@ -462,19 +480,27 @@ pub fn scan_repo(target: &RepoTarget, cancel: &AtomicBool) -> (CodeFacts, Vec<Co
             ),
         });
     }
+    let (mut big, mut unreadable, mut long_lines) = (0usize, 0usize, 0usize);
     for path in files {
         if cancel.load(Ordering::SeqCst) {
             break;
         }
         let Ok(meta) = std::fs::metadata(&path) else {
+            unreadable += 1;
             continue;
         };
         if meta.len() > crate::repo_scan::MAX_FILE_BYTES {
+            big += 1;
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else {
+            unreadable += 1;
             continue;
         };
+        long_lines += text
+            .lines()
+            .filter(|l| l.len() > crate::repo_scan::MAX_LINE_BYTES)
+            .count();
         let Ok(rel) = path.strip_prefix(&target.root) else {
             continue;
         };
@@ -483,6 +509,15 @@ pub fn scan_repo(target: &RepoTarget, cancel: &AtomicBool) -> (CodeFacts, Vec<Co
         hits.extend(scan_text(&rel, &text));
     }
     facts.files.sort();
+    if big + unreadable + long_lines > 0 {
+        facts.skipped.push(Skipped {
+            check: "code".into(),
+            target: target.label.clone(),
+            reason: format!(
+                "{big} file(s) over 1 MB, {unreadable} unreadable file(s) and {long_lines} line(s) over 2,000 bytes were not read"
+            ),
+        });
+    }
     if let Ok(scan) = crate::repo_endpoints::scan_routes(&target.root, cancel) {
         facts.routes = scan
             .hits
@@ -637,7 +672,7 @@ fn describe(hit: &CodeHit) -> String {
     s
 }
 
-fn is_secret_file(rel: &str) -> bool {
+pub(crate) fn is_secret_file(rel: &str) -> bool {
     let name = file_name(rel).to_ascii_lowercase();
     if name == ".env" {
         return true;
@@ -1154,5 +1189,49 @@ mod tests {
             assert!(!x.title.is_empty() && !x.advice.is_empty() && !x.reference.is_empty());
         }
         let _: Option<Skipped> = None;
+    }
+
+    #[test]
+    fn unquoted_secrets_are_redacted() {
+        for line in [
+            "JWT_SECRET=s3cr3tvalue99",
+            "`JWT_SECRET=s3cr3tvalue99`",
+            "password: s3cr3tvalue99",
+            "export DB_PASSWORD=s3cr3tvalue99",
+        ] {
+            let out = redact_secrets(line);
+            assert!(!out.contains("s3cr3tvalue99"), "{line} -> {out}");
+        }
+        assert_eq!(
+            redact_secrets("password: ${DB_PASS}"),
+            "password: ${DB_PASS}"
+        );
+        assert_eq!(redact_secrets("token_count = 12"), "token_count = 12");
+    }
+
+    #[test]
+    fn scan_reports_files_and_lines_it_did_not_read() {
+        let dir = std::env::temp_dir().join(format!("tabular-sa-skips-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("big.js"), "a".repeat(1_100_000)).unwrap();
+        std::fs::write(dir.join("latin1.txt"), [b'c', b'a', 0xe9, b'\n']).unwrap();
+        std::fs::write(dir.join("min.js"), format!("{}\nok\n", "x".repeat(3_000))).unwrap();
+        std::fs::write(dir.join("ok.py"), "print(1)\n").unwrap();
+        let (facts, _) = scan_repo(
+            &RepoTarget {
+                label: "r".into(),
+                root: dir.clone(),
+            },
+            &AtomicBool::new(false),
+        );
+        let reasons: Vec<&str> = facts.skipped.iter().map(|s| s.reason.as_str()).collect();
+        assert!(
+            reasons.iter().any(|r| r.contains("1 file(s) over 1 MB")
+                && r.contains("1 unreadable file(s)")
+                && r.contains("1 line(s) over 2,000 bytes")),
+            "{reasons:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

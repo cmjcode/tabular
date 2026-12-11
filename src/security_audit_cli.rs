@@ -110,6 +110,8 @@ fn exit_result(run: &AuditRun, settings: &AuditSettings, fail_on: Severity) -> R
         .count();
     if n > 0 {
         Err(format!("{n} finding(s) at or above {}", fail_on.label()))
+    } else if run.incomplete() {
+        Err("the audit is incomplete: some areas could not be checked (see Not checked)".into())
     } else {
         Ok(())
     }
@@ -303,5 +305,19 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(exit_result(&ai, &settings, Severity::Info), Ok(()));
+    }
+
+    #[test]
+    fn incomplete_run_fails_the_cli() {
+        let run = AuditRun {
+            skipped: vec![crate::security_audit::Skipped {
+                check: "facts:connect".into(),
+                target: "main".into(),
+                reason: "connection refused".into(),
+            }],
+            ..Default::default()
+        };
+        let err = exit_result(&run, &AuditSettings::default(), Severity::High).unwrap_err();
+        assert!(err.contains("incomplete"), "{err}");
     }
 }

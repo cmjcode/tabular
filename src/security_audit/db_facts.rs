@@ -157,7 +157,7 @@ pub fn fact_queries(db: &DatabaseType) -> Vec<FactQuery> {
             q(FactKey::CurrentUser, "SHOW GRANTS"),
             q(
                 FactKey::Users,
-                "SELECT user, host, authentication_string = '', account_locked FROM mysql.user",
+                "SELECT user, host, authentication_string = '', account_locked, plugin FROM mysql.user",
             ),
             q(
                 FactKey::Settings,
@@ -332,7 +332,10 @@ pub fn apply(
                         name: cell(r, 0).to_string(),
                         host: opt(r.get(1)),
                         superuser: false,
-                        empty_password: Some(truthy(cell(r, 2))),
+                        // Akun socket/LDAP tidak memakai password sama sekali.
+                        empty_password: Some(
+                            truthy(cell(r, 2)) && !external_auth_plugin(cell(r, 4)),
+                        ),
                         can_login: !truthy(cell(r, 3)),
                     },
                     _ => UserFact {
@@ -402,6 +405,16 @@ pub fn apply(
 }
 
 /// Host lokal: localhost, 127.0.0.0/8, ::1, kosong, atau path socket.
+/// Plugin MySQL/MariaDB yang mengautentikasi tanpa password tersimpan.
+fn external_auth_plugin(plugin: &str) -> bool {
+    let p = plugin.trim().to_ascii_lowercase();
+    p == "auth_socket"
+        || p == "unix_socket"
+        || p.starts_with("authentication_ldap")
+        || p == "authentication_pam"
+        || p == "auth_pam"
+}
+
 pub fn is_local_host(host: &str) -> bool {
     let h = host.trim().trim_start_matches('[').trim_end_matches(']');
     if h.is_empty() || h.starts_with('/') || h.eq_ignore_ascii_case("localhost") || h == "::1" {
@@ -630,5 +643,30 @@ mod tests {
         for h in ["10.0.0.5", "db.internal", "127.0.0.1.evil.com"] {
             assert!(!is_local_host(h), "{h}");
         }
+    }
+
+    #[test]
+    fn mysql_socket_accounts_are_not_empty_passwords() {
+        let mut f = DbFacts::default();
+        apply(
+            &mut f,
+            &DatabaseType::MySQL,
+            FactKey::Users,
+            rows(&[
+                &["root", "localhost", "1", "N", "auth_socket"],
+                &["maria", "localhost", "1", "N", "unix_socket"],
+                &["old", "localhost", "1", "N", "mysql_native_password"],
+            ]),
+        );
+        let users = f.users.as_ref().unwrap();
+        assert_eq!(users[0].empty_password, Some(false));
+        assert_eq!(users[1].empty_password, Some(false));
+        assert_eq!(users[2].empty_password, Some(true));
+        let sql = fact_queries(&DatabaseType::MySQL)
+            .into_iter()
+            .find(|q| q.key == FactKey::Users)
+            .unwrap()
+            .sql;
+        assert!(sql.contains("plugin"), "{sql}");
     }
 }

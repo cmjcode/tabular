@@ -242,7 +242,7 @@ fn on_severity(s: Severity) -> Rgb {
 fn verdict_color(v: &str) -> Rgb {
     match v {
         "At risk" => severity_color(Severity::High),
-        "Attention" => severity_color(Severity::Medium),
+        "Attention" | "Incomplete" => severity_color(Severity::Medium),
         _ => CLEAN,
     }
 }

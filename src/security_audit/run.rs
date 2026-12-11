@@ -59,7 +59,7 @@ pub enum Stage {
     Done,
 }
 
-const CANCELLED: &str = "the audit was cancelled";
+const CANCELLED: &str = super::model::CANCELLED_REASON;
 
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
@@ -121,7 +121,6 @@ pub fn run_audit(
                     run.targets.push(format!("db: {}", f.conn.name));
                     let (found, skipped) = check_db(f);
                     run.findings.extend(found);
-                    run.skipped.extend(f.skipped.iter().cloned());
                     run.skipped.extend(skipped);
                 }
                 db = facts;
@@ -155,7 +154,6 @@ pub fn run_audit(
                 });
                 let (found, skipped) = check_code(&facts, &hits);
                 run.findings.extend(found);
-                run.skipped.extend(facts.skipped.iter().cloned());
                 run.skipped.extend(skipped);
             }
             repos.push((facts, hits));
@@ -208,7 +206,6 @@ pub fn run_audit(
             .extend(origins.into_iter().map(|o| format!("api: {o}")));
         let (found, skipped) = check_api(&facts);
         run.findings.extend(found);
-        run.skipped.extend(facts.skipped.iter().cloned());
         run.skipped.extend(skipped);
         run.counts.requests = facts.requests.len();
         api = Some(facts);
@@ -859,5 +856,59 @@ mod tests {
                 .iter()
                 .any(|s| s.reason == "the audit was cancelled")
         );
+    }
+
+    #[test]
+    fn transport_errors_do_not_leak_urls() {
+        let send = |_s: RequestSpec| HttpClientResponse {
+            status: 0,
+            status_text: String::new(),
+            body: String::new(),
+            headers: vec![],
+            time_ms: 1,
+            size_bytes: 0,
+            error: Some(
+                "error sending request for url (https://u:pw9zz@api.test/orders?api_key=KEY123abc)"
+                    .into(),
+            ),
+        };
+        let (run, _) = run_with(
+            &request(vec![Scope::Api]),
+            &|_, _| panic!("no db"),
+            &|_| vec![get_orders()],
+            &send,
+            &no_code,
+            None,
+            None,
+        );
+        let json = serde_json::to_string(&run).unwrap();
+        assert!(!json.contains("KEY123abc"), "{json}");
+        assert!(!json.contains("pw9zz"), "{json}");
+        assert!(run.skipped.iter().any(|s| s.check == "probe"));
+    }
+
+    #[test]
+    fn each_skip_is_listed_once() {
+        let mut facts = mysql_facts();
+        facts.skipped.push(Skipped {
+            check: "facts:settings".into(),
+            target: "main".into(),
+            reason: "denied".into(),
+        });
+        let (run, _) = run_with(
+            &request(vec![Scope::Database]),
+            &|_, _| Ok(vec![facts.clone()]),
+            &|_| panic!("no api"),
+            &|_| panic!("no send"),
+            &no_code,
+            None,
+            None,
+        );
+        let n = run
+            .skipped
+            .iter()
+            .filter(|s| s.check == "facts:settings")
+            .count();
+        assert_eq!(n, 1, "{:?}", run.skipped);
     }
 }

@@ -235,7 +235,52 @@ pub fn finding_order(a: &Finding, b: &Finding) -> std::cmp::Ordering {
         .then_with(|| a.target.cmp(&b.target))
 }
 
+/// Alasan `Skipped` saat run dibatalkan (lihat `run.rs`).
+pub const CANCELLED_REASON: &str = "the audit was cancelled";
+
 impl AuditRun {
+    /// Ada area yang gagal dicek (koneksi gagal, fakta database tidak terbaca, dibatalkan).
+    pub fn incomplete(&self) -> bool {
+        self.skipped.iter().any(|s| {
+            s.check == "facts:connect"
+                || (s.check == "facts" && s.target == "databases")
+                || s.reason == CANCELLED_REASON
+        })
+    }
+
+    /// Apakah area temuan `prev` (koneksi, API, repository) benar-benar dicek
+    /// ulang di run ini; kalau tidak, hilangnya temuan bukan bukti perbaikan.
+    fn rechecked(&self, prev: &Finding) -> bool {
+        if !self.scopes.contains(&prev.scope)
+            || self.skipped.iter().any(|s| s.reason == CANCELLED_REASON)
+        {
+            return false;
+        }
+        let area = prev.target.split(" / ").next().unwrap_or("").trim();
+        let skipped_here = |check: &str| {
+            self.skipped
+                .iter()
+                .any(|s| s.target == area && (s.check == check || s.check.starts_with("facts")))
+        };
+        match prev.scope {
+            Scope::Database => {
+                self.targets.iter().any(|t| t == &format!("db: {area}"))
+                    && !skipped_here(&prev.check)
+                    && !self
+                        .skipped
+                        .iter()
+                        .any(|s| s.check == "facts" && s.target == "databases")
+            }
+            Scope::Api => !self.skipped.iter().any(|s| {
+                s.check == "probe" && (s.target == "all requests" || s.target == prev.target)
+            }),
+            Scope::Code => self
+                .targets
+                .iter()
+                .any(|t| t.starts_with(&format!("code: {area} "))),
+        }
+    }
+
     /// Temuan aturan yang belum diterima, terurut severity turun lalu check lalu target.
     pub fn open_findings<'a>(&'a self, settings: &AuditSettings) -> Vec<&'a Finding> {
         let mut out: Vec<&Finding> = self
@@ -257,6 +302,7 @@ impl AuditRun {
 
     pub fn verdict(&self, settings: &AuditSettings) -> &'static str {
         match self.worst(settings) {
+            None if self.incomplete() => "Incomplete",
             None => "Clean",
             Some(s) if s >= Severity::High => "At risk",
             Some(_) => "Attention",
@@ -280,6 +326,9 @@ pub struct RunDiff {
     pub new: Vec<String>,
     pub fixed: Vec<String>,
     pub remaining: Vec<String>,
+    /// Temuan run sebelumnya yang areanya tidak dicek ulang kali ini.
+    #[serde(default)]
+    pub unverified: Vec<String>,
 }
 
 /// Hanya temuan aturan yang dibandingkan; saran AI bisa berubah tiap run.
@@ -294,31 +343,40 @@ pub fn diff(previous: Option<&AuditRun>, current: &AuditRun) -> RunDiff {
             .collect()
     };
     let cur = rule_fps(current);
-    let Some(prev) = previous else {
+    let Some(prev_run) = previous else {
         return RunDiff {
             new: cur,
             ..Default::default()
         };
     };
-    let prev = rule_fps(prev);
+    let prev = rule_fps(prev_run);
     let prev_set: HashSet<&String> = prev.iter().collect();
     let cur_set: HashSet<&String> = cur.iter().collect();
+    let gone: Vec<String> = prev
+        .iter()
+        .filter(|f| !cur_set.contains(f))
+        .cloned()
+        .collect();
+    let checked_again = |fp: &String| {
+        prev_run
+            .findings
+            .iter()
+            .find(|f| &f.fingerprint == fp)
+            .is_some_and(|f| current.rechecked(f))
+    };
     RunDiff {
         new: cur
             .iter()
             .filter(|f| !prev_set.contains(f))
             .cloned()
             .collect(),
-        fixed: prev
-            .iter()
-            .filter(|f| !cur_set.contains(f))
-            .cloned()
-            .collect(),
+        fixed: gone.iter().filter(|f| checked_again(f)).cloned().collect(),
         remaining: cur
             .iter()
             .filter(|f| prev_set.contains(f))
             .cloned()
             .collect(),
+        unverified: gone.iter().filter(|f| !checked_again(f)).cloned().collect(),
     }
 }
 
@@ -481,7 +539,10 @@ mod tests {
         let b = finding("X", "b", Severity::Low, FindingSource::Rule);
         let c = finding("X", "c", Severity::Low, FindingSource::Rule);
         let prev = run_with(vec![a.clone(), b.clone()]);
-        let cur = run_with(vec![b.clone(), c.clone()]);
+        let mut cur = run_with(vec![b.clone(), c.clone()]);
+        // Area temuan (koneksi "a") dicek ulang di run ini.
+        cur.scopes = vec![a.scope];
+        cur.targets = vec!["db: a".into()];
         let d = diff(Some(&prev), &cur);
         assert_eq!(d.new, vec![c.fingerprint.clone()]);
         assert_eq!(d.fixed, vec![a.fingerprint.clone()]);
@@ -510,5 +571,86 @@ mod tests {
             "findings":[],"skipped":[],"ai":"not_requested"}"#;
         let run: AuditRun = serde_json::from_str(json).unwrap();
         assert_eq!(run.ai_code, AiStatus::NotRequested);
+    }
+
+    #[test]
+    fn unchecked_areas_are_not_fixed() {
+        let old = Finding {
+            check: "DB-ACC-004".into(),
+            fingerprint: fingerprint("DB-ACC-004", "main / old@localhost"),
+            scope: Scope::Database,
+            target: "main / old@localhost".into(),
+            ..Default::default()
+        };
+        let previous = AuditRun {
+            scopes: vec![Scope::Database],
+            findings: vec![old.clone()],
+            ..Default::default()
+        };
+        // Koneksi tidak terjangkau kali ini: bukan "fixed".
+        let unreachable = AuditRun {
+            scopes: vec![Scope::Database],
+            targets: vec!["db: main".into()],
+            skipped: vec![Skipped {
+                check: "facts:connect".into(),
+                target: "main".into(),
+                reason: "timeout".into(),
+            }],
+            ..Default::default()
+        };
+        let d = diff(Some(&previous), &unreachable);
+        assert!(d.fixed.is_empty(), "{d:?}");
+        assert_eq!(d.unverified, vec![old.fingerprint.clone()]);
+        // Scope database tidak dijalankan.
+        let other = AuditRun {
+            scopes: vec![Scope::Api],
+            ..Default::default()
+        };
+        assert!(diff(Some(&previous), &other).fixed.is_empty());
+        // Dicek ulang dan hilang: fixed.
+        let rechecked = AuditRun {
+            scopes: vec![Scope::Database],
+            targets: vec!["db: main".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            diff(Some(&previous), &rechecked).fixed,
+            vec![old.fingerprint]
+        );
+    }
+
+    #[test]
+    fn run_that_could_not_connect_is_incomplete() {
+        let s = AuditSettings::default();
+        let run = AuditRun {
+            scopes: vec![Scope::Database],
+            skipped: vec![Skipped {
+                check: "facts:connect".into(),
+                target: "main".into(),
+                reason: "connection refused".into(),
+            }],
+            ..Default::default()
+        };
+        assert!(run.incomplete());
+        assert_eq!(run.verdict(&s), "Incomplete");
+        let cancelled = AuditRun {
+            skipped: vec![Skipped {
+                check: "audit".into(),
+                target: "remaining stages".into(),
+                reason: "the audit was cancelled".into(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(cancelled.verdict(&s), "Incomplete");
+        // Probe Production yang ditolak adalah pilihan, bukan run yang gagal.
+        let declined = AuditRun {
+            skipped: vec![Skipped {
+                check: "probe".into(),
+                target: "all requests".into(),
+                reason: "probing a Production API needs --allow-production".into(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(declined.verdict(&s), "Clean");
     }
 }

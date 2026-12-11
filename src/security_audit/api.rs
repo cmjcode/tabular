@@ -216,6 +216,18 @@ fn error_signature(body: &str) -> Option<String> {
     }
 }
 
+/// Pesan galat transport (reqwest menyertakan URL lengkap) tanpa kredensial
+/// di URL: userinfo dan nilai query disamarkan.
+pub(crate) fn redact_error(message: &str) -> String {
+    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"[A-Za-z][A-Za-z0-9+.\-]*://[^\s)'"<>]+"#).expect("pola URL valid")
+    });
+    URL.replace_all(message, |c: &regex::Captures| {
+        crate::http_ai::redact_url(c.get(0).map_or("", |m| m.as_str()))
+    })
+    .into_owned()
+}
+
 /// Fakta respons tanpa nilai body, cookie, atau header rahasia.
 pub fn response_facts(resp: &HttpClientResponse) -> ResponseFacts {
     let lowered: Vec<(String, String)> = resp
@@ -236,7 +248,7 @@ pub fn response_facts(resp: &HttpClientResponse) -> ResponseFacts {
         headers,
         json_keys: keys.into_iter().collect(),
         error_signature: error_signature(&resp.body),
-        error: resp.error.clone(),
+        error: resp.error.as_deref().map(redact_error),
     }
 }
 

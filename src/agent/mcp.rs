@@ -555,7 +555,7 @@ pub struct RunSecurityAuditArgs {
     /// Any of "db", "api", "code"; omit to check all three.
     #[serde(default)]
     pub scopes: Vec<String>,
-    /// Send the saved GET requests to a Production API (default false: static API checks only).
+    /// Must stay false for a Production environment: probing Production needs the user's consent in Tabular.
     #[serde(default)]
     pub allow_production: bool,
 }
@@ -2169,7 +2169,7 @@ impl TabularMcp {
 
     #[tool(
         title = "Run security audit",
-        description = "Run a read-only Security Audit of a project: reads the catalogs of the project's database connections (no table data), sends only the project's saved GET and HEAD requests (once with and once without credentials), and scans the project's local repository folders with fixed patterns. Returns rule findings with OWASP/CWE references; it never returns secrets, row values or response bodies. The caller should review the findings with the user before acting. Production APIs are probed only with allow_production. Same checks as `tabular audit`.",
+        description = "Run a read-only Security Audit of a project: reads the catalogs of the project's database connections (no table data), sends only the project's saved GET and HEAD requests (once with and once without credentials), and scans the project's local repository folders with fixed patterns. Returns rule findings with OWASP/CWE references; it never returns secrets, row values or response bodies. The caller should review the findings with the user before acting. A Production API is never probed from MCP (the user runs that from Tabular or `tabular audit --allow-production`); its static checks still run. Same checks as `tabular audit`.",
         annotations(title = "Run security audit", read_only_hint = true, open_world_hint = true),
         output_schema = out::<super::test_tools::SecurityAuditReport>()
     )]

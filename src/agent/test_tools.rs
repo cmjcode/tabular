@@ -748,6 +748,15 @@ impl HeadlessSession {
         }
         let (env_name, kind, vars) = env_of(Some(&p), env)?;
         let production = kind == Some(Environment::Production);
+        // Persetujuan probe Production harus dari user, bukan dari agent.
+        if production && allow_production && wanted.contains(&Scope::Api) {
+            return Err(AgentError::Refused(
+                "probing a Production API needs the user's consent: run the audit from Tabular \
+                 (Project > Security Audit) or `tabular audit --allow-production`; without \
+                 allow_production the static API checks still run"
+                    .into(),
+            ));
+        }
 
         let mut db = Vec::new();
         let mut skipped: Vec<Skipped> = Vec::new();
@@ -1037,5 +1046,29 @@ mod tests {
         );
         // Koneksi yang diblokir tetap tersembunyi: namanya tidak disebut.
         assert!(!serde_json::to_string(&report).unwrap().contains("shopdb"));
+    }
+
+    #[tokio::test]
+    async fn mcp_audit_refuses_to_probe_production() {
+        let fx = fixture("prod").await;
+        let mut p = crate::project::load_all(&fx.dir)
+            .into_iter()
+            .find(|p| p.id == "shop")
+            .unwrap();
+        p.environments = vec![crate::project::ProjectEnv {
+            name: "Prod".into(),
+            kind: Some("production".into()),
+            ..Default::default()
+        }];
+        crate::project::save(&fx.dir, &p).unwrap();
+        let err = fx
+            .session
+            .run_security_audit("test-agent", "Shop", Some("Prod"), vec!["api".into()], true)
+            .await;
+        assert!(
+            matches!(err, Err(AgentError::Refused(_))),
+            "{:?}",
+            err.err()
+        );
     }
 }

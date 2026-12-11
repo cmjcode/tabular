@@ -267,6 +267,9 @@ pub fn build(run: &AuditRun, settings: &AuditSettings, previous: Option<&AuditRu
             "Attention" => {
                 "No High or Critical finding is open; the remaining findings should be planned."
             }
+            "Incomplete" => {
+                "Some areas could not be checked (see Not checked); this result does not show that they are safe."
+            }
             _ => "No open finding remains.",
         }
         .to_string(),
@@ -1227,5 +1230,22 @@ mod tests {
                 assert!(!text.contains(secret), "{secret}");
             }
         }
+    }
+
+    #[test]
+    fn incomplete_run_says_so() {
+        let mut run = base_run();
+        run.scopes = vec![Scope::Database];
+        run.skipped = vec![crate::security_audit::model::Skipped {
+            check: "facts:connect".into(),
+            target: "main".into(),
+            reason: "connection refused".into(),
+        }];
+        let doc = build(&run, &AuditSettings::default(), None);
+        assert_eq!(doc.verdict, "Incomplete");
+        assert_eq!(
+            doc.summary[2],
+            "Some areas could not be checked (see Not checked); this result does not show that they are safe."
+        );
     }
 }
