@@ -5801,6 +5801,7 @@ impl App for Tabular {
         crate::window_egui::multi_compare_jobs::tick(self, ctx);
         crate::window_egui::integration_test_jobs::tick(self, ctx);
         crate::window_egui::data_health_ui::render(self, ctx);
+        crate::window_egui::security_audit_ui::render(self, ctx);
 
         self.render_query_insights(ctx);
         #[cfg(not(any(target_os = "ios", target_os = "android")))]

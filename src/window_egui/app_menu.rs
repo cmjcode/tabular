@@ -110,6 +110,7 @@ const MENUS: &[(&str, &[Entry])] = &[
             None,
         ),
         Item("Data Health", "Project: Data Health", None),
+        Item("Security Audit", "Project: Security Audit", None),
         Item("Set Up from Git Folder…", "Project: Set Up from Git Folder", None),
     ]),
     ("Tools", &[
@@ -189,6 +190,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Project: Data Health",
         "Run read-only data checks that find broken data in the active project",
+    ),
+    (
+        "Project: Security Audit",
+        "Check this project's databases, REST API and source code for security and governance problems",
     ),
     (
         "Project: Set Up from Git Folder",
@@ -525,6 +530,11 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "Project: Data Health" => {
             if let Some(ctx) = t.egui_ctx.clone() {
                 super::data_health_ui::open_for_active_project(t, &ctx);
+            }
+        }
+        "Project: Security Audit" => {
+            if let Some(ctx) = t.egui_ctx.clone() {
+                super::security_audit_ui::open_for_active_project(t, &ctx);
             }
         }
         "Project: Set Up from Git Folder" => {

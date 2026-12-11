@@ -15,7 +15,7 @@ use super::code::{CodeFacts, CodeHit, RepoTarget, check_code};
 use super::code_ai::{MAX_CODE_REVIEWED, apply_code_reply};
 use super::db_checks::check_db;
 use super::db_facts::DbFacts;
-use super::model::{AiStatus, AuditRun, Finding, RunCounts, Scope, Skipped, finding_order};
+use super::model::{AiStatus, AuditRun, Finding, Scope, Skipped, finding_order};
 
 /// Fungsi AI untuk fakta database/API: (system, user) -> balasan.
 pub type AiFn<'a> = &'a dyn Fn(String, String) -> Result<String, String>;
@@ -347,6 +347,7 @@ mod tests {
     use super::*;
     use crate::models::structs::{HttpAuthType, HttpMethod};
     use crate::security_audit::db_facts::{ConnFacts, UserFact};
+    use crate::security_audit::model::RunCounts;
     use crate::security_audit::model::{FindingSource, Severity};
     use std::cell::{Cell, RefCell};
 

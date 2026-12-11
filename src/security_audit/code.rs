@@ -2,7 +2,7 @@
 //! mesin ini; nilai rahasia yang ditemukan disamarkan sebelum disimpan.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -821,6 +821,7 @@ pub fn check_code(facts: &CodeFacts, hits: &[CodeHit]) -> (Vec<Finding>, Vec<Ski
 mod tests {
     use super::*;
     use crate::security_audit::model::{FindingSource, Scope, Severity, Skipped};
+    use std::path::Path;
 
     fn checks(rel: &str, text: &str) -> Vec<&'static str> {
         scan_text(rel, text).iter().map(|h| h.check).collect()

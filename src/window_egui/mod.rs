@@ -21,6 +21,7 @@ pub mod background_dock;
 pub mod background_tasks;
 pub mod connection_mgr;
 pub mod data_health_ui;
+pub mod security_audit_ui;
 pub mod db_context_bar;
 pub mod db_jobs;
 pub mod device_profile;
