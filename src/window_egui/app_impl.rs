@@ -4398,7 +4398,7 @@ impl Tabular {
 }
 
 impl App for Tabular {
-    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut Frame) {
+    fn ui(&mut self, root_ui: &mut egui::Ui, frame: &mut Frame) {
         static FIRST_FRAME: std::sync::atomic::AtomicBool =
             std::sync::atomic::AtomicBool::new(true);
         let is_first = FIRST_FRAME.swap(false, std::sync::atomic::Ordering::SeqCst);
@@ -5767,6 +5767,12 @@ impl App for Tabular {
         // M11: Split View / Slide Over iPad — sembunyikan panel samping saat sempit.
         self.apply_adaptive_layout(root_ui.ctx());
         // Menu bar di atas semua panel: pintu masuk tunggal untuk setiap fitur.
+        // macOS: tengahkan traffic lights di header (title bar terintegrasi).
+        crate::window_chrome::align_traffic_lights(
+            frame,
+            ctx,
+            crate::window_chrome::header_height(ctx),
+        );
         self.render_app_menu_bar(root_ui);
         self.render_left_sidebar(root_ui);
 

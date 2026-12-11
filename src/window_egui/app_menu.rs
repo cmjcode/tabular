@@ -314,11 +314,14 @@ impl Tabular {
 
         let ctx = root_ui.ctx().clone();
 
-        if !self.auto_hide_menu_bar {
+        if crate::window_chrome::integrated_title_bar() {
+            // macOS: baris menu sekaligus title bar, tempat traffic lights.
+            self.render_integrated_header(root_ui, &ctx, &mut chosen, &mut toggle_auto_hide);
+        } else if !self.auto_hide_menu_bar {
             egui::Panel::top("app_menu_bar")
                 .resizable(false)
                 .show(root_ui, |ui| {
-                    self.render_menu_bar_content(ui, &mut chosen, &mut toggle_auto_hide);
+                    self.render_menu_bar_content(ui, true, &mut chosen, &mut toggle_auto_hide);
                 });
         } else {
             let hover_pos = ctx.input(|i| i.pointer.hover_pos());
@@ -363,6 +366,7 @@ impl Tabular {
                                 ui.set_width(screen_width);
                                 self.render_menu_bar_content(
                                     ui,
+                                    true,
                                     &mut chosen,
                                     &mut toggle_auto_hide,
                                 );
@@ -375,9 +379,15 @@ impl Tabular {
             self.auto_hide_menu_bar = !self.auto_hide_menu_bar;
             self.prefs_dirty = true;
             if self.auto_hide_menu_bar {
-                self.toasts.info(
-                    "Menu bar is now set to auto-hide. Move cursor to the top edge to reveal it.",
-                );
+                if crate::window_chrome::integrated_title_bar() {
+                    self.toasts.info(
+                        "Menu items are now set to auto-hide. Hover over the title bar to reveal them.",
+                    );
+                } else {
+                    self.toasts.info(
+                        "Menu bar is now set to auto-hide. Move cursor to the top edge to reveal it.",
+                    );
+                }
             } else {
                 self.menu_bar_revealed = false;
                 self.toasts.info("Menu bar is now pinned.");
@@ -390,15 +400,77 @@ impl Tabular {
         }
     }
 
+    /// Header terintegrasi macOS: baris menu setinggi
+    /// [`crate::window_chrome::HEADER_HEIGHT`] yang menampung traffic lights.
+    /// Baris ini tidak pernah hilang (tombol jendela butuh tempat); dengan
+    /// auto-hide hanya item menunya yang disembunyikan sampai ditampilkan.
+    fn render_integrated_header(
+        &mut self,
+        root_ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        chosen: &mut Option<&'static str>,
+        toggle_auto_hide: &mut bool,
+    ) {
+        use crate::window_chrome;
+
+        let height = window_chrome::header_height(ctx);
+        if self.auto_hide_menu_bar {
+            let hover_pos = ctx.input(|i| i.pointer.hover_pos());
+            let alt_pressed = ctx.input(|i| {
+                i.key_pressed(egui::Key::F10)
+                    || (i.modifiers.alt && !i.modifiers.command && !i.modifiers.shift)
+            });
+            if alt_pressed {
+                self.menu_bar_revealed = !self.menu_bar_revealed;
+            }
+            let any_popup_open = egui::Popup::is_any_open(ctx);
+            let in_trigger_zone = hover_pos.is_some_and(|p| p.y <= height);
+            let in_menu_bar_zone = hover_pos.is_some_and(|p| p.y <= height + 4.0);
+            if in_trigger_zone {
+                self.menu_bar_revealed = true;
+            } else if self.menu_bar_revealed && !in_menu_bar_zone && !any_popup_open {
+                self.menu_bar_revealed = false;
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !any_popup_open {
+                self.menu_bar_revealed = false;
+            }
+        }
+        let show_menus = header_shows_menus(self.auto_hide_menu_bar, self.menu_bar_revealed);
+
+        const SIDE_MARGIN: i8 = 8;
+        let frame = egui::Frame::side_top_panel(&ctx.global_style())
+            .inner_margin(egui::Margin::symmetric(SIDE_MARGIN, 0));
+        egui::Panel::top("app_menu_bar")
+            .exact_size(height)
+            .resizable(false)
+            .frame(frame)
+            .show(root_ui, |ui| {
+                // Area drag didaftarkan lebih dulu supaya klik pada menu dan
+                // tombol tetap milik widget tersebut.
+                let mut drag_rect = ui.max_rect();
+                drag_rect.min.x -= f32::from(SIDE_MARGIN);
+                drag_rect.max.x += f32::from(SIDE_MARGIN);
+                window_chrome::drag_area(ui, drag_rect);
+                let inset = window_chrome::traffic_light_inset(ctx) - f32::from(SIDE_MARGIN);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add_space(inset.max(0.0));
+                    self.render_menu_bar_content(ui, show_menus, chosen, toggle_auto_hide);
+                });
+            });
+    }
+
     /// Render isi baris menu beserta tombol pin/auto-hide di sebelah kanan.
+    /// `show_menus = false` hanya menampilkan tombol pin/auto-hide.
     fn render_menu_bar_content(
         &self,
         ui: &mut egui::Ui,
+        show_menus: bool,
         chosen: &mut Option<&'static str>,
         toggle_auto_hide: &mut bool,
     ) {
         egui::MenuBar::new().ui(ui, |ui| {
-            for (title, entries) in MENUS {
+            let menus: &[(&str, &[Entry])] = if show_menus { MENUS } else { &[] };
+            for (title, entries) in menus {
                 ui.menu_button(*title, |ui| {
                     ui.set_min_width(220.0);
                     for entry in entries.iter() {
@@ -447,6 +519,12 @@ impl Tabular {
             });
         });
     }
+}
+
+/// Item menu tampil di header bila menu bar dipin, atau sedang ditampilkan
+/// saat auto-hide aktif.
+pub(crate) fn header_shows_menus(auto_hide: bool, revealed: bool) -> bool {
+    !auto_hide || revealed
 }
 
 /// Jalankan perintah yang tidak dikenal eksekutor palette lama. `true` bila
@@ -639,6 +717,13 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn header_shows_menus_cases() {
+        assert!(super::header_shows_menus(false, false));
+        assert!(super::header_shows_menus(true, true));
+        assert!(!super::header_shows_menus(true, false));
+    }
+
     use super::*;
 
     #[test]
