@@ -1,0 +1,514 @@
+//! Model temuan, run audit, fingerprint, diff antar-run dan pengaturan project.
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// Tingkat keparahan temuan, terurut dari paling ringan.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    #[default]
+    Info,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl Severity {
+    pub const ALL: [Severity; 5] = [
+        Severity::Critical,
+        Severity::High,
+        Severity::Medium,
+        Severity::Low,
+        Severity::Info,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Severity::Info => "Info",
+            Severity::Low => "Low",
+            Severity::Medium => "Medium",
+            Severity::High => "High",
+            Severity::Critical => "Critical",
+        }
+    }
+
+    /// Baca nama severity tanpa memedulikan huruf besar/kecil.
+    pub fn parse(s: &str) -> Option<Severity> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "info" | "informational" => Some(Severity::Info),
+            "low" => Some(Severity::Low),
+            "medium" => Some(Severity::Medium),
+            "high" => Some(Severity::High),
+            "critical" => Some(Severity::Critical),
+            _ => None,
+        }
+    }
+}
+
+/// Bagian project yang diaudit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    #[default]
+    Database,
+    Api,
+    Code,
+}
+
+impl Scope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Scope::Database => "Databases",
+            Scope::Api => "REST API",
+            Scope::Code => "Source code",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Scope> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "db" | "database" | "databases" => Some(Scope::Database),
+            "api" | "rest" | "rest_api" => Some(Scope::Api),
+            "code" | "source" | "source_code" => Some(Scope::Code),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    Transport,
+    #[default]
+    Access,
+    Configuration,
+    SensitiveData,
+    Governance,
+    Authentication,
+    Exposure,
+    Secrets,
+    Injection,
+    Cryptography,
+}
+
+impl Category {
+    pub fn label(self) -> &'static str {
+        match self {
+            Category::Transport => "Transport",
+            Category::Access => "Access",
+            Category::Configuration => "Configuration",
+            Category::SensitiveData => "Sensitive data",
+            Category::Governance => "Governance",
+            Category::Authentication => "Authentication",
+            Category::Exposure => "Exposure",
+            Category::Secrets => "Secrets",
+            Category::Injection => "Injection",
+            Category::Cryptography => "Cryptography",
+        }
+    }
+
+    /// Baca kategori dari balasan AI (`snake_case`).
+    pub fn parse(s: &str) -> Option<Category> {
+        serde_json::from_value(serde_json::Value::String(s.trim().to_ascii_lowercase())).ok()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingSource {
+    #[default]
+    Rule,
+    Ai,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiVerdict {
+    Confirmed,
+    LikelyFalsePositive,
+    NeedsReview,
+}
+
+impl AiVerdict {
+    pub fn label(self) -> &'static str {
+        match self {
+            AiVerdict::Confirmed => "confirmed",
+            AiVerdict::LikelyFalsePositive => "likely false positive",
+            AiVerdict::NeedsReview => "needs review",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<AiVerdict> {
+        serde_json::from_value(serde_json::Value::String(s.trim().to_ascii_lowercase())).ok()
+    }
+}
+
+/// Catatan AI atas satu temuan aturan. Severity di sini hanya usulan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiNote {
+    pub verdict: AiVerdict,
+    pub note: String,
+    pub fix: String,
+    pub severity: Option<Severity>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Finding {
+    /// "DB-ACC-001", "API-AUT-001", atau "AI" untuk saran AI.
+    pub check: String,
+    pub fingerprint: String,
+    pub scope: Scope,
+    pub category: Category,
+    pub severity: Severity,
+    pub title: String,
+    pub target: String,
+    /// Fakta yang memicu, tanpa rahasia.
+    pub evidence: String,
+    pub advice: String,
+    pub reference: String,
+    pub source: FindingSource,
+    #[serde(default)]
+    pub ai: Option<AiNote>,
+}
+
+/// Cek yang tidak bisa dijalankan, beserta alasannya.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Skipped {
+    pub check: String,
+    pub target: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AiStatus {
+    #[default]
+    NotRequested,
+    Used {
+        backend: String,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct RunCounts {
+    pub connections: usize,
+    pub requests: usize,
+    pub repositories: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AuditRun {
+    pub run_id: String,
+    pub project_id: String,
+    pub project_name: String,
+    pub environment: Option<String>,
+    pub started_at: String,
+    pub finished_at: String,
+    pub operator: String,
+    pub scopes: Vec<Scope>,
+    pub targets: Vec<String>,
+    pub findings: Vec<Finding>,
+    pub skipped: Vec<Skipped>,
+    /// Giliran AI atas fakta database dan API.
+    #[serde(default)]
+    pub ai: AiStatus,
+    /// Giliran AI yang membaca kode.
+    #[serde(default)]
+    pub ai_code: AiStatus,
+    #[serde(default)]
+    pub counts: RunCounts,
+}
+
+/// Urutan tampilan temuan: severity turun, lalu check, lalu target.
+pub fn finding_order(a: &Finding, b: &Finding) -> std::cmp::Ordering {
+    b.severity
+        .cmp(&a.severity)
+        .then_with(|| a.check.cmp(&b.check))
+        .then_with(|| a.target.cmp(&b.target))
+}
+
+impl AuditRun {
+    /// Temuan aturan yang belum diterima, terurut severity turun lalu check lalu target.
+    pub fn open_findings<'a>(&'a self, settings: &AuditSettings) -> Vec<&'a Finding> {
+        let mut out: Vec<&Finding> = self
+            .findings
+            .iter()
+            .filter(|f| f.source == FindingSource::Rule && !settings.is_accepted(&f.fingerprint))
+            .collect();
+        out.sort_by(|a, b| finding_order(a, b));
+        out
+    }
+
+    /// Severity tertinggi dari temuan aturan yang terbuka.
+    pub fn worst(&self, settings: &AuditSettings) -> Option<Severity> {
+        self.open_findings(settings)
+            .iter()
+            .map(|f| f.severity)
+            .max()
+    }
+
+    pub fn verdict(&self, settings: &AuditSettings) -> &'static str {
+        match self.worst(settings) {
+            None => "Clean",
+            Some(s) if s >= Severity::High => "At risk",
+            Some(_) => "Attention",
+        }
+    }
+}
+
+/// 16 hex pertama dari sha256(check + "\n" + target huruf kecil).
+pub fn fingerprint(check: &str, target: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(check.as_bytes());
+    h.update(b"\n");
+    h.update(target.trim().to_lowercase().as_bytes());
+    let digest = h.finalize();
+    hex::encode(&digest[..8])
+}
+
+/// Perbandingan dua run menurut fingerprint.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct RunDiff {
+    pub new: Vec<String>,
+    pub fixed: Vec<String>,
+    pub remaining: Vec<String>,
+}
+
+/// Hanya temuan aturan yang dibandingkan; saran AI bisa berubah tiap run.
+pub fn diff(previous: Option<&AuditRun>, current: &AuditRun) -> RunDiff {
+    let rule_fps = |run: &AuditRun| -> Vec<String> {
+        let mut seen = HashSet::new();
+        run.findings
+            .iter()
+            .filter(|f| f.source == FindingSource::Rule)
+            .filter(|f| seen.insert(f.fingerprint.clone()))
+            .map(|f| f.fingerprint.clone())
+            .collect()
+    };
+    let cur = rule_fps(current);
+    let Some(prev) = previous else {
+        return RunDiff {
+            new: cur,
+            ..Default::default()
+        };
+    };
+    let prev = rule_fps(prev);
+    let prev_set: HashSet<&String> = prev.iter().collect();
+    let cur_set: HashSet<&String> = cur.iter().collect();
+    RunDiff {
+        new: cur
+            .iter()
+            .filter(|f| !prev_set.contains(f))
+            .cloned()
+            .collect(),
+        fixed: prev
+            .iter()
+            .filter(|f| !cur_set.contains(f))
+            .cloned()
+            .collect(),
+        remaining: cur
+            .iter()
+            .filter(|f| prev_set.contains(f))
+            .cloned()
+            .collect(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Accepted {
+    pub fingerprint: String,
+    pub reason: String,
+    pub at: String,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Pengaturan audit per project.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuditSettings {
+    pub project_id: String,
+    #[serde(default)]
+    pub accepted: Vec<Accepted>,
+    #[serde(default = "yes")]
+    pub use_ai: bool,
+}
+
+impl Default for AuditSettings {
+    fn default() -> Self {
+        Self {
+            project_id: String::new(),
+            accepted: Vec::new(),
+            use_ai: true,
+        }
+    }
+}
+
+impl AuditSettings {
+    pub fn is_accepted(&self, fingerprint: &str) -> bool {
+        self.accepted.iter().any(|a| a.fingerprint == fingerprint)
+    }
+
+    pub fn accepted_entry(&self, fingerprint: &str) -> Option<&Accepted> {
+        self.accepted.iter().find(|a| a.fingerprint == fingerprint)
+    }
+
+    pub fn accept(&mut self, fingerprint: &str, reason: &str, at: &str) -> Result<(), String> {
+        let reason = reason.trim();
+        if reason.chars().count() < 10 {
+            return Err("give a reason of at least 10 characters".into());
+        }
+        self.unaccept(fingerprint);
+        self.accepted.push(Accepted {
+            fingerprint: fingerprint.to_string(),
+            reason: reason.to_string(),
+            at: at.to_string(),
+        });
+        Ok(())
+    }
+
+    pub fn unaccept(&mut self, fingerprint: &str) {
+        self.accepted.retain(|a| a.fingerprint != fingerprint);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finding(check: &str, target: &str, severity: Severity, source: FindingSource) -> Finding {
+        Finding {
+            check: check.into(),
+            fingerprint: fingerprint(check, target),
+            scope: Scope::Database,
+            category: Category::Access,
+            severity,
+            title: "t".into(),
+            target: target.into(),
+            evidence: String::new(),
+            advice: String::new(),
+            reference: String::new(),
+            source,
+            ai: None,
+        }
+    }
+
+    fn run_with(findings: Vec<Finding>) -> AuditRun {
+        AuditRun {
+            run_id: "r1".into(),
+            project_id: "p1".into(),
+            findings,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fingerprint_is_stable_and_case_insensitive_on_target() {
+        assert_eq!(
+            fingerprint("DB-GOV-001", "Main / public.Orders"),
+            fingerprint("DB-GOV-001", "main / public.orders")
+        );
+        assert_ne!(
+            fingerprint("DB-GOV-001", "main / a"),
+            fingerprint("DB-GOV-002", "main / a")
+        );
+        assert_eq!(fingerprint("x", "y").len(), 16);
+    }
+
+    #[test]
+    fn verdict_ignores_ai_and_accepted_findings() {
+        let a = finding("DB-ACC-001", "a", Severity::High, FindingSource::Rule);
+        let b = finding("DB-GOV-001", "b", Severity::Low, FindingSource::Rule);
+        let c = finding("AI", "c", Severity::Critical, FindingSource::Ai);
+        let (fa, fb) = (a.fingerprint.clone(), b.fingerprint.clone());
+        let run = run_with(vec![a, b, c]);
+        let mut settings = AuditSettings::default();
+        assert_eq!(run.worst(&settings), Some(Severity::High));
+        assert_eq!(run.verdict(&settings), "At risk");
+        settings
+            .accept(&fa, "known and accepted risk", "t")
+            .unwrap();
+        assert_eq!(run.worst(&settings), Some(Severity::Low));
+        assert_eq!(run.verdict(&settings), "Attention");
+        settings
+            .accept(&fb, "known and accepted risk", "t")
+            .unwrap();
+        assert_eq!(run.worst(&settings), None);
+        assert_eq!(run.verdict(&settings), "Clean");
+    }
+
+    #[test]
+    fn open_findings_are_sorted_and_rule_only() {
+        let run = run_with(vec![
+            finding("DB-GOV-001", "b", Severity::Low, FindingSource::Rule),
+            finding("AI", "z", Severity::High, FindingSource::Ai),
+            finding("DB-ACC-004", "a", Severity::Critical, FindingSource::Rule),
+        ]);
+        let open: Vec<&str> = run
+            .open_findings(&AuditSettings::default())
+            .iter()
+            .map(|f| f.check.as_str())
+            .collect();
+        assert_eq!(open, ["DB-ACC-004", "DB-GOV-001"]);
+    }
+
+    #[test]
+    fn accept_needs_a_reason() {
+        let err = AuditSettings::default().accept("abc", "  ok ", "t");
+        assert_eq!(
+            err,
+            Err("give a reason of at least 10 characters".to_string())
+        );
+        let mut s = AuditSettings::default();
+        s.accept("abc", "accepted on purpose", "t").unwrap();
+        assert!(s.is_accepted("abc"));
+        s.unaccept("abc");
+        assert!(!s.is_accepted("abc"));
+    }
+
+    #[test]
+    fn diff_by_fingerprint() {
+        let a = finding("X", "a", Severity::Low, FindingSource::Rule);
+        let b = finding("X", "b", Severity::Low, FindingSource::Rule);
+        let c = finding("X", "c", Severity::Low, FindingSource::Rule);
+        let prev = run_with(vec![a.clone(), b.clone()]);
+        let cur = run_with(vec![b.clone(), c.clone()]);
+        let d = diff(Some(&prev), &cur);
+        assert_eq!(d.new, vec![c.fingerprint.clone()]);
+        assert_eq!(d.fixed, vec![a.fingerprint.clone()]);
+        assert_eq!(d.remaining, vec![b.fingerprint.clone()]);
+        let d = diff(None, &cur);
+        assert_eq!(d.new.len(), 2);
+        assert!(d.fixed.is_empty() && d.remaining.is_empty());
+    }
+
+    #[test]
+    fn severity_and_scope_labels() {
+        assert_eq!(Severity::parse("HIGH"), Some(Severity::High));
+        assert_eq!(Severity::parse("nope"), None);
+        assert_eq!(Severity::Critical.label(), "Critical");
+        assert_eq!(Scope::Code.label(), "Source code");
+        assert_eq!(Scope::Api.label(), "REST API");
+        assert!(Severity::Critical > Severity::High);
+        let json = serde_json::to_string(&Category::SensitiveData).unwrap();
+        assert_eq!(json, "\"sensitive_data\"");
+    }
+
+    #[test]
+    fn old_run_without_new_fields_still_loads() {
+        let json = r#"{"run_id":"r","project_id":"p","project_name":"P","environment":null,
+            "started_at":"a","finished_at":"b","operator":"o","scopes":["database"],"targets":[],
+            "findings":[],"skipped":[],"ai":"not_requested"}"#;
+        let run: AuditRun = serde_json::from_str(json).unwrap();
+        assert_eq!(run.ai_code, AiStatus::NotRequested);
+    }
+}

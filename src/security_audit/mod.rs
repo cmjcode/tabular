@@ -1,0 +1,9 @@
+//! Security Audit: pemeriksaan read-only atas database, REST API dan kode
+//! sumber sebuah project. Fakta dikumpulkan, aturan tetap menghasilkan temuan,
+//! lalu AI meninjau dan memberi saran. Verdict hanya dari temuan aturan.
+//! Modul ini headless: tidak bergantung pada `Tabular` atau egui.
+
+pub mod model;
+pub mod store;
+
+pub use model::*;
