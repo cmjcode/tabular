@@ -1,6 +1,8 @@
 //! Lightweight multi-selection abstraction independent of lapce-core.
 //! Provides a minimal API used by the editor for multi-caret typing and backspace.
 
+use eframe::egui::text::CCursor;
+use eframe::egui::text_selection::text_cursor_state::{ccursor_next_word, ccursor_previous_word};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -428,6 +430,35 @@ impl MultiSelection {
             r.head = target;
         }
         sort_and_dedup(&mut self.regions);
+        self.bump_version();
+    }
+    /// Pindahkan semua caret ke batas kata sebelumnya (Option+Left / Ctrl+Left).
+    pub fn move_word_left(&mut self, text: &str) {
+        self.move_heads(text, false, prev_word_boundary);
+    }
+    /// Pindahkan semua caret ke batas kata berikutnya (Option+Right / Ctrl+Right).
+    pub fn move_word_right(&mut self, text: &str) {
+        self.move_heads(text, false, next_word_boundary);
+    }
+    /// Perluas semua seleksi ke batas kata sebelumnya, anchor tetap.
+    pub fn extend_word_left(&mut self, text: &str) {
+        self.move_heads(text, true, prev_word_boundary);
+    }
+    /// Perluas semua seleksi ke batas kata berikutnya, anchor tetap.
+    pub fn extend_word_right(&mut self, text: &str) {
+        self.move_heads(text, true, next_word_boundary);
+    }
+    fn move_heads(&mut self, text: &str, extend: bool, target: fn(&str, usize) -> usize) {
+        if self.regions.is_empty() {
+            return;
+        }
+        let len = text.len();
+        for r in &mut self.regions {
+            r.head = target(text, r.head.min(len));
+            r.anchor = if extend { r.anchor.min(len) } else { r.head };
+        }
+        sort_and_dedup(&mut self.regions);
+        merge_overlapping(&mut self.regions);
         self.bump_version();
     }
     /// Apply same inserted text at each collapsed caret (multi-cursor typing).
@@ -877,6 +908,50 @@ fn sort_and_dedup(regions: &mut Vec<SelRegion>) {
     regions.dedup();
 }
 
+/// Gabungkan region terurut yang saling tumpang tindih (mis. dua caret dalam satu
+/// kata), supaya edit multi-range tidak menghapus rentang yang sama dua kali.
+fn merge_overlapping(regions: &mut Vec<SelRegion>) {
+    regions.dedup_by(|next, prev| {
+        if next.min() >= prev.max() {
+            return false;
+        }
+        let (start, end) = (prev.min(), prev.max().max(next.max()));
+        *prev = if prev.head < prev.anchor {
+            SelRegion::new(end, start, None)
+        } else {
+            SelRegion::new(start, end, None)
+        };
+        true
+    });
+}
+
+/// Batas kata berikutnya, memakai aturan egui agar sama dengan caret tunggal.
+/// Cukup memindai dari awal baris: newline selalu menjadi batas kata.
+fn next_word_boundary(text: &str, pos: usize) -> usize {
+    let start = line_start(text, pos);
+    let tail = &text[start..];
+    let column = text[start..pos].chars().count();
+    let target = ccursor_next_word(tail, CCursor::new(column)).index.0;
+    start + char_to_byte(tail, target)
+}
+
+/// Batas kata sebelumnya. Jendela dimulai dari baris sebelumnya karena di awal
+/// baris caret melompat ke kata terakhir baris itu.
+fn prev_word_boundary(text: &str, pos: usize) -> usize {
+    let current = line_start(text, pos);
+    let start = previous_line_start(text, current).unwrap_or(current);
+    let window = &text[start..line_end(text, pos)];
+    let column = text[start..pos].chars().count();
+    let target = ccursor_previous_word(window, CCursor::new(column)).index.0;
+    start + char_to_byte(window, target)
+}
+
+fn char_to_byte(text: &str, char_idx: usize) -> usize {
+    text.char_indices()
+        .nth(char_idx)
+        .map_or(text.len(), |(b, _)| b)
+}
+
 fn line_start(text: &str, pos: usize) -> usize {
     let bytes = text.as_bytes();
     let mut idx = pos.min(bytes.len());
@@ -947,4 +1022,77 @@ fn next_grapheme_boundary(text: &str, pos: usize) -> usize {
         }
     }
     len
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn carets(positions: &[usize]) -> MultiSelection {
+        let mut sel = MultiSelection::new();
+        for &p in positions {
+            sel.add_collapsed(p);
+        }
+        sel
+    }
+
+    fn pairs(sel: &MultiSelection) -> Vec<(usize, usize)> {
+        sel.regions().iter().map(|r| (r.anchor, r.head)).collect()
+    }
+
+    #[test]
+    fn extend_word_moves_every_caret_and_back() {
+        let text = "foo bar\nbaz qux";
+        let mut sel = carets(&[0, 8]);
+        sel.extend_word_right(text);
+        assert_eq!(pairs(&sel), [(0, 3), (8, 11)]);
+        sel.extend_word_right(text);
+        assert_eq!(pairs(&sel), [(0, 7), (8, 15)]);
+        sel.extend_word_left(text);
+        assert_eq!(pairs(&sel), [(0, 4), (8, 12)]);
+
+        let mut sel = carets(&[7, 15]);
+        sel.extend_word_left(text);
+        assert_eq!(pairs(&sel), [(7, 4), (15, 12)]);
+    }
+
+    #[test]
+    fn move_word_collapses_every_caret() {
+        let text = "foo bar\nbaz qux";
+        let mut sel = carets(&[0, 8]);
+        sel.move_word_right(text);
+        assert_eq!(pairs(&sel), [(3, 3), (11, 11)]);
+        sel.move_word_left(text);
+        assert_eq!(pairs(&sel), [(0, 0), (8, 8)]);
+    }
+
+    #[test]
+    fn extend_word_merges_carets_in_the_same_word() {
+        let mut text = String::from("foobar baz");
+        let mut sel = carets(&[1, 3]);
+        sel.extend_word_right(&text);
+        assert_eq!(pairs(&sel), [(1, 6)]);
+        sel.apply_replace_selected(&mut text, "");
+        assert_eq!(text, "f baz");
+    }
+
+    /// Pemindaian per jendela harus identik dengan hasil egui atas seluruh teks.
+    #[test]
+    fn word_boundaries_match_egui_on_whole_text() {
+        let text = "SELECT a.b_c, 'é 👍🏽'\r\n\n  FROM t1\n\n\nWHERE x >= 10;\n";
+        for (ci, (b, _)) in text.char_indices().enumerate() {
+            let next = ccursor_next_word(text, CCursor::new(ci)).index.0;
+            let prev = ccursor_previous_word(text, CCursor::new(ci)).index.0;
+            assert_eq!(
+                next_word_boundary(text, b),
+                char_to_byte(text, next),
+                "next {b}"
+            );
+            assert_eq!(
+                prev_word_boundary(text, b),
+                char_to_byte(text, prev),
+                "prev {b}"
+            );
+        }
+    }
 }

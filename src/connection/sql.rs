@@ -900,7 +900,7 @@ pub fn split_sql_segments(sql: &str, hash_is_comment: bool) -> Vec<SqlSegment> {
             '#' => hash_is_comment,
             _ => false,
         };
-        if !c.is_whitespace() && !starts_comment && !(c == ';' && delimiter == ";") {
+        if !(c.is_whitespace() || starts_comment || c == ';' && delimiter == ";") {
             seg_has_content = true;
         }
         match c {

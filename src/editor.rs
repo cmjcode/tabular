@@ -1853,6 +1853,10 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
     let mut multi_nav_end = false;
     let mut multi_nav_home_extend = false;
     let mut multi_nav_end_extend = false;
+    let mut multi_word_left = false;
+    let mut multi_word_right = false;
+    let mut multi_word_left_extend = false;
+    let mut multi_word_right_extend = false;
     let mut multi_extend_left = false;
     let mut multi_extend_right = false;
     let mut multi_extend_up = false;
@@ -2993,6 +2997,38 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
         let mut kept = Vec::with_capacity(ri.events.len());
         for ev in ri.events.drain(..) {
             match ev {
+                // Option+Left/Right (macOS) atau Ctrl+Left/Right = per kata, untuk semua
+                // caret. TextEdit hanya mengenal satu caret.
+                egui::Event::Key {
+                    key: egui::Key::ArrowLeft,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if tabular.multi_selection.len() > 1
+                    && (modifiers.alt || modifiers.ctrl)
+                    && !modifiers.mac_cmd =>
+                {
+                    if modifiers.shift {
+                        multi_word_left_extend = true;
+                    } else {
+                        multi_word_left = true;
+                    }
+                }
+                egui::Event::Key {
+                    key: egui::Key::ArrowRight,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if tabular.multi_selection.len() > 1
+                    && (modifiers.alt || modifiers.ctrl)
+                    && !modifiers.mac_cmd =>
+                {
+                    if modifiers.shift {
+                        multi_word_right_extend = true;
+                    } else {
+                        multi_word_right = true;
+                    }
+                }
                 // macOS: Cmd+Left/Right = awal/akhir baris. Dengan multi-caret harus
                 // diterapkan ke semua caret; bila diteruskan ke TextEdit, hanya caret
                 // pertama yang bergerak/terseleksi.
@@ -3267,6 +3303,10 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
         || multi_nav_end
         || multi_nav_home_extend
         || multi_nav_end_extend
+        || multi_word_left
+        || multi_word_right
+        || multi_word_left_extend
+        || multi_word_right_extend
         || multi_extend_left
         || multi_extend_right
         || multi_extend_up
@@ -3281,6 +3321,20 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
             tabular.multi_selection.move_up(&tabular.editor.text);
         } else if multi_nav_down {
             tabular.multi_selection.move_down(&tabular.editor.text);
+        } else if multi_word_left {
+            tabular.multi_selection.move_word_left(&tabular.editor.text);
+        } else if multi_word_right {
+            tabular
+                .multi_selection
+                .move_word_right(&tabular.editor.text);
+        } else if multi_word_left_extend {
+            tabular
+                .multi_selection
+                .extend_word_left(&tabular.editor.text);
+        } else if multi_word_right_extend {
+            tabular
+                .multi_selection
+                .extend_word_right(&tabular.editor.text);
         } else if multi_extend_left {
             tabular.multi_selection.extend_left(&tabular.editor.text);
         } else if multi_extend_right {
@@ -3327,6 +3381,17 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
                     tabular.editor.text[tabular.selection_start..tabular.selection_end].to_string();
             } else {
                 tabular.selected_text.clear();
+            }
+            // Semua region melebur jadi satu seleksi: serahkan kembali ke TextEdit.
+            if tabular.multi_selection.len() == 1 && anchor_b != head_b {
+                crate::editor_state_adapter::EditorStateAdapter::set_selection(
+                    ui.ctx(),
+                    id,
+                    to_char_index(&tabular.editor.text, anchor_b.min(head_b)),
+                    to_char_index(&tabular.editor.text, anchor_b.max(head_b)),
+                    to_char_index(&tabular.editor.text, head_b),
+                );
+                tabular.multi_selection.clear();
             }
         }
         ui.memory_mut(|m| m.request_focus(id));
