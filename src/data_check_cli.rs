@@ -3,7 +3,7 @@
 //! Headless: tidak menyentuh `window_egui`.
 
 use crate::data_checks::{self, CheckStatus, DataCheckSet, RunRequest};
-use crate::http_test_cli::{environment, find_project, projects};
+use crate::project::{environment, find_project, projects};
 
 pub const USAGE: &str = "\
 USAGE:

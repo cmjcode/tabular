@@ -228,11 +228,6 @@ pub(crate) fn fetch_view_definition(
                 }
             }
             models::enums::DatabaseType::MsSQL => {
-                let host = connection_clone.host.clone();
-                let port: u16 = connection_clone.port.parse().unwrap_or(1433);
-                let user = connection_clone.username.clone();
-                let pass = connection_clone.password.clone();
-                let mssql_opts = crate::driver_mssql::MssqlOptions::from_connection(&connection_clone);
                 let db = if db_name.is_empty() {
                     connection_clone.database.clone()
                 } else {
@@ -241,8 +236,7 @@ pub(crate) fn fetch_view_definition(
 
                 let rt_res: Result<Option<String>, String> = async {
                     let mut client =
-                        crate::driver_mssql::connect_mssql(&host, port, &user, &pass, Some(&db), mssql_opts)
-                            .await?;
+                        crate::driver_mssql::connect_mssql_for(&connection_clone, Some(&db)).await?;
 
                     let parse_qualified = |name: &str| -> (Option<String>, String) {
                         if name.starts_with('[') && name.contains("].[") && name.ends_with(']') {
@@ -424,11 +418,6 @@ pub(crate) fn fetch_procedure_definition(
                 }
             }
             models::enums::DatabaseType::MsSQL => {
-                let host = connection_clone.host.clone();
-                let port: u16 = connection_clone.port.parse().unwrap_or(1433);
-                let user = connection_clone.username.clone();
-                let pass = connection_clone.password.clone();
-                let mssql_opts = crate::driver_mssql::MssqlOptions::from_connection(&connection_clone);
                 let db = if db_name.is_empty() {
                     connection_clone.database.clone()
                 } else {
@@ -437,8 +426,7 @@ pub(crate) fn fetch_procedure_definition(
 
                 let rt_res: Result<Option<String>, String> = async {
                     let mut client =
-                        crate::driver_mssql::connect_mssql(&host, port, &user, &pass, Some(&db), mssql_opts)
-                            .await?;
+                        crate::driver_mssql::connect_mssql_for(&connection_clone, Some(&db)).await?;
 
                     let parse_qualified = |name: &str| -> (Option<String>, String) {
                         if name.starts_with('[') && name.contains("].[") && name.ends_with(']') {
@@ -540,24 +528,14 @@ pub(crate) async fn fetch_mssql_foreign_keys(
     conn: &models::structs::ConnectionConfig,
     database_name: &str,
 ) -> Vec<models::structs::ForeignKey> {
-    let host = conn.host.clone();
-    let port: u16 = conn.port.parse().unwrap_or(1433);
-    let db = if !conn.database.is_empty() {
-        conn.database.clone()
-    } else {
+    // Database yang diminta lebih dulu; database default koneksi hanya cadangan.
+    let db = if !database_name.is_empty() {
         database_name.to_string()
+    } else {
+        conn.database.clone()
     };
 
-    let mut client = match crate::driver_mssql::connect_mssql(
-        &host,
-        port,
-        &conn.username,
-        &conn.password,
-        Some(&db),
-        crate::driver_mssql::MssqlOptions::from_connection(conn),
-    )
-    .await
-    {
+    let mut client = match crate::driver_mssql::connect_mssql_for(conn, Some(&db)).await {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
@@ -865,18 +843,7 @@ async fn generate_mssql_ddl(
     db_name: &str,
     tbl_name: &str,
 ) -> Option<String> {
-    let host = conn.host.clone();
-    let port: u16 = conn.port.parse().unwrap_or(1433);
-    let mut client = match crate::driver_mssql::connect_mssql(
-        &host,
-        port,
-        &conn.username,
-        &conn.password,
-        Some(db_name),
-        crate::driver_mssql::MssqlOptions::from_connection(conn),
-    )
-    .await
-    {
+    let mut client = match crate::driver_mssql::connect_mssql_for(conn, Some(db_name)).await {
         Ok(c) => c,
         Err(_) => return None,
     };

@@ -2,6 +2,29 @@ use crate::models;
 use eframe::egui;
 use log::debug;
 
+/// Batas waktu satu pencarian key Redis (SCAN) di latar.
+const REDIS_SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Hasil satu pencarian key Redis di latar.
+pub(crate) struct RedisKeySearchDone {
+    connection_id: i64,
+    search_text: String,
+    keys: Vec<String>,
+}
+
+/// Kanal hasil pencarian key Redis (lihat `Tabular::search_redis_keys`).
+pub(crate) struct RedisKeySearch {
+    tx: std::sync::mpsc::Sender<RedisKeySearchDone>,
+    rx: std::sync::mpsc::Receiver<RedisKeySearchDone>,
+}
+
+impl Default for RedisKeySearch {
+    fn default() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        Self { tx, rx }
+    }
+}
+
 impl super::Tabular {
     pub fn update_all_database_search_results(&mut self) {
         self.update_search_results();
@@ -127,77 +150,92 @@ impl super::Tabular {
             }
         }
     }
+    /// Cari key Redis di latar (SCAN lewat jaringan). Dulu dijalankan
+    /// `block_on` di thread UI setiap ketikan tanpa batas waktu, sehingga
+    /// server lambat membekukan jendela. Hasil masuk lewat
+    /// [`Self::poll_redis_key_search`] dan hanya dipakai bila teks pencarian
+    /// belum berubah.
     pub fn search_redis_keys(&mut self, connection_id: i64, search_text: &str) {
         // Only search connected Redis instances to avoid network connection timeouts on typing
         let redis_manager = match self.connection_pools.get(&connection_id) {
             Some(models::enums::DatabasePool::Redis(m)) => m.clone(),
             _ => return,
         };
-
-        let rt = self.get_runtime();
-        let search_results = rt.block_on(async {
-            let mut conn = redis_manager.as_ref().clone();
-            let pattern = format!("*{}*", search_text);
-            let mut cursor = 0u64;
-            let mut found_keys = Vec::new();
-
-            for _iteration in 0..3 {
-                let scan_result: Result<(u64, Vec<String>), _> = redis::cmd("SCAN")
-                    .arg(cursor)
-                    .arg("MATCH")
-                    .arg(&pattern)
-                    .arg("COUNT")
-                    .arg(100)
-                    .query_async(&mut conn)
-                    .await;
-
-                if let Ok((new_cursor, keys)) = scan_result {
-                    for key in keys {
-                        if key.contains(search_text) {
-                            found_keys.push(key);
-                        }
-                    }
+        let tx = self.redis_key_search.tx.clone();
+        let text = search_text.to_string();
+        let spawned = crate::runtime::spawn(async move {
+            let scan = async {
+                let mut conn = redis_manager.as_ref().clone();
+                let pattern = format!("*{}*", text);
+                let mut cursor = 0u64;
+                let mut found_keys = Vec::new();
+                for _iteration in 0..3 {
+                    let scan_result: Result<(u64, Vec<String>), _> = redis::cmd("SCAN")
+                        .arg(cursor)
+                        .arg("MATCH")
+                        .arg(&pattern)
+                        .arg("COUNT")
+                        .arg(100)
+                        .query_async(&mut conn)
+                        .await;
+                    let Ok((new_cursor, keys)) = scan_result else {
+                        break;
+                    };
+                    found_keys.extend(keys.into_iter().filter(|k| k.contains(text.as_str())));
                     cursor = new_cursor;
                     if cursor == 0 || found_keys.len() >= 50 {
                         break;
                     }
-                } else {
-                    break;
                 }
-            }
-
-            found_keys
+                found_keys
+            };
+            let keys = tokio::time::timeout(REDIS_SEARCH_TIMEOUT, scan)
+                .await
+                .unwrap_or_else(|_| {
+                    log::warn!("[SEARCH] Redis key search timed out on connection {connection_id}");
+                    Vec::new()
+                });
+            let _ = tx.send(RedisKeySearchDone {
+                connection_id,
+                search_text: text,
+                keys,
+            });
         });
+        if !spawned {
+            log::warn!("[SEARCH] no runtime; Redis key search skipped");
+        }
+    }
 
-        // Add search results to filtered tree
-        if !search_results.is_empty() {
-            // Find or create the connection node in filtered results
+    /// Masukkan hasil pencarian key Redis yang sudah selesai ke tree hasil.
+    pub(crate) fn poll_redis_key_search(&mut self) {
+        while let Ok(done) = self.redis_key_search.rx.try_recv() {
+            let current = self.database_search_text.trim();
+            if !self.show_search_results || current != done.search_text || done.keys.is_empty() {
+                continue;
+            }
             let connection_name = self
                 .connections
                 .iter()
-                .find(|c| c.id == Some(connection_id))
+                .find(|c| c.id == Some(done.connection_id))
                 .map(|c| c.name.clone())
                 .unwrap_or_else(|| "Unknown Connection".to_string());
 
             let mut search_result_node = models::structs::TreeNode::new(
                 format!(
-                    "🔍 Search Results in {} ({} keys)",
+                    "Search Results in {} ({} keys)",
                     connection_name,
-                    search_results.len()
+                    done.keys.len()
                 ),
                 models::enums::NodeType::CustomFolder,
             );
-            search_result_node.connection_id = Some(connection_id);
+            search_result_node.connection_id = Some(done.connection_id);
             search_result_node.is_expanded = true;
-
-            // Add found keys as children
-            for key in search_results {
+            for key in done.keys {
                 let mut key_node =
-                    models::structs::TreeNode::new(key.clone(), models::enums::NodeType::Table);
-                key_node.connection_id = Some(connection_id);
+                    models::structs::TreeNode::new(key, models::enums::NodeType::Table);
+                key_node.connection_id = Some(done.connection_id);
                 search_result_node.children.push(key_node);
             }
-
             self.filtered_items_tree.push(search_result_node);
         }
     }

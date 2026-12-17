@@ -5,9 +5,17 @@ on:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
+  # Dipanggil build.yml sebelum rilis: rilis hanya dibangun bila semua gate lulus.
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Ref yang diperiksa (kosong = ref event)'
+        type: string
+        required: false
+        default: ''
 
 concurrency:
-  group: rust-${{ github.ref }}
+  group: rust-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -19,6 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -36,6 +46,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -46,6 +58,23 @@ jobs:
         run: cargo clippy --all-targets --features collab -- -D warnings
       - name: Tests
         run: cargo test
+
+  # iOS/iPadOS: crate dibangun sebagai staticlib dengan banyak modul di-gate
+  # `cfg(not(target_os = "ios"))`; gate yang salah tempat hanya ketahuan di sini.
+  ios:
+    name: check (ios)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (aarch64-apple-ios)
+        run: cargo clippy --target aarch64-apple-ios -- -D warnings
 
   # Tes terhadap PostgreSQL dan MySQL sungguhan (src/connection/live_db_tests.rs):
   # simpan grid atomik dan daftar tabel sidebar. Tanpa env, tes ini lulus kosong.
@@ -76,6 +105,8 @@ jobs:
       TABULAR_TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306/tabular
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Live database tests
@@ -88,6 +119,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
@@ -101,6 +134,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check advisories bans sources

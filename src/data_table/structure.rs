@@ -562,16 +562,10 @@ pub async fn fetch_column_details_standalone_async(
             Vec::new()
         }
         models::enums::DatabaseType::MsSQL => {
-            let host = connection.host.clone();
-            let port: u16 = connection.port.parse().unwrap_or(1433);
-            let user = connection.username.clone();
-            let pass = connection.password.clone();
-            let mssql_opts = crate::driver_mssql::MssqlOptions::from_connection(connection);
             let db = database_name.to_string();
             let tbl = table_name.to_string();
             if let Ok(mut client) =
-                crate::driver_mssql::connect_mssql(&host, port, &user, &pass, Some(&db), mssql_opts)
-                    .await
+                crate::driver_mssql::connect_mssql_for(connection, Some(&db)).await
             {
                 let parse = |name: &str| -> (Option<String>, String) {
                     if let Some((s, t)) = name.split_once('.') {
@@ -1070,16 +1064,10 @@ pub async fn fetch_index_details_standalone_async(
             }
         }
         models::enums::DatabaseType::MsSQL => {
-            let host = connection.host.clone();
-            let port: u16 = connection.port.parse().unwrap_or(1433);
-            let user = connection.username.clone();
-            let pass = connection.password.clone();
-            let mssql_opts = crate::driver_mssql::MssqlOptions::from_connection(connection);
             let db = database_name.to_string();
             let tbl = table_name.to_string();
             if let Ok(mut client) =
-                crate::driver_mssql::connect_mssql(&host, port, &user, &pass, Some(&db), mssql_opts)
-                    .await
+                crate::driver_mssql::connect_mssql_for(connection, Some(&db)).await
             {
                 let parse = |name: &str| -> (Option<String>, String) {
                     if let Some((s, t)) = name.split_once('.') {

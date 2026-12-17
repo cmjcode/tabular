@@ -258,6 +258,7 @@ impl super::Tabular {
             selected_collab_sub_menu: "Teams".to_string(),
             items_tree: Vec::new(),
             folder_fetch_state: Default::default(),
+            redis_key_search: Default::default(),
             queries_tree: Vec::new(),
             history_tree: Vec::new(),
             history_items: Vec::new(),

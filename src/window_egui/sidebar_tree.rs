@@ -1327,9 +1327,15 @@ impl super::Tabular {
                                     )
                                 }
                                 models::enums::DatabaseType::PostgreSQL => {
+                                    // Di PostgreSQL `"a"."b"` berarti schema.tabel, bukan
+                                    // database.tabel: tab sudah terikat ke database, jadi
+                                    // cukup nama tabel (`schema.tabel` di luar public).
                                     format!(
-                                        "SELECT * FROM \"{}\".\"{}\" LIMIT 100;",
-                                        db_name, table_name
+                                        "SELECT * FROM {} LIMIT 100;",
+                                        crate::schema_objects::sql::quote_qualified(
+                                            &conn.connection_type,
+                                            &table_name
+                                        )
                                     )
                                 }
                                 models::enums::DatabaseType::MsSQL => {
@@ -1496,8 +1502,11 @@ impl super::Tabular {
                                         }
                                         models::enums::DatabaseType::PostgreSQL => {
                                             format!(
-                                                "SELECT * FROM \"{}\".\"{}\"",
-                                                db_name, table_name
+                                                "SELECT * FROM {}",
+                                                crate::schema_objects::sql::quote_qualified(
+                                                    &conn.connection_type,
+                                                    &table_name
+                                                )
                                             )
                                         }
                                         models::enums::DatabaseType::MsSQL => {

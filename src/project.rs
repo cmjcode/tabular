@@ -628,6 +628,45 @@ pub async fn ensure_connection_folder(pool: &SqlitePool, path: &str) -> Result<(
     Ok(())
 }
 
+// ─── Helper bersama subcommand CLI dan UI (tanpa gate platform) ───────────
+
+/// Semua project di data dir aplikasi.
+pub fn projects() -> Vec<Project> {
+    crate::project::load_all(&crate::config::get_data_dir())
+}
+
+pub fn find_project<'a>(all: &'a [Project], key: &str) -> Option<&'a Project> {
+    let key = key.trim();
+    all.iter()
+        .find(|p| p.id == key)
+        .or_else(|| all.iter().find(|p| p.name.eq_ignore_ascii_case(key)))
+}
+
+/// Environment terpilih: (nama, variabel dengan secret, apakah Production).
+pub fn environment(
+    project: Option<&Project>,
+    wanted: Option<&str>,
+) -> Result<(Option<String>, HashMap<String, String>, bool), String> {
+    let Some(p) = project else {
+        return Ok((None, HashMap::new(), false));
+    };
+    let env = match wanted {
+        Some(name) => Some(
+            p.env(name)
+                .ok_or_else(|| format!("environment '{name}' not found in {}", p.name))?,
+        ),
+        None => p.active_environment(),
+    };
+    Ok(match env {
+        Some(e) => (
+            Some(e.name.clone()),
+            p.env_vars_with(&e.name, crate::secrets::get_secret),
+            e.environment() == Some(crate::connection_env::Environment::Production),
+        ),
+        None => (None, HashMap::new(), false),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

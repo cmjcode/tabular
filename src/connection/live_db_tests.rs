@@ -144,6 +144,79 @@ async fn postgres_grid_save_and_table_listing() {
         .unwrap();
 }
 
+/// Tabel di schema selain `public` harus muncul di sidebar sebagai
+/// `schema.tabel` (tabel, view, dan versi dengan komentar), sedangkan tabel
+/// `public` tetap bernama polos. Query buka tabel memakai nama yang sama.
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_lists_tables_outside_public_schema() {
+    let Some(url) = env_url("TABULAR_TEST_PG_URL") else {
+        return;
+    };
+    let pg = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(url.as_str())
+        .await
+        .expect("connect to TABULAR_TEST_PG_URL");
+    let schema = temp_table("schema");
+    let run = async |sql: String| {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&pg)
+            .await
+            .unwrap();
+    };
+    run(format!(
+        "CREATE SCHEMA {schema}; \
+         CREATE TABLE {schema}.orders (id INTEGER PRIMARY KEY, total INTEGER); \
+         INSERT INTO {schema}.orders VALUES (1, 10); \
+         CREATE VIEW {schema}.big_orders AS SELECT * FROM {schema}.orders WHERE total > 5"
+    ))
+    .await;
+
+    let config = config_from(&url, DatabaseType::PostgreSQL);
+    let qualified = format!("{schema}.orders");
+    let tables = crate::driver_postgres::list_postgres_tables(&config, &config.database, "table")
+        .await
+        .expect("list tables");
+    let views = crate::driver_postgres::list_postgres_tables(&config, &config.database, "view")
+        .await
+        .expect("list views");
+    let commented = crate::driver_postgres::list_postgres_tables_with_comments(
+        &config,
+        &config.database,
+        "table",
+    )
+    .await
+    .expect("list tables with comments");
+    let open_sql = format!(
+        "SELECT count(*)::text FROM {}",
+        crate::schema_objects::sql::quote_qualified(&DatabaseType::PostgreSQL, &qualified)
+    );
+    let opened = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(open_sql))
+        .fetch_one(&pg)
+        .await;
+    run(format!("DROP SCHEMA {schema} CASCADE")).await;
+
+    assert!(
+        tables.contains(&qualified),
+        "{qualified} missing from {tables:?}"
+    );
+    assert!(
+        views.contains(&format!("{schema}.big_orders")),
+        "view missing from {views:?}"
+    );
+    assert!(
+        commented.iter().any(|(n, _)| n == &qualified),
+        "{qualified} missing from {commented:?}"
+    );
+    assert!(
+        !tables
+            .iter()
+            .any(|t| t.starts_with("pg_catalog.") || t.starts_with("information_schema.")),
+        "system schemas leaked into {tables:?}"
+    );
+    assert_eq!(opened.expect("open qualified table"), "1");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn mysql_grid_save_and_table_listing() {
     let Some(url) = env_url("TABULAR_TEST_MYSQL_URL") else {

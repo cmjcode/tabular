@@ -138,22 +138,12 @@ pub fn build_where_from_visual_filter(
     filter: &models::structs::VisualFilterState,
     db_type: Option<&models::enums::DatabaseType>,
 ) -> String {
+    // Tanpa dialek: kutip gaya standar SQL (`"..."`).
     let quote_ident = |col: &str| -> String {
-        let clean = col.trim();
-        match db_type {
-            Some(models::enums::DatabaseType::MySQL) => {
-                let unquoted = clean.trim_matches('`');
-                format!("`{}`", unquoted.replace('`', "``"))
-            }
-            Some(models::enums::DatabaseType::MsSQL) => {
-                let unbracketed = clean.trim_start_matches('[').trim_end_matches(']');
-                format!("[{}]", unbracketed.replace(']', "]]"))
-            }
-            _ => {
-                let unquoted = clean.trim_matches('"');
-                format!("\"{}\"", unquoted.replace('"', "\"\""))
-            }
-        }
+        quote_identifier(
+            col,
+            db_type.unwrap_or(&models::enums::DatabaseType::PostgreSQL),
+        )
     };
 
     let quote_val = |val: &str| -> String {

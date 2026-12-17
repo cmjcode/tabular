@@ -18,14 +18,15 @@ pencarian kode `src/` (bukan uji runtime).
 
 ## A. Keamanan eksekusi
 
-- [ ] **A1. Safe Mode per koneksi** · P1 · M · Belum
-  Level: Silent, Alert, Alert Full, Safe Mode, Safe Mode Full, Read-Only. Auto-elevasi bila nama
-  koneksi mengandung `prod`. Konfirmasi ketik "I understand" untuk statement destruktif.
-  Fondasi: `src/safety_guard.rs`, `src/agent/classify.rs`, enforce di `src/connection/execute.rs`,
-  field baru di `ConnectionConfig` (`src/models/structs.rs`).
+- [x] **A1. Safe Mode per koneksi** · P1 · M · Sebagian
+  Status 2026-12-17: ada di `src/connection_safety.rs` dengan tiga mode (Standard, Confirm all
+  writes, Read-only); Confirm all writes default untuk koneksi Production. Klasifikasi sama dengan
+  agent MCP. Belum: level Silent/Alert Full TablePro dan konfirmasi ketik "I understand".
 - [ ] **A2. Execution log lokal hash-chained** · P4 · S · Sebagian
   Tabular baru mencatat query agent di history. Tambah digest per operasi (backup, drop, kill).
-- [ ] **A3. Managed Safe Mode via configuration profile (fleet)** · P5 · S · Belum
+- [ ] **A3. Managed Safe Mode via configuration profile (fleet)** · P5 · S · Sebagian
+  Status 2026-12-17: fondasi kebijakan terkelola (MDM/plist/policy.json) ada di
+  `src/managed_policy.rs`; belum ada kunci yang memaksa mode Safety per koneksi.
   Baca file kebijakan dari `TABULAR_DATA_DIR` atau MDM; nilai per koneksi tidak bisa diturunkan.
 
 ## B. Data grid & hasil query

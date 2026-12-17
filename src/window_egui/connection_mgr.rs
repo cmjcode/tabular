@@ -1133,6 +1133,7 @@ impl super::Tabular {
 }
 
 /// Folder sidebar untuk koneksi hasil impor DBeaver.
+#[cfg(not(target_os = "ios"))]
 const DBEAVER_IMPORT_FOLDER: &str = "Imported from DBeaver";
 
 impl super::Tabular {

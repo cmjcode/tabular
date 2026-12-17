@@ -4,7 +4,7 @@
 
 use std::sync::atomic::AtomicBool;
 
-use crate::http_test_cli::{environment, find_project, projects};
+use crate::project::{environment, find_project, projects};
 use crate::security_audit::code::project_repos;
 use crate::security_audit::run::{AuditRequest, Progress, Stage, run_and_save};
 use crate::security_audit::{AuditRun, AuditSettings, Scope, Severity, report, store};

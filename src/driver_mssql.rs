@@ -204,6 +204,27 @@ pub(crate) async fn connect_mssql(
     .map_err(|e| explain_connect_error(&e.to_string(), options))
 }
 
+/// Sambungan sekali pakai ke SQL Server untuk `conn`: target di-resolve lewat
+/// tunnel SSH bila aktif (sama dengan pool utama), opsi TLS dari koneksi.
+/// Pakai ini, bukan `connect_mssql(&conn.host, ...)`, agar metadata/DDL tidak
+/// mencoba host asli yang hanya terjangkau lewat SSH.
+pub(crate) async fn connect_mssql_for(
+    conn: &models::structs::ConnectionConfig,
+    database: Option<&str>,
+) -> Result<Client<Ready>, String> {
+    let (host, port) = crate::connection::pool::resolve_connection_target_async(conn).await?;
+    let port: u16 = port.parse().unwrap_or(1433);
+    connect_mssql(
+        &host,
+        port,
+        &conn.username,
+        &conn.password,
+        database,
+        MssqlOptions::from_connection(conn),
+    )
+    .await
+}
+
 /// Nama kolom bantu nomor baris untuk paginasi tanpa `OFFSET/FETCH`. Kolom
 /// ini dibuang dari hasil oleh [`run_query_limited`] /
 /// [`run_query_multi_limited`] sehingga tidak pernah tampil di grid/export.

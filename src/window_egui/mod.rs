@@ -8,8 +8,8 @@ use std::sync::mpsc::{Receiver, Sender};
 
 use crate::{connection, models, query_tools};
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod account_button;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod agent_access_ui;
 mod ai_cli_settings;
 pub mod ai_context_jobs;
@@ -198,6 +198,8 @@ pub struct Tabular {
     pub items_tree: Vec<models::structs::TreeNode>,
     /// Pengambilan isi folder sidebar yang berjalan di latar.
     pub(crate) folder_fetch_state: folder_fetch_jobs::FolderFetchState,
+    /// Pencarian key Redis di latar (sidebar search).
+    pub(crate) redis_key_search: search::RedisKeySearch,
     pub queries_tree: Vec<models::structs::TreeNode>,
     pub history_tree: Vec<models::structs::TreeNode>,
     pub history_items: Vec<models::structs::HistoryItem>, // Actual history data

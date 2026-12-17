@@ -3,6 +3,43 @@ use sqlx::{PgPool, Row, SqlitePool};
 
 use crate::{models, window_egui};
 
+// Daftar objek PostgreSQL mencakup semua schema pengguna, bukan hanya `public`.
+// Nama objek di `public` ditulis polos, di schema lain `schema.nama` (konvensi
+// yang sama dengan `data_transfer::catalog`); downstream memecahnya lewat
+// `split_once('.')` / `schema_objects::sql::split_qualified`.
+
+/// Ekspresi SQL nama tampilan dari information_schema (`table_schema`, `table_name`).
+const PG_INFO_SCHEMA_NAME: &str = "CASE WHEN table_schema = 'public' THEN table_name \
+     ELSE table_schema || '.' || table_name END";
+/// Filter schema pengguna pada information_schema (tanpa schema sistem/toast/temp).
+const PG_INFO_SCHEMA_USER: &str = "table_schema NOT IN ('pg_catalog', 'information_schema') \
+     AND table_schema NOT LIKE 'pg\\_toast%' AND table_schema NOT LIKE 'pg\\_temp\\_%'";
+
+/// SQL daftar tabel (`table`) atau view (`view`) PostgreSQL, semua schema pengguna.
+pub(crate) fn pg_object_list_sql(table_type: &str) -> Option<String> {
+    let (source, kind) = match table_type {
+        "table" => (
+            "information_schema.tables",
+            " AND table_type = 'BASE TABLE'",
+        ),
+        "view" => ("information_schema.views", ""),
+        _ => return None,
+    };
+    Some(format!(
+        "SELECT {PG_INFO_SCHEMA_NAME} FROM {source} WHERE {PG_INFO_SCHEMA_USER}{kind} ORDER BY 1"
+    ))
+}
+
+/// SQL kolom semua tabel/view schema pengguna untuk cache metadata:
+/// (nama tampilan, kolom, tipe, posisi).
+fn pg_all_columns_sql() -> String {
+    format!(
+        "SELECT {PG_INFO_SCHEMA_NAME}, column_name, data_type, ordinal_position \
+         FROM information_schema.columns WHERE {PG_INFO_SCHEMA_USER} \
+         ORDER BY 1, ordinal_position"
+    )
+}
+
 pub(crate) async fn fetch_postgres_data(
     connection_id: i64,
     pool: &PgPool,
@@ -51,13 +88,7 @@ pub(crate) async fn fetch_postgres_data(
 
         if let Ok(col_rows) = tokio::time::timeout(
             std::time::Duration::from_secs(15),
-            sqlx::query(
-                "SELECT table_name, column_name, data_type, ordinal_position \
-                 FROM information_schema.columns \
-                 WHERE table_schema = 'public' \
-                 ORDER BY table_name, ordinal_position",
-            )
-            .fetch_all(pool),
+            sqlx::query(sqlx::AssertSqlSafe(pg_all_columns_sql())).fetch_all(pool),
         )
         .await
         .map_err(|_| sqlx::Error::PoolTimedOut)
@@ -85,7 +116,10 @@ pub(crate) async fn fetch_postgres_data(
         // Tables (public)
         if let Ok(table_rows) = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            sqlx::query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'").fetch_all(pool),
+            sqlx::query(sqlx::AssertSqlSafe(
+                pg_object_list_sql("table").unwrap_or_default(),
+            ))
+            .fetch_all(pool),
         )
         .await
         .map_err(|_| sqlx::Error::PoolTimedOut)
@@ -108,9 +142,9 @@ pub(crate) async fn fetch_postgres_data(
         // Views (public)
         if let Ok(view_rows) = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            sqlx::query(
-                "SELECT table_name FROM information_schema.views WHERE table_schema = 'public'",
-            )
+            sqlx::query(sqlx::AssertSqlSafe(
+                pg_object_list_sql("view").unwrap_or_default(),
+            ))
             .fetch_all(pool),
         )
         .await
@@ -303,7 +337,7 @@ pub(crate) fn fetch_tables_from_postgres_connection(
     rt.block_on(list_postgres_tables(&conn, database_name, table_type))
 }
 
-/// Daftar tabel / view skema `public` satu database PostgreSQL. Memakai
+/// Daftar tabel / view semua schema pengguna satu database PostgreSQL. Memakai
 /// koneksi sekali pakai ke database tersebut karena pool koneksi utama terikat
 /// ke database default. Aman dipanggil dari task async.
 pub(crate) async fn list_postgres_tables(
@@ -311,15 +345,7 @@ pub(crate) async fn list_postgres_tables(
     database_name: &str,
     table_type: &str,
 ) -> Option<Vec<String>> {
-    let sql = match table_type {
-        "table" => {
-            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY table_name"
-        }
-        "view" => {
-            "SELECT table_name FROM information_schema.views WHERE table_schema = 'public' ORDER BY table_name"
-        }
-        _ => return None,
-    };
+    let sql = pg_object_list_sql(table_type)?;
     // Helper bersama: lewat tunnel SSH bila aktif, opsi SSL sama dengan pool
     // utama, dan kredensial tidak disisipkan mentah ke URL.
     let pool = match crate::connection::pool::connect_postgres_once(
@@ -338,7 +364,7 @@ pub(crate) async fn list_postgres_tables(
 
     let rows = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        sqlx::query_as::<_, (String,)>(sql).fetch_all(&pool),
+        sqlx::query_as::<_, (String,)>(sqlx::AssertSqlSafe(sql)).fetch_all(&pool),
     )
     .await;
     pool.close().await;
@@ -391,11 +417,15 @@ pub(crate) async fn list_postgres_tables_with_comments(
     table_type: &str,
 ) -> Option<Vec<(String, Option<String>)>> {
     if table_type == "table" {
-        let sql = "SELECT c.relname, COALESCE(pg_catalog.obj_description(c.oid, 'pg_class'), '') \
+        let sql = "SELECT CASE WHEN n.nspname = 'public' THEN c.relname \
+                          ELSE n.nspname || '.' || c.relname END, \
+                          COALESCE(pg_catalog.obj_description(c.oid, 'pg_class'), '') \
                    FROM pg_catalog.pg_class c \
                    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                   WHERE n.nspname = 'public' AND c.relkind = 'r' \
-                   ORDER BY c.relname";
+                   WHERE c.relkind IN ('r', 'p') \
+                     AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
+                     AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp\\_%' \
+                   ORDER BY 1";
         let pool = match crate::connection::pool::connect_postgres_once(
             conn,
             database_name,

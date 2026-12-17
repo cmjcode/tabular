@@ -811,6 +811,11 @@ pub struct SqlSegment {
 /// `query_tools`, safety guard) memakai fungsi ini. Mengembalikan semua segmen,
 /// termasuk yang kosong (`;;`) atau hanya komentar, sehingga gabungannya sama
 /// dengan teks masukan.
+///
+/// Perintah klien `DELIMITER <token>` (gaya CLI `mysql`, dipakai skrip
+/// trigger/procedure) dikenali bila berada di awal baris dan di awal statement.
+/// Baris itu menjadi segmen tanpa isi (tidak pernah dikirim ke server), lalu
+/// statement berikutnya diakhiri `<token>` alih-alih `;`.
 pub fn split_sql_segments(sql: &str, hash_is_comment: bool) -> Vec<SqlSegment> {
     let mut spans = Vec::new();
     let mut seg_start = 0usize;
@@ -819,6 +824,10 @@ pub fn split_sql_segments(sql: &str, hash_is_comment: bool) -> Vec<SqlSegment> {
     let mut inside_dollar_tag: Option<String> = None;
     let mut in_line_comment = false;
     let mut in_block_comment = false;
+    // Pemisah statement aktif; diganti oleh perintah `DELIMITER`.
+    let mut delimiter = String::from(";");
+    // Segmen saat ini sudah memuat teks selain spasi dan komentar.
+    let mut seg_has_content = false;
 
     while let Some((i, c)) = chars.next() {
         let after = i + c.len_utf8();
@@ -857,6 +866,43 @@ pub fn split_sql_segments(sql: &str, hash_is_comment: bool) -> Vec<SqlSegment> {
             }
             continue;
         }
+        if !seg_has_content
+            && (c == 'd' || c == 'D')
+            && let Some((token, line_end)) = parse_delimiter_command(sql, i)
+        {
+            spans.push(SqlSegment {
+                raw: seg_start..line_end,
+                body_end: seg_start,
+            });
+            seg_start = line_end;
+            delimiter = token;
+            while chars.peek().is_some_and(|&(j, _)| j < line_end) {
+                chars.next();
+            }
+            continue;
+        }
+        if delimiter != ";" && sql[i..].starts_with(delimiter.as_str()) {
+            let end = i + delimiter.len();
+            spans.push(SqlSegment {
+                raw: seg_start..end,
+                body_end: i,
+            });
+            seg_start = end;
+            seg_has_content = false;
+            while chars.peek().is_some_and(|&(j, _)| j < end) {
+                chars.next();
+            }
+            continue;
+        }
+        let starts_comment = match c {
+            '-' => chars.peek().map(|&(_, n)| n) == Some('-'),
+            '/' => chars.peek().map(|&(_, n)| n) == Some('*'),
+            '#' => hash_is_comment,
+            _ => false,
+        };
+        if !c.is_whitespace() && !starts_comment && !(c == ';' && delimiter == ";") {
+            seg_has_content = true;
+        }
         match c {
             '\'' | '"' | '`' => inside_quote = Some(c),
             '$' if !hash_is_comment => {
@@ -892,12 +938,13 @@ pub fn split_sql_segments(sql: &str, hash_is_comment: bool) -> Vec<SqlSegment> {
                 chars.next();
                 in_block_comment = true;
             }
-            ';' => {
+            ';' if delimiter == ";" => {
                 spans.push(SqlSegment {
                     raw: seg_start..after,
                     body_end: i,
                 });
                 seg_start = after;
+                seg_has_content = false;
             }
             _ => {}
         }
@@ -909,6 +956,28 @@ pub fn split_sql_segments(sql: &str, hash_is_comment: bool) -> Vec<SqlSegment> {
         });
     }
     spans
+}
+
+/// Kenali `DELIMITER <token>` yang dimulai di `pos`: hanya spasi boleh ada di
+/// depannya pada baris yang sama. Mengembalikan token baru dan offset setelah
+/// akhir baris (termasuk `\n`).
+fn parse_delimiter_command(sql: &str, pos: usize) -> Option<(String, usize)> {
+    let line_start = sql[..pos].rfind('\n').map_or(0, |n| n + 1);
+    if !sql[line_start..pos].trim().is_empty() {
+        return None;
+    }
+    let line_end = sql[pos..].find('\n').map_or(sql.len(), |n| pos + n + 1);
+    let line = &sql[pos..line_end];
+    const KEYWORD: &str = "DELIMITER";
+    if !starts_with_ascii_ci(line, KEYWORD) {
+        return None;
+    }
+    let rest = &line[KEYWORD.len()..];
+    if !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    let token = rest.split_whitespace().next()?;
+    Some((token.to_string(), line_end))
 }
 
 /// Statement non-kosong dari [`split_sql_segments`]; aturannya sama dengan
@@ -1625,6 +1694,42 @@ mod tests {
         // PostgreSQL: '#' is an operator, the semicolon splits normally
         let pg = split_sql_statements("SELECT a # b; SELECT 2", false);
         assert_eq!(pg, vec!["SELECT a # b", "SELECT 2"]);
+    }
+
+    #[test]
+    fn split_mysql_delimiter_command() {
+        let script = "-- header; comment\nALTER TABLE t ADD c INT;\nDROP TRIGGER IF EXISTS x;\n\nDELIMITER $$\n\nCREATE TRIGGER x BEFORE DELETE ON t FOR EACH ROW\nBEGIN\n  IF OLD.c IS NOT NULL THEN\n    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'no; $$ here';\n  END IF;\nEND$$\n\nCREATE TRIGGER y BEFORE UPDATE ON t FOR EACH ROW\nBEGIN\n  SET NEW.c = 1;\nEND$$\n\ndelimiter ;\nSELECT 1;\n";
+        for hash in [true, false] {
+            let stmts = split_sql_statements(script, hash);
+            assert_eq!(stmts.len(), 5, "{stmts:#?}");
+            assert!(stmts[0].ends_with("ALTER TABLE t ADD c INT"));
+            assert_eq!(stmts[1], "DROP TRIGGER IF EXISTS x");
+            assert!(stmts[2].starts_with("CREATE TRIGGER x"));
+            assert!(stmts[2].ends_with("END IF;\nEND"));
+            assert!(stmts[2].contains("'no; $$ here'"));
+            assert!(stmts[3].starts_with("CREATE TRIGGER y"));
+            assert!(stmts[3].ends_with("SET NEW.c = 1;\nEND"));
+            assert_eq!(stmts[4], "SELECT 1");
+            // Segmen menutupi seluruh teks tanpa celah.
+            let segs = split_sql_segments(script, hash);
+            let joined: String = segs.iter().map(|s| &script[s.raw.clone()]).collect();
+            assert_eq!(joined, script);
+        }
+    }
+
+    #[test]
+    fn delimiter_word_mid_statement_is_not_a_command() {
+        // Opsi COPY PostgreSQL: DELIMITER di awal baris tapi di tengah statement.
+        let pg = "COPY t FROM '/x.csv' WITH (FORMAT csv,\nDELIMITER ';');\nSELECT 2;";
+        let stmts = split_sql_statements(pg, false);
+        assert_eq!(stmts.len(), 2, "{stmts:#?}");
+        assert!(stmts[0].ends_with("DELIMITER ';')"));
+        // Tanpa token atau bukan kata utuh: diperlakukan sebagai teks biasa.
+        assert_eq!(split_sql_statements("DELIMITER\n; SELECT 1", true).len(), 2);
+        assert_eq!(
+            split_sql_statements("DELIMITERS $$; SELECT 1", true),
+            vec!["DELIMITERS $$", "SELECT 1"]
+        );
     }
 
     #[test]

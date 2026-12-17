@@ -20,8 +20,10 @@ use crate::security_audit::model::{
     AiStatus, AuditRun, AuditSettings, AuditSetup, Finding, FindingSource, RunDiff, Scope,
     Severity, Skipped, diff,
 };
+#[cfg(not(target_os = "ios"))]
+use crate::security_audit::report;
 use crate::security_audit::run::{AuditRequest, Progress, Stage};
-use crate::security_audit::{code, report, run, store};
+use crate::security_audit::{code, run, store};
 
 type Slot<T> = Arc<Mutex<Option<T>>>;
 
@@ -455,6 +457,8 @@ enum Action {
     SetUseAi(bool),
     Accept(String, String),
     Reopen(String),
+    // Tombol ekspor tidak dirender di iOS (tidak ada dialog simpan file).
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     Export,
     OpenExport,
 }
@@ -1575,7 +1579,7 @@ fn save_settings(t: &mut Tabular, st: &mut State, next: AuditSettings) {
 fn apply(t: &mut Tabular, st: &mut State, project: &crate::project::Project, a: Action) {
     match a {
         Action::Run => {
-            let production = crate::http_test_cli::environment(Some(project), st.env.as_deref())
+            let production = crate::project::environment(Some(project), st.env.as_deref())
                 .map(|(_, _, p)| p)
                 .unwrap_or(false);
             if production && st.api {
@@ -1661,7 +1665,7 @@ fn export(_t: &mut Tabular, _st: &mut State, _project: &crate::project::Project)
 
 fn start_run(t: &mut Tabular, st: &mut State, project: &crate::project::Project, allow: bool) {
     let (environment, vars, production) =
-        match crate::http_test_cli::environment(Some(project), st.env.as_deref()) {
+        match crate::project::environment(Some(project), st.env.as_deref()) {
             Ok(v) => v,
             Err(e) => {
                 t.toasts.error(format!("Security Audit: {e}"));

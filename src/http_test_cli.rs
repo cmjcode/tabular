@@ -2,12 +2,11 @@
 //! terminal atau CI, dengan cleanup, verifikasi database, dan laporan
 //! (HTML/Markdown/JSON/JUnit). Headless: tidak menyentuh `window_egui`.
 
-use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 
 use crate::http_test_report::{self as report, ReportFormat, ReportInput, Verdict};
 use crate::http_tests::{self, HttpTestSuite, RunScope, TestEvent, TestRun};
-use crate::project::Project;
+use crate::project::{Project, environment, find_project, projects};
 
 pub const USAGE: &str = "\
 USAGE:
@@ -49,17 +48,6 @@ pub fn run(rest: &[String]) -> Result<(), String> {
             "unknown `tabular test` command: {other}\n\n{USAGE}"
         )),
     }
-}
-
-pub(crate) fn projects() -> Vec<Project> {
-    crate::project::load_all(&crate::config::get_data_dir())
-}
-
-pub(crate) fn find_project<'a>(all: &'a [Project], key: &str) -> Option<&'a Project> {
-    let key = key.trim();
-    all.iter()
-        .find(|p| p.id == key)
-        .or_else(|| all.iter().find(|p| p.name.eq_ignore_ascii_case(key)))
 }
 
 fn project_name(all: &[Project], id: Option<&str>) -> Option<String> {
@@ -193,31 +181,6 @@ fn find_suite(key: &str) -> Result<HttpTestSuite, String> {
         1 => Ok(matches.remove(0)),
         n => Err(format!("{n} suites are named '{key}'; use the suite id")),
     }
-}
-
-/// Environment terpilih: (nama, variabel dengan secret, apakah Production).
-pub(crate) fn environment(
-    project: Option<&Project>,
-    wanted: Option<&str>,
-) -> Result<(Option<String>, HashMap<String, String>, bool), String> {
-    let Some(p) = project else {
-        return Ok((None, HashMap::new(), false));
-    };
-    let env = match wanted {
-        Some(name) => Some(
-            p.env(name)
-                .ok_or_else(|| format!("environment '{name}' not found in {}", p.name))?,
-        ),
-        None => p.active_environment(),
-    };
-    Ok(match env {
-        Some(e) => (
-            Some(e.name.clone()),
-            p.env_vars_with(&e.name, crate::secrets::get_secret),
-            e.environment() == Some(crate::connection_env::Environment::Production),
-        ),
-        None => (None, HashMap::new(), false),
-    })
 }
 
 fn print_step(r: &http_tests::StepResult) {

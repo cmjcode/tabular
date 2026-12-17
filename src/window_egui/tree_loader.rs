@@ -2717,9 +2717,12 @@ impl super::Tabular {
                 let rt = self.get_runtime();
                 rt.block_on(with_metadata_timeout(async {
                     if let Some(models::enums::DatabasePool::PostgreSQL(pg_pool)) = connection::pool_if_connected_or_start(self, connection_id).await {
-                        let q = "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = $1 ORDER BY indexname";
+                        // `schema.tabel` di luar public; tanpa schema = public.
+                        let (schema, table) = crate::schema_objects::sql::split_qualified(table_name, "public");
+                        let q = "SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 ORDER BY indexname";
                         match sqlx::query_as::<_, (String,)>(q)
-                            .bind(table_name)
+                            .bind(schema)
+                            .bind(table)
                             .fetch_all(pg_pool.as_ref())
                             .await {
                                 Ok(rows) => rows.into_iter().map(|(n,)| n).collect(),
@@ -2758,15 +2761,11 @@ impl super::Tabular {
                 }))
             }
             models::enums::DatabaseType::MsSQL => {
-                let host = connection.host.clone();
-                let port: u16 = connection.port.parse().unwrap_or(1433);
-                let user = connection.username.clone();
-                let pass = connection.password.clone();
-                let mssql_opts = crate::driver_mssql::MssqlOptions::from_connection(connection);
                 let db = database_name.to_string();
                 let tbl = table_name.to_string();
+                let conn_for_job = connection.clone();
                 let rt_res = self.get_runtime().block_on(with_metadata_timeout(async move {
-                    let mut client = crate::driver_mssql::connect_mssql(&host, port, &user, &pass, Some(&db), mssql_opts).await?;
+                    let mut client = crate::driver_mssql::connect_mssql_for(&conn_for_job, Some(&db)).await?;
                     // Parse schema-qualified name
                     let parse = |name: &str| -> (Option<String>, String) {
                         if name.starts_with('[') && name.contains("].[") && name.ends_with(']') {
@@ -2838,10 +2837,10 @@ impl super::Tabular {
                 let rt = self.get_runtime();
                 rt.block_on(with_metadata_timeout(async {
                     if let Some(models::enums::DatabasePool::PostgreSQL(pg_pool)) = connection::pool_if_connected_or_start(self, connection_id).await {
+                        // Nama database PostgreSQL bukan schema. Tanpa schema
+                        // eksplisit, cari tabel yang terlihat lewat search_path.
                         let (schema_opt, tbl_only) = if let Some((s, t)) = table_name.split_once('.') {
                             (Some(s.trim_matches('"')), t.trim_matches('"'))
-                        } else if !database_name.is_empty() && database_name != "public" && database_name != "postgres" {
-                            (Some(database_name.trim_matches('"')), table_name.trim_matches('"'))
                         } else {
                             (None, table_name.trim_matches('"'))
                         };
@@ -2849,7 +2848,7 @@ impl super::Tabular {
                         let (q, bind_schema) = if schema_opt.is_some() {
                             ("SELECT a.attname FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey) JOIN pg_namespace n ON n.oid = c.relnamespace WHERE i.indisprimary AND c.relname = $1 AND n.nspname = $2 ORDER BY a.attnum", true)
                         } else {
-                            ("SELECT a.attname FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey) JOIN pg_namespace n ON n.oid = c.relnamespace WHERE i.indisprimary AND c.relname = $1 ORDER BY a.attnum", false)
+                            ("SELECT a.attname FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey) JOIN pg_namespace n ON n.oid = c.relnamespace WHERE i.indisprimary AND c.relname = $1 AND pg_catalog.pg_table_is_visible(c.oid) ORDER BY a.attnum", false)
                         };
 
                         let query_res = if bind_schema {
@@ -2905,15 +2904,11 @@ impl super::Tabular {
                 }))
             }
             models::enums::DatabaseType::MsSQL => {
-                let host = connection.host.clone();
-                let port: u16 = connection.port.parse().unwrap_or(1433);
-                let user = connection.username.clone();
-                let pass = connection.password.clone();
-                let mssql_opts = crate::driver_mssql::MssqlOptions::from_connection(connection);
                 let db = database_name.to_string();
                 let tbl = table_name.to_string();
+                let conn_for_job = connection.clone();
                 let rt_res = self.get_runtime().block_on(with_metadata_timeout(async move {
-                    let mut client = crate::driver_mssql::connect_mssql(&host, port, &user, &pass, Some(&db), mssql_opts).await?;
+                    let mut client = crate::driver_mssql::connect_mssql_for(&conn_for_job, Some(&db)).await?;
                     // Parse schema-qualified name
                     let parse = |name: &str| -> (Option<String>, String) {
                         if name.starts_with('[') && name.contains("].[") && name.ends_with(']') {

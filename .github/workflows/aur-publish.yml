@@ -1,9 +1,9 @@
 name: Publish AUR Package
 
+# Hanya manual. Publikasi otomatis per tag ada di build.yml (job `aur`), yang
+# berjalan setelah asset rilis terunggah; memicu dari push tag juga membuat
+# AUR menunjuk ke rilis yang belum punya binary.
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       package:

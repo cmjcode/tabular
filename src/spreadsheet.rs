@@ -1135,77 +1135,9 @@ impl SpreadsheetOperations for Tabular {
         }
     }
 
-    fn spreadsheet_quote_ident(
-        &self,
-        conn: &crate::models::structs::ConnectionConfig,
-        ident: &str,
-    ) -> String {
-        match conn.connection_type {
-            crate::models::enums::DatabaseType::MySQL => std::format!("`{}`", ident),
-            crate::models::enums::DatabaseType::PostgreSQL => std::format!("\"{}\"", ident),
-            crate::models::enums::DatabaseType::MsSQL => std::format!("[{}]", ident),
-            crate::models::enums::DatabaseType::SQLite => std::format!("\"{}\"", ident),
-            _ => ident.to_string(),
-        }
-    }
-
-    fn spreadsheet_quote_table_ident(
-        &self,
-        conn: &crate::models::structs::ConnectionConfig,
-        ident: &str,
-    ) -> String {
-        // If identifier already appears quoted for the target DB, return as-is
-        let already_mysql = ident.contains('`');
-        let already_pg_sqlite = ident.contains('"');
-        let already_mssql = ident.contains('[') && ident.contains(']');
-
-        match conn.connection_type {
-            crate::models::enums::DatabaseType::MySQL => {
-                if already_mysql {
-                    return ident.to_string();
-                }
-                if ident.contains('.') {
-                    ident
-                        .split('.')
-                        .map(|p| std::format!("`{}`", p))
-                        .collect::<Vec<_>>()
-                        .join(".")
-                } else {
-                    std::format!("`{}`", ident)
-                }
-            }
-            crate::models::enums::DatabaseType::PostgreSQL
-            | crate::models::enums::DatabaseType::SQLite => {
-                if already_pg_sqlite {
-                    return ident.to_string();
-                }
-                if ident.contains('.') {
-                    ident
-                        .split('.')
-                        .map(|p| std::format!("\"{}\"", p))
-                        .collect::<Vec<_>>()
-                        .join(".")
-                } else {
-                    std::format!("\"{}\"", ident)
-                }
-            }
-            crate::models::enums::DatabaseType::MsSQL => {
-                if already_mssql {
-                    return ident.to_string();
-                }
-                if ident.contains('.') {
-                    ident
-                        .split('.')
-                        .map(|p| std::format!("[{}]", p.trim_matches(['[', ']'])))
-                        .collect::<Vec<_>>()
-                        .join(".")
-                } else {
-                    std::format!("[{}]", ident.trim_matches(['[', ']']))
-                }
-            }
-            _ => ident.to_string(),
-        }
-    }
+    // `spreadsheet_quote_ident` / `spreadsheet_quote_table_ident` memakai
+    // default trait (escape kutip lewat `schema_objects::sql`). Override lama
+    // di sini tidak meng-escape, sehingga kolom `a"b` menghasilkan SQL rusak.
 
     fn spreadsheet_quote_value(
         &self,
@@ -1902,5 +1834,172 @@ impl Tabular {
             }
             _ => { /* unchanged value, do nothing */ }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! SQL simpan grid dibangun dari state `Tabular` tanpa database: kunci baris
+    //! dari metadata, nilai asli dari snapshot edit, identifier di-escape.
+    use crate::models::enums::DatabaseType;
+    use crate::models::structs::{CellEditOperation, ColumnMetadata, ConnectionConfig};
+    use crate::window_egui::Tabular;
+
+    fn meta(name: &str, type_name: &str, pk: bool) -> ColumnMetadata {
+        ColumnMetadata {
+            name: name.to_string(),
+            type_name: type_name.to_string(),
+            table_name: None,
+            original_name: None,
+            is_primary_key: pk,
+        }
+    }
+
+    fn row(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+
+    /// Grid satu tabel `users` (database `app`) dengan dua baris.
+    fn grid(db: DatabaseType, columns: &[ColumnMetadata], rows: Vec<Vec<String>>) -> Tabular {
+        let mut t = Tabular::new();
+        t.connections = vec![ConnectionConfig {
+            id: Some(1),
+            connection_type: db,
+            ..Default::default()
+        }];
+        t.current_connection_id = Some(1);
+        t.current_table_name = "Table: users (Database: app)".to_string();
+        t.current_table_headers = columns.iter().map(|c| c.name.clone()).collect();
+        t.current_column_metadata = Some(columns.to_vec());
+        t.current_table_data = rows.clone();
+        t.all_table_data = rows;
+        t
+    }
+
+    fn update(
+        row_index: usize,
+        col_index: usize,
+        old: &str,
+        new: &str,
+        snap: &[&str],
+    ) -> CellEditOperation {
+        CellEditOperation::Update {
+            row_index,
+            col_index,
+            old_value: old.to_string(),
+            new_value: new.to_string(),
+            row_values: row(snap),
+        }
+    }
+
+    fn sqls(t: &Tabular) -> Vec<(String, Option<u64>)> {
+        t.spreadsheet_generate_statements()
+            .expect("statements")
+            .into_iter()
+            .map(|s| (s.sql, s.expected_rows))
+            .collect()
+    }
+
+    #[test]
+    fn update_uses_primary_key_and_expects_one_row() {
+        let cols = [meta("id", "int4", true), meta("name", "text", false)];
+        let mut t = grid(
+            DatabaseType::PostgreSQL,
+            &cols,
+            vec![row(&["1", "a"]), row(&["2", "b"])],
+        );
+        t.spreadsheet_state.pending_operations = vec![update(1, 1, "b", "c", &["2", "b"])];
+        assert_eq!(
+            sqls(&t),
+            vec![(
+                "UPDATE \"users\" SET \"name\" = 'c' WHERE \"id\" = '2'".to_string(),
+                Some(1)
+            )]
+        );
+    }
+
+    #[test]
+    fn edits_on_one_row_merge_and_match_original_values_without_pk() {
+        let cols = [meta("code", "text", false), meta("name", "text", false)];
+        let mut t = grid(DatabaseType::SQLite, &cols, vec![row(&["x", "a"])]);
+        t.spreadsheet_state.pending_operations = vec![
+            update(0, 0, "x", "y", &["x", "a"]),
+            update(0, 1, "a", "b", &["y", "a"]),
+        ];
+        let out = sqls(&t);
+        assert_eq!(out.len(), 1, "{out:?}");
+        let (sql, expected) = &out[0];
+        assert!(
+            sql.starts_with("UPDATE \"users\" SET \"code\" = 'y', \"name\" = 'b' WHERE "),
+            "{sql}"
+        );
+        // WHERE memakai nilai sebelum edit, bukan nilai baru.
+        assert!(sql.contains("'x'") && sql.contains("'a'"), "{sql}");
+        assert!(
+            !sql.split(" WHERE ").nth(1).unwrap_or("").contains("'y'"),
+            "{sql}"
+        );
+        assert_eq!(*expected, Some(1));
+    }
+
+    #[test]
+    fn quote_characters_in_identifiers_are_escaped() {
+        let cols = [meta("id", "int4", true), meta("na\"me", "text", false)];
+        let mut t = grid(DatabaseType::PostgreSQL, &cols, vec![row(&["1", "a"])]);
+        t.spreadsheet_state.pending_operations = vec![update(0, 1, "a", "b", &["1", "a"])];
+        assert_eq!(
+            sqls(&t)[0].0,
+            "UPDATE \"users\" SET \"na\"\"me\" = 'b' WHERE \"id\" = '1'"
+        );
+
+        let cols = [meta("id", "int", true), meta("na`me", "varchar", false)];
+        let mut t = grid(DatabaseType::MySQL, &cols, vec![row(&["1", "a"])]);
+        t.spreadsheet_state.pending_operations = vec![update(0, 1, "a", "b", &["1", "a"])];
+        let sql = &sqls(&t)[0].0;
+        assert!(sql.contains("`na``me` = 'b'"), "{sql}");
+
+        let cols = [meta("id", "int", true), meta("na]me", "nvarchar", false)];
+        let mut t = grid(DatabaseType::MsSQL, &cols, vec![row(&["1", "a"])]);
+        t.spreadsheet_state.pending_operations = vec![update(0, 1, "a", "b", &["1", "a"])];
+        let sql = &sqls(&t)[0].0;
+        assert!(sql.contains("[na]]me] = N'b'"), "{sql}");
+    }
+
+    #[test]
+    fn delete_row_targets_one_row_by_key() {
+        let cols = [meta("id", "int4", true), meta("name", "text", false)];
+        let mut t = grid(DatabaseType::PostgreSQL, &cols, vec![row(&["1", "a"])]);
+        t.spreadsheet_state.pending_operations = vec![CellEditOperation::DeleteRow {
+            row_index: 0,
+            values: row(&["1", "a"]),
+        }];
+        assert_eq!(
+            sqls(&t),
+            vec![(
+                "DELETE FROM \"users\" WHERE \"id\" = '1'".to_string(),
+                Some(1)
+            )]
+        );
+    }
+
+    #[test]
+    fn binary_column_edit_is_refused() {
+        let cols = [meta("id", "int4", true), meta("data", "bytea", false)];
+        let mut t = grid(DatabaseType::PostgreSQL, &cols, vec![row(&["1", "0x00"])]);
+        t.spreadsheet_state.pending_operations = vec![update(0, 1, "0x00", "0x01", &["1", "0x00"])];
+        let err = t
+            .spreadsheet_generate_statements()
+            .expect_err("binary edit");
+        assert!(err.contains("binary"), "{err}");
+    }
+
+    #[test]
+    fn schema_qualified_table_is_quoted_per_part() {
+        let cols = [meta("id", "int4", true), meta("name", "text", false)];
+        let mut t = grid(DatabaseType::PostgreSQL, &cols, vec![row(&["1", "a"])]);
+        t.current_table_name = "Table: sales.orders (Database: app)".to_string();
+        t.spreadsheet_state.pending_operations = vec![update(0, 1, "a", "b", &["1", "a"])];
+        let sql = &sqls(&t)[0].0;
+        assert!(sql.starts_with("UPDATE \"sales\".\"orders\" SET"), "{sql}");
     }
 }

@@ -1545,12 +1545,34 @@ fn csv_quote_value(
     }
 }
 
-fn csv_quote_ident(s: &str, db_type: &crate::models::enums::DatabaseType) -> String {
-    match db_type {
-        crate::models::enums::DatabaseType::MySQL => format!("`{}`", s.replace('`', "``")),
-        crate::models::enums::DatabaseType::MsSQL => format!("[{}]", s.trim_matches(['[', ']'])),
-        _ => format!("\"{}\"", s.replace('"', "\"\"")),
+/// Nama tabel tujuan impor CSV. `table_name` boleh berkualifikasi schema
+/// (`schema.tabel`) dan dikutip per bagian. Di PostgreSQL nama database bukan
+/// schema (pool sudah tersambung ke database itu), jadi tidak dipakai sebagai
+/// prefix; MySQL memakai `db.tabel`, SQL Server `db.schema.tabel`.
+fn csv_target_table(
+    db_type: &crate::models::enums::DatabaseType,
+    database_name: Option<&str>,
+    table_name: &str,
+) -> String {
+    use crate::models::enums::DatabaseType;
+    use crate::schema_objects::sql::{quote_ident, quote_qualified};
+    let table = quote_qualified(db_type, table_name);
+    match (db_type, database_name.filter(|d| !d.is_empty())) {
+        (DatabaseType::MySQL, Some(db)) => format!("{}.{}", quote_ident(db_type, db), table),
+        (DatabaseType::MsSQL, Some(db)) if table_name.contains('.') => {
+            format!("{}.{}", quote_ident(db_type, db), table)
+        }
+        (DatabaseType::MsSQL, Some(db)) => {
+            format!("{}.[dbo].{}", quote_ident(db_type, db), table)
+        }
+        _ => table,
     }
+}
+
+/// Header CSV jadi nama kolom: escape kutip lewat `schema_objects::sql`
+/// (dulu `]` di MsSQL dibuang, bukan di-escape).
+fn csv_quote_ident(s: &str, db_type: &crate::models::enums::DatabaseType) -> String {
+    crate::schema_objects::sql::quote_ident(db_type, s)
 }
 
 /// Keadaan impor yang dibaca dialog tiap frame.
@@ -1612,26 +1634,7 @@ impl InsertChunks {
         if active.is_empty() {
             return None;
         }
-        let full_table = match (db_type, database_name) {
-            (crate::models::enums::DatabaseType::MySQL, Some(db)) => {
-                format!(
-                    "{}.{}",
-                    csv_quote_ident(db, db_type),
-                    csv_quote_ident(table_name, db_type)
-                )
-            }
-            (crate::models::enums::DatabaseType::PostgreSQL, Some(schema)) => {
-                format!(
-                    "{}.{}",
-                    csv_quote_ident(schema, db_type),
-                    csv_quote_ident(table_name, db_type)
-                )
-            }
-            (crate::models::enums::DatabaseType::MsSQL, Some(db)) => {
-                format!("[{}].dbo.{}", db, csv_quote_ident(table_name, db_type))
-            }
-            _ => csv_quote_ident(table_name, db_type),
-        };
+        let full_table = csv_target_table(db_type, database_name, table_name);
         let col_list: String = active
             .iter()
             .map(|(_, col)| csv_quote_ident(col, db_type))
@@ -3054,6 +3057,36 @@ pub(crate) fn render_close_tx_tab_dialog(tabular: &mut window_egui::Tabular, ctx
 
 #[cfg(test)]
 mod csv_import_tests {
+    #[test]
+    fn csv_target_table_per_dialect() {
+        use super::{csv_quote_ident, csv_target_table};
+        use crate::models::enums::DatabaseType;
+        // PostgreSQL: database bukan schema; schema ikut nama tabel.
+        assert_eq!(
+            csv_target_table(&DatabaseType::PostgreSQL, Some("app"), "users"),
+            "\"users\""
+        );
+        assert_eq!(
+            csv_target_table(&DatabaseType::PostgreSQL, Some("app"), "sales.orders"),
+            "\"sales\".\"orders\""
+        );
+        assert_eq!(
+            csv_target_table(&DatabaseType::MySQL, Some("app"), "users"),
+            "`app`.`users`"
+        );
+        assert_eq!(
+            csv_target_table(&DatabaseType::MsSQL, Some("a]b"), "users"),
+            "[a]]b].[dbo].[users]"
+        );
+        assert_eq!(
+            csv_target_table(&DatabaseType::MsSQL, Some("app"), "sales.orders"),
+            "[app].[sales].[orders]"
+        );
+        assert_eq!(csv_target_table(&DatabaseType::SQLite, None, "t"), "\"t\"");
+        // Kutip di header CSV di-escape, bukan dibuang.
+        assert_eq!(csv_quote_ident("a]b", &DatabaseType::MsSQL), "[a]]b]");
+    }
+
     use super::*;
     use crate::data_transfer::catalog::Endpoint;
     use crate::models::enums::{DatabasePool, DatabaseType};

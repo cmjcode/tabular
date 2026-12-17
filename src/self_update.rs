@@ -399,7 +399,9 @@ impl PlatformInfo {
         }
     }
 
-    /// Cocokkan nama asset dengan platform (macOS/Linux legacy).
+    /// Cocokkan nama asset dengan platform (macOS/Linux legacy). Di Windows
+    /// hanya dipakai tes; pemilihan asset Windows lewat `pick_windows_asset`.
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     fn matches(&self, asset_name: &str) -> bool {
         let os_matches = match self.os {
             "macos" => {

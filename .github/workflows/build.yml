@@ -50,6 +50,14 @@ jobs:
         fi
         echo "version=$ver" >> "$GITHUB_OUTPUT"
 
+  # Gate rilis: fmt, clippy, tes, tes database, cargo audit dan cargo deny pada
+  # commit tag yang sama. Tanpa ini rilis bisa terbit saat CI main merah.
+  ci:
+    needs: version
+    uses: ./.github/workflows/rust.yml
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
+
   # ─── Linux ─────────────────────────────────────────────────────────────────
   # Build native per arsitektur (tanpa `cross`): proc-macro sqlx menarik
   # native-tls -> openssl-sys untuk HOST, dan fitur `vendored` hanya berlaku untuk
@@ -59,7 +67,7 @@ jobs:
   #   tabular-<target>.tar.gz        ← dipakai auto-updater (src/self_update.rs)
   #   tabular_<ver>_<amd64|arm64>.deb
   build-linux:
-    needs: version
+    needs: [version, ci]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -116,7 +124,7 @@ jobs:
   #   tabular-<ver>-windows-<arch>.zip   ← ZIP portable
   #   Tabular-<ver>-windows-<arch>.msi   ← MSI installer (diprioritaskan untuk auto-update)
   build-windows:
-    needs: version
+    needs: [version, ci]
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -208,8 +216,8 @@ jobs:
   # target yang bermasalah tidak menahan asset target lain. Release yang sudah ada
   # tidak dibuat ulang: asset hanya ditambahkan/ditimpa per nama.
   release:
-    needs: [version, build-linux, build-windows]
-    if: ${{ !cancelled() && needs.version.result == 'success' }}
+    needs: [version, ci, build-linux, build-windows]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.ci.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
