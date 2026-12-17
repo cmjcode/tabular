@@ -23,9 +23,11 @@ impl Tabular {
         } else {
             [28.0, 26.0]
         };
-        let icon_size = if metrics.is_touch { 18.0 } else { 14.0 };
+        let icon_size = if metrics.is_touch { 21.0 } else { 17.0 };
         // Rapat dengan avatar dan satu sama lain.
         ui.spacing_mut().item_spacing.x = if metrics.is_touch { 4.0 } else { 2.0 };
+        // Padding kecil supaya lebar tombol tetap `size`, tidak melebar.
+        ui.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
         let tab = self.query_tabs.get(self.active_tab_index);
         let it_active = tab.is_some_and(|t| t.integration_test_state.is_some());
         let dg_active = tab.is_some_and(|t| t.diagram_state.is_some());

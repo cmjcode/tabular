@@ -2993,6 +2993,41 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
         let mut kept = Vec::with_capacity(ri.events.len());
         for ev in ri.events.drain(..) {
             match ev {
+                // macOS: Cmd+Left/Right = awal/akhir baris. Dengan multi-caret harus
+                // diterapkan ke semua caret; bila diteruskan ke TextEdit, hanya caret
+                // pertama yang bergerak/terseleksi.
+                egui::Event::Key {
+                    key: egui::Key::ArrowLeft,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if tabular.multi_selection.len() > 1
+                    && modifiers.mac_cmd
+                    && !modifiers.alt
+                    && !modifiers.ctrl =>
+                {
+                    if modifiers.shift {
+                        multi_nav_home_extend = true;
+                    } else {
+                        multi_nav_home = true;
+                    }
+                }
+                egui::Event::Key {
+                    key: egui::Key::ArrowRight,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if tabular.multi_selection.len() > 1
+                    && modifiers.mac_cmd
+                    && !modifiers.alt
+                    && !modifiers.ctrl =>
+                {
+                    if modifiers.shift {
+                        multi_nav_end_extend = true;
+                    } else {
+                        multi_nav_end = true;
+                    }
+                }
                 egui::Event::Key {
                     key: egui::Key::ArrowLeft,
                     pressed: true,
