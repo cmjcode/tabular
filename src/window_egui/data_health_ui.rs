@@ -57,6 +57,12 @@ fn store(ctx: &egui::Context, st: State) {
     ctx.data_mut(|d| d.insert_temp(state_id(), st));
 }
 
+/// Project yang sedang ditampilkan panel (untuk tes).
+#[cfg(test)]
+pub(crate) fn shown_project(ctx: &egui::Context) -> Option<String> {
+    load(ctx).project_id
+}
+
 /// Buka panel untuk project aktif (menu bar / command palette).
 pub fn open_for_active_project(t: &mut Tabular, ctx: &egui::Context) {
     super::project_ui::ensure_loaded(t);
@@ -65,6 +71,19 @@ pub fn open_for_active_project(t: &mut Tabular, ctx: &egui::Context) {
             .error("Select a project first: Data Health checks belong to a project.".to_string());
         return;
     };
+    open_for(ctx, &p);
+}
+
+/// Buka panel untuk project `project_id` (mis. dari Project Home project lain).
+pub fn open_for_project(t: &mut Tabular, ctx: &egui::Context, project_id: &str) {
+    super::project_ui::ensure_loaded(t);
+    match t.projects.list.iter().find(|p| p.id == project_id).cloned() {
+        Some(p) => open_for(ctx, &p),
+        None => t.toasts.error("The project no longer exists"),
+    }
+}
+
+fn open_for(ctx: &egui::Context, p: &crate::project::Project) {
     let mut st = load(ctx);
     if st.project_id.as_deref() != Some(p.id.as_str()) {
         st = State {

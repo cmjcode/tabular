@@ -194,10 +194,11 @@ pub fn open_endpoint(t: &mut Tabular, request_id: String, label: String) {
                         }
                     }
                 }
-                let suites = match project_id {
-                    Some(p) => crate::http_tests::load_project_suites(&p),
-                    None => crate::http_tests::load_suites(),
-                };
+                let suites = crate::agent::trail::trail_suites(
+                    project_id.as_deref(),
+                    crate::http_tests::load_project_suites,
+                    crate::http_tests::load_suites,
+                );
                 let repo = folder_id
                     .and_then(|id| crate::diagram_repo_paths::http_folder_repo_path(&id))
                     .map(|p| crate::repo_scan::expand_home(&p));
@@ -268,8 +269,10 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
     let mut open = true;
     let mut acts = Vec::new();
     let focus = t.trail.focus;
-    let mut scroll = std::mem::take(&mut t.trail.scroll_pending);
     let view = t.trail.view.clone();
+    // Dipakai sekali saat hasil tabel pertama kali tampil, bukan saat Loading.
+    let mut scroll =
+        matches!(view, Some(TrailView::Table(_))) && std::mem::take(&mut t.trail.scroll_pending);
     egui::Window::new(title)
         .id(egui::Id::new("trail_window"))
         .open(&mut open)
@@ -321,6 +324,12 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
     }
 }
 
+/// Pada frame pertama jejak baru: paksa bagian terfokus terbuka dan yang lain
+/// tertutup. Selain itu biarkan egui memakai keadaan yang disimpan.
+fn forced_open(focused: bool, fresh: bool) -> Option<bool> {
+    fresh.then_some(focused)
+}
+
 fn section(
     ui: &mut egui::Ui,
     icon: &egui_icons::MaterialIcon,
@@ -328,11 +337,13 @@ fn section(
     count: usize,
     open: bool,
     scroll: &mut bool,
+    fresh: bool,
     body: impl FnOnce(&mut egui::Ui),
 ) {
     let resp = egui::CollapsingHeader::new(format!("{} {title} ({count})", icon.codepoint))
         .id_salt(title)
         .default_open(open)
+        .open(forced_open(open, fresh))
         .show(ui, body);
     if open && *scroll {
         resp.header_response.scroll_to_me(Some(egui::Align::TOP));
@@ -351,6 +362,7 @@ fn table_view(
     scroll: &mut bool,
     acts: &mut Vec<TrailAction>,
 ) {
+    let fresh = *scroll;
     for hint in &trail.hints {
         ui.small(hint);
     }
@@ -361,6 +373,7 @@ fn table_view(
         trail.endpoints.len(),
         focus == TrailFocus::Endpoints,
         scroll,
+        fresh,
         |ui| {
             if trail.endpoints.is_empty() {
                 ui.weak("No endpoint is linked to this table");
@@ -397,6 +410,7 @@ fn table_view(
         tests.len(),
         focus == TrailFocus::Tests,
         scroll,
+        fresh,
         |ui| {
             if tests.is_empty() {
                 ui.weak("No test suite calls these endpoints or reads this table");
@@ -418,6 +432,7 @@ fn table_view(
         trail.code.len(),
         focus == TrailFocus::Code,
         scroll,
+        fresh,
         |ui| {
             if trail.code.is_empty() {
                 ui.weak("No code mentions this table in the linked repositories");
@@ -450,6 +465,7 @@ fn endpoint_view(
         trail.tables.len(),
         true,
         &mut scroll,
+        false,
         |ui| {
             if trail.tables.is_empty() {
                 ui.weak("No diagram links this endpoint to a table");
@@ -473,6 +489,7 @@ fn endpoint_view(
         trail.tests.len(),
         true,
         &mut scroll,
+        false,
         |ui| {
             if trail.tests.is_empty() {
                 ui.weak("No test suite calls this endpoint");
@@ -542,6 +559,16 @@ mod tests {
         };
         apply_result(&mut t, second, TrailView::Table(Box::new(new)));
         assert!(matches!(&t.trail.view, Some(TrailView::Table(tr)) if tr.table == "users"));
+    }
+
+    /// Jejak baru membuka bagian yang difokuskan dan menutup yang lain, meski
+    /// egui sudah menyimpan keadaan buka/tutup dari jejak sebelumnya.
+    #[test]
+    fn new_trail_forces_the_focused_section_open() {
+        assert_eq!(forced_open(true, true), Some(true));
+        assert_eq!(forced_open(false, true), Some(false));
+        assert_eq!(forced_open(true, false), None);
+        assert_eq!(forced_open(false, false), None);
     }
 
     #[test]

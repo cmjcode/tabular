@@ -176,6 +176,19 @@ pub fn endpoint_trail(
     out
 }
 
+/// Suite yang diperiksa jejak: milik project, atau semua suite bila tidak
+/// ada project aktif (sama dengan jejak endpoint).
+pub fn trail_suites(
+    project_id: Option<&str>,
+    load_project: impl Fn(&str) -> Vec<HttpTestSuite>,
+    load_all: impl Fn() -> Vec<HttpTestSuite>,
+) -> Vec<HttpTestSuite> {
+    match project_id {
+        Some(p) => load_project(p),
+        None => load_all(),
+    }
+}
+
 impl HeadlessSession {
     /// Jejak satu tabel: endpoint yang memakainya, test (HTTP dan step
     /// database), dan kode di repository yang ditautkan. `Err` hanya untuk
@@ -188,15 +201,16 @@ impl HeadlessSession {
         let workspaces = tokio::task::spawn_blocking(crate::http_collection::load_workspaces)
             .await
             .unwrap_or_default();
-        let suites = match &req.project_id {
-            Some(p) => {
-                let p = p.clone();
-                tokio::task::spawn_blocking(move || crate::http_tests::load_project_suites(&p))
-                    .await
-                    .unwrap_or_default()
-            }
-            None => Vec::new(),
-        };
+        let project_id = req.project_id.clone();
+        let suites = tokio::task::spawn_blocking(move || {
+            trail_suites(
+                project_id.as_deref(),
+                crate::http_tests::load_project_suites,
+                crate::http_tests::load_suites,
+            )
+        })
+        .await
+        .unwrap_or_default();
         let setups = if req.with_code {
             crate::repo_setup::store::RepoSetupStore::load(
                 self.app_dir().join(crate::repo_setup::store::FILE_NAME),
@@ -428,6 +442,20 @@ mod tests {
             .map(|t| (t.suite_id.as_str(), t.steps))
             .collect();
         assert_eq!(ids, vec![("a", 1), ("b", 1)]);
+    }
+
+    /// Tanpa project aktif, jejak tabel tetap memeriksa semua suite (bukan
+    /// daftar kosong yang membuat setiap endpoint tampak "no test").
+    #[test]
+    fn trail_suites_fall_back_to_all_suites_without_project() {
+        let project = |id: &str| vec![suite(&format!("project-{id}"), Vec::new())];
+        let all = || vec![suite("x", Vec::new()), suite("y", Vec::new())];
+        let ids = |v: Vec<HttpTestSuite>| v.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(trail_suites(Some("p1"), project, all)),
+            vec!["project-p1"]
+        );
+        assert_eq!(ids(trail_suites(None, project, all)), vec!["x", "y"]);
     }
 
     #[test]

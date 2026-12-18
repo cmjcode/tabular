@@ -175,6 +175,11 @@ fn open_tab(t: &mut Tabular, suite: HttpTestSuite) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn open_test_tab_for(t: &mut Tabular, suite: HttpTestSuite) {
+    open_tab(t, suite);
+}
+
 /// Buka suite; tab yang sudah membukanya diaktifkan saja.
 pub fn open_suite(t: &mut Tabular, suite_id: &str) {
     if let Some(idx) = t.query_tabs.iter().position(|tab| {
@@ -210,6 +215,12 @@ pub(crate) fn run_active_suite(t: &mut Tabular) -> Result<(), String> {
 pub fn open_for_active_project(t: &mut Tabular) {
     super::project_ui::ensure_loaded(t);
     let project_id = super::project_ui::active(t).map(|p| p.id.clone());
+    open_for_project(t, project_id);
+}
+
+/// Buka suite project `project_id` (`None` = suite tanpa project), atau buat
+/// suite kosong bila belum ada.
+pub fn open_for_project(t: &mut Tabular, project_id: Option<String>) {
     if let Some(idx) = t.query_tabs.iter().position(|tab| {
         tab.integration_test_state
             .as_ref()

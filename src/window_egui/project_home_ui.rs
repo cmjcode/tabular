@@ -165,9 +165,28 @@ struct RepoRow {
     key: String,
     name: String,
     cloned: bool,
-    branch: Option<String>,
-    ahead: u32,
-    behind: u32,
+    /// Branch dan selisih, atau keadaan status (memuat, detached, gagal).
+    status: String,
+}
+
+/// Teks status repo untuk kartu Repositories.
+fn repo_status_text(
+    loading: bool,
+    error: Option<&str>,
+    status: Option<&crate::git::status::RepoStatus>,
+) -> String {
+    match (status, error) {
+        (Some(st), _) => match &st.branch {
+            Some(b) if st.ahead > 0 || st.behind > 0 => {
+                format!("{b} · {} ahead, {} behind", st.ahead, st.behind)
+            }
+            Some(b) => b.clone(),
+            None => "Detached HEAD".to_string(),
+        },
+        (None, _) if loading => "Loading status…".to_string(),
+        (None, Some(e)) => e.to_string(),
+        (None, None) => "Status not loaded".to_string(),
+    }
 }
 
 /// Salinan kecil data yang dirender, supaya render tidak meminjam `Tabular`.
@@ -216,14 +235,16 @@ fn snapshot(t: &Tabular, project_id: &str) -> Option<Snapshot> {
         .iter()
         .filter(|r| r.in_project(&p.id))
         .map(|r| {
-            let st = t.git.ui(&r.key).and_then(|u| u.status.as_ref());
+            let ui = t.git.ui(&r.key);
             RepoRow {
                 key: r.key.clone(),
                 name: r.name.clone(),
                 cloned: r.path.is_some(),
-                branch: st.and_then(|s| s.branch.clone()),
-                ahead: st.map_or(0, |s| s.ahead),
-                behind: st.map_or(0, |s| s.behind),
+                status: repo_status_text(
+                    ui.is_some_and(|u| u.status_loading),
+                    ui.and_then(|u| u.status_error.as_deref()),
+                    ui.and_then(|u| u.status.as_ref()),
+                ),
             }
         })
         .collect();
@@ -312,8 +333,10 @@ fn apply(t: &mut Tabular, ctx: &egui::Context, project_id: &str, act: HomeAction
                 t.toasts.error("The project no longer exists");
             }
         }
-        HomeAction::OpenDataHealth => super::data_health_ui::open_for_active_project(t, ctx),
-        HomeAction::GenerateTests => super::integration_test_ui::open_for_active_project(t),
+        HomeAction::OpenDataHealth => super::data_health_ui::open_for_project(t, ctx, project_id),
+        HomeAction::GenerateTests => {
+            super::integration_test_ui::open_for_project(t, Some(project_id.to_string()))
+        }
     }
 }
 
@@ -449,17 +472,7 @@ fn repos_card(ui: &mut egui::Ui, snap: &Snapshot, acts: &mut Vec<HomeAction>) {
                 if ui.link(&r.name).clicked() {
                     acts.push(HomeAction::OpenRepo(r.key.clone()));
                 }
-                match &r.branch {
-                    Some(b) => {
-                        ui.weak(b);
-                        if r.ahead > 0 || r.behind > 0 {
-                            ui.weak(format!("{} ahead, {} behind", r.ahead, r.behind));
-                        }
-                    }
-                    None => {
-                        ui.weak("Loading status…");
-                    }
-                }
+                ui.weak(&r.status);
             });
         }
     });
@@ -643,6 +656,68 @@ mod tests {
             t.project_home.views.get("p-home-2"),
             Some(HomeView::Ready(_) | HomeView::Failed(_))
         ));
+    }
+
+    /// Kartu Project Home membuka alat milik project tab itu, bukan project
+    /// yang sedang aktif.
+    #[test]
+    fn home_cards_open_the_tab_project_not_the_active_one() {
+        let mut t = isolated();
+        with_project(&mut t, "p-a");
+        with_project(&mut t, "p-b"); // p-b aktif
+        let ctx = egui::Context::default();
+        for pid in ["p-a", "p-b"] {
+            let suite = crate::http_tests::HttpTestSuite {
+                id: format!("suite-{pid}"),
+                project_id: Some(pid.to_string()),
+                ..Default::default()
+            };
+            super::super::integration_test_ui::open_test_tab_for(&mut t, suite);
+        }
+        apply(&mut t, &ctx, "p-a", HomeAction::GenerateTests);
+        let active = t.query_tabs[t.active_tab_index]
+            .integration_test_state
+            .as_ref()
+            .map(|s| s.suite_id().to_string());
+        assert_eq!(active.as_deref(), Some("suite-p-a"));
+
+        apply(&mut t, &ctx, "p-a", HomeAction::OpenDataHealth);
+        assert_eq!(
+            super::super::data_health_ui::shown_project(&ctx).as_deref(),
+            Some("p-a")
+        );
+    }
+
+    /// Status repo: detached HEAD dan gagal baca tidak tampil "Loading" selamanya.
+    #[test]
+    fn repo_status_text_covers_detached_and_errors() {
+        use crate::git::status::RepoStatus;
+        assert_eq!(repo_status_text(true, None, None), "Loading status…");
+        assert_eq!(repo_status_text(false, None, None), "Status not loaded");
+        assert_eq!(
+            repo_status_text(false, Some("not a git repository"), None),
+            "not a git repository"
+        );
+        let detached = RepoStatus::default();
+        assert_eq!(
+            repo_status_text(false, None, Some(&detached)),
+            "Detached HEAD"
+        );
+        let main = RepoStatus {
+            branch: Some("main".into()),
+            ahead: 2,
+            behind: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            repo_status_text(false, None, Some(&main)),
+            "main · 2 ahead, 1 behind"
+        );
+        let clean = RepoStatus {
+            branch: Some("dev".into()),
+            ..Default::default()
+        };
+        assert_eq!(repo_status_text(false, None, Some(&clean)), "dev");
     }
 
     #[test]
