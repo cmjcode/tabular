@@ -29,6 +29,47 @@ their children; with two or more tables selected it arranges only those.
 Tables from a linked database never move with any of these commands, and each
 command is one undo step.
 
+## MongoDB queries
+
+Open a collection from the sidebar, or choose **Database > New MongoDB Query**,
+to get a tab on that MongoDB database. A command is a JSON document; Run (Cmd
+Enter) sends the JSON object under the cursor, or the selection. Extended JSON
+works everywhere, for example `{"_id": {"$oid": "..."}}`,
+`{"$numberLong": "5"}` or `{"$date": "2026-01-01T00:00:00Z"}`.
+
+| Command | Example |
+|---|---|
+| find (default) | `{"collection": "orders", "filter": {"status": "open"}, "projection": {"total": 1}, "sort": {"created": -1}, "skip": 0, "limit": 50}` |
+| aggregate (when `pipeline` is set) | `{"collection": "orders", "pipeline": [{"$group": {"_id": "$status", "n": {"$sum": 1}}}]}` |
+| count | `{"op": "count", "collection": "orders", "filter": {"status": "open"}}` |
+| distinct | `{"op": "distinct", "collection": "orders", "key": "status", "filter": {}}` |
+| insertOne | `{"op": "insertOne", "collection": "orders", "document": {"total": 10}}` |
+| insertMany | `{"op": "insertMany", "collection": "orders", "documents": [{"total": 1}, {"total": 2}]}` |
+| updateOne / updateMany | `{"op": "updateOne", "collection": "orders", "filter": {"_id": 7}, "update": {"$set": {"total": 12}}, "upsert": false}` |
+| replaceOne | `{"op": "replaceOne", "collection": "orders", "filter": {"_id": 7}, "replacement": {"total": 12}}` |
+| deleteOne / deleteMany | `{"op": "deleteMany", "collection": "orders", "filter": {"status": "old"}}` |
+
+- Results show as a grid: nested fields become columns such as `customer.name`,
+  arrays and other values show as JSON. A find without `limit` stops at
+  **Max rows per result** (Settings > Performance) and says the result was
+  truncated. Stop cancels a running query.
+- `update` needs operators such as `$set` (or a pipeline array);
+  `replacement` must be a whole document without operators. Update, replace
+  and delete need a `filter`; write `{}` to match every document.
+- **Safety mode** applies as for SQL: find, aggregate, count and distinct are
+  reads, so a Read-only connection runs them; inserts, updates, replaces,
+  deletes and an aggregate with `$out` or `$merge` are writes. An update or
+  delete with an empty filter `{}` asks first on every mode except Read-only,
+  which blocks it.
+- **Document editor**: in the result of a find, right-click a cell for **Edit
+  Document…**, **Duplicate Document…** or **Delete Document…**, and the grid
+  background for **Insert Document…**. Edit loads the whole document by its
+  `_id` (also when `_id` is a string, number or UUID) and shows it as Extended
+  JSON. **Canonical** keeps every type; **Relaxed** is easier to read but saves
+  small `NumberLong` values as Int32. Changing `_id` is not allowed; duplicate
+  the document instead. Every save and delete passes the Safety mode, and the
+  query runs again afterwards. Aggregate results cannot be edited.
+
 ## Guides
 
 - **Projects**: group connections, repositories, HTTP folders and tests into a

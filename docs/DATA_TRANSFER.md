@@ -344,6 +344,11 @@ A MongoDB query is JSON with a `collection` and either a `find` part or a pipeli
 {"collection": "orders", "pipeline": [{"$match": {"shop": 7}}, {"$unwind": "$items"}]}
 ```
 
+An `"op"` field is accepted when it is `"find"` or `"aggregate"`; comparisons are read-only,
+so any other op (insert, update, delete, count, distinct) is refused with "Only find and
+aggregate are allowed here". The editor accepts the same format plus those other commands
+(see the User Guide, "MongoDB queries").
+
 Extended JSON works in filters, for example `{"_id": {"$oid": "..."}}` or
 `{"$date": "2026-01-01T00:00:00Z"}`. Nested fields become columns named with dots, such as
 `customer.name`. Arrays and other values are shown as JSON; an `ObjectId` is shown as its hex

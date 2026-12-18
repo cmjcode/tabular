@@ -14,6 +14,22 @@
 - Imports never write tokens or passwords from the file, and never replace an
   existing collection with the same name.
 
+### MongoDB queries and document editor
+
+- MongoDB tabs run commands written as JSON: find (with `skip`), aggregate,
+  count, distinct, insertOne/Many, updateOne/Many, replaceOne and
+  deleteOne/Many. Results show as a grid with nested fields as columns.
+  **Database > New MongoDB Query** opens a tab with a find template.
+- **Edit, duplicate, insert and delete documents** from the result grid, in
+  Extended JSON. The editor targets the exact `_id`, also when it is a string,
+  number or UUID.
+- Safety mode now understands MongoDB: reads run on Read-only connections,
+  writes are confirmed or blocked like SQL, and an update or delete with an
+  empty filter asks first (Read-only blocks it).
+- Agents can read MongoDB: MCP `run_query` runs find, aggregate, count and
+  distinct commands. Writes from agents are refused, and `tabular query`
+  does not run MongoDB yet.
+
 ### Variables and checks in the REST client
 
 - **Dynamic variables**: `{{$uuid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`,

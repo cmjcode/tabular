@@ -174,8 +174,13 @@ endpoint whose process was not generated yet; `tables` then comes from the endpo
 and has no `ops`. `partial: true` means the AI saw code snippets only. The saved request id,
 card position and repository key stay in the GUI and are not returned.
 
-Supported for `run_query`: PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, Redis.
-MongoDB and HTTP connections are listed but cannot run queries yet.
+Supported for `run_query`: PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, Redis, MongoDB.
+A MongoDB query is the JSON command format of the editor (User Guide, "MongoDB queries"):
+find, aggregate, count and distinct are reads, so `run_query` runs them on every access
+level. Insert, update, replace, delete and an aggregate with `$out` or `$merge` are
+writes: `run_query` refuses them, and `execute_statement` does not accept MongoDB yet, so
+`writes_allowed` is always false for a MongoDB connection. Text that is not a valid
+command is refused. HTTP connections are listed but cannot run queries.
 
 ## Safety model
 
@@ -319,8 +324,8 @@ CI machine with its own connections.
 
 ## Limitations
 
-- MongoDB: schema browsing works, `run_query` does not (the GUI does not execute Mongo
-  queries either).
+- MongoDB: commands use the JSON format, not `mongosh` JavaScript, and agents can only
+  read (no `execute_statement`).
 - SQL Server: `explain_query` is not supported yet.
 - The read-only classifier is conservative by design; a stored procedure that only reads is
   still refused by `run_query` because `CALL` may write (use `execute_statement` on a
