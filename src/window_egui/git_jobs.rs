@@ -1817,6 +1817,14 @@ pub(crate) fn save_conflict_in(t: &mut Tabular, tab_id: usize, st: &mut GitTabSt
     if ed.saving {
         return;
     }
+    // Jangan menulis/men-stage saat operasi lain (mis. abort) sedang
+    // mengubah repository ini.
+    if t.git.is_busy(&key) {
+        ed.whole = None;
+        t.toasts
+            .info("Another git operation is still running in this repository");
+        return;
+    }
     let job: Box<dyn FnOnce() -> Result<(), GitError> + Send> = match (ed.whole, &ed.content) {
         (Some(action), _) => Box::new(move || match action {
             WholeAction::Take(side) => conflict::take_side(&repo, &path, side),
@@ -1834,6 +1842,7 @@ pub(crate) fn save_conflict_in(t: &mut Tabular, tab_id: usize, st: &mut GitTabSt
         (None, _) => return,
     };
     ed.saving = true;
+    t.git.ui_mut(&key).busy = Some(CONFLICT_SAVE_LABEL.to_string());
     t.git.spawn(move || JobResult::ConflictSaved {
         tab_id,
         key,
@@ -1859,6 +1868,68 @@ pub(crate) fn run_whole_action_in(
         ed.whole = Some(action);
     }
     save_conflict_in(t, tab_id, st);
+}
+
+/// Label `RepoUi::busy` selama simpan resolusi konflik.
+pub(crate) const CONFLICT_SAVE_LABEL: &str = "Resolving conflict";
+
+/// Arti hasil simpan resolusi bagi UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ConflictSaveOutcome {
+    Resolved,
+    /// File berubah di disk sejak dimuat.
+    FileChanged,
+    /// File sudah tidak konflik (tab basi): muat ulang.
+    Stale,
+    /// File sudah ditulis tetapi `git add` gagal: muat ulang.
+    NotStaged(String),
+    Failed(String),
+}
+
+pub(crate) fn conflict_save_outcome(res: &Result<(), GitError>) -> ConflictSaveOutcome {
+    match res {
+        Ok(()) => ConflictSaveOutcome::Resolved,
+        Err(GitError::Command { action, detail }) if action == conflict::STAGE_ACTION => {
+            ConflictSaveOutcome::NotStaged(detail.clone())
+        }
+        Err(e) => {
+            let msg = describe(e);
+            if msg.contains(conflict::FILE_CHANGED) {
+                ConflictSaveOutcome::FileChanged
+            } else if msg.contains(conflict::NOT_CONFLICTED) {
+                ConflictSaveOutcome::Stale
+            } else {
+                ConflictSaveOutcome::Failed(msg)
+            }
+        }
+    }
+}
+
+/// Tab adalah editor konflik.
+pub fn is_conflict_tab(tab: &crate::models::structs::QueryTab) -> bool {
+    tab.git_state
+        .as_ref()
+        .is_some_and(|s| matches!(s.view, GitView::Conflict { .. }))
+}
+
+/// Tab editor konflik dengan pilihan yang belum disimpan.
+pub fn conflict_tab_dirty(tab: &crate::models::structs::QueryTab) -> bool {
+    tab.git_state.as_ref().is_some_and(|s| {
+        matches!(s.view, GitView::Conflict { .. })
+            && s.conflict
+                .as_ref()
+                .is_some_and(|ed| ed.is_dirty() && !ed.saving)
+    })
+}
+
+/// Judul tab konflik yang pilihannya akan hilang saat aplikasi ditutup
+/// (pilihan konflik tidak ikut dipulihkan sesi).
+pub fn unsaved_conflict_titles(t: &Tabular) -> Vec<String> {
+    t.query_tabs
+        .iter()
+        .filter(|q| conflict_tab_dirty(q))
+        .map(|q| q.title.clone())
+        .collect()
 }
 
 /// Perintah palette "Git: Open Next Conflict": konflik pertama (abjad) di
@@ -3009,6 +3080,9 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
             }
         }
         JobResult::ConflictSaved { tab_id, key, res } => {
+            if t.git.ui(&key).and_then(|u| u.busy.as_deref()) == Some(CONFLICT_SAVE_LABEL) {
+                t.git.ui_mut(&key).busy = None;
+            }
             let path = tab_by_id(t, tab_id).and_then(|st| {
                 if let Some(ed) = st.conflict.as_mut() {
                     ed.saving = false;
@@ -3019,8 +3093,8 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                     _ => None,
                 }
             });
-            match res {
-                Ok(()) => {
+            match conflict_save_outcome(&res) {
+                ConflictSaveOutcome::Resolved => {
                     let path = path.unwrap_or_default();
                     t.toasts.success(format!("{} resolved", file_name(&path)));
                     t.git.ui_mut(&key).open_next_conflict_after = Some(path);
@@ -3032,14 +3106,22 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                     refresh_all(t, &key);
                     reload_file_diffs(t, &key);
                 }
-                Err(e) => {
-                    let msg = describe(&e);
+                ConflictSaveOutcome::FileChanged => t.toasts.warning(conflict::FILE_CHANGED),
+                ConflictSaveOutcome::Stale => {
+                    t.toasts.warning(conflict::NOT_CONFLICTED);
+                    refresh_all(t, &key);
+                    load_conflict(t, tab_id);
+                }
+                ConflictSaveOutcome::NotStaged(detail) => {
+                    log::warn!("[GIT] resolved file saved but not staged: {detail}");
+                    t.toasts
+                        .error(format!("Saved, but could not stage: {detail}"));
+                    refresh_all(t, &key);
+                    load_conflict(t, tab_id);
+                }
+                ConflictSaveOutcome::Failed(msg) => {
                     log::warn!("[GIT] resolve conflict failed: {msg}");
-                    if msg.contains(conflict::FILE_CHANGED) {
-                        t.toasts.warning(conflict::FILE_CHANGED);
-                    } else {
-                        t.toasts.error(format!("Resolve failed: {msg}"));
-                    }
+                    t.toasts.error(format!("Resolve failed: {msg}"));
                 }
             }
         }
@@ -3167,6 +3249,75 @@ mod tests {
         ed.choices[0] = Resolution::Ours;
         assert_eq!(ed.resolved_count(), 1);
         assert!(ed.is_dirty());
+    }
+
+    fn dirty_conflict_state() -> GitTabState {
+        use crate::git::conflict::{ConflictContent, ConflictDoc, Resolution};
+        let doc = ConflictDoc::parse("<<<<<<< a\nx\n=======\ny\n>>>>>>> b\n").expect("parse");
+        let mut st = GitTabState::new(GitView::Conflict {
+            key: "k".into(),
+            repo: std::env::temp_dir().join("tabular-no-such-repo"),
+            path: "f.txt".into(),
+        });
+        let mut ed = ConflictEditor::new(ConflictContent::Text { doc, hash: 1 }, None);
+        ed.choices[0] = Resolution::Ours;
+        st.conflict = Some(ed);
+        st
+    }
+
+    #[test]
+    fn conflict_save_waits_for_busy_repo() {
+        let mut t = Tabular::new();
+        t.git.ui_mut("k").busy = Some("Abort".into());
+        let mut st = dirty_conflict_state();
+        if let Some(ed) = st.conflict.as_mut() {
+            ed.whole = Some(WholeAction::Keep);
+        }
+        save_conflict_in(&mut t, 7, &mut st);
+        let ed = st.conflict.as_ref().expect("editor");
+        assert!(!ed.saving, "simpan tidak boleh jalan saat repo sibuk");
+        assert_eq!(ed.whole, None);
+        assert_eq!(t.git.ui("k").and_then(|u| u.busy.as_deref()), Some("Abort"));
+
+        t.git.ui_mut("k").busy = None;
+        let mut st = dirty_conflict_state();
+        save_conflict_in(&mut t, 7, &mut st);
+        assert!(st.conflict.as_ref().is_some_and(|e| e.saving));
+        assert_eq!(
+            t.git.ui("k").and_then(|u| u.busy.as_deref()),
+            Some(CONFLICT_SAVE_LABEL)
+        );
+    }
+
+    #[test]
+    fn conflict_save_outcome_mapping() {
+        use crate::git::conflict;
+        assert_eq!(
+            conflict_save_outcome(&Ok(())),
+            ConflictSaveOutcome::Resolved
+        );
+        let cmd = |action: &str, detail: &str| -> Result<(), GitError> {
+            Err(GitError::Command {
+                action: action.into(),
+                detail: detail.into(),
+            })
+        };
+        assert_eq!(
+            conflict_save_outcome(&cmd(conflict::STAGE_ACTION, "index.lock")),
+            ConflictSaveOutcome::NotStaged("index.lock".into())
+        );
+        assert_eq!(
+            conflict_save_outcome(&cmd("save", conflict::FILE_CHANGED)),
+            ConflictSaveOutcome::FileChanged
+        );
+        assert_eq!(
+            conflict_save_outcome(&cmd("resolve", conflict::NOT_CONFLICTED)),
+            ConflictSaveOutcome::Stale
+        );
+        assert!(matches!(
+            conflict_save_outcome(&cmd("checkout", "boom")),
+            ConflictSaveOutcome::Failed(_)
+        ));
     }
 
     #[test]

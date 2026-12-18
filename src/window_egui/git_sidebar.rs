@@ -1512,20 +1512,21 @@ pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
                 ),
                 "Abort",
             ),
-            SidebarConfirm::ConflictTakeSide { path, side, .. } => (
-                match side {
-                    crate::git::conflict::Side::Ours => "Accept all current",
-                    crate::git::conflict::Side::Theirs => "Accept all incoming",
-                },
-                format!(
-                    "Replace \"{path}\" ({repo}) with the {} version as a whole and mark it resolved? Your choices for single blocks are dropped.",
-                    match side {
-                        crate::git::conflict::Side::Ours => "current",
-                        crate::git::conflict::Side::Theirs => "incoming",
-                    }
-                ),
-                "Accept",
-            ),
+            SidebarConfirm::ConflictTakeSide { path, side, .. } => {
+                let state = t.git.ui(&key).map(|u| u.repo_state).unwrap_or_default();
+                let name = crate::git::conflict::side_name(
+                    *side,
+                    crate::git::conflict::side_labels(state),
+                );
+                (
+                    "Replace whole file",
+                    format!(
+                        "Replace \"{path}\" ({repo}) with the version from {} as a whole and mark it resolved? Your choices for single blocks are dropped.",
+                        crate::git::conflict::lower_first(name)
+                    ),
+                    "Replace",
+                )
+            }
             SidebarConfirm::ConflictDelete { path, .. } => (
                 "Delete file",
                 format!("Delete \"{path}\" ({repo}) and mark the conflict resolved?"),

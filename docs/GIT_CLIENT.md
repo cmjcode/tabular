@@ -112,18 +112,27 @@ terminal first.
 Click a file under **Merge Conflicts** to open it in the conflict editor (right-click >
 **Open in diff view** shows the raw diff instead). Each conflict block shows both sides
 next to each other, plus the common base when your `merge.conflictStyle` is `diff3` or
-`zdiff3`. For each block choose **Accept current**, **Accept incoming**, **Accept both**,
-**Both, incoming first** or **Edit** to write the result yourself. The arrows in the header
-jump between blocks. When every block is resolved, **Save and mark resolved** writes the
-file and stages it, then the next conflicted file opens.
+`zdiff3`. Longer markers (`conflict-marker-size`, or the 8-character markers git writes
+for rename conflicts) are read too.
 
-The column titles say who is who: during a rebase "current" is the branch you are
-rebasing onto and "incoming" is your own commit. **More > Accept all current…** or
-**Accept all incoming…** takes one side for the whole file. Binary files offer **Use
-current** and **Use incoming**; a file deleted on one side offers **Keep file** and
-**Delete file…**. If the file changed on disk after it was opened (for example you edited
-it in another editor), saving is refused until you reload it. Closing a conflict tab with
-unsaved choices asks first.
+The columns and buttons name the sides for the operation that stopped: during a merge
+**Current branch** and **Incoming branch**; during a rebase **Upstream (rebasing onto)**
+and **Your commit**; during a cherry-pick **Picked commit**; during a revert **Before the
+reverted commit**. For each block choose **Accept** for one side, **Accept both**, both
+in the other order, or **Edit** to write the result yourself. The arrows in the header
+jump between blocks. When every block is resolved, **Save and mark resolved** writes the
+file and stages it, then the next conflicted file opens. Line endings follow the file
+(CRLF stays CRLF), and a file that had no final newline keeps it that way.
+
+**More > Replace with …** takes one side for the whole file. Binary files offer the same
+choice; a file deleted on one side offers **Keep file** and **Delete file…**, and a file
+that is no longer in the working tree (deleted on both sides, or by hand) offers
+**Delete file…**. Saving is refused when the file changed on disk after it was opened,
+when another git operation is running in the repository, or when the file is no longer
+in conflict (the view reloads). If a side contains a line that looks like a conflict
+marker, or a marker cannot be read, the editor sends you to **Open in diff view** instead
+of guessing. Closing a conflict tab, closing other tabs or quitting with unsaved choices
+asks first.
 
 When no conflicts are left, the sidebar and the conflict tab show **Continue merge** (or
 rebase, cherry-pick, revert). The command **Git: Open Next Conflict** opens the first
@@ -253,7 +262,6 @@ Preferences > Git.
 ## Not included yet
 
 Blame, interactive rebase, syntax highlighting in diffs and inside conflict blocks,
-conflict markers longer than seven characters (`conflict-marker-size`),
 resolving the conflicts of a merge request in Merge Review,
 picking lines of an untracked file before it is staged, and editing a hunk by hand before
 staging it.

@@ -39,11 +39,20 @@ pub fn render(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut GitTab
             (u.repo_state, done)
         })
         .unwrap_or_default();
-    let (ours_name, theirs_name) = conflict::side_labels(state);
+    let names = conflict::side_labels(state);
+    let busy = t.git.is_busy(&key);
     let mut acts: Vec<Act> = Vec::new();
 
-    continue_banner(ui, state, done, t.git.is_busy(&key), &mut acts);
-    header(ui, tab_id, &path, st.conflict.as_mut(), &mut acts);
+    continue_banner(ui, state, done, busy, &mut acts);
+    header(
+        ui,
+        tab_id,
+        &path,
+        st.conflict.as_mut(),
+        names,
+        busy,
+        &mut acts,
+    );
     ui.separator();
 
     if let Some(e) = &st.error {
@@ -62,7 +71,7 @@ pub fn render(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut GitTab
             ui.label("Loading conflict…");
         });
     } else if let Some(ed) = st.conflict.as_mut() {
-        body(ui, tab_id, &path, ed, (ours_name, theirs_name), &mut acts);
+        body(ui, tab_id, &path, ed, names, busy, &mut acts);
     }
 
     for act in acts {
@@ -134,6 +143,8 @@ fn header(
     tab_id: usize,
     path: &str,
     ed: Option<&mut ConflictEditor>,
+    names: (&str, &str),
+    busy: bool,
     acts: &mut Vec<Act>,
 ) {
     ui.horizontal(|ui| {
@@ -145,7 +156,7 @@ fn header(
         if let Some(kind) = ed.kind {
             style::render_badge(
                 ui,
-                kind.label(),
+                &conflict::kind_label(kind, names),
                 style::nav_track(ui.ctx()),
                 style::nav_text_strong(ui.ctx()),
             );
@@ -185,39 +196,77 @@ fn header(
                 ui.label("Saving…");
                 return;
             }
+            // Operasi git lain di repository ini (atau simpan) masih berjalan.
+            if busy {
+                ui.spinner();
+            }
             if total > 0 {
                 let ready = ed.resolved_count() == total;
                 if ui
                     .add_enabled(
-                        ready,
+                        ready && !busy,
                         style::btn_primary_ctx(ui.ctx(), "Save and mark resolved"),
                     )
-                    .on_disabled_hover_text("Resolve every conflict block first")
+                    .on_disabled_hover_text(if busy {
+                        "Another git operation is still running in this repository"
+                    } else {
+                        "Resolve every conflict block first"
+                    })
                     .clicked()
                 {
                     acts.push(Act::Save);
                 }
-                ui.menu_button("More", |ui| {
-                    if ui.button("Accept all current…").clicked() {
-                        acts.push(Act::Confirm(SidebarConfirm::ConflictTakeSide {
-                            tab_id,
-                            path: path.to_string(),
-                            side: Side::Ours,
-                        }));
-                        ui.close();
-                    }
-                    if ui.button("Accept all incoming…").clicked() {
-                        acts.push(Act::Confirm(SidebarConfirm::ConflictTakeSide {
-                            tab_id,
-                            path: path.to_string(),
-                            side: Side::Theirs,
-                        }));
-                        ui.close();
-                    }
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.menu_button("More", |ui| {
+                        if ui.button(format!("Replace with {}…", names.0)).clicked() {
+                            acts.push(Act::Confirm(SidebarConfirm::ConflictTakeSide {
+                                tab_id,
+                                path: path.to_string(),
+                                side: Side::Ours,
+                            }));
+                            ui.close();
+                        }
+                        if ui.button(format!("Replace with {}…", names.1)).clicked() {
+                            acts.push(Act::Confirm(SidebarConfirm::ConflictTakeSide {
+                                tab_id,
+                                path: path.to_string(),
+                                side: Side::Theirs,
+                            }));
+                            ui.close();
+                        }
+                    });
                 });
             }
         });
     });
+}
+
+/// Tampilan isi tab konflik.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BodyMode {
+    /// File tidak ada dan jenis konflik tidak diketahui: hanya muat ulang.
+    Missing,
+    /// File tidak ada di working tree (DD, atau dihapus manual): tawarkan hapus.
+    MissingDeletable,
+    KeepOrDelete,
+    Binary,
+    Blocks,
+    /// Ada baris mirip penanda yang tidak terbaca: jangan tawarkan "Keep".
+    Unreadable,
+}
+
+/// Blok yang terbaca selalu menang atas jenis konflik (AU/UA hasil
+/// rename/rename juga berisi penanda).
+pub(crate) fn body_mode(content: &ConflictContent, kind: Option<ConflictKind>) -> BodyMode {
+    match content {
+        ConflictContent::Missing if kind.is_some() => BodyMode::MissingDeletable,
+        ConflictContent::Missing => BodyMode::Missing,
+        ConflictContent::Text { doc, .. } if doc.block_count() > 0 => BodyMode::Blocks,
+        ConflictContent::Text { doc, .. } if doc.has_stray_markers() => BodyMode::Unreadable,
+        ConflictContent::Text { .. } => BodyMode::KeepOrDelete,
+        ConflictContent::Binary { .. } if kind.is_none_or(|k| k.has_markers()) => BodyMode::Binary,
+        ConflictContent::Binary { .. } => BodyMode::KeepOrDelete,
+    }
 }
 
 fn body(
@@ -226,39 +275,77 @@ fn body(
     path: &str,
     ed: &mut ConflictEditor,
     names: (&str, &str),
+    busy: bool,
     acts: &mut Vec<Act>,
 ) {
     let muted = style::theme_muted_text(ui.ctx());
-    // Konflik tanpa penanda (modify/delete, added by one side, ...).
-    let no_markers = match (&ed.content, ed.kind) {
-        (ConflictContent::Text { doc, .. }, kind) => {
-            doc.block_count() == 0 || kind.is_some_and(|k| !k.has_markers())
-        }
-        (ConflictContent::Binary { .. }, Some(k)) => !k.has_markers(),
-        _ => false,
-    };
-    match &ed.content {
-        ConflictContent::Missing => {
+    let enabled = !ed.saving && !busy;
+    match body_mode(&ed.content, ed.kind) {
+        BodyMode::Missing => {
             ui.label("The file no longer exists. Reload the repository.");
             if ui.button("Reload").clicked() {
                 acts.push(Act::Reload);
             }
         }
-        _ if no_markers => keep_or_delete_card(ui, tab_id, path, ed, names, acts),
-        ConflictContent::Binary { .. } => {
+        BodyMode::MissingDeletable => card(ui, |ui| {
+            ui.label(egui::RichText::new(kind_explanation(ed.kind, names)).strong());
+            ui.label(
+                egui::RichText::new(
+                    "The file is not in the working tree. Delete it to mark the conflict resolved.",
+                )
+                .color(muted),
+            );
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(enabled, egui::Button::new("Delete file…"))
+                    .clicked()
+                {
+                    acts.push(Act::Confirm(SidebarConfirm::ConflictDelete {
+                        tab_id,
+                        path: path.to_string(),
+                    }));
+                }
+                if ui.button("Reload").clicked() {
+                    acts.push(Act::Reload);
+                }
+            });
+        }),
+        BodyMode::Unreadable => card(ui, |ui| {
+            ui.label(
+                egui::RichText::new(
+                    "This file still contains conflict markers that Tabular cannot read.",
+                )
+                .strong(),
+            );
+            ui.label(
+                egui::RichText::new("Resolve it in the diff view or in your editor, then reload.")
+                    .color(muted),
+            );
+            ui.horizontal(|ui| {
+                if ui.button("Open in diff view").clicked() {
+                    acts.push(Act::OpenDiff);
+                }
+                if ui.button("Reload").clicked() {
+                    acts.push(Act::Reload);
+                }
+            });
+        }),
+        BodyMode::KeepOrDelete => keep_or_delete_card(ui, tab_id, path, ed, names, enabled, acts),
+        BodyMode::Binary => {
             card(ui, |ui| {
                 ui.label(egui::RichText::new("This file is binary.").strong());
                 ui.label(egui::RichText::new("Pick the version to keep as a whole.").color(muted));
                 ui.horizontal(|ui| {
-                    let enabled = !ed.saving;
+                    let use_ours = format!("Use {}", conflict::lower_first(names.0));
+                    let use_theirs = format!("Use {}", conflict::lower_first(names.1));
                     if ui
-                        .add_enabled(enabled, egui::Button::new("Use current"))
+                        .add_enabled(enabled, egui::Button::new(use_ours))
                         .clicked()
                     {
                         acts.push(Act::Whole(WholeAction::Take(Side::Ours)));
                     }
                     if ui
-                        .add_enabled(enabled, egui::Button::new("Use incoming"))
+                        .add_enabled(enabled, egui::Button::new(use_theirs))
                         .clicked()
                     {
                         acts.push(Act::Whole(WholeAction::Take(Side::Theirs)));
@@ -266,7 +353,7 @@ fn body(
                 });
             });
         }
-        ConflictContent::Text { .. } => text_conflicts(ui, tab_id, ed, names),
+        BodyMode::Blocks => text_conflicts(ui, tab_id, ed, names, enabled),
     }
 }
 
@@ -280,15 +367,16 @@ fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 fn kind_explanation(kind: Option<ConflictKind>, (ours, theirs): (&str, &str)) -> String {
+    let (ours_l, theirs_l) = (conflict::lower_first(ours), conflict::lower_first(theirs));
     match kind {
         Some(ConflictKind::DeletedByUs) => {
-            format!("{ours} deleted this file; {theirs} changed it.")
+            format!("{ours} deleted this file; {theirs_l} changed it.")
         }
         Some(ConflictKind::DeletedByThem) => {
-            format!("{theirs} deleted this file; {ours} changed it.")
+            format!("{theirs} deleted this file; {ours_l} changed it.")
         }
-        Some(ConflictKind::AddedByUs) => format!("Only {ours} added this file."),
-        Some(ConflictKind::AddedByThem) => format!("Only {theirs} added this file."),
+        Some(ConflictKind::AddedByUs) => format!("Only {ours_l} added this file."),
+        Some(ConflictKind::AddedByThem) => format!("Only {theirs_l} added this file."),
         Some(ConflictKind::BothDeleted) => "Both sides deleted this file.".to_string(),
         _ => "This file has no conflict markers left.".to_string(),
     }
@@ -300,6 +388,7 @@ fn keep_or_delete_card(
     path: &str,
     ed: &ConflictEditor,
     names: (&str, &str),
+    enabled: bool,
     acts: &mut Vec<Act>,
 ) {
     card(ui, |ui| {
@@ -309,7 +398,6 @@ fn keep_or_delete_card(
                 .color(style::theme_muted_text(ui.ctx())),
         );
         ui.horizontal(|ui| {
-            let enabled = !ed.saving;
             if ui
                 .add_enabled(enabled, egui::Button::new("Keep file"))
                 .clicked()
@@ -365,12 +453,18 @@ fn block_text(ui: &mut egui::Ui, text: &str) {
     }
 }
 
-fn text_conflicts(ui: &mut egui::Ui, tab_id: usize, ed: &mut ConflictEditor, names: (&str, &str)) {
+fn text_conflicts(
+    ui: &mut egui::Ui,
+    tab_id: usize,
+    ed: &mut ConflictEditor,
+    names: (&str, &str),
+    enabled: bool,
+) {
     let total = ed.block_count();
     // Pinjam isi sementara (tanpa clone per frame) karena kartu blok butuh `&mut ed`.
     let content = std::mem::replace(&mut ed.content, ConflictContent::Missing);
     if let ConflictContent::Text { doc, .. } = &content {
-        text_segments(ui, tab_id, ed, &doc.segments, total, names);
+        text_segments(ui, tab_id, ed, &doc.segments, total, names, enabled);
     }
     ed.content = content;
 }
@@ -382,6 +476,7 @@ fn text_segments(
     segments: &[Segment],
     total: usize,
     names: (&str, &str),
+    enabled: bool,
 ) {
     let muted = style::theme_muted_text(ui.ctx());
     egui::ScrollArea::vertical()
@@ -408,7 +503,7 @@ fn text_segments(
                         }
                     }
                     Segment::Conflict(block) => {
-                        let resp = conflict_card(ui, ed, bi, total, block, names);
+                        let resp = conflict_card(ui, ed, bi, total, block, names, enabled);
                         if ed.scroll_to_current && ed.current == bi {
                             resp.scroll_to_me(Some(egui::Align::TOP));
                             ed.scroll_to_current = false;
@@ -433,9 +528,9 @@ fn conflict_card(
     total: usize,
     block: &conflict::ConflictBlock,
     (ours_name, theirs_name): (&str, &str),
+    enabled: bool,
 ) -> egui::Response {
     let muted = style::theme_muted_text(ui.ctx());
-    let enabled = !ed.saving;
     egui::Frame::group(ui.style())
         .inner_margin(egui::Margin::same(tokens::SPACE_MD as i8))
         .stroke(egui::Stroke::new(
@@ -476,12 +571,7 @@ fn conflict_card(
             let mut pick: Option<Resolution> = None;
             ui.add_enabled_ui(enabled, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    for (label, r) in [
-                        ("Accept current", Resolution::Ours),
-                        ("Accept incoming", Resolution::Theirs),
-                        ("Accept both", Resolution::OursThenTheirs),
-                        ("Both, incoming first", Resolution::TheirsThenOurs),
-                    ] {
+                    for (label, r) in conflict::choice_labels((ours_name, theirs_name)) {
                         if ui.selectable_label(choice == r, label).clicked() {
                             pick = Some(r);
                         }
@@ -549,6 +639,48 @@ fn conflict_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn body_mode_prefers_blocks_and_guards_keep() {
+        use crate::git::conflict::ConflictDoc;
+        let text = |t: &str| ConflictContent::Text {
+            doc: ConflictDoc::parse(t).expect("parse"),
+            hash: 0,
+        };
+        let block = text("<<<<<<<< HEAD:h\nY\n========\nX\n>>>>>>>> feat:g\n");
+        // AU/UA (rename/rename) dengan penanda 8 karakter: tetap blok.
+        assert_eq!(
+            body_mode(&block, Some(ConflictKind::AddedByThem)),
+            BodyMode::Blocks
+        );
+        assert_eq!(
+            body_mode(&text("a\n<<<<<<<x\n"), Some(ConflictKind::AddedByUs)),
+            BodyMode::Unreadable
+        );
+        assert_eq!(
+            body_mode(&text("a\n"), Some(ConflictKind::DeletedByThem)),
+            BodyMode::KeepOrDelete
+        );
+        assert_eq!(
+            body_mode(&ConflictContent::Missing, Some(ConflictKind::BothDeleted)),
+            BodyMode::MissingDeletable
+        );
+        assert_eq!(
+            body_mode(&ConflictContent::Missing, Some(ConflictKind::DeletedByUs)),
+            BodyMode::MissingDeletable
+        );
+        assert_eq!(
+            body_mode(&ConflictContent::Missing, None),
+            BodyMode::Missing
+        );
+        assert_eq!(
+            body_mode(
+                &ConflictContent::Binary { hash: 0 },
+                Some(ConflictKind::BothModified)
+            ),
+            BodyMode::Binary
+        );
+    }
 
     #[test]
     fn summarize_keeps_short_text() {

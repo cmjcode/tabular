@@ -206,6 +206,10 @@ pub fn tab_has_unsaved_changes(tabular: &Tabular, index: usize) -> bool {
     let Some(tab) = tabular.query_tabs.get(index) else {
         return false;
     };
+    // Pilihan editor konflik yang belum disimpan hilang saat tab ditutup.
+    if crate::window_egui::git_jobs::conflict_tab_dirty(tab) {
+        return true;
+    }
     if let Some(viewer) = &tab.file_viewer_state {
         return viewer.is_modified();
     }
@@ -1092,6 +1096,13 @@ pub fn render_close_tab_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         return;
     };
     let titles = unsaved_titles(tabular, &pending);
+    // "Save…" menyimpan tab query/file; tab konflik disimpan dari tab itu sendiri.
+    let can_save = match pending {
+        PendingTabClose::Single { tab_id } => index_of(tabular, tab_id).is_some_and(|i| {
+            !crate::window_egui::git_jobs::is_conflict_tab(&tabular.query_tabs[i])
+        }),
+        _ => false,
+    };
     if titles.is_empty() {
         // Perubahan sudah tersimpan atau tab sudah hilang: lanjutkan tanpa bertanya.
         tabular.pending_tab_close = None;
@@ -1150,9 +1161,7 @@ pub fn render_close_tab_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
                     if ui.add(discard).clicked() {
                         choice = Some(Choice::Discard);
                     }
-                    if matches!(pending, PendingTabClose::Single { .. })
-                        && ui.button("Save…").clicked()
-                    {
+                    if can_save && ui.button("Save…").clicked() {
                         choice = Some(Choice::Save);
                     }
                 });
@@ -1190,7 +1199,11 @@ fn perform_close(tabular: &mut Tabular, pending: &PendingTabClose) {
     match *pending {
         PendingTabClose::Single { tab_id } => {
             if let Some(index) = index_of(tabular, tab_id) {
+                // Sudah dikonfirmasi di dialog ini: jangan tanya lagi lewat
+                // hook tab konflik di `close_tab`.
+                tabular.git.confirmed_close_conflict = Some(tab_id);
                 editor::close_tab(tabular, index);
+                tabular.git.confirmed_close_conflict = None;
             }
         }
         PendingTabClose::Others { keep_tab_id } => {
@@ -1220,9 +1233,12 @@ pub fn handle_close_request(tabular: &mut Tabular, ctx: &egui::Context) {
     let open_transactions = tabular.query_tabs.iter().any(|t| t.tx_active);
     let unsaved_without_restore = !tabular.restore_session
         && (0..tabular.query_tabs.len()).any(|i| tab_has_unsaved_changes(tabular, i));
+    // Pilihan konflik tidak ikut dipulihkan sesi: selalu tanya.
+    let unsaved_conflicts =
+        !crate::window_egui::git_jobs::unsaved_conflict_titles(tabular).is_empty();
     // Query atau simpan grid yang masih berjalan dibatalkan saat keluar.
     let running_jobs = !tabular.jobs.active.is_empty();
-    if open_transactions || unsaved_without_restore || running_jobs {
+    if open_transactions || unsaved_without_restore || unsaved_conflicts || running_jobs {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         tabular.show_quit_confirm = true;
     } else {
@@ -1243,6 +1259,7 @@ pub fn render_quit_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .collect();
     let unsaved = !tabular.restore_session
         && (0..tabular.query_tabs.len()).any(|i| tab_has_unsaved_changes(tabular, i));
+    let conflicts = crate::window_egui::git_jobs::unsaved_conflict_titles(tabular);
     let running: Vec<String> = tabular
         .jobs
         .active
@@ -1285,6 +1302,16 @@ pub fn render_quit_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
                     );
                     for preview in running.iter().take(5) {
                         ui.label(egui::RichText::new(format!("• {preview}")).monospace());
+                    }
+                    ui.add_space(6.0);
+                }
+                if !conflicts.is_empty() {
+                    ui.label(
+                        egui::RichText::new("Conflict choices that are not saved will be lost:")
+                            .strong(),
+                    );
+                    for title in conflicts.iter().take(5) {
+                        ui.label(egui::RichText::new(format!("• {title}")).monospace());
                     }
                     ui.add_space(6.0);
                 }
@@ -1849,5 +1876,59 @@ mod tests {
         let before = fingerprint(&snap);
         snap.tabs[0].content.push('0');
         assert_ne!(before, fingerprint(&snap));
+    }
+
+    /// Tab konflik dengan satu blok yang sudah dipilih (belum disimpan).
+    fn open_dirty_conflict_tab(t: &mut Tabular) -> usize {
+        use crate::git::conflict::{ConflictContent, ConflictDoc, Resolution};
+        use crate::window_egui::git_jobs::{ConflictEditor, GitTabState, GitView};
+        let doc = ConflictDoc::parse("<<<<<<< a\nx\n=======\ny\n>>>>>>> b\n").expect("parse");
+        let mut st = GitTabState::new(GitView::Conflict {
+            key: "k".into(),
+            repo: std::env::temp_dir(),
+            path: "f.txt".into(),
+        });
+        let mut ed = ConflictEditor::new(ConflictContent::Text { doc, hash: 1 }, None);
+        ed.choices[0] = Resolution::Theirs;
+        st.conflict = Some(ed);
+        crate::window_egui::git_jobs::open_tab(t, None, "f.txt (Conflict)".into(), st)
+    }
+
+    #[test]
+    fn dirty_conflict_tab_counts_as_unsaved() {
+        let mut t = Tabular::new();
+        editor::create_new_tab(&mut t, "Query".into(), String::new());
+        let keep = t.query_tabs.len() - 1;
+        let conflict_id = open_dirty_conflict_tab(&mut t);
+        let ci = index_of(&t, conflict_id).expect("tab");
+        assert!(tab_has_unsaved_changes(&t, ci));
+        assert_eq!(
+            crate::window_egui::git_jobs::unsaved_conflict_titles(&t),
+            vec!["f.txt (Conflict)".to_string()]
+        );
+        // Tutup tab lain / di kanan: tanya dulu, jangan langsung buang.
+        request_close_other_tabs(&mut t, keep);
+        assert!(matches!(
+            t.pending_tab_close,
+            Some(PendingTabClose::Others { .. })
+        ));
+        assert!(index_of(&t, conflict_id).is_some());
+        t.pending_tab_close = None;
+        request_close_tabs_to_the_right(&mut t, keep);
+        assert!(matches!(
+            t.pending_tab_close,
+            Some(PendingTabClose::ToTheRight { .. })
+        ));
+        t.pending_tab_close = None;
+        // Setelah dikonfirmasi di dialog, tutup tanpa dialog kedua.
+        perform_close(
+            &mut t,
+            &PendingTabClose::Single {
+                tab_id: conflict_id,
+            },
+        );
+        assert!(index_of(&t, conflict_id).is_none());
+        assert!(t.git.confirm.is_none());
+        assert!(t.git.confirmed_close_conflict.is_none());
     }
 }
