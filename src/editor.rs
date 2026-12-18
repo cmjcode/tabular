@@ -403,11 +403,22 @@ pub(crate) fn cycle_tab(tabular: &mut window_egui::Tabular, forward: bool) {
         return;
     }
     let cur = tabular.active_tab_index.min(n - 1);
-    let next = if forward {
-        (cur + 1) % n
-    } else {
-        (cur + n - 1) % n
+    // Tab di panel kanan dilewati; ia sudah tampil.
+    let skip = window_egui::split_view::secondary_index(tabular);
+    let step = |i: usize| {
+        if forward {
+            (i + 1) % n
+        } else {
+            (i + n - 1) % n
+        }
     };
+    let mut next = step(cur);
+    if Some(next) == skip {
+        next = step(next);
+    }
+    if next == cur {
+        return;
+    }
     switch_to_tab(tabular, next);
 }
 
@@ -910,6 +921,7 @@ pub(crate) fn find_initial_blank_tab(tabular: &window_egui::Tabular) -> Option<u
 }
 
 pub(crate) fn switch_to_tab(tabular: &mut window_egui::Tabular, tab_index: usize) {
+    window_egui::split_view::before_switch(tabular, tab_index);
     let mut need_connect: Option<i64> = None;
     if tab_index < tabular.query_tabs.len() {
         if tab_index != tabular.active_tab_index {
@@ -11392,6 +11404,83 @@ mod tests {
 
     fn is_pua(c: char) -> bool {
         matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
+    }
+
+    mod split_lifecycle {
+        use super::*;
+        use crate::window_egui::split_view::tests::{Kind, add, fresh};
+        use crate::window_egui::split_view::{SplitPane, SplitView, prune};
+
+        fn split_on(t: &mut window_egui::Tabular, idx: usize) {
+            t.split = Some(SplitView {
+                secondary_tab_id: t.query_tabs[idx].id,
+                focus: SplitPane::Secondary,
+                ratio: 0.5,
+            });
+        }
+
+        #[test]
+        fn switching_to_secondary_swaps_or_ends_split() {
+            let mut t = fresh();
+            create_new_tab(&mut t, "q".into(), "select 1".into());
+            let http = add(&mut t, Kind::Http);
+            let diagram = add(&mut t, Kind::Diagram);
+            split_on(&mut t, http);
+            switch_to_tab(&mut t, http);
+            assert_eq!(t.active_tab_index, http);
+            let s = t.split.clone().expect("panel ditukar, split tetap");
+            assert_eq!(s.secondary_tab_id, t.query_tabs[diagram].id);
+            assert_eq!(s.focus, SplitPane::Primary);
+            assert_eq!(t.query_tabs[0].content, "select 1");
+
+            // Tab aktif SQL (bukan pane-capable): split berakhir.
+            switch_to_tab(&mut t, 0);
+            split_on(&mut t, http);
+            switch_to_tab(&mut t, http);
+            assert_eq!(t.active_tab_index, http);
+            assert!(t.split.is_none());
+            assert_eq!(t.editor.text, "");
+            assert_eq!(t.query_tabs[0].content, "select 1");
+        }
+
+        #[test]
+        fn cycle_skips_secondary_tab() {
+            let mut t = fresh();
+            let sql = add(&mut t, Kind::Sql);
+            let http = add(&mut t, Kind::Http);
+            let diagram = add(&mut t, Kind::Diagram);
+            switch_to_tab(&mut t, sql);
+            split_on(&mut t, http);
+            cycle_tab(&mut t, true);
+            assert_eq!(t.active_tab_index, diagram);
+            cycle_tab(&mut t, true);
+            assert_eq!(t.active_tab_index, sql);
+
+            // Hanya dua tab dan satu di panel kanan: tidak terjadi apa-apa.
+            let mut t = fresh();
+            let sql = add(&mut t, Kind::Sql);
+            let http = add(&mut t, Kind::Http);
+            switch_to_tab(&mut t, sql);
+            split_on(&mut t, http);
+            cycle_tab(&mut t, true);
+            assert_eq!(t.active_tab_index, sql);
+            assert!(t.split.is_some());
+        }
+
+        #[test]
+        fn closing_secondary_tab_ends_split() {
+            let mut t = fresh();
+            let sql = add(&mut t, Kind::Sql);
+            let http = add(&mut t, Kind::Http);
+            add(&mut t, Kind::Diagram);
+            switch_to_tab(&mut t, sql);
+            let active_id = t.query_tabs[t.active_tab_index].id;
+            split_on(&mut t, http);
+            close_tab(&mut t, http);
+            prune(&mut t);
+            assert!(t.split.is_none());
+            assert_eq!(t.query_tabs[t.active_tab_index].id, active_id);
+        }
     }
 
     #[test]

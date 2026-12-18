@@ -136,6 +136,39 @@ pub(crate) fn is_tab_visible(t: &Tabular, tab_id: usize) -> bool {
     })
 }
 
+/// Dipanggil paling awal di `switch_to_tab`: tab panel kanan tidak boleh
+/// menjadi tab aktif sambil tetap di panel kanan. Bila target adalah tab panel
+/// kanan, panel ditukar (tab aktif pane-capable) atau split diakhiri.
+pub(crate) fn before_switch(t: &mut Tabular, target_idx: usize) {
+    let Some(split) = t.split.as_ref() else {
+        return;
+    };
+    let is_secondary = t
+        .query_tabs
+        .get(target_idx)
+        .is_some_and(|q| q.id == split.secondary_tab_id);
+    if !is_secondary || target_idx == t.active_tab_index {
+        return;
+    }
+    match t.query_tabs.get(t.active_tab_index) {
+        Some(active) if pane_capable(active) => {
+            let active_id = active.id;
+            if let Some(s) = t.split.as_mut() {
+                s.secondary_tab_id = active_id;
+                s.focus = SplitPane::Primary;
+            }
+        }
+        _ => t.split = None,
+    }
+}
+
+/// Index tab panel kanan yang valid saat ini (untuk dilewati `cycle_tab`).
+pub(crate) fn secondary_index(t: &Tabular) -> Option<usize> {
+    t.split
+        .as_ref()
+        .and_then(|s| resolve_secondary(&t.query_tabs, t.active_tab_index, s))
+}
+
 /// Buang split yang tidak valid lagi; rasio dijaga dalam batas.
 pub(crate) fn prune(t: &mut Tabular) {
     let valid = t

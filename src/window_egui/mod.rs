@@ -86,7 +86,7 @@ pub mod settings;
 pub(crate) mod settings_index;
 pub(crate) mod shell_command_ui;
 pub mod sidebar_tree;
-mod split_view;
+pub(crate) mod split_view;
 mod status_bar;
 pub mod style;
 pub mod sync_tick;
