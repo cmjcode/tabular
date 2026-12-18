@@ -571,16 +571,20 @@ mod tests {
     #[test]
     fn show_minimap_is_local_only() {
         let a = DiagramState::default();
-        let mut b = DiagramState::default();
-        b.show_minimap = !a.show_minimap;
+        let b = DiagramState {
+            show_minimap: !a.show_minimap,
+            ..Default::default()
+        };
         assert!(same_content(&a, &b));
     }
 
     #[test]
     fn notation_is_local_only() {
         let a = DiagramState::default();
-        let mut b = DiagramState::default();
-        b.relation_notation = crate::diagram_notation::RelationNotation::CrowsFoot;
+        let b = DiagramState {
+            relation_notation: crate::diagram_notation::RelationNotation::CrowsFoot,
+            ..Default::default()
+        };
         assert!(same_content(&a, &b));
     }
 
