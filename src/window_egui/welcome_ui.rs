@@ -148,7 +148,7 @@ pub(crate) fn startup_tick(t: &mut Tabular) {
         &t.last_seen_version,
         current,
         crate::session_restore::is_untouched_start(t),
-        !t.connections.is_empty(),
+        is_existing_user(&t.connections),
     );
     match page {
         StartupPage::WhatsNew => open_guide_with(t, &in_app_docs::WHATS_NEW, true),
@@ -172,7 +172,7 @@ pub(crate) fn startup_tick(t: &mut Tabular) {
 
 enum WelcomeAction {
     Command(&'static str),
-    Connection(String, i64),
+    Connection(i64),
     Guide(&'static Guide),
 }
 
@@ -240,7 +240,7 @@ pub(crate) fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
                         ui.horizontal_wrapped(|ui| {
                             for (name, id) in &recent {
                                 if tile(ui, icons::MDI_DATABASE.codepoint, name) {
-                                    action = Some(WelcomeAction::Connection(name.clone(), *id));
+                                    action = Some(WelcomeAction::Connection(*id));
                                 }
                             }
                         });
@@ -283,17 +283,41 @@ pub(crate) fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
     }
     match action {
         Some(WelcomeAction::Command(key)) => crate::editor::execute_command(t, key),
-        Some(WelcomeAction::Connection(name, id)) => {
-            crate::editor::create_new_tab_with_connection(t, name, String::new(), Some(id));
+        // Lewat aturan sidebar: HTTP API dan Redis membuka tab khususnya.
+        Some(WelcomeAction::Connection(id)) => {
+            t.open_connection_tab(id);
         }
         Some(WelcomeAction::Guide(guide)) => open_guide(t, guide),
         None => {}
     }
 }
 
+/// Pengguna lama = punya koneksi selain database contoh (iOS membuat
+/// "Sample Database" otomatis pada peluncuran pertama).
+pub(crate) fn is_existing_user(connections: &[crate::models::structs::ConnectionConfig]) -> bool {
+    connections
+        .iter()
+        .any(|c| c.name != crate::sample_data::SAMPLE_CONNECTION_NAME)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sample_database_alone_is_not_an_existing_user() {
+        let sample = crate::models::structs::ConnectionConfig {
+            name: "Sample Database".into(),
+            ..Default::default()
+        };
+        let mine = crate::models::structs::ConnectionConfig {
+            name: "orders-prod".into(),
+            ..Default::default()
+        };
+        assert!(!is_existing_user(&[]));
+        assert!(!is_existing_user(std::slice::from_ref(&sample)));
+        assert!(is_existing_user(&[sample, mine]));
+    }
 
     #[test]
     fn startup_page_rules() {

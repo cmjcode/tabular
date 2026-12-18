@@ -1,9 +1,9 @@
 //! Skala antarmuka (zoom egui) yang tersimpan di preferensi.
 //!
-//! egui sudah punya Cmd+Plus/Minus/0 (`Options::zoom_with_keyboard`). Modul ini
-//! menyelaraskan zoom egui dengan preferensi `ui_scale` setiap frame: perubahan
-//! preferensi (slider, menu, startup) diterapkan ke egui, dan perubahan dari
-//! keyboard egui diadopsi ke preferensi lalu disimpan dengan debounce.
+//! Modul ini menyelaraskan zoom egui dengan preferensi `ui_scale` setiap frame:
+//! perubahan preferensi (slider, menu, Cmd+Plus/Minus/0 lewat `handle_zoom_keys`,
+//! startup) diterapkan ke egui; perubahan zoom dari luar diadopsi ke preferensi
+//! lalu disimpan dengan debounce.
 
 use eframe::egui;
 
@@ -46,16 +46,16 @@ pub(crate) fn step_ui_scale(current: f32, steps: i32) -> f32 {
 
 /// Dipanggil sekali per frame sebelum panel digambar.
 pub(crate) fn tick(t: &mut Tabular, ctx: &egui::Context) {
-    let ctx_zoom = ctx.zoom_factor();
-    if t.ui_scale_settling && t.ui_scale_applied.is_some_and(|a| approx(a, ctx_zoom)) {
-        t.ui_scale_settling = false;
+    // Shortcut zoom ditangani sendiri (`handle_zoom_keys`) supaya selalu lewat
+    // batas dan langkah yang sama; zoom bawaan egui bisa menimpa permintaan kita.
+    if ctx.options(|o| o.zoom_with_keyboard) {
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
     }
-    match reconcile_ui_scale(
-        t.ui_scale,
-        t.ui_scale_applied,
-        ctx_zoom,
-        t.ui_scale_settling,
-    ) {
+    let ctx_zoom = ctx.zoom_factor();
+    // Permintaan zoom berlaku di pass berikutnya: tunggu tepat satu frame, lalu
+    // ketidakcocokan apa pun dianggap perubahan dari luar.
+    let settling = std::mem::take(&mut t.ui_scale_settling);
+    match reconcile_ui_scale(t.ui_scale, t.ui_scale_applied, ctx_zoom, settling) {
         ZoomStep::Apply(v) => {
             ctx.set_zoom_factor(v);
             t.ui_scale = v;
@@ -78,9 +78,83 @@ pub(crate) fn tick(t: &mut Tabular, ctx: &egui::Context) {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ZoomKey {
+    In,
+    Out,
+    Reset,
+}
+
+/// Skala baru untuk shortcut zoom, dengan langkah yang sama seperti menu View.
+pub(crate) fn zoom_key_target(current: f32, key: ZoomKey) -> f32 {
+    match key {
+        ZoomKey::In => step_ui_scale(current, 1),
+        ZoomKey::Out => step_ui_scale(current, -1),
+        ZoomKey::Reset => 1.0,
+    }
+}
+
+/// Dipanggil di akhir frame: Cmd+Plus/Minus/0 yang belum dipakai widget lain
+/// (Diagram memakai Cmd+Plus untuk zoom diagram) mengubah skala antarmuka.
+pub(crate) fn handle_zoom_keys(t: &mut Tabular, ctx: &egui::Context) {
+    use egui::gui_zoom::kb_shortcuts as k;
+    let key = ctx.input_mut(|i| {
+        if i.consume_shortcut(&k::ZOOM_RESET) {
+            Some(ZoomKey::Reset)
+        } else if i.consume_shortcut(&k::ZOOM_IN) || i.consume_shortcut(&k::ZOOM_IN_SECONDARY) {
+            Some(ZoomKey::In)
+        } else if i.consume_shortcut(&k::ZOOM_OUT) {
+            Some(ZoomKey::Out)
+        } else {
+            None
+        }
+    });
+    let Some(key) = key else {
+        return;
+    };
+    let target = zoom_key_target(t.ui_scale, key);
+    if approx(target, t.ui_scale) {
+        return;
+    }
+    t.ui_scale = target;
+    t.prefs_save_due = Some(std::time::Instant::now() + super::app_impl::PREFS_SAVE_DEBOUNCE);
+    ctx.request_repaint();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tick_settling_lasts_one_frame() {
+        // egui bisa menimpa permintaan zoom kita di frame yang sama (Cmd+Minus
+        // diulang); sesudah satu frame, ketidakcocokan dianggap perubahan luar.
+        let ctx = egui::Context::default();
+        let mut t = Tabular::new();
+        t.ui_scale = 0.75;
+        t.ui_scale_applied = Some(0.75);
+        t.ui_scale_settling = true;
+        tick(&mut t, &ctx); // ctx.zoom_factor() = 1.0
+        tick(&mut t, &ctx);
+        assert_eq!(t.ui_scale, 1.0);
+        assert!(!t.ui_scale_settling);
+    }
+
+    #[test]
+    fn tick_takes_over_keyboard_zoom_from_egui() {
+        let ctx = egui::Context::default();
+        let mut t = Tabular::new();
+        tick(&mut t, &ctx);
+        assert!(!ctx.options(|o| o.zoom_with_keyboard));
+    }
+
+    #[test]
+    fn zoom_keys_step_and_clamp() {
+        assert_eq!(zoom_key_target(1.0, ZoomKey::Reset), 1.0);
+        assert!((zoom_key_target(1.0, ZoomKey::In) - 1.1).abs() < 1e-6);
+        assert_eq!(zoom_key_target(0.75, ZoomKey::Out), 0.75);
+        assert_eq!(zoom_key_target(2.0, ZoomKey::In), 2.0);
+    }
 
     #[test]
     fn reconcile_applies_pref_first() {

@@ -1301,9 +1301,11 @@ fn simple_item(id: String, title: String, subtitle: String, kind: QuickOpenKind)
 
 /// Item Quick Open untuk setiap entri indeks Preferences (`setting:<indeks>`).
 fn setting_items() -> Vec<QuickOpenItem> {
+    let visible = crate::window_egui::PrefTab::visible();
     crate::window_egui::settings_index::SETTINGS
         .iter()
         .enumerate()
+        .filter(|(_, s)| visible.contains(&s.tab))
         .map(|(i, s)| {
             let title = if s.label.is_empty() {
                 s.section
@@ -2520,10 +2522,12 @@ mod tests {
     #[test]
     fn setting_items_cover_index() {
         let items = setting_items();
-        assert_eq!(
-            items.len(),
-            crate::window_egui::settings_index::SETTINGS.len()
-        );
+        let visible = crate::window_egui::PrefTab::visible();
+        let expected = crate::window_egui::settings_index::SETTINGS
+            .iter()
+            .filter(|s| visible.contains(&s.tab))
+            .count();
+        assert_eq!(items.len(), expected);
         assert!(items.iter().all(|i| i.id.starts_with("setting:")));
         assert!(items.iter().all(|i| i.kind == QuickOpenKind::Setting));
         // Kata kunci ikut dicari.

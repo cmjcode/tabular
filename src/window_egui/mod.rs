@@ -705,6 +705,8 @@ pub struct Tabular {
     pub session_restore_done: bool,
     /// Halaman startup (Welcome / What's New) sudah diputuskan untuk sesi ini.
     pub startup_page_done: bool,
+    /// `sync_system_theme` sudah membaca tampilan OS langsung sejak mulai mengikuti.
+    pub theme_follow_primed: bool,
     pub session_last_check: Option<std::time::Instant>,
     pub session_last_fingerprint: Option<u64>,
     // Auto updater instance

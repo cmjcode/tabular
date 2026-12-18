@@ -864,6 +864,7 @@ pub(crate) fn find_initial_blank_tab(tabular: &window_egui::Tabular) -> Option<u
             && tab.http_client_state.is_none()
             && tab.redis_browser_state.is_none()
             && tab.dba_monitor_state.is_none()
+            && crate::session_restore::is_plain_query_tab(tab)
             && tab.results.is_empty()
             && tab.result_rows.is_empty()
         {
@@ -11359,6 +11360,14 @@ pub(crate) fn jump_to_definition_at_cursor(tabular: &mut window_egui::Tabular) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_blank_tab_ignores_tool_tabs() {
+        let mut t = crate::window_egui::Tabular::new();
+        t.query_tabs.truncate(1);
+        t.query_tabs[0].welcome_state = Some(crate::window_egui::welcome_ui::WelcomeTabState);
+        assert_eq!(find_initial_blank_tab(&t), None);
+    }
 
     #[test]
     fn every_view_menu_command_runs_instead_of_opening_a_table() {

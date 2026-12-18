@@ -591,6 +591,7 @@ impl super::Tabular {
             quit_confirmed: false,
             session_restore_done: false,
             startup_page_done: false,
+            theme_follow_primed: false,
             session_last_check: None,
             session_last_fingerprint: None,
             auto_updater: crate::auto_updater::AutoUpdater::new().ok(),

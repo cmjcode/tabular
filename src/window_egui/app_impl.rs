@@ -5452,6 +5452,7 @@ impl App for Tabular {
 
         // Persist preferences if dirty and config store ready (outside of window render to avoid borrow issues)
         // Final attempt (in case any change slipped through)
+        crate::window_egui::ui_scale::handle_zoom_keys(self, ctx);
         self.flush_debounced_prefs(ctx);
         self.try_save_prefs();
 

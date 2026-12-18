@@ -125,7 +125,7 @@ fn session_path() -> PathBuf {
 }
 
 /// Tab editor SQL biasa (bukan tab khusus dan bukan hasil browse tabel).
-fn is_plain_query_tab(tab: &crate::models::structs::QueryTab) -> bool {
+pub(crate) fn is_plain_query_tab(tab: &crate::models::structs::QueryTab) -> bool {
     tab.http_client_state.is_none()
         && tab.dba_monitor_state.is_none()
         && tab.user_manager_state.is_none()

@@ -65,6 +65,19 @@ const BUTTON_HEIGHT: f32 = 14.0;
 static MEASURED_WIDTH: AtomicU32 = AtomicU32::new(0);
 
 /// `true` bila title bar terintegrasi dipakai (hanya macOS).
+/// Tampilan gelap/terang sistem dibaca langsung dari OS (`None` bila tidak
+/// tersedia di platform ini; pemanggil lalu memakai `ctx.system_theme()`).
+pub fn os_prefers_dark() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(appkit::os_prefers_dark())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 pub fn integrated_title_bar() -> bool {
     cfg!(target_os = "macos")
 }

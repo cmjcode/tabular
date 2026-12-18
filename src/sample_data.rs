@@ -15,8 +15,7 @@
 use log::{info, warn};
 
 /// Name shown in the sidebar, and the key used to avoid re-seeding.
-#[cfg(target_os = "ios")]
-const SAMPLE_CONNECTION_NAME: &str = "Sample Database";
+pub(crate) const SAMPLE_CONNECTION_NAME: &str = "Sample Database";
 
 /// Seed the sample database and register a connection for it, once.
 ///

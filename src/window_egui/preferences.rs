@@ -870,12 +870,22 @@ impl Tabular {
     /// (mis. iOS/Android), tema tidak diubah.
     pub(crate) fn sync_system_theme(&mut self, ctx: &egui::Context) {
         if !self.follow_system_theme {
+            self.theme_follow_primed = false;
             return;
         }
-        let Some(system) = ctx.system_theme() else {
+        // Frame pertama sesudah mulai mengikuti: baca OS langsung. Selama tema
+        // jendela dipaksa, winit tidak meneruskan perubahan tampilan, jadi
+        // `ctx.system_theme()` bisa basi. Sesudahnya event winit sudah cukup.
+        let os_dark = if self.theme_follow_primed {
+            None
+        } else {
+            self.theme_follow_primed = true;
+            crate::window_chrome::os_prefers_dark()
+        };
+        let Some(theme) = follow_target(os_dark, ctx.system_theme(), self.system_light_theme)
+        else {
             return;
         };
-        let theme = AppTheme::for_system(system == egui::Theme::Dark, self.system_light_theme);
         if theme != self.app_theme {
             self.app_theme = theme;
             if self.link_editor_theme {
@@ -2184,9 +2194,35 @@ pub(crate) fn mask_secret(secret: &str) -> String {
     format!("{head}…{tail}")
 }
 
+/// Tema saat mengikuti sistem. `os_dark` (bacaan langsung dari OS) menang atas
+/// `ctx_theme` milik egui, yang basi selama tema jendela dipaksa.
+pub(crate) fn follow_target(
+    os_dark: Option<bool>,
+    ctx_theme: Option<egui::Theme>,
+    light: AppTheme,
+) -> Option<AppTheme> {
+    let dark = os_dark.or(ctx_theme.map(|t| t == egui::Theme::Dark))?;
+    Some(AppTheme::for_system(dark, light))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enabling_follow_prefers_the_os_reading() {
+        use crate::config::AppTheme;
+        // Bacaan OS langsung menang atas nilai egui yang basi.
+        assert_eq!(
+            follow_target(Some(false), Some(egui::Theme::Dark), AppTheme::LightSoft),
+            Some(AppTheme::LightSoft)
+        );
+        assert_eq!(
+            follow_target(None, Some(egui::Theme::Dark), AppTheme::Light),
+            Some(AppTheme::Dark)
+        );
+        assert_eq!(follow_target(None, None, AppTheme::Light), None);
+    }
 
     #[test]
     fn sync_system_theme_is_noop_when_not_following() {

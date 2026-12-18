@@ -33,6 +33,116 @@ const fn e(
 }
 
 pub(crate) const SETTINGS: &[SettingEntry] = &[
+    // Label yang dibangun saat runtime atau lewat helper lain (tidak terlihat
+    // oleh pemindai literal di tes cakupan).
+    e(
+        PrefTab::AiAssistant,
+        "Endpoint",
+        "Base URL",
+        "api server url proxy",
+    ),
+    e(
+        PrefTab::AiAssistant,
+        "Endpoint",
+        "Server URL (required)",
+        "api custom server url",
+    ),
+    e(
+        PrefTab::Git,
+        "Merge Review access",
+        "GitHub token",
+        "pat personal access token",
+    ),
+    e(
+        PrefTab::Git,
+        "Merge Review access",
+        "GitLab token",
+        "pat personal access token",
+    ),
+    e(
+        PrefTab::AiAssistant,
+        "Inline Suggestions",
+        "",
+        "ghost text completion copilot",
+    ),
+    e(
+        PrefTab::AiAssistant,
+        "Inline Suggestions",
+        "Inline AI suggestions",
+        "ghost text completion copilot",
+    ),
+    e(
+        PrefTab::Sync,
+        "End-to-End Encryption",
+        "Offer Touch ID to unlock the vault",
+        "biometric fingerprint",
+    ),
+    e(
+        PrefTab::Privacy,
+        "Outbound connections",
+        "Update check",
+        "network",
+    ),
+    e(
+        PrefTab::Privacy,
+        "Outbound connections",
+        "Update download",
+        "network",
+    ),
+    e(
+        PrefTab::Privacy,
+        "Outbound connections",
+        "Cloud Sync & Teams",
+        "network",
+    ),
+    e(
+        PrefTab::Privacy,
+        "Outbound connections",
+        "AI Assistant (API)",
+        "network",
+    ),
+    e(
+        PrefTab::Privacy,
+        "Outbound connections",
+        "Map tiles",
+        "network",
+    ),
+    e(
+        PrefTab::Privacy,
+        "Outbound connections",
+        "Handoff",
+        "network",
+    ),
+    e(
+        PrefTab::Privacy,
+        "Always initiated by you",
+        "Database connections",
+        "network",
+    ),
+    e(
+        PrefTab::Privacy,
+        "Always initiated by you",
+        "HTTP Client",
+        "network",
+    ),
+    e(
+        PrefTab::Privacy,
+        "Always initiated by you",
+        "Git client",
+        "network",
+    ),
+    e(
+        PrefTab::Privacy,
+        "Always initiated by you",
+        "External CLI agents",
+        "network",
+    ),
+    e(
+        PrefTab::Privacy,
+        "Always initiated by you",
+        "Links you open",
+        "network",
+    ),
     e(
         PrefTab::ApplicationTheme,
         "Theme",
@@ -451,6 +561,11 @@ fn current_section_id() -> egui::Id {
 /// label tab, atau keywords. Urutan: awalan label, label memuat, section,
 /// keywords; lalu urutan `SETTINGS`. Maks 50.
 pub(crate) fn search(query: &str) -> Vec<&'static SettingEntry> {
+    search_in(query, &PrefTab::visible())
+}
+
+/// Seperti `search`, hanya untuk tab yang tampil di platform ini (`visible`).
+pub(crate) fn search_in(query: &str, visible: &[PrefTab]) -> Vec<&'static SettingEntry> {
     let q = query.trim().to_lowercase();
     let terms: Vec<&str> = q.split_whitespace().collect();
     if terms.is_empty() {
@@ -458,6 +573,7 @@ pub(crate) fn search(query: &str) -> Vec<&'static SettingEntry> {
     }
     let mut hits: Vec<(u8, &'static SettingEntry)> = SETTINGS
         .iter()
+        .filter(|s| visible.contains(&s.tab))
         .filter_map(|s| {
             let label = s.label.to_lowercase();
             let section = s.section.to_lowercase();
@@ -591,6 +707,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rows_with_runtime_labels_are_indexed() {
+        let mut labels: Vec<&str> = crate::privacy::NetCategory::ALL
+            .iter()
+            .map(|c| c.label())
+            .collect();
+        labels.extend(crate::privacy::USER_INITIATED.iter().map(|(l, _)| *l));
+        labels.extend(["Base URL", "Server URL (required)"]);
+        for l in labels {
+            assert!(
+                SETTINGS.iter().any(|s| s.label == l),
+                "add {l:?} to SETTINGS"
+            );
+        }
+    }
+
+    #[test]
+    fn search_hides_tabs_this_platform_does_not_show() {
+        let visible = [PrefTab::ApplicationTheme, PrefTab::EditorTheme];
+        let r = search_in("update", &visible);
+        assert!(r.iter().all(|s| visible.contains(&s.tab)));
+        assert!(search_in("check automatically", &visible).is_empty());
+    }
+
+    #[test]
     fn search_matches_all_terms_case_insensitive() {
         assert!(
             search("menu bar")
@@ -629,7 +769,7 @@ mod tests {
         let bytes = src.as_bytes();
         let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
         let mut out = Vec::new();
-        for kw in ["section(", "row(", "toggle_row(", "stacked("] {
+        for kw in ["section(", "row(", "toggle_row(", "stacked(", "token_row("] {
             let mut from = 0;
             while let Some(pos) = src[from..].find(kw) {
                 let i = from + pos;
@@ -669,6 +809,8 @@ mod tests {
             include_str!("ai_cli_settings.rs"),
             include_str!("ai_mcp_ui.rs"),
             include_str!("../sync/ui_login.rs"),
+            include_str!("../sync/ui_vault_setup.rs"),
+            include_str!("../editor_ghost.rs"),
         ];
         let mut missing = Vec::new();
         let mut total = 0;

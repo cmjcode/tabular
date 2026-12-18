@@ -94,6 +94,14 @@ pub(super) fn window_number(frame: &eframe::Frame) -> Option<isize> {
     Some(view.window()?.windowNumber())
 }
 
+/// Tampilan sistem saat ini (`AppleInterfaceStyle` = "Dark"), dibaca langsung
+/// dari defaults: nilai egui basi selama tema jendela dipaksa.
+pub(super) fn os_prefers_dark() -> bool {
+    NSUserDefaults::standardUserDefaults()
+        .stringForKey(&NSString::from_str("AppleInterfaceStyle"))
+        .is_some_and(|s| s.to_string().eq_ignore_ascii_case("dark"))
+}
+
 /// `AppleActionOnDoubleClick` dan `AppleMiniaturizeOnDoubleClick` yang lama.
 pub(super) fn double_click_defaults() -> (Option<String>, bool) {
     let defaults = NSUserDefaults::standardUserDefaults();
