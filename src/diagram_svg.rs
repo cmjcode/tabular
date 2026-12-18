@@ -37,6 +37,8 @@ pub struct SvgOptions {
     pub include_notes: bool,
     /// Padding tepi luar kanvas diagram (piksel).
     pub padding: f32,
+    /// Notasi ujung relasi; sama dengan kanvas.
+    pub notation: crate::diagram_notation::RelationNotation,
 }
 
 impl Default for SvgOptions {
@@ -48,6 +50,7 @@ impl Default for SvgOptions {
             include_relations: true,
             include_notes: true,
             padding: 40.0,
+            notation: Default::default(),
         }
     }
 }
@@ -62,6 +65,7 @@ impl SvgOptions {
             include_relations: state.show_relations,
             include_notes: state.show_notes,
             padding: 40.0,
+            notation: state.relation_notation,
         }
     }
 }
@@ -517,9 +521,43 @@ fn render_bezier_curve(
         SvgTheme::Dark | SvgTheme::Transparent => "#18181b",
     };
 
-    svg.push_str(&format!(
-        "    <path d=\"M {start_x:.1} {start_y:.1} C {c1_x:.1} {c1_y:.1} {c2_x:.1} {c2_y:.1} {end_x:.1} {end_y:.1}\" fill=\"none\" stroke=\"{stroke_color}\" stroke-width=\"1.8\"{dash_attr} opacity=\"0.85\" />\n    <circle cx=\"{start_x:.1}\" cy=\"{start_y:.1}\" r=\"3\" fill=\"{bg_color}\" stroke=\"{stroke_color}\" stroke-width=\"1.5\" />\n    <circle cx=\"{end_x:.1}\" cy=\"{end_y:.1}\" r=\"3.5\" fill=\"#ffc43c\" />\n"
-    ));
+    let path = format!(
+        "    <path d=\"M {start_x:.1} {start_y:.1} C {c1_x:.1} {c1_y:.1} {c2_x:.1} {c2_y:.1} {end_x:.1} {end_y:.1}\" fill=\"none\" stroke=\"{stroke_color}\" stroke-width=\"1.8\"{dash_attr} opacity=\"0.85\" />\n"
+    );
+    svg.push_str(&path);
+    if options.notation == crate::diagram_notation::RelationNotation::CrowsFoot {
+        // Simbol crow's foot dari geometri yang sama dengan kanvas (ukuran 9).
+        let (child_end, parent_end) =
+            crate::diagram_notation::cardinality(child, child_col, parent, parent_col);
+        let start = egui::pos2(start_x, start_y);
+        let end = egui::pos2(end_x, end_y);
+        for m in [
+            crate::diagram_notation::marker(start, start_dir, child_end, 9.0),
+            crate::diagram_notation::marker(end, end_dir, parent_end, 9.0),
+        ] {
+            svg_marker(svg, &m, stroke_color, bg_color);
+        }
+    } else {
+        svg.push_str(&format!(
+            "    <circle cx=\"{start_x:.1}\" cy=\"{start_y:.1}\" r=\"3\" fill=\"{bg_color}\" stroke=\"{stroke_color}\" stroke-width=\"1.5\" />\n    <circle cx=\"{end_x:.1}\" cy=\"{end_y:.1}\" r=\"3.5\" fill=\"#ffc43c\" />\n"
+        ));
+    }
+}
+
+/// Tulis simbol ujung relasi sebagai `<line>` dan `<circle>` SVG.
+fn svg_marker(svg: &mut String, m: &crate::diagram_notation::Marker, color: &str, bg: &str) {
+    for [a, b] in &m.lines {
+        svg.push_str(&format!(
+            "    <line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"{color}\" stroke-width=\"1.5\" />\n",
+            a.x, a.y, b.x, b.y
+        ));
+    }
+    if let Some((c, r)) = m.circle {
+        svg.push_str(&format!(
+            "    <circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{r:.1}\" fill=\"{bg}\" stroke=\"{color}\" stroke-width=\"1.5\" />\n",
+            c.x, c.y
+        ));
+    }
 }
 
 /// Render kartu tabel, header, dan daftar kolom.
@@ -987,5 +1025,57 @@ mod tests {
             },
         );
         assert!(!trans_svg.contains("id=\"background\""));
+    }
+
+    /// Diagram dua tabel dengan satu FK `child_table.parent_id -> parent_table.id`.
+    fn fk_state() -> DiagramState {
+        let parent = make_test_node(
+            "parent_table",
+            "parent_table",
+            egui::pos2(0.0, 0.0),
+            &[("id", "int", true, false)],
+        );
+        let child = make_test_node(
+            "child_table",
+            "child_table",
+            egui::pos2(400.0, 0.0),
+            &[
+                ("id", "int", true, false),
+                ("parent_id", "int", false, true),
+            ],
+        );
+        DiagramState {
+            nodes: vec![parent, child],
+            edges: vec![DiagramEdge {
+                source: "child_table".into(),
+                target: "parent_table".into(),
+                label: String::new(),
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn relations_group(svg: &str) -> &str {
+        let start = svg.find("<g id=\"relations\">").expect("relations group");
+        let end = start + svg[start..].find("</g>").expect("end of group");
+        &svg[start..end]
+    }
+
+    #[test]
+    fn svg_draws_crows_foot_markers() {
+        let mut state = fk_state();
+        state.relation_notation = crate::diagram_notation::RelationNotation::CrowsFoot;
+        let svg = diagram_to_svg(&state, &SvgOptions::from_state(&state));
+        let rel = relations_group(&svg);
+        assert!(rel.matches("<line").count() >= 3, "{rel}");
+    }
+
+    #[test]
+    fn svg_keeps_dots_by_default() {
+        let state = fk_state();
+        let svg = diagram_to_svg(&state, &SvgOptions::from_state(&state));
+        let rel = relations_group(&svg);
+        assert_eq!(rel.matches("<circle").count(), 2, "{rel}");
+        assert_eq!(rel.matches("<line").count(), 0, "{rel}");
     }
 }
