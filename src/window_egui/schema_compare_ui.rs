@@ -128,6 +128,10 @@ pub struct SchemaCompareTabState {
     pub(crate) compared: Option<Compared>,
     /// Skrip sudah dijalankan; Apply menunggu compare berikutnya.
     pub(crate) applied: bool,
+    /// Dialog "Save as Migration" terbuka dengan nama ini.
+    pub(crate) migration_name: Option<String>,
+    /// Id project tempat migrasi terakhir disimpan (tombol "Open Migrations").
+    pub(crate) saved_migration: Option<String>,
     source_pick: EndpointPick,
     target_pick: EndpointPick,
 }
@@ -176,6 +180,8 @@ impl SchemaCompareTabState {
             confirm: None,
             compared: None,
             applied: false,
+            migration_name: None,
+            saved_migration: None,
         }
     }
 
@@ -458,6 +464,10 @@ struct Actions {
     apply: bool,
     /// Jawaban dialog konfirmasi: `true` = jalankan snapshot di dialog.
     confirm_apply: Option<bool>,
+    save_migration: bool,
+    open_migrations: bool,
+    /// Jawaban dialog "Save as Migration": `true` = simpan.
+    migration_answer: Option<bool>,
 }
 
 /// Gambar tab Schema Compare yang aktif.
@@ -495,6 +505,15 @@ pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
         ))
         .show(ui, |ui| render_body(t, ui, tab_id, &mut st, &mut a));
 
+    if let Some(name) = st.migration_name.as_mut() {
+        let dir = super::project_ui::current_project(t).map(|p| {
+            crate::migrations::migrations_root(
+                &crate::directory::get_query_dir(),
+                Some(&p.query_folder),
+            )
+        });
+        a.migration_answer = render_migration_dialog(&ctx, tab_id, name, dir.as_deref());
+    }
     if let Some(confirm) = st.confirm.clone() {
         a.confirm_apply = render_confirm(&ctx, tab_id, &confirm);
     }
@@ -724,7 +743,7 @@ fn render_body(
     st: &mut SchemaCompareTabState,
     a: &mut Actions,
 ) {
-    let _ = t;
+    let has_project = super::project_ui::current_project(t).is_some();
     let ctx = ui.ctx().clone();
     let Some(result) = st.result.take() else {
         ui.add_space(tokens::SPACE_2XL);
@@ -873,6 +892,31 @@ fn render_body(
                 .clicked()
             {
                 a.save = true;
+            }
+            let empty = pair.up.statements.is_empty() && pair.down.statements.is_empty();
+            let button = ui.add_enabled(
+                has_project && !empty,
+                style::btn_secondary(format!("{} Save as Migration…", i::ICON_NOTE_ADD.codepoint)),
+            );
+            let button = if !has_project {
+                button.on_disabled_hover_text(
+                    "Choose a project first: migrations belong to a project",
+                )
+            } else {
+                button.on_disabled_hover_text("There are no statements to save")
+            };
+            if button.clicked() {
+                a.save_migration = true;
+            }
+            if st.saved_migration.is_some()
+                && ui
+                    .add(style::btn_secondary(format!(
+                        "{} Open Migrations",
+                        i::ICON_OPEN_IN_NEW.codepoint
+                    )))
+                    .clicked()
+            {
+                a.open_migrations = true;
             }
             if ui
                 .add(style::btn_secondary(format!(
@@ -1068,6 +1112,31 @@ fn apply_actions(t: &mut Tabular, ctx: &egui::Context, tab_id: usize, a: Actions
             start_apply(t, tab_id, confirm);
         }
     }
+    if a.save_migration
+        && let Some(st) = state_mut(t, tab_id)
+    {
+        st.migration_name = Some("schema_compare".to_string());
+    }
+    if let Some(answer) = a.migration_answer {
+        let name = state_mut(t, tab_id).and_then(|st| st.migration_name.take());
+        if answer && let Some(name) = name {
+            save_as_migration(t, tab_id, name);
+        }
+    }
+    if a.open_migrations {
+        let target = state_mut(t, tab_id).map(|st| (st.saved_migration.clone(), st.target.clone()));
+        if let Some((Some(project_id), target)) = target
+            && !super::migrations_ui::open_for(
+                t,
+                &project_id,
+                target.connection_id,
+                target.database,
+            )
+        {
+            t.toasts.error("The project no longer exists");
+        }
+        return;
+    }
     if !(a.copy || a.open_editor || a.save || a.apply) {
         return;
     }
@@ -1142,6 +1211,132 @@ fn request_apply(t: &mut Tabular, tab_id: usize, down: bool, target: &CompareSid
         }
         Err(e) => t.toasts.error(e),
     }
+}
+
+/// Dialog nama migrasi. `Some(true)` = simpan, `Some(false)` = batal.
+fn render_migration_dialog(
+    ctx: &egui::Context,
+    tab_id: usize,
+    name: &mut String,
+    dir: Option<&std::path::Path>,
+) -> Option<bool> {
+    let salt = format!("schema_compare_migration_{tab_id}");
+    let title = "Save as migration";
+    let mut result = None;
+    let mut close = false;
+    style::render_modal_backdrop(ctx, &salt, true);
+    egui::Window::new(title)
+        .id(egui::Id::new(("schema_compare_migration", tab_id)))
+        .title_bar(false)
+        .frame(style::modal_window_frame(ctx))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .default_width(420.0)
+        .show(ctx, |ui| {
+            style::render_modal_header(ui, title, &mut close);
+            style::modal_card_frame(ui.ctx()).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label("Name");
+                ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                ui.add_space(tokens::SPACE_XS);
+                let folder = dir
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_else(|| "Choose a project first".to_string());
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Writes <next version>_{}.up.sql and .down.sql to {folder}",
+                        crate::migrations::files::slugify(name)
+                    ))
+                    .size(tokens::TEXT_SMALL)
+                    .weak(),
+                );
+            });
+            ui.add_space(tokens::SPACE_MD);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(dir.is_some(), style::btn_primary_ctx(ui.ctx(), "Save"))
+                    .clicked()
+                {
+                    result = Some(true);
+                }
+                if ui.add(style::btn_secondary("Cancel")).clicked() {
+                    close = true;
+                }
+            });
+        });
+    if result.is_none() && (close || ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+        result = Some(false);
+    }
+    result
+}
+
+/// Simpan skrip Up/Down compare terakhir sebagai pasangan migrasi baru di
+/// folder project aktif. Tulis file di thread latar; gagal = toast error.
+fn save_as_migration(t: &mut Tabular, tab_id: usize, name: String) {
+    let Some(p) = super::project_ui::current_project(t).cloned() else {
+        t.toasts
+            .error("Choose a project first: migrations belong to a project");
+        return;
+    };
+    let Some((pair, source, target)) = state_mut(t, tab_id).and_then(|st| {
+        Some((
+            st.result.as_ref()?.1.clone(),
+            st.source.clone(),
+            st.target.clone(),
+        ))
+    }) else {
+        t.toasts.error("Compare first");
+        return;
+    };
+    let Some(db) = target
+        .connection_id
+        .and_then(|id| t.connections.iter().find(|c| c.id == Some(id)))
+        .map(|c| c.connection_type.clone())
+    else {
+        t.toasts.error("Choose a target connection first");
+        return;
+    };
+    let title = format!(
+        "From: {}\nTo: {}",
+        side_label(&t.connections, &source),
+        side_label(&t.connections, &target)
+    );
+    let (up, down) = crate::migrations::from_compare::migration_texts(&pair, &db, &title);
+    let dir = crate::migrations::migrations_root(
+        &crate::directory::get_query_dir(),
+        Some(&p.query_folder),
+    );
+    let project_id = p.id.clone();
+    t.spawn_then(
+        async move {
+            tokio::task::spawn_blocking(move || {
+                crate::migrations::files::write_new(&dir, &name, &up, &down)
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        },
+        move |t, result: Result<crate::migrations::MigrationFile, String>| match result {
+            Ok(f) => {
+                t.toasts.success(format!(
+                    "Saved migration {:06} {} in {}",
+                    f.version,
+                    f.name,
+                    f.up.parent()
+                        .map(|d| d.display().to_string())
+                        .unwrap_or_default()
+                ));
+                if let Some(st) = state_mut(t, tab_id) {
+                    st.saved_migration = Some(project_id);
+                }
+            }
+            Err(e) => {
+                log::warn!("[SCHEMA_COMPARE] save as migration failed: {e}");
+                t.toasts.error(format!("Could not save the migration: {e}"));
+            }
+        },
+    );
 }
 
 #[cfg(not(target_os = "ios"))]

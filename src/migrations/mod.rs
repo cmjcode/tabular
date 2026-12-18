@@ -5,6 +5,7 @@
 //! Headless: tidak pernah memakai `window_egui`.
 
 pub mod files;
+pub mod from_compare;
 pub mod history;
 pub mod run;
 pub mod status;
