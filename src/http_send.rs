@@ -254,7 +254,46 @@ fn failed(error: String, time_ms: u128) -> HttpClientResponse {
         time_ms,
         size_bytes: 0,
         error: Some(error),
+        ..Default::default()
     }
+}
+
+/// Batas byte body respons yang dibaca; sisanya dibuang dan respons ditandai
+/// `truncated`.
+pub const MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
+
+/// Baca body per potong sampai `cap` byte. Mengembalikan `(byte, terpotong)`;
+/// `terpotong` true bila server masih mengirim data setelah batas tercapai.
+/// Memori tidak tumbuh melewati `cap` karena potongan sisanya tidak disimpan.
+pub(crate) async fn read_body(
+    mut resp: reqwest::Response,
+    cap: usize,
+) -> Result<(Vec<u8>, bool), String> {
+    let mut out: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        let room = cap - out.len();
+        if chunk.len() > room {
+            out.extend_from_slice(&chunk[..room]);
+            return Ok((out, true));
+        }
+        out.extend_from_slice(&chunk);
+        if out.len() == cap {
+            // Tepat di batas: cek apakah masih ada data.
+            let more = resp.chunk().await.map_err(|e| e.to_string())?;
+            return Ok((out, more.is_some_and(|c| !c.is_empty())));
+        }
+    }
+    Ok((out, false))
+}
+
+/// Simpan salinan byte mentah bila body bukan teks: gambar, PDF,
+/// octet-stream, atau byte yang bukan UTF-8 valid.
+pub(crate) fn keep_raw_bytes(content_type: &str, bytes: &[u8]) -> bool {
+    let ct = content_type.trim().to_ascii_lowercase();
+    ct.starts_with("image/")
+        || ct.starts_with("application/pdf")
+        || ct.starts_with("application/octet-stream")
+        || std::str::from_utf8(bytes).is_err()
 }
 
 /// Susun `reqwest::Request` dari spec: method, URL, header, body, dan header
@@ -353,15 +392,32 @@ pub async fn send(client: &reqwest::Client, spec: RequestSpec) -> HttpClientResp
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("<binary>").to_string()))
                 .collect();
-            let body = response.text().await.unwrap_or_default();
+            let content_type = headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            let (bytes, truncated) = match read_body(response, MAX_BODY_BYTES).await {
+                Ok(r) => r,
+                Err(e) => {
+                    return failed(
+                        format!("Reading the response body failed: {e}"),
+                        start.elapsed().as_millis(),
+                    );
+                }
+            };
+            let body_bytes = keep_raw_bytes(&content_type, &bytes)
+                .then(|| std::sync::Arc::<[u8]>::from(bytes.as_slice()));
             HttpClientResponse {
                 status,
                 status_text,
-                size_bytes: body.len(),
-                body,
+                size_bytes: bytes.len(),
+                body: String::from_utf8_lossy(&bytes).into_owned(),
                 headers,
                 time_ms: start.elapsed().as_millis(),
                 error: None,
+                body_bytes,
+                truncated,
             }
         }
         Err(e) => failed(e, start.elapsed().as_millis()),
@@ -756,5 +812,96 @@ mod tests {
         });
         assert_eq!(resp.status, 0);
         assert!(resp.error.is_some());
+    }
+
+    /// Server satu-koneksi: baca header request, balas `response` apa adanya,
+    /// lalu tutup. Mengembalikan URL dasar `http://127.0.0.1:<port>/`.
+    pub(crate) fn serve_raw(response: Vec<u8>) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let _ = writer.write_all(&response);
+        });
+        url
+    }
+
+    fn http_ok(content_type: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn body_over_cap_is_truncated() {
+        let url = serve_raw(http_ok("text/plain", &[b'a'; 100]));
+        let (bytes, truncated) = crate::runtime::block_on(async move {
+            let resp = reqwest::Client::new().get(&url).send().await.unwrap();
+            read_body(resp, 10).await.unwrap()
+        })
+        .unwrap();
+        assert_eq!(bytes.len(), 10);
+        assert!(truncated);
+    }
+
+    #[test]
+    fn body_exactly_at_cap_is_not_truncated() {
+        let url = serve_raw(http_ok("text/plain", &[b'a'; 10]));
+        let (bytes, truncated) = crate::runtime::block_on(async move {
+            let resp = reqwest::Client::new().get(&url).send().await.unwrap();
+            read_body(resp, 10).await.unwrap()
+        })
+        .unwrap();
+        assert_eq!(bytes.len(), 10);
+        assert!(!truncated);
+    }
+
+    #[test]
+    fn binary_body_keeps_raw_bytes() {
+        let png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        let url = serve_raw(http_ok("image/png", &png));
+        let resp = send_blocking(RequestSpec {
+            url,
+            ..Default::default()
+        });
+        assert_eq!(resp.error, None);
+        assert_eq!(resp.body_bytes.as_deref().map(|b| b.len()), Some(8));
+        assert_eq!(resp.size_bytes, 8);
+        assert!(!resp.truncated);
+    }
+
+    #[test]
+    fn text_body_has_no_raw_copy() {
+        let url = serve_raw(http_ok("application/json", br#"{"a":1}"#));
+        let resp = send_blocking(RequestSpec {
+            url,
+            ..Default::default()
+        });
+        assert_eq!(resp.body, r#"{"a":1}"#);
+        assert!(resp.body_bytes.is_none());
+    }
+
+    #[test]
+    fn keep_raw_bytes_rules() {
+        assert!(keep_raw_bytes("image/png", b"x"));
+        assert!(keep_raw_bytes("Application/PDF", b"x"));
+        assert!(keep_raw_bytes("application/octet-stream", b"x"));
+        assert!(keep_raw_bytes("text/plain", &[0xff, 0xfe]));
+        assert!(!keep_raw_bytes("text/html; charset=utf-8", b"<p>"));
     }
 }

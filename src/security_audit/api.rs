@@ -471,6 +471,7 @@ pub fn no_redirect_send(spec: RequestSpec) -> HttpClientResponse {
             time_ms: 0,
             size_bytes: 0,
             error: Some("Could not start HTTP runtime".into()),
+            ..Default::default()
         })
 }
 
@@ -944,6 +945,7 @@ mod tests {
             time_ms: 1,
             size_bytes: body.len(),
             error: None,
+            ..Default::default()
         }
     }
 

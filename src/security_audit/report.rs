@@ -1205,6 +1205,7 @@ mod tests {
             time_ms: 1,
             size_bytes: 0,
             error: None,
+            ..Default::default()
         };
         let code = |t: &RepoTarget, _: &AtomicBool| {
             (

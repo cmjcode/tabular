@@ -574,6 +574,7 @@ mod tests {
             time_ms: 1,
             size_bytes: 0,
             error: None,
+            ..Default::default()
         }
     }
 
@@ -1247,6 +1248,7 @@ mod tests {
                 "error sending request for url (https://u:pw9zz@api.test/orders?api_key=KEY123abc)"
                     .into(),
             ),
+            ..Default::default()
         };
         let (run, _) = run_with(
             &request(vec![Scope::Api]),

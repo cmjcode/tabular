@@ -496,6 +496,7 @@ mod tests {
             time_ms: 1,
             size_bytes: 0,
             error: None,
+            ..Default::default()
         };
         crate::security_audit::api::collect(
             &[req],

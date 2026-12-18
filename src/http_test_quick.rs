@@ -889,6 +889,7 @@ mod tests {
             time_ms: 1,
             size_bytes: 0,
             error: None,
+            ..Default::default()
         };
         assert_eq!(
             find_token_target(&resp).as_deref(),
@@ -921,6 +922,7 @@ mod tests {
             time_ms: 1,
             size_bytes: body.len(),
             error: None,
+            ..Default::default()
         }
     }
 

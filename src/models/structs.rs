@@ -129,6 +129,7 @@ impl CodeLang {
 }
 
 /// Sent from the background thread back to the UI thread.
+#[derive(Debug, Clone, Default)]
 pub struct HttpClientResponse {
     pub status: u16,
     pub status_text: String,
@@ -137,6 +138,10 @@ pub struct HttpClientResponse {
     pub time_ms: u128,
     pub size_bytes: usize,
     pub error: Option<String>,
+    /// Byte mentah body bila bukan teks (gambar, PDF, octet-stream, UTF-8 rusak).
+    pub body_bytes: Option<Arc<[u8]>>,
+    /// Body dipotong di `http_send::MAX_BODY_BYTES`.
+    pub truncated: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -226,6 +231,13 @@ pub struct HttpClientState {
     /// Skipped during serialization — recreated at runtime.
     #[serde(skip)]
     pub response_receiver: Option<Arc<Mutex<mpsc::Receiver<HttpClientResponse>>>>,
+
+    /// Byte mentah body respons terakhir (hanya untuk konten biner).
+    #[serde(skip)]
+    pub response_bytes: Option<Arc<[u8]>>,
+    /// Respons terakhir dipotong di batas ukuran body.
+    #[serde(skip)]
+    pub response_truncated: bool,
 
     // ── Collection / Saved-request sidebar ───────────────────────────────────
     /// All imported/saved workspaces. Skipped from JSON (loaded separately).
@@ -326,6 +338,8 @@ impl Default for HttpClientState {
             ai: Default::default(),
             env_vars: Default::default(),
             response_receiver: None,
+            response_bytes: None,
+            response_truncated: false,
             workspaces: Vec::new(),
             collection_panel: crate::http_collection::CollectionPanelState::default(),
             saved_request_id: None,

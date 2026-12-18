@@ -4127,6 +4127,7 @@ mod tests {
             time_ms: 42,
             size_bytes: body.len(),
             error: None,
+            ..Default::default()
         }
     }
 

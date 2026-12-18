@@ -1128,6 +1128,7 @@ mod tests {
             time_ms: 1,
             size_bytes: body.len(),
             error: error.map(str::to_string),
+            ..Default::default()
         }
     }
 

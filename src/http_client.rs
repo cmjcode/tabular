@@ -3067,6 +3067,15 @@ fn render_response_panel(
             )
             .on_hover_text("Response body size");
         }
+        if state.response_truncated {
+            crate::window_egui::style::pill(
+                ui,
+                Some(egui_icons::icons::ICON_WARNING.codepoint),
+                "Truncated at 50 MB",
+                style::tone_color(&ctx, style::Tone::Warning),
+            )
+            .on_hover_text("The server sent more data; only the first 50 MB was read");
+        }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -3623,6 +3632,8 @@ fn apply_response(state: &mut HttpClientState, resp: HttpClientResponse) {
     }
     state.response_time_ms = Some(resp.time_ms);
     state.response_size_bytes = Some(resp.size_bytes);
+    state.response_bytes = resp.body_bytes;
+    state.response_truncated = resp.truncated;
 }
 
 fn maybe_beautify_json_response(headers: &[(String, String)], body: &str) -> Option<String> {
