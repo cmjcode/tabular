@@ -717,6 +717,128 @@ pub fn add_check_sql(
     ))
 }
 
+/// Kolom indeks: identifier polos dikutip, ekspresi (`lower(email)`) dan nama
+/// yang sudah dikutip dibiarkan apa adanya.
+fn index_column(db: &DatabaseType, col: &str) -> String {
+    let c = col.trim();
+    if !c.is_empty() && c.chars().all(|ch| ch.is_alphanumeric() || ch == '_') {
+        quote_ident(db, c)
+    } else {
+        c.to_string()
+    }
+}
+
+/// Nama indeks berkualifikasi schema tabelnya (PostgreSQL: indeks hidup di schema tabel).
+fn pg_index_name(table: &str, name: &str) -> String {
+    let db = DatabaseType::PostgreSQL;
+    match table.rsplit_once('.') {
+        Some((schema, _)) if !table.contains('"') => {
+            format!("{}.{}", quote_ident(&db, schema), quote_ident(&db, name))
+        }
+        _ => quote_ident(&db, name),
+    }
+}
+
+/// `CREATE [UNIQUE] INDEX` per dialek, tanpa `;` di akhir. `method` selain
+/// bawaan: PostgreSQL `USING gin`, MySQL `USING HASH`, MsSQL `CLUSTERED`.
+pub fn create_index_sql(
+    db: &DatabaseType,
+    table: &str,
+    name: &str,
+    columns: &[String],
+    unique: bool,
+    method: Option<&str>,
+) -> String {
+    let cols = columns
+        .iter()
+        .map(|c| index_column(db, c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let unique_sql = if unique { "UNIQUE " } else { "" };
+    let method = method.map(str::trim).filter(|m| !m.is_empty());
+    let table_q = quote_qualified(db, table);
+    let name_q = quote_ident(db, name);
+    match db {
+        DatabaseType::PostgreSQL => match method {
+            Some(m) => format!("CREATE {unique_sql}INDEX {name_q} ON {table_q} USING {m} ({cols})"),
+            None => format!("CREATE {unique_sql}INDEX {name_q} ON {table_q} ({cols})"),
+        },
+        DatabaseType::MySQL => match method {
+            Some(m) if !m.eq_ignore_ascii_case("btree") => format!(
+                "CREATE {unique_sql}INDEX {name_q} ON {table_q} ({cols}) USING {}",
+                m.to_ascii_uppercase()
+            ),
+            _ => format!("CREATE {unique_sql}INDEX {name_q} ON {table_q} ({cols})"),
+        },
+        DatabaseType::MsSQL => {
+            let clustered = if method.is_some_and(|m| m.eq_ignore_ascii_case("clustered")) {
+                "CLUSTERED "
+            } else {
+                ""
+            };
+            format!("CREATE {unique_sql}{clustered}INDEX {name_q} ON {table_q} ({cols})")
+        }
+        _ => format!("CREATE {unique_sql}INDEX {name_q} ON {table_q} ({cols})"),
+    }
+}
+
+/// `DROP INDEX` per dialek, tanpa `;`. MySQL/MsSQL butuh `ON tabel`.
+pub fn drop_index_sql(db: &DatabaseType, table: &str, name: &str) -> String {
+    match db {
+        DatabaseType::MySQL | DatabaseType::MsSQL => format!(
+            "DROP INDEX {} ON {}",
+            quote_ident(db, name),
+            quote_qualified(db, table)
+        ),
+        DatabaseType::PostgreSQL => format!("DROP INDEX {}", pg_index_name(table, name)),
+        _ => format!("DROP INDEX {}", quote_ident(db, name)),
+    }
+}
+
+/// Drop foreign key, tanpa `;`. SQLite tidak bisa: hasilnya komentar `-- manual:`.
+pub fn drop_foreign_key_sql(db: &DatabaseType, table: &str, name: &str) -> String {
+    let table_q = quote_qualified(db, table);
+    let name_q = quote_ident(db, name);
+    match db {
+        DatabaseType::SQLite => format!(
+            "-- manual: SQLite cannot drop foreign key {name} on {table}; rebuild the table"
+        ),
+        DatabaseType::MySQL => format!("ALTER TABLE {table_q} DROP FOREIGN KEY {name_q}"),
+        _ => format!("ALTER TABLE {table_q} DROP CONSTRAINT {name_q}"),
+    }
+}
+
+/// Drop procedure/function, tanpa `;`. Nama PostgreSQL boleh membawa argumen
+/// identitas (`s.f(integer)`), yang dibiarkan apa adanya. MsSQL tanpa
+/// `IF EXISTS` agar jalan juga di server lama.
+pub fn drop_routine_sql(
+    db: &DatabaseType,
+    name: &str,
+    kind: crate::schema_compare::RoutineKind,
+) -> String {
+    let what = match kind {
+        crate::schema_compare::RoutineKind::Procedure => "PROCEDURE",
+        crate::schema_compare::RoutineKind::Function => "FUNCTION",
+    };
+    let (head, args) = match name.find('(') {
+        Some(i) => (&name[..i], &name[i..]),
+        None => (name, ""),
+    };
+    match db {
+        DatabaseType::PostgreSQL => format!(
+            "DROP {what} IF EXISTS {}{}",
+            quote_qualified(db, head),
+            if args.is_empty() { "()" } else { args }
+        ),
+        DatabaseType::MySQL => format!("DROP {what} IF EXISTS {}", quote_qualified(db, head)),
+        DatabaseType::MsSQL => format!("DROP {what} {}", quote_qualified(db, head)),
+        _ => format!(
+            "-- manual: {} has no stored routines ({name})",
+            db.as_db_str()
+        ),
+    }
+}
+
 pub fn drop_trigger_sql(db: &DatabaseType, table: &str, trigger: &str) -> String {
     match db {
         DatabaseType::PostgreSQL => format!(
@@ -1236,5 +1358,102 @@ mod tests {
             "ALTER SCHEMA \"sales\" OWNER TO \"bob\";\nREVOKE ALL ON SCHEMA \"sales\" FROM \"app\";"
         );
         assert_eq!(drop_schema_sql("s", true), "DROP SCHEMA \"s\" CASCADE;");
+    }
+
+    #[test]
+    fn create_and_drop_index_per_dialect() {
+        let cols = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(
+            create_index_sql(&DatabaseType::PostgreSQL, "t", "ux", &cols, true, None),
+            r#"CREATE UNIQUE INDEX "ux" ON "t" ("a", "b")"#
+        );
+        assert_eq!(
+            create_index_sql(
+                &DatabaseType::PostgreSQL,
+                "t",
+                "ix",
+                &cols[..1],
+                false,
+                Some("gin")
+            ),
+            r#"CREATE INDEX "ix" ON "t" USING gin ("a")"#
+        );
+        assert_eq!(
+            create_index_sql(
+                &DatabaseType::MySQL,
+                "t",
+                "ix",
+                &cols[..1],
+                false,
+                Some("hash")
+            ),
+            "CREATE INDEX `ix` ON `t` (`a`) USING HASH"
+        );
+        // Ekspresi indeks PostgreSQL tidak dikutip ulang.
+        assert_eq!(
+            create_index_sql(
+                &DatabaseType::PostgreSQL,
+                "t",
+                "ix",
+                &["lower(email)".to_string()],
+                false,
+                None
+            ),
+            r#"CREATE INDEX "ix" ON "t" (lower(email))"#
+        );
+        assert_eq!(
+            drop_index_sql(&DatabaseType::MySQL, "t", "ux"),
+            "DROP INDEX `ux` ON `t`"
+        );
+        assert_eq!(
+            drop_index_sql(&DatabaseType::MsSQL, "t", "ux"),
+            "DROP INDEX [ux] ON [t]"
+        );
+        assert_eq!(
+            drop_index_sql(&DatabaseType::SQLite, "t", "ux"),
+            r#"DROP INDEX "ux""#
+        );
+        assert_eq!(
+            drop_index_sql(&DatabaseType::PostgreSQL, "s.t", "ux"),
+            r#"DROP INDEX "s"."ux""#
+        );
+    }
+
+    #[test]
+    fn drop_foreign_key_per_dialect() {
+        assert_eq!(
+            drop_foreign_key_sql(&DatabaseType::MySQL, "t", "fk"),
+            "ALTER TABLE `t` DROP FOREIGN KEY `fk`"
+        );
+        assert_eq!(
+            drop_foreign_key_sql(&DatabaseType::PostgreSQL, "t", "fk"),
+            r#"ALTER TABLE "t" DROP CONSTRAINT "fk""#
+        );
+        assert_eq!(
+            drop_foreign_key_sql(&DatabaseType::MsSQL, "t", "fk"),
+            "ALTER TABLE [t] DROP CONSTRAINT [fk]"
+        );
+        assert!(drop_foreign_key_sql(&DatabaseType::SQLite, "t", "fk").starts_with("-- manual:"));
+    }
+
+    #[test]
+    fn drop_routine_per_dialect() {
+        use crate::schema_compare::RoutineKind;
+        assert_eq!(
+            drop_routine_sql(
+                &DatabaseType::PostgreSQL,
+                "s.f(integer, text)",
+                RoutineKind::Function
+            ),
+            r#"DROP FUNCTION IF EXISTS "s"."f"(integer, text)"#
+        );
+        assert_eq!(
+            drop_routine_sql(&DatabaseType::MySQL, "p", RoutineKind::Procedure),
+            "DROP PROCEDURE IF EXISTS `p`"
+        );
+        assert_eq!(
+            drop_routine_sql(&DatabaseType::MsSQL, "p", RoutineKind::Procedure),
+            "DROP PROCEDURE [p]"
+        );
     }
 }

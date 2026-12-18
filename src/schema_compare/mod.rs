@@ -7,5 +7,6 @@ pub mod catalog_sql;
 pub mod diff;
 pub mod fetch;
 pub mod model;
+pub mod script;
 
 pub use model::*;

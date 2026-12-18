@@ -201,6 +201,8 @@ pub fn diff_schema(
         diff_table(&mut cx, s, d);
     }
 
+    recreate_dependent_views(&mut cx, source, target);
+
     for (kind, src, dst) in [
         (ObjectKind::View, &source.views, &target.views),
         (ObjectKind::Routine, &source.routines, &target.routines),
@@ -667,6 +669,88 @@ fn diff_checks(cx: &mut Ctx, table: &str, src: &[CheckDef], dst: &[CheckDef]) {
                 vec![format!("Only in target: {}", d.expression)],
                 None,
                 Some(ObjectSnapshot::Check(d.clone())),
+            );
+        }
+    }
+}
+
+/// Identifier (tanpa kutip, huruf kecil) yang muncul di teks definisi.
+pub(crate) fn definition_identifiers(text: &str) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let mut cur = String::new();
+    let mut in_literal = false;
+    for c in text.chars() {
+        if in_literal {
+            if c == '\'' {
+                in_literal = false;
+            }
+            continue;
+        }
+        if c == '\'' {
+            in_literal = true;
+        }
+        if c.is_alphanumeric() || c == '_' || c == '$' {
+            cur.extend(c.to_lowercase());
+        } else if !cur.is_empty() {
+            out.insert(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.insert(cur);
+    }
+    out
+}
+
+/// View yang sama di kedua sisi tetapi membaca tabel yang kolomnya diubah
+/// atau di-drop harus di-drop lalu dibuat ulang di sekitar perubahan itu.
+fn recreate_dependent_views(cx: &mut Ctx, source: &SchemaModel, target: &SchemaModel) {
+    if cx.src_db != cx.dst_db {
+        return;
+    }
+    let changed_tables: std::collections::BTreeSet<String> = cx
+        .out
+        .iter()
+        .filter(|c| {
+            c.key.kind == ObjectKind::Column
+                && matches!(c.kind, ChangeKind::Alter | ChangeKind::Drop)
+        })
+        .filter_map(|c| c.key.table.clone())
+        .collect();
+    if changed_tables.is_empty() {
+        return;
+    }
+    for (name, s) in &source.views {
+        let Some(d) = target
+            .views
+            .iter()
+            .find(|(k, _)| cx.name_key(k) == cx.name_key(name))
+            .map(|(_, v)| v)
+        else {
+            continue;
+        };
+        let same = normalize_definition(cx.src_db, &s.definition, cx.opts.ignore_whitespace)
+            == normalize_definition(cx.dst_db, &d.definition, cx.opts.ignore_whitespace);
+        if !same {
+            continue; // Alter biasa dari diff_definitions.
+        }
+        let idents = definition_identifiers(&d.definition);
+        let hits: Vec<&String> = changed_tables
+            .iter()
+            .filter(|t| {
+                let bare = t.rsplit('.').next().unwrap_or(t).to_lowercase();
+                idents.contains(&bare)
+            })
+            .collect();
+        if let Some(t) = hits.first() {
+            let detail = format!("Recreated because columns of {t} change");
+            cx.push(
+                ObjectKind::View,
+                None,
+                &d.name,
+                ChangeKind::Alter,
+                vec![detail],
+                Some(ObjectSnapshot::Definition(s.clone())),
+                Some(ObjectSnapshot::Definition(d.clone())),
             );
         }
     }
