@@ -76,7 +76,9 @@ pub fn skip_reason(
 pub enum RetryOn {
     /// Tidak ada response (koneksi, timeout).
     Error,
+    #[serde(rename = "status_5xx", alias = "status5xx", alias = "5xx")]
     Status5xx,
+    #[serde(rename = "status_429", alias = "status429", alias = "429")]
     Status429,
     AssertionFailed,
 }

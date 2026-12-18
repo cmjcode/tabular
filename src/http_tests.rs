@@ -1234,6 +1234,38 @@ pub fn lint(
         .collect();
     let order = suite.execution_order();
     let pos: HashMap<usize, usize> = order.iter().enumerate().map(|(p, &i)| (i, p)).collect();
+    // Kolom data set inline; data dari file tidak dibaca di sini (tanpa I/O),
+    // jadi variabel apa pun dianggap mungkin berasal dari file itu.
+    let data_columns: Vec<String> = suite
+        .data
+        .as_ref()
+        .map(|d| crate::http_test_data::columns(&d.rows))
+        .unwrap_or_default();
+    let data_from_file = suite
+        .data
+        .as_ref()
+        .is_some_and(|d| !d.file.trim().is_empty());
+    let data_provides = |v: &str| {
+        suite.data.is_some()
+            && (v == "iteration" || data_from_file || data_columns.iter().any(|c| c == v))
+    };
+    for col in &data_columns {
+        if crate::http_test_data::RESERVED_COLUMNS.contains(&col.as_str()) {
+            out.push(LintIssue {
+                level: LintLevel::Error,
+                step: None,
+                message: format!("Data column \"{col}\" is reserved by the runner; rename it"),
+            });
+        } else if suite_vars.contains(col) {
+            out.push(LintIssue {
+                level: LintLevel::Warning,
+                step: None,
+                message: format!(
+                    "Data column \"{col}\" overrides the suite variable of the same name in every iteration"
+                ),
+            });
+        }
+    }
     if suite.steps.iter().filter(|s| s.enabled).count() == 0 {
         out.push(LintIssue {
             level: LintLevel::Info,
@@ -1249,6 +1281,9 @@ pub fn lint(
         let d = &deps[i];
         for v in &d.uses {
             if v == "run_id" || suite_vars.contains(v) || known_vars.contains(v) {
+                continue;
+            }
+            if data_provides(v) {
                 continue;
             }
             if d.depends_on.iter().any(|&p| deps[p].provides.contains(v)) {
@@ -1324,6 +1359,7 @@ pub fn lint(
                 message,
             });
         }
+        out.extend(control_issues(suite, &pos, i));
         if let Some(c) = step.concurrent()
             && (c.count < 2 || c.count > MAX_CONCURRENCY || c.rounds > MAX_ROUNDS)
         {
@@ -1389,6 +1425,82 @@ pub fn lint(
         )
     });
     out.dedup();
+    out
+}
+
+/// Masalah `skip_if`, `retry`, dan assertion skema satu langkah.
+fn control_issues(suite: &HttpTestSuite, pos: &HashMap<usize, usize>, i: usize) -> Vec<LintIssue> {
+    use crate::http_test_control::{RetryOn, parse_condition_target};
+    let step = &suite.steps[i];
+    let mut out = Vec::new();
+    let mut push = |level: LintLevel, message: String| {
+        out.push(LintIssue {
+            level,
+            step: Some(i),
+            message,
+        })
+    };
+    if let Some(c) = &step.skip_if {
+        match parse_condition_target(&c.target) {
+            Err(m) => push(LintLevel::Error, m),
+            Ok(None) => {}
+            Ok(Some(id)) => match suite.steps.iter().position(|s| s.id == id) {
+                None => push(
+                    LintLevel::Error,
+                    format!("skip_if refers to unknown step '{id}'"),
+                ),
+                Some(j)
+                    if pos
+                        .get(&j)
+                        .is_none_or(|pj| pos.get(&i).is_some_and(|pi| pj >= pi)) =>
+                {
+                    push(
+                        LintLevel::Error,
+                        format!(
+                            "skip_if refers to step '{id}', which does not run before this step"
+                        ),
+                    )
+                }
+                Some(_) => {}
+            },
+        }
+    }
+    if let Some(r) = &step.retry {
+        if step.concurrent().is_some() {
+            push(
+                LintLevel::Error,
+                "Retry is not supported on concurrent steps; remove it or the concurrency".into(),
+            );
+        } else if step.is_db() {
+            push(
+                LintLevel::Info,
+                "Retry is ignored: database steps poll with wait_until_ms instead".into(),
+            );
+        } else if step.mutates()
+            && r.on.iter().any(|o| {
+                matches!(
+                    o,
+                    RetryOn::Status5xx | RetryOn::Status429 | RetryOn::AssertionFailed
+                )
+            })
+        {
+            push(
+                LintLevel::Warning,
+                format!(
+                    "Retrying a {} after a server answer: retrying a write can create duplicate data",
+                    step.request.method.label()
+                ),
+            );
+        }
+    }
+    for a in &step.assertions {
+        if a.op == AssertOp::MatchesSchema && serde_json::from_str::<Value>(&a.value).is_err() {
+            push(
+                LintLevel::Error,
+                format!("The schema of the check on {} is not valid JSON", a.target),
+            );
+        }
+    }
     out
 }
 
@@ -3569,6 +3681,18 @@ pub fn suite_outline(suite: &HttpTestSuite) -> String {
     if !vars.is_empty() {
         out.push_str(&format!("Variables: {}\n", vars.join(", ")));
     }
+    // Hanya nama kolom; nilai data tidak pernah masuk prompt.
+    if let Some(d) = &suite.data {
+        if d.file.trim().is_empty() {
+            out.push_str(&format!(
+                "Data: {} rows, columns: {} (one run per row, plus {{{{iteration}}}})\n",
+                d.rows.len(),
+                crate::http_test_data::columns(&d.rows).join(", ")
+            ));
+        } else {
+            out.push_str("Data: rows from file (one run per row, plus {{iteration}})\n");
+        }
+    }
     for i in suite.execution_order() {
         let s = &suite.steps[i];
         out.push_str(&format!(
@@ -3593,6 +3717,12 @@ pub fn suite_outline(suite: &HttpTestSuite) -> String {
         ));
         if let Some(c) = s.concurrent() {
             out.push_str(&format!(" (concurrent {} x {})", c.count(), c.rounds()));
+        }
+        if let Some(c) = &s.skip_if {
+            out.push_str(&format!(" (skip if {})", c.describe()));
+        }
+        if let Some(r) = &s.retry {
+            out.push_str(&format!(" (retry x{})", r.attempts));
         }
         let outs = step_outputs(s);
         if !outs.is_empty() {
@@ -3805,7 +3935,54 @@ fn parse_step(v: &Value, catalogs: &[FolderCatalog]) -> Option<HttpTestStep> {
         enabled: true,
         request_id,
         concurrency: parse_concurrency(v),
+        skip_if: parse_skip_if(v),
+        retry: parse_retry(v),
         ..Default::default()
+    })
+}
+
+/// `skip_if` dari AI: `{target, op, value}`.
+fn parse_skip_if(v: &Value) -> Option<Assertion> {
+    let c = v.get("skip_if")?;
+    let target = c.get("target")?.as_str()?.trim().to_string();
+    if target.is_empty() {
+        return None;
+    }
+    Some(Assertion {
+        target,
+        op: AssertOp::parse(c.get("op").and_then(Value::as_str).unwrap_or("")),
+        value: c.get("value").map(value_string).unwrap_or_default(),
+    })
+}
+
+/// `retry` dari AI: `{attempts, delay_ms, backoff, on}`; angka di luar
+/// rentang dijepit, pemicu yang tidak dikenal dibuang.
+fn parse_retry(v: &Value) -> Option<crate::http_test_control::RetryPolicy> {
+    use crate::http_test_control::{MAX_RETRY_ATTEMPTS, MAX_RETRY_DELAY_MS, RetryOn, RetryPolicy};
+    let r = v.get("retry")?;
+    let num = |k: &str| r.get(k).and_then(Value::as_f64);
+    let attempts = num("attempts").or_else(|| r.as_f64())?;
+    let on: Vec<RetryOn> = r
+        .get("on")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|o| serde_json::from_value(o.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(RetryPolicy {
+        attempts: attempts.clamp(1.0, f64::from(MAX_RETRY_ATTEMPTS)) as u8,
+        delay_ms: num("delay_ms")
+            .unwrap_or(0.0)
+            .clamp(0.0, MAX_RETRY_DELAY_MS as f64) as u64,
+        backoff: num("backoff").unwrap_or(1.0).clamp(1.0, 4.0) as f32,
+        on: if on.is_empty() {
+            RetryPolicy::default().on
+        } else {
+            on
+        },
     })
 }
 
@@ -4363,33 +4540,6 @@ mod tests {
     }
 
     #[test]
-    fn evaluates_assertions() {
-        let r = resp(201, r#"{"id": 9, "email": "a@b.c", "tags": []}"#);
-        let v = vars(&[("expected", "9")]);
-        let check = |target: &str, op: AssertOp, value: &str| {
-            evaluate(
-                &r,
-                &Assertion {
-                    target: target.into(),
-                    op,
-                    value: value.into(),
-                },
-                &v,
-            )
-            .passed
-        };
-        assert!(check("status", AssertOp::Equals, "201"));
-        assert!(!check("status", AssertOp::Equals, "200"));
-        assert!(check("json:$.id", AssertOp::Equals, "{{expected}}"));
-        assert!(check("json:$.email", AssertOp::Contains, "@"));
-        assert!(check("json:$.missing", AssertOp::NotExists, ""));
-        assert!(check("header:content-type", AssertOp::Contains, "json"));
-        assert!(check("time_ms", AssertOp::LessThan, "1000"));
-        assert!(check("json:$.email", AssertOp::Matches, r"^\w+@"));
-        assert!(!check("json:$.missing", AssertOp::Equals, ""));
-    }
-
-    #[test]
     fn schema_assertion_passes_and_fails_without_values() {
         let r = resp(200, r#"{"id":"7"}"#);
         let check = |schema: &str| {
@@ -4463,6 +4613,159 @@ mod tests {
         assert!(!missing.passed);
     }
 
+    // ─── Lint dan AI untuk data set, skip_if, retry ─────────────────────────
+
+    fn plain(id: &str, method: HttpMethod) -> HttpTestStep {
+        step(id, "", StepPhase::Test, method, "{{base}}/x")
+    }
+
+    fn cond(target: &str) -> Option<Assertion> {
+        Some(Assertion {
+            target: target.into(),
+            op: AssertOp::Equals,
+            value: "x".into(),
+        })
+    }
+
+    fn lint_texts(suite: &HttpTestSuite, level: LintLevel) -> Vec<String> {
+        lint(suite, &Default::default())
+            .into_iter()
+            .filter(|i| i.level == level)
+            .map(|i| i.message)
+            .collect()
+    }
+
+    #[test]
+    fn lint_reports_bad_skip_if_and_reserved_columns() {
+        let mut a = plain("a", HttpMethod::GET);
+        a.skip_if = cond("step:b.outcome"); // langkah yang berjalan nanti
+        let mut b = plain("b", HttpMethod::GET);
+        b.skip_if = cond("env"); // bukan var:/step:
+        let mut c = plain("c", HttpMethod::GET);
+        c.skip_if = cond("step:nope.status"); // id tidak dikenal
+        let mut d = plain("d", HttpMethod::GET);
+        d.skip_if = cond("var:mode"); // benar
+        d.assertions.push(Assertion {
+            target: "json:$".into(),
+            op: AssertOp::MatchesSchema,
+            value: "{not json".into(),
+        });
+        let mut e = plain("e", HttpMethod::GET);
+        e.concurrency = Some(Concurrency::default());
+        e.retry = Some(Default::default());
+        let suite = HttpTestSuite {
+            variables: vec![("base".into(), "http://h".into())],
+            steps: vec![a, b, c, d, e],
+            data: Some(crate::http_test_data::DataSet {
+                rows: vec![
+                    [("run_id", "1"), ("base", "http://other")]
+                        .into_iter()
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect(),
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let errors = lint_texts(&suite, LintLevel::Error);
+        let skip_errors = errors.iter().filter(|m| m.contains("skip_if")).count();
+        assert_eq!(skip_errors, 3, "{errors:?}");
+        assert!(errors.iter().any(|m| m.contains("run_id")), "{errors:?}");
+        assert!(errors.iter().any(|m| m.contains("schema")), "{errors:?}");
+        assert!(
+            errors.iter().any(|m| m.contains("concurrent")),
+            "{errors:?}"
+        );
+        let warnings = lint_texts(&suite, LintLevel::Warning);
+        assert!(
+            warnings.iter().any(|m| m.contains("\"base\"")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn lint_warns_on_retrying_writes() {
+        let policy = crate::http_test_control::RetryPolicy {
+            attempts: 2,
+            on: vec![crate::http_test_control::RetryOn::AssertionFailed],
+            ..Default::default()
+        };
+        let mut post = plain("p", HttpMethod::POST);
+        post.retry = Some(policy.clone());
+        let suite = HttpTestSuite {
+            variables: vec![("base".into(), "http://h".into())],
+            steps: vec![post],
+            ..Default::default()
+        };
+        let dup = |s: &HttpTestSuite| {
+            lint_texts(s, LintLevel::Warning)
+                .into_iter()
+                .filter(|m| m.contains("duplicate"))
+                .count()
+        };
+        assert_eq!(dup(&suite), 1);
+        let mut get = suite.clone();
+        get.steps[0].request.method = HttpMethod::GET;
+        assert_eq!(dup(&get), 0);
+        // Retry yang hanya untuk gangguan jaringan pada POST tidak diperingatkan.
+        let mut transport = suite.clone();
+        transport.steps[0].retry = Some(Default::default());
+        assert_eq!(dup(&transport), 0);
+    }
+
+    #[test]
+    fn outline_lists_columns_not_values() {
+        let mut s = plain("a", HttpMethod::GET);
+        s.skip_if = cond("var:mode");
+        s.retry = Some(crate::http_test_control::RetryPolicy {
+            attempts: 3,
+            ..Default::default()
+        });
+        let suite = HttpTestSuite {
+            name: "S".into(),
+            steps: vec![s],
+            data: Some(crate::http_test_data::DataSet {
+                rows: vec![
+                    [("password", "S3cret!"), ("email", "a@x")]
+                        .into_iter()
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect(),
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let out = suite_outline(&suite);
+        assert!(out.contains("columns: email, password"), "{out}");
+        assert!(out.contains("Data: 1 rows"), "{out}");
+        assert!(!out.contains("S3cret!"), "{out}");
+        assert!(!out.contains("a@x"), "{out}");
+        assert!(out.contains("skip if var:mode equals x"), "{out}");
+        assert!(out.contains("retry x3"), "{out}");
+    }
+
+    #[test]
+    fn parses_skip_if_and_retry_from_ai() {
+        let v = serde_json::json!({
+            "name": "List",
+            "method": "GET",
+            "url": "{{base}}/items",
+            "retry": {"attempts": 50, "delay_ms": -5, "backoff": 9, "on": ["status_5xx", "bogus"]},
+            "skip_if": {"target": "var:env", "op": "equals", "value": "prod"}
+        });
+        let s = parse_step_value(&v, &[]).expect("step");
+        let r = s.retry.expect("retry");
+        assert_eq!(r.attempts, 10);
+        assert_eq!(r.delay_ms, 0);
+        assert!((r.backoff - 4.0).abs() < f32::EPSILON);
+        assert_eq!(r.on, vec![crate::http_test_control::RetryOn::Status5xx]);
+        let c = s.skip_if.expect("skip_if");
+        assert_eq!(c.target, "var:env");
+        assert_eq!(c.value, "prod");
+        let none = parse_step_value(&serde_json::json!({"url": "{{base}}/x"}), &[]).unwrap();
+        assert!(none.retry.is_none() && none.skip_if.is_none());
+    }
+
     #[test]
     fn assert_op_parse_roundtrip() {
         for op in AssertOp::ALL {
@@ -4471,6 +4774,33 @@ mod tests {
         }
         assert_eq!(AssertOp::parse("json_schema"), AssertOp::MatchesSchema);
         assert_eq!(AssertOp::parse("schema"), AssertOp::MatchesSchema);
+    }
+
+    #[test]
+    fn evaluates_assertions() {
+        let r = resp(201, r#"{"id": 9, "email": "a@b.c", "tags": []}"#);
+        let v = vars(&[("expected", "9")]);
+        let check = |target: &str, op: AssertOp, value: &str| {
+            evaluate(
+                &r,
+                &Assertion {
+                    target: target.into(),
+                    op,
+                    value: value.into(),
+                },
+                &v,
+            )
+            .passed
+        };
+        assert!(check("status", AssertOp::Equals, "201"));
+        assert!(!check("status", AssertOp::Equals, "200"));
+        assert!(check("json:$.id", AssertOp::Equals, "{{expected}}"));
+        assert!(check("json:$.email", AssertOp::Contains, "@"));
+        assert!(check("json:$.missing", AssertOp::NotExists, ""));
+        assert!(check("header:content-type", AssertOp::Contains, "json"));
+        assert!(check("time_ms", AssertOp::LessThan, "1000"));
+        assert!(check("json:$.email", AssertOp::Matches, r"^\w+@"));
+        assert!(!check("json:$.missing", AssertOp::Equals, ""));
     }
 
     #[test]
