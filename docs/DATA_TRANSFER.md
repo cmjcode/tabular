@@ -251,8 +251,26 @@ the migrated target back into its original shape.
 
 - **Dependency order.** Statements run as: drop triggers, drop views, drop routines, drop foreign
   keys and checks, drop indexes, create / alter / drop tables, indexes, foreign keys, checks,
-  views, routines, triggers. A view that reads a table whose columns change is dropped and
-  re-created around the change.
+  routines, views, triggers. Views are ordered among themselves by the views they read (a view
+  over another view is created after it and dropped before it). A view that reads a table whose
+  columns change, or a view that is re-created, is dropped and re-created around the change,
+  and so is every view built on top of it.
+- **Schemas.** When you pick a schema on a side, objects are matched by their name inside that
+  schema, so `staging` and `prod` compare table by table. Table-level statements are qualified
+  with the target schema. View, routine and trigger definitions name their own schema, so when
+  the two schemas differ they become `-- manual:` lines.
+- **Fidelity.** MySQL string defaults are quoted, `AUTO_INCREMENT` and `ON UPDATE` are kept
+  (also when a column type changes: the whole column is rewritten with `MODIFY COLUMN`).
+  PostgreSQL sequence defaults become `serial`/`bigserial` and identity columns keep
+  `GENERATED ... AS IDENTITY`. Indexes keep descending columns, `INCLUDE` columns, partial
+  index predicates, MySQL prefix lengths and `FULLTEXT`/`SPATIAL`; an index that belongs to a
+  unique constraint is changed with `ADD/DROP CONSTRAINT`. `DEFINER=` is removed from MySQL
+  definitions so objects are created by the user who runs the script.
+- **MySQL database names.** The source database name is removed from view and routine text
+  (`` `shop`.orders `` becomes `orders`) so the script runs in a database with another name.
+  This is a plain text replacement and also changes the name inside string literals.
+- **Unreadable definitions.** An encrypted SQL Server object, or one your user cannot read,
+  has an empty definition. It becomes a `-- manual:` line and the target object is not dropped.
 - **Drops are off by default.** Objects that exist only in the target are listed as
   `-- skipped drop:` lines. Tick **Include drops** to put them in the script.
 - **Rollback and data.** The rollback re-creates a dropped column or table but not its data. Both
@@ -264,8 +282,12 @@ the migrated target back into its original shape.
 - **SQLite** cannot change foreign keys or checks of an existing table; those changes become
   `-- manual: rebuild table ...` lines.
 - **Apply to Target…** checks every statement against the target connection's Safety mode first.
-  Read-only refuses before anything runs; Confirm all writes asks once with the statement count;
-  a script that drops anything also asks you to type the database name. PostgreSQL, SQLite and
+  Read-only refuses before anything runs. Every apply opens a confirmation with the statement
+  count and the warnings; a script that drops anything also asks you to type the database name
+  (for SQLite, the file name). The confirmation runs exactly the script and target it was
+  opened for. Apply is disabled when the source, target, schema or object types changed since
+  the last Compare, and after a successful apply until you compare again. MySQL statements are
+  sent over the text protocol, since procedures and triggers cannot be prepared. PostgreSQL, SQLite and
   SQL Server run the whole script in one transaction (a failure applies nothing). MySQL commits
   each DDL statement, so it runs them one by one and reports how many were applied before a
   failure.

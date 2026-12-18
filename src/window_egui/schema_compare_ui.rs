@@ -42,7 +42,8 @@ pub enum CompareStatus {
     Applied(ApplyReport),
 }
 
-/// Dialog konfirmasi "Apply to Target" yang sedang terbuka.
+/// Dialog konfirmasi "Apply to Target" yang sedang terbuka. Membawa salinan
+/// statement dan target saat dialog dibuka; itulah yang dijalankan.
 #[derive(Clone, Debug)]
 pub(crate) struct ApplyConfirm {
     pub down: bool,
@@ -51,6 +52,54 @@ pub(crate) struct ApplyConfirm {
     /// Nama database tujuan yang harus diketik bila skrip men-drop sesuatu.
     pub expected_name: String,
     pub warnings: Vec<String>,
+    pub statements: Vec<String>,
+    pub target: CompareSide,
+}
+
+/// Sisi dan jenis objek yang dibaca compare terakhir.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Compared {
+    pub source: CompareSide,
+    pub target: CompareSide,
+    pub kinds: std::collections::BTreeSet<ObjectKind>,
+}
+
+/// Jenis objek yang dibaca untuk `kinds` (membuat tabel butuh kolom dan PK).
+pub(crate) fn compare_kinds(
+    kinds: &std::collections::BTreeSet<ObjectKind>,
+) -> std::collections::BTreeSet<ObjectKind> {
+    let mut out = kinds.clone();
+    if out.contains(&ObjectKind::Table) {
+        out.insert(ObjectKind::Column);
+        out.insert(ObjectKind::PrimaryKey);
+    }
+    out
+}
+
+/// Nama yang harus diketik untuk konfirmasi drop: database (SQLite: nama
+/// file, bukan path), lalu nama koneksi; tidak pernah kosong.
+pub(crate) fn expected_confirm_name(
+    db: Option<&DatabaseType>,
+    side_database: Option<&str>,
+    conn_database: &str,
+    conn_name: &str,
+) -> String {
+    let raw = side_database
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .or(Some(conn_database.trim()).filter(|d| !d.is_empty()));
+    let name = match raw {
+        Some(r) if matches!(db, Some(DatabaseType::SQLite)) => {
+            r.rsplit(['/', '\\']).next().unwrap_or(r).to_string()
+        }
+        Some(r) => r.to_string(),
+        None => conn_name.trim().to_string(),
+    };
+    if name.trim().is_empty() {
+        "target".to_string()
+    } else {
+        name
+    }
 }
 
 /// State tab Schema Compare (disimpan di `QueryTab::schema_compare_state`).
@@ -75,6 +124,10 @@ pub struct SchemaCompareTabState {
     /// Naik setiap compare baru; hasil job lama diabaikan.
     pub(crate) run_id: u64,
     pub(crate) confirm: Option<ApplyConfirm>,
+    /// Sisi dan jenis objek compare terakhir; Apply hanya bila masih sama.
+    pub(crate) compared: Option<Compared>,
+    /// Skrip sudah dijalankan; Apply menunggu compare berikutnya.
+    pub(crate) applied: bool,
     source_pick: EndpointPick,
     target_pick: EndpointPick,
 }
@@ -121,6 +174,8 @@ impl SchemaCompareTabState {
             task: None,
             run_id: 0,
             confirm: None,
+            compared: None,
+            applied: false,
         }
     }
 
@@ -131,8 +186,53 @@ impl SchemaCompareTabState {
         )
     }
 
+    /// Snapshot sisi dan jenis objek untuk compare yang akan dimulai.
+    pub(crate) fn compare_snapshot(&self) -> Compared {
+        Compared {
+            source: self.source.clone(),
+            target: self.target.clone(),
+            kinds: compare_kinds(&self.script_opts.kinds),
+        }
+    }
+
+    /// Alasan Apply tidak boleh jalan, atau `None`.
+    pub(crate) fn apply_blocker(&self) -> Option<&'static str> {
+        if self.is_running() {
+            return Some("Wait for the running job to finish");
+        }
+        let (Some(c), Some(_)) = (&self.compared, &self.result) else {
+            return Some("Compare first");
+        };
+        if c.source != self.source || c.target != self.target {
+            return Some("The source or target changed since the last compare. Compare again.");
+        }
+        // Mencentang jenis objek baru butuh membacanya dulu; menghapus
+        // centang hanya menyaring skrip.
+        if !self.script_opts.kinds.is_subset(&c.kinds) {
+            return Some("Object types were added since the last compare. Compare again.");
+        }
+        if self.applied {
+            return Some("The script was applied. Compare again before applying more.");
+        }
+        None
+    }
+
+    /// Catat hasil apply: setelah ada statement yang tersimpan, skrip ini
+    /// tidak lagi sesuai dengan target sampai compare berikutnya.
+    pub(crate) fn finish_apply(&mut self, report: &ApplyReport) {
+        if report.failed.is_none() || report.applied > 0 {
+            self.applied = true;
+        }
+    }
+
     /// Simpan hasil compare dan render skripnya.
-    pub(crate) fn set_result(&mut self, models: Arc<(SchemaModel, SchemaModel)>) {
+    pub(crate) fn set_result(
+        &mut self,
+        models: Arc<(SchemaModel, SchemaModel)>,
+        compared: Compared,
+    ) {
+        self.compared = Some(compared);
+        self.applied = false;
         self.models = Some(models);
         self.selected = None;
         self.recompute_scripts();
@@ -347,8 +447,8 @@ struct Actions {
     open_editor: bool,
     save: bool,
     apply: bool,
-    /// Jawaban dialog konfirmasi: `(jalankan, skrip Down)`.
-    confirm_apply: Option<(bool, bool)>,
+    /// Jawaban dialog konfirmasi: `true` = jalankan snapshot di dialog.
+    confirm_apply: Option<bool>,
 }
 
 /// Gambar tab Schema Compare yang aktif.
@@ -387,7 +487,7 @@ pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
         .show(ui, |ui| render_body(t, ui, tab_id, &mut st, &mut a));
 
     if let Some(confirm) = st.confirm.clone() {
-        a.confirm_apply = render_confirm(&ctx, tab_id, &confirm).map(|ok| (ok, confirm.down));
+        a.confirm_apply = render_confirm(&ctx, tab_id, &confirm);
     }
     if st.is_running() {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -745,11 +845,14 @@ fn render_body(
         ui.add_space(tokens::SPACE_MD);
         muted_label(ui, format!("{} statements", script.statements.len()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let has = !script.statements.is_empty() && !st.is_running();
-            if ui
-                .add_enabled(has, style::btn_danger_ctx(&ctx, "Apply to Target…"))
-                .clicked()
-            {
+            let blocker = st.apply_blocker();
+            let has = !script.statements.is_empty() && blocker.is_none();
+            let button = ui.add_enabled(has, style::btn_danger_ctx(&ctx, "Apply to Target…"));
+            let button = match blocker {
+                Some(reason) => button.on_disabled_hover_text(reason),
+                None => button,
+            };
+            if button.clicked() {
                 a.apply = true;
             }
             #[cfg(not(target_os = "ios"))]
@@ -782,6 +885,9 @@ fn render_body(
             }
         });
     });
+    if let Some(reason) = st.apply_blocker().filter(|_| !st.is_running()) {
+        muted_label(ui, format!("{} {reason}", i::ICON_INFO.codepoint));
+    }
     for w in &script.warnings {
         ui.colored_label(
             style::tone_color(&ctx, Tone::Warning),
@@ -884,21 +990,51 @@ fn render_confirm(ctx: &egui::Context, tab_id: usize, c: &ApplyConfirm) -> Optio
     result
 }
 
-/// Nama database tujuan untuk type-to-confirm.
-fn target_database_name(t: &Tabular, side: &CompareSide) -> String {
-    if let Some(db) = side.database.as_deref().filter(|d| !d.trim().is_empty()) {
-        return db.trim().to_string();
+/// Siapkan dialog konfirmasi: snapshot statement dan target dari compare
+/// terakhir. `Err` berisi alasan untuk toast.
+pub(crate) fn prepare_confirm(
+    st: &SchemaCompareTabState,
+    down: bool,
+    db: &DatabaseType,
+    mode: crate::connection_safety::SafetyMode,
+    target_label: String,
+    expected_name: String,
+) -> Result<ApplyConfirm, String> {
+    if let Some(reason) = st.apply_blocker() {
+        return Err(reason.to_string());
     }
-    side.connection_id
-        .and_then(|id| t.connections.iter().find(|c| c.id == Some(id)))
-        .map(|c| {
-            if c.database.trim().is_empty() {
-                c.name.clone()
-            } else {
-                c.database.trim().to_string()
-            }
-        })
-        .unwrap_or_default()
+    let (_, pair) = st.result.as_ref().ok_or("Compare first")?;
+    let compared = st.compared.as_ref().ok_or("Compare first")?;
+    let script = if down { &pair.down } else { &pair.up };
+    let pf = crate::schema_compare::apply::preflight(db, &script.statements, mode);
+    if let Some(reason) = pf.blocked {
+        return Err(reason);
+    }
+    if pf.statement_count == 0 {
+        return Err("Nothing to apply".to_string());
+    }
+    Ok(ApplyConfirm {
+        down,
+        target_label,
+        expected_name,
+        warnings: script.warnings.clone(),
+        statements: script.statements.clone(),
+        target: compared.target.clone(),
+        preflight: pf,
+    })
+}
+
+/// Nama database tujuan untuk type-to-confirm (tidak pernah kosong).
+fn target_database_name(t: &Tabular, side: &CompareSide) -> String {
+    let conn = side
+        .connection_id
+        .and_then(|id| t.connections.iter().find(|c| c.id == Some(id)));
+    expected_confirm_name(
+        conn.map(|c| &c.connection_type),
+        side.database.as_deref(),
+        conn.map(|c| c.database.as_str()).unwrap_or(""),
+        conn.map(|c| c.name.as_str()).unwrap_or(""),
+    )
 }
 
 fn apply_actions(t: &mut Tabular, ctx: &egui::Context, tab_id: usize, a: Actions) {
@@ -915,35 +1051,27 @@ fn apply_actions(t: &mut Tabular, ctx: &egui::Context, tab_id: usize, a: Actions
     {
         st.recompute_scripts();
     }
-    match a.confirm_apply {
-        Some((true, down)) => {
-            if let Some(st) = state_mut(t, tab_id) {
-                st.confirm = None;
-            }
-            // Arah skrip dari dialog, bukan pilihan Up/Down saat ini.
-            start_apply(t, tab_id, down, true);
+    if let Some(run) = a.confirm_apply {
+        let confirm = state_mut(t, tab_id).and_then(|st| st.confirm.take());
+        // Jalankan snapshot statement dan target dari dialog, bukan pilihan
+        // Up/Down atau target yang tampil sekarang.
+        if run && let Some(confirm) = confirm {
+            start_apply(t, tab_id, confirm);
         }
-        Some((false, _)) => {
-            if let Some(st) = state_mut(t, tab_id) {
-                st.confirm = None;
-            }
-        }
-        None => {}
     }
     if !(a.copy || a.open_editor || a.save || a.apply) {
         return;
     }
     let script = state_mut(t, tab_id).and_then(|st| {
-        let (_, pair) = st.result.as_ref()?;
-        let s = if st.show_down { &pair.down } else { &pair.up };
+        st.result.as_ref()?;
         let text = st
             .rendered
             .as_ref()
             .map(|(u, d)| if st.show_down { d.clone() } else { u.clone() })
             .unwrap_or_default();
-        Some((s.clone(), text, st.show_down, st.target.clone()))
+        Some((text, st.show_down, st.target.clone()))
     });
-    let Some((script, text, down, target)) = script else {
+    let Some((text, down, target)) = script else {
         return;
     };
     if a.copy {
@@ -971,18 +1099,13 @@ fn apply_actions(t: &mut Tabular, ctx: &egui::Context, tab_id: usize, a: Actions
         save_script(t, text.clone(), down);
     }
     if a.apply {
-        request_apply(t, tab_id, &script, down, &target);
+        request_apply(t, tab_id, down, &target);
     }
 }
 
-/// Langkah 1 apply: preflight dengan mode Safety koneksi tujuan.
-fn request_apply(
-    t: &mut Tabular,
-    tab_id: usize,
-    script: &crate::schema_compare::MigrationScript,
-    down: bool,
-    target: &CompareSide,
-) {
+/// Langkah 1 apply: preflight dengan mode Safety koneksi tujuan, lalu
+/// selalu buka dialog konfirmasi dengan snapshot skripnya.
+fn request_apply(t: &mut Tabular, tab_id: usize, down: bool, target: &CompareSide) {
     let Some(conn_id) = target.connection_id else {
         t.toasts.error("Choose a target connection first");
         return;
@@ -997,28 +1120,18 @@ fn request_apply(
         return;
     };
     let mode = t.connection_safety_mode(conn_id);
-    let pf = crate::schema_compare::apply::preflight(&db, &script.statements, mode);
-    if let Some(reason) = pf.blocked {
-        t.toasts.error(reason);
-        return;
-    }
-    if pf.statement_count == 0 {
-        t.toasts.info("Nothing to apply");
-        return;
-    }
-    if !pf.needs_confirmation() {
-        start_apply(t, tab_id, down, false);
-        return;
-    }
-    let confirm = ApplyConfirm {
-        down,
-        target_label: side_label(&t.connections, target),
-        expected_name: target_database_name(t, target),
-        warnings: script.warnings.clone(),
-        preflight: pf,
-    };
-    if let Some(st) = state_mut(t, tab_id) {
-        st.confirm = Some(confirm);
+    let label = side_label(&t.connections, target);
+    let expected = target_database_name(t, target);
+    let prepared = state_mut(t, tab_id)
+        .map(|st| prepare_confirm(st, down, &db, mode, label, expected))
+        .unwrap_or_else(|| Err("Compare first".to_string()));
+    match prepared {
+        Ok(confirm) => {
+            if let Some(st) = state_mut(t, tab_id) {
+                st.confirm = Some(confirm);
+            }
+        }
+        Err(e) => t.toasts.error(e),
     }
 }
 
@@ -1078,6 +1191,8 @@ mod tests {
     #[test]
     fn change_rows_filters_by_name_and_kind() {
         let diff = SchemaDiff {
+            source_schema: None,
+            target_schema: None,
             source_db: DatabaseType::PostgreSQL,
             target_db: DatabaseType::PostgreSQL,
             changes: vec![
@@ -1092,6 +1207,158 @@ mod tests {
         assert_eq!(change_rows(&diff, "IDX"), vec![1]);
         assert_eq!(change_rows(&diff, "index"), vec![1, 2]);
         assert_eq!(change_rows(&diff, "orders"), vec![3]);
+    }
+
+    fn side(id: i64) -> CompareSide {
+        CompareSide {
+            connection_id: Some(id),
+            database: Some(format!("db{id}")),
+            schema: None,
+        }
+    }
+
+    /// Tab yang sudah membandingkan source (t: id, note) dengan target (t: id).
+    fn compared_state() -> SchemaCompareTabState {
+        use crate::schema_compare::{ColumnDef, TableDef};
+        let col = |n: &str| ColumnDef {
+            name: n.into(),
+            data_type: "integer".into(),
+            nullable: true,
+            ..Default::default()
+        };
+        let mut src = SchemaModel::empty(DatabaseType::PostgreSQL);
+        let mut dst = SchemaModel::empty(DatabaseType::PostgreSQL);
+        src.tables.insert(
+            "t".into(),
+            TableDef {
+                name: "t".into(),
+                columns: vec![col("id"), col("note")],
+                ..Default::default()
+            },
+        );
+        dst.tables.insert(
+            "t".into(),
+            TableDef {
+                name: "t".into(),
+                columns: vec![col("id"), col("old")],
+                ..Default::default()
+            },
+        );
+        let mut st = SchemaCompareTabState::new(side(1), side(2));
+        st.script_opts.include_drops = true;
+        let snap = st.compare_snapshot();
+        st.set_result(Arc::new((src, dst)), snap);
+        st
+    }
+
+    #[test]
+    fn apply_is_blocked_when_sides_change_after_compare() {
+        let mut st = compared_state();
+        assert_eq!(st.apply_blocker(), None);
+        st.target = side(3);
+        assert!(st.apply_blocker().is_some());
+        st.target = side(2);
+        st.target.schema = Some("other".into());
+        assert!(st.apply_blocker().is_some());
+        st.target = side(2);
+        st.source.database = Some("elsewhere".into());
+        assert!(st.apply_blocker().is_some());
+    }
+
+    #[test]
+    fn apply_is_blocked_when_a_new_object_kind_is_ticked() {
+        let mut st = compared_state();
+        st.script_opts.kinds.remove(&ObjectKind::Index);
+        let snap = st.compare_snapshot();
+        let models = st.models.clone().expect("models");
+        st.set_result(models, snap);
+        assert_eq!(st.apply_blocker(), None);
+        st.script_opts.kinds.remove(&ObjectKind::View);
+        assert_eq!(
+            st.apply_blocker(),
+            None,
+            "unticking only filters the script"
+        );
+        st.script_opts.kinds.insert(ObjectKind::Index);
+        assert!(st.apply_blocker().is_some());
+    }
+
+    #[test]
+    fn apply_is_blocked_after_a_successful_apply() {
+        let mut st = compared_state();
+        st.finish_apply(&ApplyReport {
+            applied: 2,
+            failed: None,
+            atomic: true,
+        });
+        assert!(st.apply_blocker().is_some());
+        // Rollback atomik yang gagal tidak mengubah apa pun: Apply boleh lagi.
+        let mut st = compared_state();
+        st.finish_apply(&ApplyReport {
+            applied: 0,
+            failed: Some((0, "x".into(), "boom".into())),
+            atomic: true,
+        });
+        assert_eq!(st.apply_blocker(), None);
+    }
+
+    #[test]
+    fn confirm_applies_the_script_it_was_opened_for() {
+        use crate::connection_safety::SafetyMode;
+        let mut st = compared_state();
+        let (_, pair) = st.result.clone().expect("result");
+        assert_ne!(pair.up.statements, pair.down.statements);
+        st.show_down = true;
+        let c = prepare_confirm(
+            &st,
+            false,
+            &DatabaseType::PostgreSQL,
+            SafetyMode::Standard,
+            "target".into(),
+            "db2".into(),
+        )
+        .expect("confirm");
+        assert!(!c.down);
+        assert_eq!(c.statements, pair.up.statements);
+        assert_eq!(c.target, side(2));
+        assert!(c.preflight.needs_confirmation());
+        // Mengubah pilihan setelah dialog dibuka tidak mengubah snapshot.
+        st.target = side(9);
+        assert_eq!(c.target, side(2));
+        // Hasil basi tidak bisa dikonfirmasi.
+        assert!(
+            prepare_confirm(
+                &st,
+                false,
+                &DatabaseType::PostgreSQL,
+                SafetyMode::Standard,
+                "target".into(),
+                "db9".into(),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn expected_confirm_name_is_never_empty() {
+        let lite = DatabaseType::SQLite;
+        assert_eq!(
+            expected_confirm_name(Some(&lite), None, "/Users/me/data/shop.db", "Shop"),
+            "shop.db"
+        );
+        assert_eq!(
+            expected_confirm_name(Some(&lite), Some("C:\\data\\shop.db"), "", "Shop"),
+            "shop.db"
+        );
+        assert_eq!(
+            expected_confirm_name(Some(&DatabaseType::PostgreSQL), Some("shop"), "", "Shop"),
+            "shop"
+        );
+        assert_eq!(
+            expected_confirm_name(Some(&DatabaseType::PostgreSQL), None, " ", "Shop"),
+            "Shop"
+        );
+        assert!(!expected_confirm_name(None, None, "", "").trim().is_empty());
     }
 
     #[test]

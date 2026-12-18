@@ -21,8 +21,10 @@ yang bisa dijalankan serta skrip untuk membatalkannya.
    di `down`). Data yang dihancurkan `up` (kolom/tabel di-drop, tipe dipersempit) menjadi
    peringatan di kedua skrip; rollback tidak berpura-pura memulihkan data.
 3. **Urutan dependensi tetap:** drop trigger, drop view, drop routine, drop FK/check, drop
-   indeks, buat/ubah/drop tabel, indeks, FK, check, view, routine, trigger. View yang membaca
-   tabel yang kolomnya diubah atau di-drop dibuat ulang di sekitar perubahan itu.
+   indeks, buat/ubah/drop tabel, indeks, FK, check, routine, view, trigger. Routine dibuat
+   sebelum view (view boleh memanggil fungsi). View diurutkan topologis berdasarkan view lain
+   yang disebut definisinya. View yang membaca tabel yang kolomnya diubah atau di-drop, atau
+   view yang dibuat ulang, dibuat ulang di sekitar perubahan itu, secara transitif.
 4. **Definisi dinormalisasi** sebelum dibandingkan (spasi, `;` akhir, `DEFINER=`, `SQL SECURITY`,
    `ALGORITHM=UNDEFINED`, `CREATE OR REPLACE`, huruf di luar literal), sehingga database yang
    dibandingkan dengan dirinya sendiri selalu kosong.
@@ -36,6 +38,15 @@ yang bisa dijalankan serta skrip untuk membatalkannya.
    PostgreSQL, SQLite dan SQL Server menjalankan skrip dalam satu transaksi; MySQL satu per satu
    dan melaporkan berapa yang sudah tersimpan. "Apply to Target" di dialog Compare lama ikut
    lewat pemeriksaan yang sama.
+
+8. **Apply memakai snapshot.** Dialog konfirmasi menyimpan salinan statement dan target saat
+   dibuka; itulah yang dijalankan. Apply dimatikan bila sisi, schema atau jenis objek berubah
+   sejak compare terakhir, dan setelah apply berhasil sampai compare berikutnya. Setiap apply
+   butuh konfirmasi.
+9. **Dialog konfirmasi apply adalah modal sendiri**, bukan `style::confirm_dialog`: dialog ini
+   perlu menampilkan alasan Safety per judul, peringatan data, dan `type_to_confirm` di satu
+   kartu; `confirm_dialog` hanya punya satu pesan. Gayanya memakai helper modal yang sama
+   (`modal_window_frame`, `render_modal_header`, `modal_card_frame`).
 
 ## Konsekuensi
 

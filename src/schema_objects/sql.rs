@@ -700,10 +700,8 @@ pub fn add_check_sql(
     if expr.is_empty() {
         return Err("Check expression is required".to_string());
     }
-    let expr = expr
-        .strip_prefix('(')
-        .and_then(|e| e.strip_suffix(')'))
-        .unwrap_or(expr);
+    // Hanya kurung luar yang seimbang: `(a) or (b)` tetap utuh.
+    let expr = strip_outer_parens(expr);
     let constraint = if name.trim().is_empty() {
         String::new()
     } else {
@@ -715,6 +713,43 @@ pub fn add_check_sql(
         constraint,
         expr
     ))
+}
+
+/// Buang tanda kurung luar yang membungkus seluruh ekspresi: `((a > 0))` →
+/// `a > 0`; `(a) or (b)` tidak diubah.
+pub(crate) fn strip_outer_parens(expr: &str) -> String {
+    let mut e = expr.trim();
+    loop {
+        if !(e.starts_with('(') && e.ends_with(')')) {
+            return e.to_string();
+        }
+        // Pastikan kurung pertama menutup tepat di karakter terakhir.
+        let mut depth = 0i32;
+        let mut quote: Option<char> = None;
+        let mut closes_at_end = false;
+        for (i, c) in e.char_indices() {
+            match quote {
+                Some(q) if c == q => quote = None,
+                Some(_) => {}
+                None => match c {
+                    '\'' | '"' | '`' => quote = Some(c),
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            closes_at_end = i == e.len() - 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                },
+            }
+        }
+        if !closes_at_end {
+            return e.to_string();
+        }
+        e = e[1..e.len() - 1].trim();
+    }
 }
 
 /// Kolom indeks: identifier polos dikutip, ekspresi (`lower(email)`) dan nama
@@ -1104,6 +1139,16 @@ pub fn alter_type_sql(name: &str, is_domain: bool, edit: &TypeEdit) -> Result<St
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn add_check_keeps_balanced_parentheses() {
+        let sql = super::add_check_sql(&super::DatabaseType::PostgreSQL, "t", "c", "(a) or (b)")
+            .expect("check");
+        assert!(sql.contains("CHECK ((a) or (b))"), "{sql}");
+        let sql = super::add_check_sql(&super::DatabaseType::PostgreSQL, "t", "c", "((a > 0))")
+            .expect("check");
+        assert!(sql.contains("CHECK (a > 0)"), "{sql}");
+    }
+
     use super::*;
 
     const PG: DatabaseType = DatabaseType::PostgreSQL;

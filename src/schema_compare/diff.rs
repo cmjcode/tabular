@@ -104,6 +104,12 @@ pub struct SchemaDiff {
     pub source_db: DatabaseType,
     pub target_db: DatabaseType,
     pub changes: Vec<SchemaChange>,
+    /// Schema yang dipilih di sisi source (kunci objek relatif terhadapnya).
+    #[serde(default)]
+    pub source_schema: Option<String>,
+    /// Schema yang dipilih di sisi target; DDL tabel dikualifikasi dengannya.
+    #[serde(default)]
+    pub target_schema: Option<String>,
 }
 
 impl SchemaDiff {
@@ -224,6 +230,8 @@ pub fn diff_schema(
         source_db: source.db.clone(),
         target_db: target.db.clone(),
         changes,
+        source_schema: source.schema.clone(),
+        target_schema: target.schema.clone(),
     }
 }
 
@@ -357,7 +365,8 @@ fn diff_table(cx: &mut Ctx, s: &TableDef, d: &TableDef) {
             {
                 continue;
             }
-            if norm_default(&sc.default) != norm_default(&dc.default) {
+            if norm_default(&sc.default) != norm_default(&dc.default) || !column_attrs_match(sc, dc)
+            {
                 push_column_alter(cx, s, d, &sc.name, &dc.name, Vec::new());
             }
         }
@@ -390,6 +399,14 @@ fn diff_table(cx: &mut Ctx, s: &TableDef, d: &TableDef) {
     diff_checks(cx, table, &s.checks, &d.checks);
 }
 
+/// `AUTO_INCREMENT`, `ON UPDATE` dan identity sama.
+fn column_attrs_match(a: &ColumnDef, b: &ColumnDef) -> bool {
+    a.auto_increment == b.auto_increment
+        && a.on_update.as_deref().map(str::to_ascii_lowercase)
+            == b.on_update.as_deref().map(str::to_ascii_lowercase)
+        && a.identity == b.identity
+}
+
 fn norm_default(d: &Option<String>) -> Option<String> {
     d.as_deref()
         .map(|v| strip_outer_parens(v).trim().to_string())
@@ -415,6 +432,33 @@ fn push_column_alter(
             b.default.as_deref().unwrap_or("none"),
             a.default.as_deref().unwrap_or("none")
         ));
+    }
+    if cx.src_db == cx.dst_db
+        && let (Some(a), Some(b)) = (&sc, &dc)
+    {
+        if a.auto_increment != b.auto_increment {
+            details.push(format!(
+                "Auto increment: {} -> {}",
+                yes_no(b.auto_increment),
+                yes_no(a.auto_increment)
+            ));
+        }
+        if a.on_update.as_deref().map(str::to_ascii_lowercase)
+            != b.on_update.as_deref().map(str::to_ascii_lowercase)
+        {
+            details.push(format!(
+                "On update: {} -> {}",
+                b.on_update.as_deref().unwrap_or("none"),
+                a.on_update.as_deref().unwrap_or("none")
+            ));
+        }
+        if a.identity != b.identity {
+            details.push(format!(
+                "Identity: {} -> {}",
+                b.identity.as_deref().unwrap_or("none"),
+                a.identity.as_deref().unwrap_or("none")
+            ));
+        }
     }
     if details.is_empty() {
         return;
@@ -484,6 +528,43 @@ fn diff_indexes(cx: &mut Ctx, table: &str, src: &[IndexDef], dst: &[IndexDef]) {
                         d.method.as_deref().unwrap_or("btree"),
                         s.method.as_deref().unwrap_or("btree")
                     ));
+                }
+                if cx.src_db == cx.dst_db {
+                    let opt = |v: &Option<String>| v.clone().unwrap_or_else(|| "none".into());
+                    if s.kind != d.kind {
+                        details.push(format!("Kind: {} -> {}", opt(&d.kind), opt(&s.kind)));
+                    }
+                    if s.predicate.as_deref().map(str::trim)
+                        != d.predicate.as_deref().map(str::trim)
+                    {
+                        details.push(format!(
+                            "Where: {} -> {}",
+                            opt(&d.predicate),
+                            opt(&s.predicate)
+                        ));
+                    }
+                    if cx.names_key(&s.include) != cx.names_key(&d.include) {
+                        details.push(format!(
+                            "Include: ({}) -> ({})",
+                            d.include.join(", "),
+                            s.include.join(", ")
+                        ));
+                    }
+                    let options = |ix: &IndexDef| {
+                        (0..ix.columns.len())
+                            .map(|i| ix.column_option(i).trim().to_ascii_uppercase())
+                            .collect::<Vec<_>>()
+                    };
+                    if options(s) != options(d) {
+                        details.push("Column order or prefix length differs".into());
+                    }
+                    if s.constraint != d.constraint {
+                        details.push(format!(
+                            "Unique constraint: {} -> {}",
+                            yes_no(d.constraint),
+                            yes_no(s.constraint)
+                        ));
+                    }
                 }
                 if !details.is_empty() {
                     cx.push(
@@ -707,7 +788,9 @@ fn recreate_dependent_views(cx: &mut Ctx, source: &SchemaModel, target: &SchemaM
     if cx.src_db != cx.dst_db {
         return;
     }
-    let changed_tables: std::collections::BTreeSet<String> = cx
+    let bare = |n: &str| n.rsplit('.').next().unwrap_or(n).to_lowercase();
+    // Objek yang di-drop/diubah di target: nama bare -> alasan.
+    let mut changed: BTreeMap<String, String> = cx
         .out
         .iter()
         .filter(|c| {
@@ -715,43 +798,68 @@ fn recreate_dependent_views(cx: &mut Ctx, source: &SchemaModel, target: &SchemaM
                 && matches!(c.kind, ChangeKind::Alter | ChangeKind::Drop)
         })
         .filter_map(|c| c.key.table.clone())
+        .map(|t| (bare(&t), format!("columns of {t} change")))
         .collect();
-    if changed_tables.is_empty() {
+    let same_def = |cx: &Ctx, a: &DefinitionDef, b: &DefinitionDef| {
+        normalize_definition(cx.src_db, &a.definition, cx.opts.ignore_whitespace)
+            == normalize_definition(cx.dst_db, &b.definition, cx.opts.ignore_whitespace)
+    };
+    let find = |cx: &Ctx, map: &BTreeMap<String, DefinitionDef>, name: &str| {
+        map.iter()
+            .find(|(k, _)| cx.name_key(k) == cx.name_key(name))
+            .map(|(_, v)| v.clone())
+    };
+    // View target yang di-drop atau didefinisikan ulang juga memaksa view
+    // yang membacanya dibuat ulang.
+    for (name, d) in &target.views {
+        match find(cx, &source.views, name) {
+            Some(s) if same_def(cx, &s, d) => {}
+            _ => {
+                changed.insert(bare(name), format!("{name} is recreated"));
+            }
+        }
+    }
+    if changed.is_empty() {
         return;
     }
-    for (name, s) in &source.views {
-        let Some(d) = target
-            .views
-            .iter()
-            .find(|(k, _)| cx.name_key(k) == cx.name_key(name))
-            .map(|(_, v)| v)
-        else {
-            continue;
-        };
-        let same = normalize_definition(cx.src_db, &s.definition, cx.opts.ignore_whitespace)
-            == normalize_definition(cx.dst_db, &d.definition, cx.opts.ignore_whitespace);
-        if !same {
-            continue; // Alter biasa dari diff_definitions.
-        }
-        let idents = definition_identifiers(&d.definition);
-        let hits: Vec<&String> = changed_tables
-            .iter()
-            .filter(|t| {
-                let bare = t.rsplit('.').next().unwrap_or(t).to_lowercase();
-                idents.contains(&bare)
-            })
-            .collect();
-        if let Some(t) = hits.first() {
-            let detail = format!("Recreated because columns of {t} change");
+    let mut recreated: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // Tutup transitif: view di atas view yang dibuat ulang ikut dibuat ulang.
+    loop {
+        let mut progressed = false;
+        for (name, s) in &source.views {
+            if recreated.contains(name) {
+                continue;
+            }
+            let Some(d) = find(cx, &target.views, name) else {
+                continue;
+            };
+            if !same_def(cx, s, &d) {
+                continue; // Alter biasa dari diff_definitions.
+            }
+            let own = bare(name);
+            let idents = definition_identifiers(&d.definition);
+            let Some(reason) = changed
+                .iter()
+                .find(|(k, _)| **k != own && idents.contains(*k))
+                .map(|(_, r)| r.clone())
+            else {
+                continue;
+            };
             cx.push(
                 ObjectKind::View,
                 None,
                 &d.name,
                 ChangeKind::Alter,
-                vec![detail],
+                vec![format!("Recreated because {reason}")],
                 Some(ObjectSnapshot::Definition(s.clone())),
                 Some(ObjectSnapshot::Definition(d.clone())),
             );
+            recreated.insert(name.clone());
+            changed.insert(own, format!("{name} is recreated"));
+            progressed = true;
+        }
+        if !progressed {
+            break;
         }
     }
 }
@@ -898,7 +1006,7 @@ pub(crate) mod tests {
             name: name.into(),
             data_type: ty.into(),
             nullable: true,
-            default: None,
+            ..Default::default()
         }
     }
 
@@ -921,12 +1029,71 @@ pub(crate) mod tests {
         m
     }
 
+    #[test]
+    fn same_named_triggers_on_different_tables_stay_separate() {
+        use crate::schema_compare::fetch::trigger_key;
+        let pg = DatabaseType::PostgreSQL;
+        let trg = |table: &str, body: &str| DefinitionDef {
+            name: "trg".into(),
+            table: Some(table.into()),
+            routine_kind: None,
+            definition: format!("CREATE TRIGGER trg AFTER INSERT ON {table} {body}"),
+        };
+        let mut src = model(pg.clone(), vec![]);
+        let mut dst = model(pg, vec![]);
+        for (m, body2) in [
+            (&mut src, "EXECUTE FUNCTION f2()"),
+            (&mut dst, "EXECUTE FUNCTION old()"),
+        ] {
+            m.triggers
+                .insert(trigger_key("t1", "trg"), trg("t1", "EXECUTE FUNCTION f()"));
+            m.triggers
+                .insert(trigger_key("t2", "trg"), trg("t2", body2));
+        }
+        assert_eq!(src.triggers.len(), 2);
+        let diff = diff_schema(&src, &dst, &SchemaCompareOptions::default());
+        assert_eq!(diff.changes.len(), 1, "{:#?}", diff.changes);
+        assert_eq!(diff.changes[0].key.table.as_deref(), Some("t2"));
+        assert_eq!(diff.changes[0].kind, ChangeKind::Alter);
+    }
+
+    #[test]
+    fn index_option_and_column_attribute_changes_are_detected() {
+        let my = DatabaseType::MySQL;
+        let mut s = table("t", &[("id", "int")]);
+        let mut d = s.clone();
+        s.columns[0].auto_increment = true;
+        s.indexes.push(IndexDef {
+            name: "ix".into(),
+            columns: vec!["name".into()],
+            column_options: vec!["(10)".into()],
+            ..Default::default()
+        });
+        d.indexes.push(IndexDef {
+            name: "ix".into(),
+            columns: vec!["name".into()],
+            ..Default::default()
+        });
+        let diff = diff_schema(
+            &model(my.clone(), vec![s]),
+            &model(my, vec![d]),
+            &SchemaCompareOptions::default(),
+        );
+        let kinds: Vec<ObjectKind> = diff.changes.iter().map(|c| c.key.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![ObjectKind::Column, ObjectKind::Index],
+            "{:#?}",
+            diff.changes
+        );
+    }
+
     fn idx(name: &str, cols: &[&str], unique: bool) -> IndexDef {
         IndexDef {
             name: name.into(),
             columns: cols.iter().map(|c| c.to_string()).collect(),
             unique,
-            method: None,
+            ..Default::default()
         }
     }
 

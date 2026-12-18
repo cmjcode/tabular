@@ -7,8 +7,7 @@ use std::time::Instant;
 
 use super::Tabular;
 use super::background_tasks::{Snapshot, TaskOwner};
-use super::schema_compare_ui::{CompareStatus, SchemaCompareTabState};
-use crate::schema_compare::ObjectKind;
+use super::schema_compare_ui::{ApplyConfirm, CompareStatus, SchemaCompareTabState};
 use crate::schema_compare::fetch::{FetchScope, fetch_schema};
 
 fn state_mut(t: &mut Tabular, tab_id: usize) -> Option<&mut SchemaCompareTabState> {
@@ -25,12 +24,8 @@ pub(crate) fn start_compare(t: &mut Tabular, tab_id: usize) {
         return;
     };
     let (source, target) = (st.source.clone(), st.target.clone());
-    let mut kinds = st.script_opts.kinds.clone();
-    // Membuat tabel butuh kolom dan primary key-nya.
-    if kinds.contains(&ObjectKind::Table) {
-        kinds.insert(ObjectKind::Column);
-        kinds.insert(ObjectKind::PrimaryKey);
-    }
+    let snapshot = st.compare_snapshot();
+    let kinds = snapshot.kinds.clone();
     let endpoint = |t: &Tabular, side: &super::schema_compare_ui::CompareSide| {
         side.connection_id
             .and_then(|id| t.transfer_endpoint(id, side.database.as_deref().unwrap_or("")))
@@ -91,7 +86,7 @@ pub(crate) fn start_compare(t: &mut Tabular, tab_id: usize) {
                 return; // Compare yang lebih baru sudah dimulai.
             }
             match result {
-                Ok(models) => st.set_result(Arc::new(models)),
+                Ok(models) => st.set_result(Arc::new(models), snapshot),
                 Err(e) if e == "Cancelled" => st.status = CompareStatus::Idle,
                 Err(e) => {
                     log::warn!("[SCHEMA_COMPARE] compare failed: {e}");
@@ -102,22 +97,14 @@ pub(crate) fn start_compare(t: &mut Tabular, tab_id: usize) {
     );
 }
 
-/// Terapkan skrip Up (atau Down bila `down`) ke target. `confirmed` hanya
-/// `true` dari tombol konfirmasi; `apply_statements` memeriksa ulang mode
-/// Safety, jadi Read-only tetap ditolak.
-pub(crate) fn start_apply(t: &mut Tabular, tab_id: usize, down: bool, confirmed: bool) {
-    let Some(st) = state_mut(t, tab_id) else {
-        return;
-    };
-    let Some((_, pair)) = &st.result else {
-        return;
-    };
-    let statements = if down {
-        pair.down.statements.clone()
-    } else {
-        pair.up.statements.clone()
-    };
-    let target = st.target.clone();
+/// Terapkan snapshot dari dialog konfirmasi: statement dan target saat
+/// dialog dibuka, bukan state tab sekarang. Hanya dipanggil dari tombol
+/// konfirmasi; `apply_statements` memeriksa ulang mode Safety, jadi
+/// Read-only tetap ditolak.
+pub(crate) fn start_apply(t: &mut Tabular, tab_id: usize, confirm: ApplyConfirm) {
+    let ApplyConfirm {
+        statements, target, ..
+    } = confirm;
     let Some(conn_id) = target.connection_id else {
         return;
     };
@@ -132,7 +119,7 @@ pub(crate) fn start_apply(t: &mut Tabular, tab_id: usize, down: bool, confirmed:
     t.spawn_then(
         async move {
             let ep = ep.connect().await?;
-            crate::schema_compare::apply::apply_statements(&ep, &statements, mode, confirmed).await
+            crate::schema_compare::apply::apply_statements(&ep, &statements, mode, true).await
         },
         move |t, result| {
             let message = match &result {
@@ -149,7 +136,10 @@ pub(crate) fn start_apply(t: &mut Tabular, tab_id: usize, down: bool, confirmed:
             }
             if let Some(st) = state_mut(t, tab_id) {
                 st.status = match result {
-                    Ok(report) => CompareStatus::Applied(report),
+                    Ok(report) => {
+                        st.finish_apply(&report);
+                        CompareStatus::Applied(report)
+                    }
                     Err(e) => CompareStatus::Error(e),
                 };
             }

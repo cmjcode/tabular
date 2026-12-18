@@ -10,7 +10,9 @@ use super::model::*;
 use crate::data_transfer::catalog::{self, Endpoint};
 use crate::models::enums::DatabaseType;
 use crate::schema_objects::ResultSet;
-use crate::schema_objects::sql::{quote_ident, quote_qualified};
+use crate::schema_objects::sql::{quote_ident, quote_qualified, sql_literal};
+
+pub(crate) use crate::schema_objects::sql::strip_outer_parens;
 
 /// Cakupan pembacaan: jenis objek dan filter nama tabel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,42 +107,6 @@ fn index_method(raw: Option<String>) -> Option<String> {
     }
 }
 
-/// Buang tanda kurung luar yang membungkus seluruh ekspresi: `((a > 0))` → `a > 0`.
-pub(crate) fn strip_outer_parens(expr: &str) -> String {
-    let mut e = expr.trim();
-    loop {
-        if !(e.starts_with('(') && e.ends_with(')')) {
-            return e.to_string();
-        }
-        // Pastikan kurung pertama menutup tepat di karakter terakhir.
-        let mut depth = 0i32;
-        let mut quote: Option<char> = None;
-        let mut closes_at_end = false;
-        for (i, c) in e.char_indices() {
-            match quote {
-                Some(q) if c == q => quote = None,
-                Some(_) => {}
-                None => match c {
-                    '\'' | '"' | '`' => quote = Some(c),
-                    '(' => depth += 1,
-                    ')' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            closes_at_end = i == e.len() - 1;
-                            break;
-                        }
-                    }
-                    _ => {}
-                },
-            }
-        }
-        if !closes_at_end {
-            return e.to_string();
-        }
-        e = e[1..e.len() - 1].trim();
-    }
-}
-
 /// Ekspresi check PostgreSQL `CHECK ((a > 0))` → `a > 0`.
 fn strip_check_keyword(expr: &str) -> String {
     let t = expr.trim();
@@ -157,26 +123,134 @@ fn strip_check_keyword(expr: &str) -> String {
     strip_outer_parens(body)
 }
 
-/// Kunci tabel relatif ke schema yang dipilih, atau `None` bila di luar schema.
+/// Default, `AUTO_INCREMENT` dan `ON UPDATE` kolom MySQL dari `COLUMN_DEFAULT`
+/// (`None` = NULL) dan `EXTRA`.
+pub(crate) fn mysql_column_attrs(
+    raw_default: Option<&str>,
+    extra: &str,
+) -> (Option<String>, bool, Option<String>) {
+    let extra_lower = extra.to_ascii_lowercase();
+    let auto_increment = extra_lower.contains("auto_increment");
+    let on_update = extra_lower
+        .find("on update ")
+        .map(|i| extra[i + "on update ".len()..].trim().to_string())
+        .filter(|u| !u.is_empty());
+    let generated = extra_lower.contains("default_generated");
+    let default = raw_default.map(|d| {
+        let upper = d.trim().to_ascii_uppercase();
+        let bare_time = ["CURRENT_TIMESTAMP", "NOW(", "LOCALTIME", "LOCALTIMESTAMP"]
+            .iter()
+            .any(|k| upper.starts_with(k));
+        if generated {
+            // Ekspresi: CURRENT_TIMESTAMP boleh polos, selainnya wajib dalam kurung.
+            if bare_time {
+                d.trim().to_string()
+            } else {
+                format!("({})", d.trim())
+            }
+        } else if (upper.starts_with("B'") || upper.starts_with("X'")) && d.ends_with('\'') {
+            d.to_string()
+        } else {
+            sql_literal(&DatabaseType::MySQL, d)
+        }
+    });
+    (default, auto_increment, on_update)
+}
+
+/// `CHECK_CLAUSE` MySQL meng-escape kutip (`_utf8mb4\'a\'`); kembalikan teks SQL.
+pub(crate) fn mysql_unescape_check(clause: &str) -> String {
+    clause.replace("\\'", "'")
+}
+
+/// Kunci trigger di model: `tabel.nama` (nama trigger PostgreSQL unik per tabel).
+pub(crate) fn trigger_key(table: &str, name: &str) -> String {
+    format!("{table}.{name}")
+}
+
+/// Nama objek relatif ke schema yang dipilih (`staging.orders` → `orders`).
+pub(crate) fn scoped_key(db: &DatabaseType, name: &str, schema: Option<&str>) -> String {
+    let name = match db {
+        DatabaseType::MsSQL => name.strip_prefix("dbo.").unwrap_or(name),
+        _ => name,
+    };
+    match schema.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => name
+            .strip_prefix(&format!("{s}."))
+            .unwrap_or(name)
+            .to_string(),
+        None => name.to_string(),
+    }
+}
+
+/// Tambahkan satu baris query indeks ke tabel. Kolom: table, index, column,
+/// seq, unique, method, desc, include, predicate, constraint, sub_part.
+pub(crate) fn add_index_row(t: &mut TableDef, db: &DatabaseType, row: &[String]) {
+    let _ = db;
+    let index = cell_or_empty(row, 1);
+    let column = cell_or_empty(row, 2);
+    let desc = cell_or_empty(row, 6).eq_ignore_ascii_case("DESC");
+    let include = cell_or_empty(row, 7) == "YES";
+    let sub_part = cell(row, 10).filter(|s| s.chars().all(|c| c.is_ascii_digit()));
+    let option = match (sub_part, desc) {
+        (Some(n), true) => format!("({n}) DESC"),
+        (Some(n), false) => format!("({n})"),
+        (None, true) => " DESC".to_string(),
+        (None, false) => String::new(),
+    };
+    let pos = match t.indexes.iter().position(|i| i.name == index) {
+        Some(p) => p,
+        None => {
+            let raw = cell(row, 5);
+            let upper = raw.as_deref().unwrap_or("").trim().to_ascii_uppercase();
+            let (kind, method) = match upper.as_str() {
+                "FULLTEXT" | "SPATIAL" => (Some(upper.clone()), None),
+                _ => (None, index_method(raw)),
+            };
+            t.indexes.push(IndexDef {
+                name: index,
+                unique: cell_or_empty(row, 4) == "YES",
+                method,
+                kind,
+                predicate: cell(row, 8),
+                constraint: cell_or_empty(row, 9) == "YES",
+                ..Default::default()
+            });
+            t.indexes.len() - 1
+        }
+    };
+    let ix = &mut t.indexes[pos];
+    if include {
+        ix.include.push(column);
+    } else {
+        ix.columns.push(column);
+        ix.column_options.push(option);
+    }
+    if ix.column_options.iter().all(|o| o.is_empty()) {
+        ix.column_options.clear();
+    }
+}
+
+/// Kunci tabel relatif ke schema yang dipilih (`staging.orders` → `orders`,
+/// sehingga schema bernama beda tetap cocok), atau `None` bila di luar schema.
 fn key_in_scope(db: &DatabaseType, table: &str, schema: Option<&str>) -> Option<String> {
+    let schema = schema.map(str::trim).filter(|s| !s.is_empty());
+    let Some(schema) = schema else {
+        return Some(scoped_key(db, table, None));
+    };
+    if !matches!(db, DatabaseType::PostgreSQL | DatabaseType::MsSQL) {
+        return Some(table.to_string());
+    }
     let table = match db {
         DatabaseType::MsSQL => table.strip_prefix("dbo.").unwrap_or(table),
         _ => table,
-    };
-    let schema = schema.map(str::trim).filter(|s| !s.is_empty());
-    let Some(schema) = schema else {
-        return Some(table.to_string());
     };
     let default = matches!(
         (db, schema),
         (DatabaseType::PostgreSQL, "public") | (DatabaseType::MsSQL, "dbo")
     );
     match table.split_once('.') {
-        Some((s, _)) if s == schema => Some(table.to_string()),
+        Some((s, rest)) if s == schema => Some(rest.to_string()),
         None if default => Some(table.to_string()),
-        _ if !matches!(db, DatabaseType::PostgreSQL | DatabaseType::MsSQL) => {
-            Some(table.to_string())
-        }
         _ => None,
     }
 }
@@ -224,6 +298,8 @@ pub async fn fetch_schema(
     model.database = ep.database.clone();
     model.schema = scope.schema.clone();
 
+    // Kunci model -> nama tabel di katalog (untuk membaca kolomnya).
+    let mut catalog_names: BTreeMap<String, String> = BTreeMap::new();
     if scope.wants_tables() {
         for name in catalog::list_tables(ep).await? {
             check_cancel(cancel)?;
@@ -233,6 +309,7 @@ pub async fn fetch_schema(
             if !scope.table_passes(&key) {
                 continue;
             }
+            catalog_names.insert(key.clone(), name.clone());
             model.tables.insert(
                 key.clone(),
                 TableDef {
@@ -246,7 +323,7 @@ pub async fn fetch_schema(
     if matches!(db, DatabaseType::SQLite) {
         fetch_sqlite(ep, scope, cancel, &mut model).await?;
     } else {
-        fetch_catalog(ep, scope, cancel, &mut model).await?;
+        fetch_catalog(ep, scope, cancel, &mut model, &catalog_names).await?;
     }
     check_cancel(cancel)?;
     Ok(model)
@@ -257,8 +334,10 @@ async fn fetch_catalog(
     scope: &FetchScope,
     cancel: &AtomicBool,
     model: &mut SchemaModel,
+    catalog_names: &BTreeMap<String, String>,
 ) -> Result<(), String> {
     let db = model.db.clone();
+    let scoped = |name: &str| scoped_key(&db, name, scope.schema.as_deref());
     let database = ep.database.as_deref();
     let schema = scope.schema.as_deref();
     let with_columns = scope.wants(ObjectKind::Table) || scope.wants(ObjectKind::Column);
@@ -268,7 +347,11 @@ async fn fetch_catalog(
         let keys: Vec<String> = model.tables.keys().cloned().collect();
         for key in keys {
             check_cancel(cancel)?;
-            let cols = catalog::fetch_columns(ep, &key).await?;
+            let full = catalog_names
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| key.clone());
+            let cols = catalog::fetch_columns(ep, &full).await?;
             if let Some(t) = model.tables.get_mut(&key) {
                 if !with_pk || t.primary_key.is_empty() {
                     t.primary_key = cols
@@ -283,7 +366,7 @@ async fn fetch_catalog(
                         name: c.name,
                         data_type: c.data_type,
                         nullable: c.nullable,
-                        default: None,
+                        ..Default::default()
                     })
                     .collect();
             }
@@ -301,7 +384,20 @@ async fn fetch_catalog(
             };
             let col = cell_or_empty(row, 1);
             if let Some(c) = t.columns.iter_mut().find(|c| c.name == col) {
-                c.default = cell(row, 2);
+                if matches!(db, DatabaseType::MySQL) {
+                    // NULL dan string kosong berbeda: '' adalah default yang sah.
+                    let raw = row
+                        .get(2)
+                        .filter(|v| v.as_str() != crate::data_transfer::NULL_MARKER);
+                    let (default, auto_increment, on_update) =
+                        mysql_column_attrs(raw.map(String::as_str), &cell_or_empty(row, 3));
+                    c.default = default;
+                    c.auto_increment = auto_increment;
+                    c.on_update = on_update;
+                } else {
+                    c.default = cell(row, 2);
+                    c.identity = cell(row, 3);
+                }
             }
         }
     }
@@ -336,20 +432,10 @@ async fn fetch_catalog(
         )
         .await?;
         for row in &set.rows {
-            let index = cell_or_empty(row, 1);
             let Some(t) = table_mut(model, &cell_or_empty(row, 0)) else {
                 continue;
             };
-            let column = cell_or_empty(row, 2);
-            match t.indexes.iter_mut().find(|i| i.name == index) {
-                Some(i) => i.columns.push(column),
-                None => t.indexes.push(IndexDef {
-                    name: index,
-                    columns: vec![column],
-                    unique: cell_or_empty(row, 4) == "YES",
-                    method: index_method(cell(row, 5)),
-                }),
-            }
+            add_index_row(t, &db, row);
         }
     }
 
@@ -363,15 +449,7 @@ async fn fetch_catalog(
         .await?;
         for row in &set.rows {
             let name = cell_or_empty(row, 1);
-            let ref_table = cell_or_empty(row, 3);
-            let ref_table = if matches!(db, DatabaseType::MsSQL) {
-                ref_table
-                    .strip_prefix("dbo.")
-                    .map(str::to_string)
-                    .unwrap_or(ref_table)
-            } else {
-                ref_table
-            };
+            let ref_table = scoped(&cell_or_empty(row, 3));
             let Some(t) = table_mut(model, &cell_or_empty(row, 0)) else {
                 continue;
             };
@@ -405,9 +483,15 @@ async fn fetch_catalog(
             let Some(t) = table_mut(model, &cell_or_empty(row, 0)) else {
                 continue;
             };
+            let raw = cell_or_empty(row, 2);
+            let raw = if matches!(db, DatabaseType::MySQL) {
+                mysql_unescape_check(&raw)
+            } else {
+                raw
+            };
             t.checks.push(CheckDef {
                 name: cell_or_empty(row, 1),
-                expression: strip_check_keyword(&cell_or_empty(row, 2)),
+                expression: strip_check_keyword(&raw),
             });
         }
     }
@@ -423,7 +507,7 @@ async fn fetch_catalog(
         )
         .await?;
         for row in &set.rows {
-            let name = cell_or_empty(row, 0);
+            let name = scoped(&cell_or_empty(row, 0));
             model.views.insert(
                 name.clone(),
                 DefinitionDef {
@@ -445,7 +529,7 @@ async fn fetch_catalog(
         )
         .await?;
         for row in &set.rows {
-            let name = cell_or_empty(row, 0);
+            let name = scoped(&cell_or_empty(row, 0));
             let kind = if cell_or_empty(row, 1).eq_ignore_ascii_case("PROCEDURE") {
                 RoutineKind::Procedure
             } else {
@@ -477,13 +561,13 @@ async fn fetch_catalog(
         )
         .await?;
         for row in &set.rows {
-            let table = cell_or_empty(row, 1);
+            let table = scoped(&cell_or_empty(row, 1));
             if !scope.table_passes(&table) {
                 continue;
             }
             let name = cell_or_empty(row, 0);
             model.triggers.insert(
-                name.clone(),
+                trigger_key(&table, &name),
                 DefinitionDef {
                     name,
                     table: Some(table),
@@ -496,13 +580,10 @@ async fn fetch_catalog(
     Ok(())
 }
 
-/// Tabel di model berdasarkan nama dari katalog (MsSQL `dbo.` dibuang).
+/// Tabel di model berdasarkan nama dari katalog (relatif ke schema yang dipilih).
 fn table_mut<'a>(model: &'a mut SchemaModel, table: &str) -> Option<&'a mut TableDef> {
-    let key = match model.db {
-        DatabaseType::MsSQL => table.strip_prefix("dbo.").unwrap_or(table),
-        _ => table,
-    };
-    model.tables.get_mut(key)
+    let key = scoped_key(&model.db, table, model.schema.as_deref());
+    model.tables.get_mut(&key)
 }
 
 /// Buang kualifikasi `` `db`. `` dari definisi MySQL agar skrip bisa dijalankan
@@ -570,6 +651,7 @@ async fn fetch_sqlite(
                     data_type: cell_or_empty(row, 2),
                     nullable: cell_or_empty(row, 3) != "1",
                     default: cell(row, 4),
+                    ..Default::default()
                 });
             }
             pk.sort();
@@ -603,7 +685,7 @@ async fn fetch_sqlite(
                     name,
                     columns: cols.into_iter().map(|(_, c)| c).collect(),
                     unique: cell_or_empty(row, 2) == "1",
-                    method: None,
+                    ..Default::default()
                 });
             }
             table.indexes.sort_by(|a, b| a.name.cmp(&b.name));
@@ -678,7 +760,7 @@ async fn fetch_sqlite(
             }
             "trigger" if scope.wants(ObjectKind::Trigger) && scope.table_passes(&table) => {
                 model.triggers.insert(
-                    name.clone(),
+                    trigger_key(&table, &name),
                     DefinitionDef {
                         name,
                         table: Some(table),
@@ -853,7 +935,10 @@ pub(crate) mod tests {
         let user_id = orders.columns.iter().find(|c| c.name == "user_id").unwrap();
         assert_eq!(user_id.default, None);
         assert!(m.views.contains_key("v_orders"));
-        assert_eq!(m.triggers["trg_orders"].table.as_deref(), Some("orders"));
+        assert_eq!(
+            m.triggers["orders.trg_orders"].table.as_deref(),
+            Some("orders")
+        );
         assert!(m.routines.is_empty());
         // Indeks UNIQUE kolom ikut terbaca, primary key tidak.
         assert!(m.tables["users"].indexes.iter().all(|i| i.unique));
@@ -883,6 +968,133 @@ pub(crate) mod tests {
         let ep = sqlite_endpoint(SHOP).await;
         let r = fetch_schema(&ep, &FetchScope::default(), &AtomicBool::new(true)).await;
         assert_eq!(r, Err("Cancelled".to_string()));
+    }
+
+    fn row(cells: &[&str]) -> Vec<String> {
+        cells.iter().map(|c| c.to_string()).collect()
+    }
+
+    #[test]
+    fn mysql_default_literals_are_quoted_and_extras_read() {
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(
+            mysql_column_attrs(Some("active"), ""),
+            (s("'active'"), false, None)
+        );
+        assert_eq!(mysql_column_attrs(Some(""), ""), (s("''"), false, None));
+        assert_eq!(
+            mysql_column_attrs(Some("it's"), ""),
+            (s("'it''s'"), false, None)
+        );
+        assert_eq!(mysql_column_attrs(Some("0"), ""), (s("'0'"), false, None));
+        assert_eq!(
+            mysql_column_attrs(Some("b'1'"), ""),
+            (s("b'1'"), false, None)
+        );
+        assert_eq!(
+            mysql_column_attrs(None, "auto_increment"),
+            (None, true, None)
+        );
+        assert_eq!(
+            mysql_column_attrs(
+                Some("CURRENT_TIMESTAMP"),
+                "DEFAULT_GENERATED on update CURRENT_TIMESTAMP"
+            ),
+            (s("CURRENT_TIMESTAMP"), false, s("CURRENT_TIMESTAMP"))
+        );
+        assert_eq!(
+            mysql_column_attrs(Some("uuid()"), "DEFAULT_GENERATED"),
+            (s("(uuid())"), false, None)
+        );
+    }
+
+    #[test]
+    fn mysql_check_clause_is_unescaped() {
+        assert_eq!(
+            mysql_unescape_check(r"(`s` in (_utf8mb4\'a\',_utf8mb4\'b\'))"),
+            "(`s` in (_utf8mb4'a',_utf8mb4'b'))"
+        );
+    }
+
+    #[test]
+    fn triggers_are_keyed_by_table() {
+        assert_eq!(trigger_key("t1", "trg"), "t1.trg");
+        assert_ne!(trigger_key("t1", "trg"), trigger_key("t2", "trg"));
+    }
+
+    #[test]
+    fn schema_keys_are_relative_to_the_picked_schema() {
+        let pg = DatabaseType::PostgreSQL;
+        let ms = DatabaseType::MsSQL;
+        assert_eq!(scoped_key(&pg, "staging.orders", Some("staging")), "orders");
+        assert_eq!(scoped_key(&pg, "orders", Some("public")), "orders");
+        assert_eq!(scoped_key(&pg, "other.t", Some("staging")), "other.t");
+        assert_eq!(scoped_key(&ms, "dbo.orders", None), "orders");
+        assert_eq!(scoped_key(&ms, "sales.orders", Some("sales")), "orders");
+        assert_eq!(
+            key_in_scope(&pg, "staging.orders", Some("staging")).as_deref(),
+            Some("orders")
+        );
+        assert_eq!(
+            key_in_scope(&pg, "prod.orders", Some("prod")).as_deref(),
+            Some("orders")
+        );
+        assert_eq!(key_in_scope(&pg, "prod.orders", Some("staging")), None);
+    }
+
+    #[test]
+    fn index_rows_carry_kind_prefix_desc_include_and_predicate() {
+        let pg = DatabaseType::PostgreSQL;
+        let mut t = TableDef::default();
+        let n = crate::data_transfer::NULL_MARKER;
+        add_index_row(
+            &mut t,
+            &pg,
+            &row(&[
+                "t", "ix", "a", "1", "NO", "btree", "DESC", "NO", "(a > 0)", "NO", n,
+            ]),
+        );
+        add_index_row(
+            &mut t,
+            &pg,
+            &row(&[
+                "t", "ix", "b", "2", "NO", "btree", "", "YES", "(a > 0)", "NO", n,
+            ]),
+        );
+        add_index_row(
+            &mut t,
+            &pg,
+            &row(&[
+                "t", "t_a_key", "a", "1", "YES", "btree", "", "NO", n, "YES", n,
+            ]),
+        );
+        let ix = &t.indexes[0];
+        assert_eq!(ix.columns, vec!["a".to_string()]);
+        assert_eq!(ix.column_options, vec![" DESC".to_string()]);
+        assert_eq!(ix.include, vec!["b".to_string()]);
+        assert_eq!(ix.predicate.as_deref(), Some("(a > 0)"));
+        assert!(!ix.constraint);
+        assert!(t.indexes[1].constraint);
+
+        let my = DatabaseType::MySQL;
+        let mut t = TableDef::default();
+        add_index_row(
+            &mut t,
+            &my,
+            &row(&[
+                "t", "ft", "body", "1", "NO", "FULLTEXT", "", "NO", n, "NO", n,
+            ]),
+        );
+        add_index_row(
+            &mut t,
+            &my,
+            &row(&[
+                "t", "ix", "name", "1", "NO", "BTREE", "", "NO", n, "NO", "10",
+            ]),
+        );
+        assert_eq!(t.indexes[0].kind.as_deref(), Some("FULLTEXT"));
+        assert_eq!(t.indexes[0].method, None);
+        assert_eq!(t.indexes[1].column_options, vec!["(10)".to_string()]);
     }
 
     #[test]

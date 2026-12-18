@@ -21,8 +21,10 @@ pub struct Preflight {
 }
 
 impl Preflight {
+    /// Setiap apply skrip skema dikonfirmasi (narrowing tipe dan rebuild
+    /// tidak selalu terlihat sebagai drop); drop menambah type-to-confirm.
     pub fn needs_confirmation(&self) -> bool {
-        !self.confirmations.is_empty() || self.has_drops
+        self.statement_count > 0 || !self.confirmations.is_empty() || self.has_drops
     }
 }
 
@@ -106,6 +108,13 @@ impl ApplyReport {
     }
 }
 
+/// Statement yang harus dikirim lewat protokol teks. MySQL menolak
+/// `CREATE/DROP PROCEDURE|FUNCTION|TRIGGER` (dan statement lain) di protokol
+/// prepared statement (error 1295), jadi seluruh skrip MySQL dikirim sebagai teks.
+pub(crate) fn uses_text_protocol(db: &DatabaseType, sql: &str) -> bool {
+    matches!(db, DatabaseType::MySQL) && !sql.trim().is_empty()
+}
+
 /// DDL ikut transaksi (PostgreSQL, SQLite, MsSQL); MySQL melakukan commit
 /// implisit pada setiap DDL.
 pub fn transactional_ddl(db: &DatabaseType) -> bool {
@@ -162,7 +171,12 @@ pub async fn apply_statements(
     } else {
         let mut applied = 0;
         for (i, st) in runnable.iter().enumerate() {
-            if let Err(e) = ep.execute(std::slice::from_ref(st)).await {
+            let result = if uses_text_protocol(&db, st) {
+                ep.execute_text(st).await
+            } else {
+                ep.execute(std::slice::from_ref(st)).await
+            };
+            if let Err(e) = result {
                 return Ok(ApplyReport {
                     applied,
                     failed: Some((i, st.clone(), e)),
@@ -241,7 +255,7 @@ mod tests {
             "CREATE INDEX ix_a ON t (a)",
             "CREATE INDEX ix_b ON missing (b)",
         ]);
-        let r = apply_statements(&ep, &s, SafetyMode::Standard, false)
+        let r = apply_statements(&ep, &s, SafetyMode::Standard, true)
             .await
             .expect("report");
         assert!(r.atomic);
@@ -266,7 +280,42 @@ mod tests {
         assert!(pf.blocked.is_none());
         assert!(pf.needs_confirmation());
         let pf = preflight(&DatabaseType::PostgreSQL, &s[..1], SafetyMode::Standard);
-        assert!(!pf.has_drops && !pf.needs_confirmation());
+        assert!(!pf.has_drops);
+    }
+
+    #[test]
+    fn mysql_apply_uses_text_protocol() {
+        let my = DatabaseType::MySQL;
+        for sql in [
+            "CREATE PROCEDURE `p`() BEGIN SELECT 1; END",
+            "DROP TRIGGER IF EXISTS `trg`",
+            "ALTER TABLE `t` ADD COLUMN `a` int",
+        ] {
+            assert!(uses_text_protocol(&my, sql), "{sql}");
+        }
+        assert!(!uses_text_protocol(
+            &DatabaseType::PostgreSQL,
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'"
+        ));
+    }
+
+    #[tokio::test]
+    async fn every_apply_needs_confirmation() {
+        // Mempersempit tipe tidak terdeteksi sebagai drop, tetap harus dikonfirmasi.
+        let s = stmts(&["ALTER TABLE t ALTER COLUMN c TYPE smallint"]);
+        let pf = preflight(&DatabaseType::PostgreSQL, &s, SafetyMode::Standard);
+        assert!(!pf.has_drops);
+        assert!(pf.needs_confirmation());
+        let ep = sqlite_endpoint("CREATE TABLE t (a INT);").await;
+        let r = apply_statements(
+            &ep,
+            &stmts(&["CREATE INDEX ix_a ON t (a)"]),
+            SafetyMode::Standard,
+            false,
+        )
+        .await;
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(index_count(&ep).await, 0);
     }
 
     #[test]

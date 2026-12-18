@@ -50,7 +50,9 @@ fn pg_fk_action(col: &str) -> String {
     PG_FK_ACTION.replace("{c}", col)
 }
 
-/// Indeks selain primary key. Kolom: table, index, column, seq, unique (`YES`/`NO`), method.
+/// Indeks selain primary key. Kolom: table, index, column, seq, unique (`YES`/`NO`),
+/// method, desc (`DESC`/kosong), include (`YES`/`NO`), predicate, constraint
+/// (`YES` = milik constraint UNIQUE), sub_part (panjang prefix MySQL).
 pub fn indexes_sql(
     db: &DatabaseType,
     database: Option<&str>,
@@ -59,11 +61,17 @@ pub fn indexes_sql(
     match db {
         DatabaseType::PostgreSQL => Some(format!(
             "SELECT {tbl}, i.relname::text, pg_get_indexdef(x.indexrelid, k.n::int, true), \
-             k.n::text, CASE WHEN x.indisunique THEN 'YES' ELSE 'NO' END, am.amname::text \
+             k.n::text, CASE WHEN x.indisunique THEN 'YES' ELSE 'NO' END, am.amname::text, \
+             CASE WHEN k.n <= x.indnkeyatts AND (x.indoption[k.n - 1] & 1) = 1 \
+             THEN 'DESC' ELSE '' END, \
+             CASE WHEN k.n > x.indnkeyatts THEN 'YES' ELSE 'NO' END, \
+             pg_get_expr(x.indpred, x.indrelid), \
+             CASE WHEN EXISTS (SELECT 1 FROM pg_constraint pc WHERE pc.conindid = x.indexrelid \
+             AND pc.contype = 'u') THEN 'YES' ELSE 'NO' END, NULL::text \
              FROM pg_index x JOIN pg_class t ON t.oid = x.indrelid \
              JOIN pg_class i ON i.oid = x.indexrelid \
              JOIN pg_namespace n ON n.oid = t.relnamespace JOIN pg_am am ON am.oid = i.relam \
-             CROSS JOIN LATERAL generate_series(1, x.indnkeyatts::int) AS k(n) \
+             CROSS JOIN LATERAL generate_series(1, x.indnatts::int) AS k(n) \
              WHERE x.indisprimary = false AND t.relkind IN ('r', 'p') AND {f} \
              ORDER BY 1, 2, k.n",
             tbl = pg_name("n.nspname", "t.relname"),
@@ -71,20 +79,26 @@ pub fn indexes_sql(
         )),
         DatabaseType::MySQL => Some(format!(
             "SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME, CAST(SEQ_IN_INDEX AS CHAR), \
-             CASE WHEN NON_UNIQUE = 0 THEN 'YES' ELSE 'NO' END, INDEX_TYPE \
+             CASE WHEN NON_UNIQUE = 0 THEN 'YES' ELSE 'NO' END, INDEX_TYPE, \
+             CASE WHEN COLLATION = 'D' THEN 'DESC' ELSE '' END, 'NO', NULL, 'NO', \
+             CAST(SUB_PART AS CHAR) \
              FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = {} \
              AND INDEX_NAME <> 'PRIMARY' ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX",
             mysql_db(database)
         )),
         DatabaseType::MsSQL => Some(format!(
             "SELECT {tbl}, i.name, c.name, CAST(ic.key_ordinal AS varchar(10)), \
-             CASE WHEN i.is_unique = 1 THEN 'YES' ELSE 'NO' END, i.type_desc \
+             CASE WHEN i.is_unique = 1 THEN 'YES' ELSE 'NO' END, i.type_desc, \
+             CASE WHEN ic.is_descending_key = 1 THEN 'DESC' ELSE '' END, \
+             CASE WHEN ic.is_included_column = 1 THEN 'YES' ELSE 'NO' END, \
+             i.filter_definition, \
+             CASE WHEN i.is_unique_constraint = 1 THEN 'YES' ELSE 'NO' END, NULL \
              FROM sys.indexes i JOIN sys.tables t ON t.object_id = i.object_id \
              JOIN sys.schemas s ON s.schema_id = t.schema_id \
              JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
              JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
-             WHERE i.is_primary_key = 0 AND i.type > 0 AND ic.is_included_column = 0{f} \
-             ORDER BY 1, 2, ic.key_ordinal",
+             WHERE i.is_primary_key = 0 AND i.type > 0{f} \
+             ORDER BY 1, 2, ic.is_included_column, ic.key_ordinal, ic.index_column_id",
             tbl = mssql_name("s.name", "t.name"),
             f = mssql_schema_filter(schema)
         )),
@@ -326,7 +340,9 @@ pub fn triggers_sql(
     }
 }
 
-/// Default kolom (tidak dibawa `catalog::fetch_columns`). Kolom: table, column, default.
+/// Default dan atribut kolom (tidak dibawa `catalog::fetch_columns`). Kolom:
+/// table, column, default, extra (PostgreSQL: identity `ALWAYS`/`BY DEFAULT`;
+/// MySQL: `EXTRA`, mis. `auto_increment`, `DEFAULT_GENERATED on update ...`).
 pub fn column_defaults_sql(
     db: &DatabaseType,
     database: Option<&str>,
@@ -334,21 +350,23 @@ pub fn column_defaults_sql(
 ) -> Option<String> {
     match db {
         DatabaseType::PostgreSQL => Some(format!(
-            "SELECT {tbl}, a.attname::text, pg_get_expr(d.adbin, d.adrelid) \
-             FROM pg_attrdef d JOIN pg_class t ON t.oid = d.adrelid \
+            "SELECT {tbl}, a.attname::text, pg_get_expr(d.adbin, d.adrelid), \
+             CASE a.attidentity WHEN 'a' THEN 'ALWAYS' WHEN 'd' THEN 'BY DEFAULT' ELSE '' END \
+             FROM pg_attribute a JOIN pg_class t ON t.oid = a.attrelid \
              JOIN pg_namespace n ON n.oid = t.relnamespace \
-             JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum \
-             WHERE t.relkind IN ('r', 'p') AND NOT a.attisdropped AND {f} ORDER BY 1, 2",
+             LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+             WHERE t.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped \
+             AND (d.adbin IS NOT NULL OR a.attidentity <> '') AND {f} ORDER BY 1, 2",
             tbl = pg_name("n.nspname", "t.relname"),
             f = pg_schema_filter("n.nspname", schema)
         )),
         DatabaseType::MySQL => Some(format!(
-            "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_DEFAULT FROM information_schema.COLUMNS \
-             WHERE TABLE_SCHEMA = {} AND COLUMN_DEFAULT IS NOT NULL ORDER BY 1, 2",
+            "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_DEFAULT, EXTRA FROM information_schema.COLUMNS \
+             WHERE TABLE_SCHEMA = {} ORDER BY 1, 2",
             mysql_db(database)
         )),
         DatabaseType::MsSQL => Some(format!(
-            "SELECT {tbl}, c.name, dc.definition FROM sys.default_constraints dc \
+            "SELECT {tbl}, c.name, dc.definition, '' FROM sys.default_constraints dc \
              JOIN sys.tables t ON t.object_id = dc.parent_object_id \
              JOIN sys.schemas s ON s.schema_id = t.schema_id \
              JOIN sys.columns c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id \
@@ -396,6 +414,41 @@ mod tests {
             let sql = f(&DatabaseType::MsSQL, None, None).expect("mssql");
             assert!(sql.contains("OBJECT_DEFINITION"), "{sql}");
         }
+    }
+
+    #[test]
+    fn mysql_defaults_read_extra_for_every_column() {
+        let sql = column_defaults_sql(&DatabaseType::MySQL, None, None).expect("mysql");
+        assert!(sql.contains("EXTRA"), "{sql}");
+        assert!(!sql.contains("IS NOT NULL"), "{sql}");
+    }
+
+    #[test]
+    fn pg_defaults_read_identity() {
+        let sql = column_defaults_sql(&DatabaseType::PostgreSQL, None, None).expect("pg");
+        assert!(sql.contains("attidentity"), "{sql}");
+    }
+
+    #[test]
+    fn index_queries_carry_fidelity_columns() {
+        let pg = indexes_sql(&DatabaseType::PostgreSQL, None, None).expect("pg");
+        for needle in ["indpred", "indoption", "indnatts", "conindid"] {
+            assert!(pg.contains(needle), "{needle}: {pg}");
+        }
+        let my = indexes_sql(&DatabaseType::MySQL, None, None).expect("mysql");
+        for needle in ["SUB_PART", "COLLATION"] {
+            assert!(my.contains(needle), "{needle}: {my}");
+        }
+        let ms = indexes_sql(&DatabaseType::MsSQL, None, None).expect("mssql");
+        for needle in [
+            "is_included_column",
+            "filter_definition",
+            "is_unique_constraint",
+            "is_descending_key",
+        ] {
+            assert!(ms.contains(needle), "{needle}: {ms}");
+        }
+        assert!(!ms.contains("is_included_column = 0"), "{ms}");
     }
 
     #[test]

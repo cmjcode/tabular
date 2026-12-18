@@ -100,6 +100,36 @@ impl Endpoint {
         .map(|_| ())
     }
 
+    /// Jalankan satu statement lewat protokol teks. MySQL menolak sebagian DDL
+    /// (`CREATE/DROP PROCEDURE|FUNCTION|TRIGGER`) di protokol prepared
+    /// statement (error 1295); engine lain lewat [`Endpoint::execute`].
+    pub async fn execute_text(&self, sql: &str) -> Result<(), String> {
+        match &self.pool {
+            Some(DatabasePool::MySQL(p)) => {
+                let err = |e: sqlx::Error| e.to_string();
+                let mut c = p.acquire().await.map_err(err)?;
+                if let Some(db) = self
+                    .database
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                {
+                    let use_stmt = format!("USE `{}`", db.replace('`', "``"));
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(use_stmt))
+                        .execute(&mut *c)
+                        .await
+                        .map_err(err)?;
+                }
+                sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+                    .execute(&mut *c)
+                    .await
+                    .map_err(err)?;
+                Ok(())
+            }
+            _ => self.execute(&[sql.to_string()]).await,
+        }
+    }
+
     /// Jalankan `statements` dalam satu transaksi di satu koneksi: semuanya
     /// tersimpan atau tidak sama sekali. Statement diambil satu per satu dari
     /// iterator, jadi pemanggil bisa menyusunnya sambil jalan tanpa menahan
