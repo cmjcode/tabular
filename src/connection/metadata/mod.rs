@@ -21,9 +21,9 @@ pub(crate) use cache::fetch_and_cache_all_data;
 pub(crate) use staging::MetadataStaging;
 
 pub use databases::fetch_databases_background_task; // fully pub in original
-pub(crate) use databases::fetch_databases_from_connection_async;
 #[allow(deprecated)]
 pub(crate) use databases::fetch_databases_from_connection_blocking;
+pub(crate) use databases::fetch_databases_with_pool;
 
 pub(crate) use columns::fetch_columns_from_database;
 

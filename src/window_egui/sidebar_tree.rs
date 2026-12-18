@@ -1233,7 +1233,7 @@ impl super::Tabular {
                                     editor::switch_to_tab(self, existing_index);
                                 }
                             } else {
-                                editor::create_new_tab_with_connection_and_database(
+                                let tab_id = editor::create_new_tab_with_connection_and_database(
                                     self,
                                     tab_title.clone(),
                                     String::new(),
@@ -1243,36 +1243,13 @@ impl super::Tabular {
                                 self.current_connection_id = Some(connection_id);
                                 // Reset spreadsheet editing state when opening a collection
                                 self.reset_spreadsheet_state();
-                                if let Some((headers, data)) =
-                                    crate::driver_mongodb::sample_collection_documents(
-                                        self,
-                                        connection_id,
-                                        db_name,
-                                        &table_name,
-                                        100,
-                                    )
-                                {
-                                    self.current_table_headers = headers;
-                                    self.current_table_data = data.clone();
-                                    self.all_table_data = data;
-                                    self.current_table_name = tab_title;
-                                    self.total_rows = self.all_table_data.len();
-                                    self.current_page = 0;
-                                    if let Some(active_tab) =
-                                        self.query_tabs.get_mut(self.active_tab_index)
-                                    {
-                                        active_tab.result_headers =
-                                            self.current_table_headers.clone();
-                                        active_tab.result_rows = self.current_table_data.clone();
-                                        active_tab.result_all_rows = self.all_table_data.clone();
-                                        active_tab.result_table_name =
-                                            self.current_table_name.clone();
-                                        active_tab.is_table_browse_mode = self.is_table_browse_mode;
-                                        active_tab.current_page = self.current_page;
-                                        active_tab.page_size = self.page_size;
-                                        active_tab.total_rows = self.total_rows;
-                                    }
-                                }
+                                self.start_mongo_sample(
+                                    tab_id,
+                                    connection_id,
+                                    db_name.clone(),
+                                    table_name.clone(),
+                                    tab_title,
+                                );
                             }
                         } else {
                             self.toasts.error(

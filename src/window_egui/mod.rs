@@ -39,6 +39,7 @@ pub mod file_viewer_ui;
 mod folder_fetch_jobs;
 pub(crate) mod ui_tasks;
 mod redis_preview_jobs;
+mod mongo_sample_jobs;
 pub mod git_avatar;
 pub mod git_diff_view;
 pub(crate) mod git_graph_dialogs;

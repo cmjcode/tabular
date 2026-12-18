@@ -159,17 +159,14 @@ pub(crate) fn fetch_databases_from_connection_blocking(
 }
 
 // Async version to avoid creating a new runtime each call; preferred for internal use
-pub(crate) async fn fetch_databases_from_connection_async(
-    tabular: &mut window_egui::Tabular,
-    connection_id: i64,
-) -> Option<Vec<String>> {
-    let _connection = tabular
-        .connections
-        .iter()
-        .find(|c| c.id == Some(connection_id))?
-        .clone();
 
-    let pool = get_or_create_connection_pool(tabular, connection_id).await?;
+/// Daftar database lewat pool yang sudah ada; tanpa `Tabular`, jadi aman
+/// dipanggil dari task latar.
+pub(crate) async fn fetch_databases_with_pool(
+    connection: &models::structs::ConnectionConfig,
+    pool: models::enums::DatabasePool,
+) -> Option<Vec<String>> {
+    let connection_id = connection.id.unwrap_or_default();
     match pool {
         models::enums::DatabasePool::MySQL(mysql_pool) => {
             debug!(
@@ -380,7 +377,7 @@ pub(crate) async fn fetch_databases_from_connection_async(
             }
         }
         models::enums::DatabasePool::Plugin(plugin_pool) => {
-            crate::driver_api::cache::list_databases(&plugin_pool, &_connection.database).await
+            crate::driver_api::cache::list_databases(&plugin_pool, &connection.database).await
         }
         models::enums::DatabasePool::MongoDB(client) => match client.list_database_names().await {
             Ok(dbs) => Some(dbs),

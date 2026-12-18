@@ -1486,9 +1486,57 @@ impl super::Tabular {
         }
     }
 
+    /// Ambil daftar database koneksi di latar (timeout 10 detik) untuk dialog
+    /// Link Database. Hasil masuk `database_cache`, lalu dialog yang memilih
+    /// koneksi itu memuat ulang daftarnya pada frame berikutnya.
+    fn start_link_dialog_database_fetch(&mut self, conn_id: i64) {
+        let (Some(source), Some(conn)) = (
+            self.pool_source(conn_id),
+            self.connections
+                .iter()
+                .find(|c| c.id == Some(conn_id))
+                .cloned(),
+        ) else {
+            return;
+        };
+        self.spawn_then_once(
+            link_dialog_fetch_key(conn_id),
+            async move {
+                // Err = batas waktu habis; Ok(None) = tidak ada hasil.
+                let Ok(pool) = source.pool().await else {
+                    return Ok(None);
+                };
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    crate::connection::metadata::fetch_databases_with_pool(&conn, pool),
+                )
+                .await
+                .map_err(|_| ())
+            },
+            move |t, fetched: Result<Option<Vec<String>>, ()>| {
+                match fetched {
+                    Ok(Some(list)) if !list.is_empty() => {
+                        t.database_cache.insert(conn_id, list);
+                    }
+                    Err(()) => t
+                        .toasts
+                        .warning("Loading the database list timed out (10s)"),
+                    Ok(_) => log::warn!("[DIAGRAM_LINK] no databases returned for conn {conn_id}"),
+                }
+                for tab in &mut t.query_tabs {
+                    if let Some(st) = tab.diagram_state.as_mut()
+                        && st.link_modal_conn == Some(conn_id)
+                    {
+                        st.link_modal_db_options_for = None;
+                    }
+                }
+            },
+        );
+    }
+
     /// Daftar database sebuah koneksi untuk dialog Link Database: cache memori,
-    /// lalu cache SQLite lokal, terakhir query langsung (timeout 10 detik).
-    /// `force` melewati cache. Schema sistem disembunyikan.
+    /// lalu cache SQLite lokal. Bila belum ada (atau `force`), pengambilan
+    /// langsung dijalankan di latar. Schema sistem disembunyikan.
     fn databases_for_link_dialog(&mut self, conn_id: i64, force: bool) -> Vec<String> {
         const SYSTEM_DBS: &[&str] = &[
             "information_schema",
@@ -1500,7 +1548,7 @@ impl super::Tabular {
             "model",
             "msdb",
         ];
-        let mut dbs = if force {
+        let dbs = if force {
             None
         } else {
             self.database_cache
@@ -1512,27 +1560,12 @@ impl super::Tabular {
                         .filter(|d| !d.is_empty())
                 })
         };
-        if dbs.is_none()
-            && let Some(rt) = self.runtime.clone()
-        {
-            let fetched = rt.block_on(async {
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(10),
-                    crate::connection::metadata::fetch_databases_from_connection_async(
-                        self, conn_id,
-                    ),
-                )
-                .await
-            });
-            match fetched {
-                Ok(Some(list)) if !list.is_empty() => dbs = Some(list),
-                Ok(_) => log::warn!("[DIAGRAM_LINK] no databases returned for conn {conn_id}"),
-                Err(_) => self
-                    .toasts
-                    .warning("Loading the database list timed out (10s)"),
-            }
+        if dbs.is_none() || force {
+            self.start_link_dialog_database_fetch(conn_id);
         }
-        let mut dbs = dbs.unwrap_or_default();
+        let mut dbs = dbs
+            .or_else(|| self.database_cache.get(&conn_id).cloned())
+            .unwrap_or_default();
         if !dbs.is_empty() {
             self.database_cache.insert(conn_id, dbs.clone());
         }
@@ -1638,6 +1671,8 @@ impl super::Tabular {
             }
             _ => None,
         };
+        let fetching =
+            selected_conn.is_some_and(|cid| self.ui_task_running(&link_dialog_fetch_key(cid)));
 
         let Some(st) = self
             .query_tabs
@@ -1753,7 +1788,7 @@ impl super::Tabular {
                             ui.label("Database");
                             ui.horizontal(|ui| {
                                 let cid = st.link_modal_conn;
-                                let loading = cid != st.link_modal_db_options_for;
+                                let loading = cid != st.link_modal_db_options_for || fetching;
                                 let selected_text = if loading {
                                     egui::RichText::new("Loading…").weak()
                                 } else if st.link_modal_db.is_empty() {
@@ -1928,6 +1963,11 @@ pub(crate) fn upsert_progress(
         return;
     }
     steps.push(step);
+}
+
+/// Kunci task latar pengambilan daftar database dialog Link Database.
+fn link_dialog_fetch_key(conn_id: i64) -> String {
+    format!("link-dbs:{conn_id}")
 }
 
 #[cfg(test)]
