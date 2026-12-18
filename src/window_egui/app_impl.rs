@@ -5500,7 +5500,7 @@ impl App for Tabular {
 
         // Pemulihan sesi dijalankan sekali setelah preferensi dimuat (blok
         // lazy-load preferensi di atas), lalu sesi disimpan berkala.
-        crate::session_restore::restore_on_startup(self);
+        crate::session_restore::restore_on_startup(self, ctx);
         crate::session_restore::handle_close_request(self, ctx);
         crate::session_restore::render_close_tab_dialog(self, ctx);
         crate::session_restore::render_quit_dialog(self, ctx);

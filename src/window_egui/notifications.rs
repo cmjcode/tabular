@@ -85,6 +85,12 @@ pub struct ToastManager {
 }
 
 impl ToastManager {
+    /// Pesan yang sedang tampil (untuk test).
+    #[cfg(test)]
+    pub fn messages(&self) -> Vec<&str> {
+        self.toasts.iter().map(|t| t.message.as_str()).collect()
+    }
+
     pub fn push(&mut self, kind: ToastKind, message: impl Into<String>) {
         let message = message.into();
         if message.trim().is_empty() {

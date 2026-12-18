@@ -415,10 +415,20 @@ fn begin_load(t: &Tabular, st: &mut State, project: &crate::project::Project) {
 /// Tab yang sudah ada untuk project itu diaktifkan saja.
 pub fn open_for_active_project(t: &mut Tabular, ctx: &egui::Context) {
     super::project_ui::ensure_loaded(t);
-    let Some(p) = super::project_ui::active(t).cloned() else {
+    let Some(id) = super::project_ui::active(t).map(|p| p.id.clone()) else {
         t.toasts
             .error("Select a project first: a Security Audit belongs to a project.".to_string());
         return;
+    };
+    open_for_project(t, ctx, &id);
+}
+
+/// Buka tab Security Audit untuk `project_id` (dipakai juga pemulihan sesi).
+/// `false` bila project itu tidak ada.
+pub fn open_for_project(t: &mut Tabular, ctx: &egui::Context, project_id: &str) -> bool {
+    super::project_ui::ensure_loaded(t);
+    let Some(p) = t.projects.list.iter().find(|p| p.id == project_id).cloned() else {
+        return false;
     };
     if let Some(idx) = t.query_tabs.iter().position(|tab| {
         tab.security_audit_state
@@ -426,7 +436,7 @@ pub fn open_for_active_project(t: &mut Tabular, ctx: &egui::Context) {
             .is_some_and(|s| s.project_id == p.id)
     }) {
         crate::editor::switch_to_tab(t, idx);
-        return;
+        return true;
     }
     let mut st = load(ctx, &p.id);
     if st.project_id.is_none() {
@@ -446,6 +456,7 @@ pub fn open_for_active_project(t: &mut Tabular, ctx: &egui::Context) {
             project_id: p.id.clone(),
         });
     }
+    true
 }
 
 // ─── Job latar ──────────────────────────────────────────────────────────────

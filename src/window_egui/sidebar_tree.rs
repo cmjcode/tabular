@@ -57,6 +57,112 @@ impl super::Tabular {
             .find(|conn| conn.id == Some(connection_id))
             .map(|conn| conn.display_name())
     }
+    /// Buka (atau aktifkan) tab untuk koneksi: tab query, tab HTTP untuk
+    /// koneksi API, atau Redis browser. Dipakai klik koneksi di sidebar dan
+    /// pemulihan sesi. Mengembalikan `true` bila koneksinya API HTTP.
+    pub(crate) fn open_connection_tab(&mut self, connection_id: i64) -> bool {
+        // Find connection name and type for tab title & behavior
+        let (connection_name, connection_type, is_api_http) = self
+            .connections
+            .iter()
+            .find(|conn| conn.id == Some(connection_id))
+            .map(|conn| {
+                (
+                    conn.name.clone(),
+                    conn.connection_type.clone(),
+                    conn.connection_type == models::enums::DatabaseType::ApiHttp,
+                )
+            })
+            .unwrap_or_else(|| {
+                (
+                    format!("Connection {}", connection_id),
+                    models::enums::DatabaseType::SQLite,
+                    false,
+                )
+            });
+
+        let is_redis = connection_type == models::enums::DatabaseType::Redis;
+
+        // Check if there is already an open unsaved query tab for this connection
+        if let Some(existing_index) = editor::find_unsaved_query_tab_for_connection(
+            self,
+            connection_id,
+            is_api_http,
+            is_redis,
+        ) {
+            if existing_index != self.active_tab_index {
+                editor::switch_to_tab(self, existing_index);
+            }
+            self.current_connection_id = Some(connection_id);
+        } else {
+            // Create new tab with this connection pre-selected
+            let tab_title = if is_api_http || is_redis {
+                connection_name.clone()
+            } else {
+                format!("Query - {}", connection_name)
+            };
+
+            // If only an untouched blank "Untitled Query" tab is open, reuse it instead of spawning a 2nd tab
+            if let Some(blank_index) = editor::find_initial_blank_tab(self) {
+                if let Some(tab) = self.query_tabs.get_mut(blank_index) {
+                    tab.title = tab_title;
+                    tab.connection_id = Some(connection_id);
+                }
+                self.current_connection_id = Some(connection_id);
+            } else {
+                editor::create_new_tab_with_connection(
+                    self,
+                    tab_title,
+                    String::new(),
+                    Some(connection_id),
+                );
+            }
+
+            // For API-HTTP connections, set up the HTTP client state on the new tab
+            if is_api_http && let Some(tab) = self.query_tabs.get_mut(self.active_tab_index) {
+                // Load previously saved state if available, else use defaults
+                let state = crate::http_client::load_http_state(connection_id).unwrap_or_default();
+                tab.http_client_state = Some(state);
+            }
+
+            if is_redis {
+                let cached_state =
+                    crate::driver_redis::load_cached_redis_browser_state(self, connection_id);
+                if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index) {
+                    let mut redis_state = cached_state
+                        .or_else(|| {
+                            Some(crate::driver_redis::redis_browser_loading_state(
+                                "Loading Redis browser in background...",
+                            ))
+                        })
+                        .unwrap_or_default();
+                    redis_state.auto_refresh_enabled = true;
+                    redis_state.auto_refresh_interval_seconds =
+                        self.redis_browser_auto_refresh_default_seconds.max(1);
+                    tab.redis_browser_state = Some(redis_state);
+                }
+                if self.fetching_redis_browser.insert(connection_id)
+                    && let Some(sender) = &self.background_sender
+                {
+                    let _ = sender.send(models::enums::BackgroundTask::FetchRedisBrowserState {
+                        connection_id,
+                        database_name: None,
+                    });
+                }
+                self.query_message.clear();
+                self.current_table_headers.clear();
+                self.current_table_data.clear();
+                self.all_table_data.clear();
+                self.current_table_name.clear();
+                self.total_rows = 0;
+                self.current_page = 0;
+            }
+
+            debug!("Created new tab with connection ID: {}", connection_id);
+        }
+        is_api_http
+    }
+
     pub fn render_tree(
         &mut self,
         ui: &mut egui::Ui,
@@ -703,107 +809,7 @@ impl super::Tabular {
         }
 
         for connection_id in connection_click_requests {
-            // Find connection name and type for tab title & behavior
-            let (connection_name, connection_type, is_api_http) = self
-                .connections
-                .iter()
-                .find(|conn| conn.id == Some(connection_id))
-                .map(|conn| {
-                    (
-                        conn.name.clone(),
-                        conn.connection_type.clone(),
-                        conn.connection_type == models::enums::DatabaseType::ApiHttp,
-                    )
-                })
-                .unwrap_or_else(|| {
-                    (
-                        format!("Connection {}", connection_id),
-                        models::enums::DatabaseType::SQLite,
-                        false,
-                    )
-                });
-
-            let is_redis = connection_type == models::enums::DatabaseType::Redis;
-
-            // Check if there is already an open unsaved query tab for this connection
-            if let Some(existing_index) = editor::find_unsaved_query_tab_for_connection(
-                self,
-                connection_id,
-                is_api_http,
-                is_redis,
-            ) {
-                if existing_index != self.active_tab_index {
-                    editor::switch_to_tab(self, existing_index);
-                }
-                self.current_connection_id = Some(connection_id);
-            } else {
-                // Create new tab with this connection pre-selected
-                let tab_title = if is_api_http || is_redis {
-                    connection_name.clone()
-                } else {
-                    format!("Query - {}", connection_name)
-                };
-
-                // If only an untouched blank "Untitled Query" tab is open, reuse it instead of spawning a 2nd tab
-                if let Some(blank_index) = editor::find_initial_blank_tab(self) {
-                    if let Some(tab) = self.query_tabs.get_mut(blank_index) {
-                        tab.title = tab_title;
-                        tab.connection_id = Some(connection_id);
-                    }
-                    self.current_connection_id = Some(connection_id);
-                } else {
-                    editor::create_new_tab_with_connection(
-                        self,
-                        tab_title,
-                        String::new(),
-                        Some(connection_id),
-                    );
-                }
-
-                // For API-HTTP connections, set up the HTTP client state on the new tab
-                if is_api_http && let Some(tab) = self.query_tabs.get_mut(self.active_tab_index) {
-                    // Load previously saved state if available, else use defaults
-                    let state =
-                        crate::http_client::load_http_state(connection_id).unwrap_or_default();
-                    tab.http_client_state = Some(state);
-                }
-
-                if is_redis {
-                    let cached_state =
-                        crate::driver_redis::load_cached_redis_browser_state(self, connection_id);
-                    if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index) {
-                        let mut redis_state = cached_state
-                            .or_else(|| {
-                                Some(crate::driver_redis::redis_browser_loading_state(
-                                    "Loading Redis browser in background...",
-                                ))
-                            })
-                            .unwrap_or_default();
-                        redis_state.auto_refresh_enabled = true;
-                        redis_state.auto_refresh_interval_seconds =
-                            self.redis_browser_auto_refresh_default_seconds.max(1);
-                        tab.redis_browser_state = Some(redis_state);
-                    }
-                    if self.fetching_redis_browser.insert(connection_id)
-                        && let Some(sender) = &self.background_sender
-                    {
-                        let _ =
-                            sender.send(models::enums::BackgroundTask::FetchRedisBrowserState {
-                                connection_id,
-                                database_name: None,
-                            });
-                    }
-                    self.query_message.clear();
-                    self.current_table_headers.clear();
-                    self.current_table_data.clear();
-                    self.all_table_data.clear();
-                    self.current_table_name.clear();
-                    self.total_rows = 0;
-                    self.current_page = 0;
-                }
-
-                debug!("Created new tab with connection ID: {}", connection_id);
-            }
+            let is_api_http = self.open_connection_tab(connection_id);
 
             // If connection had previously failed, clear error and retry connecting
             if self.connection_errors.contains_key(&connection_id) {

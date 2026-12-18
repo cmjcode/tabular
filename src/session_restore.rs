@@ -507,7 +507,7 @@ pub fn saved_window_geometry() -> Option<WindowGeometry> {
 
 /// Pulihkan tab dari sesi sebelumnya. Hanya dijalankan sekali, dan hanya jika
 /// user belum mulai bekerja di tab awal yang kosong.
-pub fn restore_on_startup(tabular: &mut Tabular) {
+pub fn restore_on_startup(tabular: &mut Tabular, ctx: &egui::Context) {
     if tabular.session_restore_done {
         return;
     }
@@ -528,58 +528,71 @@ pub fn restore_on_startup(tabular: &mut Tabular) {
     if !untouched_start {
         return;
     }
-
     tabular.query_tabs.clear();
     tabular.active_tab_index = 0;
+    restore_tabs(tabular, ctx, &snap);
+}
+
+/// Buka ulang semua tab `snap` (dipanggil dengan daftar tab kosong).
+fn restore_tabs(tabular: &mut Tabular, ctx: &egui::Context, snap: &SessionSnapshot) {
     let mut restored_drafts = 0;
-    for saved in &snap.tabs {
-        if saved.viewer {
-            // File yang sudah tidak ada dilewati diam-diam.
-            if let Some(path) = saved.file_path.as_deref().map(std::path::Path::new)
-                && path.is_file()
-            {
-                crate::window_egui::file_viewer_ui::open_path(tabular, path);
-                if let Some(tab) = tabular.query_tabs.last_mut() {
-                    tab.is_pinned = saved.is_pinned;
+    let mut skipped: Vec<String> = Vec::new();
+    let mut lost_credentials = false;
+    // Index tab sesi -> index tab yang benar-benar dibuat, untuk tab aktif.
+    let mut active_target = None;
+    for (i, saved) in snap.tabs.iter().enumerate() {
+        let before = tabular.query_tabs.len();
+        match &saved.kind {
+            Some(_) => {
+                if !restore_tab(tabular, ctx, saved, &mut skipped) {
+                    continue;
+                }
+                if let Some(SessionTabKind::HttpDraft {
+                    had_secrets: true, ..
+                }) = &saved.kind
+                    && let Some(state) = tabular
+                        .query_tabs
+                        .get(tabular.active_tab_index)
+                        .and_then(|t| t.http_client_state.as_ref())
+                    && !redact_http_state(state).1
+                {
+                    lost_credentials = true;
                 }
             }
-            continue;
+            None if saved.viewer => {
+                // File yang sudah tidak ada dilewati diam-diam.
+                if let Some(path) = saved.file_path.as_deref().map(std::path::Path::new)
+                    && path.is_file()
+                {
+                    crate::window_egui::file_viewer_ui::open_path(tabular, path);
+                }
+            }
+            None => {
+                if restore_query_tab(tabular, saved) {
+                    restored_drafts += 1;
+                }
+            }
         }
-        // File yang tidak diubah dibaca ulang dari disk supaya perubahan dari
-        // luar aplikasi ikut terlihat; jika file hilang, konten sesi dipakai.
-        let (content, is_modified) = match (&saved.file_path, saved.is_modified) {
-            (Some(path), false) => match std::fs::read_to_string(path) {
-                Ok(disk) => (disk, false),
-                Err(_) => (saved.content.clone(), true),
-            },
-            _ => (saved.content.clone(), saved.is_modified),
-        };
-        if is_modified {
-            restored_drafts += 1;
-        }
-        editor::create_new_tab_with_connection_and_database(
-            tabular,
-            saved.title.clone(),
-            content,
-            saved.connection_id,
-            saved.database_name.clone(),
-        );
-        if let Some(tab) = tabular.query_tabs.last_mut() {
-            tab.file_path = saved.file_path.clone();
-            tab.is_saved = saved.file_path.is_some() && !is_modified;
-            tab.is_modified = is_modified;
-            tab.is_pinned = saved.is_pinned;
+        if tabular.query_tabs.len() > before {
+            if let Some(tab) = tabular.query_tabs.get_mut(tabular.active_tab_index) {
+                tab.is_pinned = saved.is_pinned;
+            }
+            if i == snap.active_index {
+                active_target = Some(tabular.active_tab_index);
+            }
         }
     }
     if tabular.query_tabs.is_empty() {
         editor::create_new_tab(tabular, "Untitled Query".to_string(), String::new());
-        return;
-    }
-    let target = snap.active_index.min(tabular.query_tabs.len() - 1);
-    if target != tabular.active_tab_index {
-        // Teks editor identik dengan konten tab aktif, jadi switch_to_tab
-        // tidak mengubah status modified yang dipulihkan dari sesi.
-        editor::switch_to_tab(tabular, target);
+    } else {
+        let target = active_target
+            .unwrap_or(tabular.active_tab_index)
+            .min(tabular.query_tabs.len() - 1);
+        if target != tabular.active_tab_index {
+            // Teks editor identik dengan konten tab aktif, jadi switch_to_tab
+            // tidak mengubah status modified yang dipulihkan dari sesi.
+            editor::switch_to_tab(tabular, target);
+        }
     }
     tabular.current_connection_id = tabular
         .query_tabs
@@ -592,6 +605,182 @@ pub fn restore_on_startup(tabular: &mut Tabular) {
             restored_drafts
         ));
     }
+    if !skipped.is_empty() {
+        let mut names: Vec<String> = skipped.iter().take(5).cloned().collect();
+        if skipped.len() > 5 {
+            names.push("…".to_string());
+        }
+        tabular.toasts.warning(format!(
+            "Could not reopen {} tab(s) from your last session: {}",
+            skipped.len(),
+            names.join(", ")
+        ));
+    }
+    if lost_credentials {
+        tabular.toasts.info(
+            "Credentials in restored HTTP drafts were not saved; enter them again.".to_string(),
+        );
+    }
+}
+
+/// Buka ulang tab query/draft. `true` bila yang dipulihkan adalah draft
+/// yang belum disimpan.
+fn restore_query_tab(tabular: &mut Tabular, saved: &SessionTab) -> bool {
+    // File yang tidak diubah dibaca ulang dari disk supaya perubahan dari
+    // luar aplikasi ikut terlihat; jika file hilang, konten sesi dipakai.
+    let (content, is_modified) = match (&saved.file_path, saved.is_modified) {
+        (Some(path), false) => match std::fs::read_to_string(path) {
+            Ok(disk) => (disk, false),
+            Err(_) => (saved.content.clone(), true),
+        },
+        _ => (saved.content.clone(), saved.is_modified),
+    };
+    editor::create_new_tab_with_connection_and_database(
+        tabular,
+        saved.title.clone(),
+        content,
+        saved.connection_id,
+        saved.database_name.clone(),
+    );
+    if let Some(tab) = tabular.query_tabs.last_mut() {
+        tab.file_path = saved.file_path.clone();
+        tab.is_saved = saved.file_path.is_some() && !is_modified;
+        tab.is_modified = is_modified;
+    }
+    is_modified
+}
+
+/// Salin kredensial dari request koleksi asal draft ke kolom kredensial
+/// `state` yang masih kosong (sesi tidak pernah menyimpan kredensial).
+fn restore_saved_credentials(
+    state: &mut crate::models::structs::HttpClientState,
+    workspaces: &[crate::http_collection::HttpWorkspace],
+) {
+    let Some(req) = state
+        .saved_request_id
+        .as_deref()
+        .and_then(|id| crate::http_collection::find_request(workspaces, id))
+    else {
+        return;
+    };
+    let fill = |dst: &mut String, src: &str| {
+        if dst.is_empty() {
+            *dst = src.to_string();
+        }
+    };
+    fill(&mut state.bearer_token, &req.bearer_token);
+    fill(&mut state.basic_pass, &req.basic_pass);
+    fill(&mut state.api_key_value, &req.api_key_value);
+    let mut source = req.auth.clone();
+    let sources: Vec<String> = source
+        .secret_fields_mut()
+        .into_iter()
+        .map(|(_, v)| v.clone())
+        .collect();
+    for ((_, dst), src) in state.auth.secret_fields_mut().into_iter().zip(sources) {
+        fill(dst, &src);
+    }
+}
+
+/// Buka ulang satu tab khusus lewat pembukanya. `false` (dan judul masuk
+/// `skipped`) bila targetnya sudah tidak ada.
+fn restore_tab(
+    t: &mut Tabular,
+    ctx: &egui::Context,
+    saved: &SessionTab,
+    skipped: &mut Vec<String>,
+) -> bool {
+    use crate::window_egui::{
+        git_graph_jobs, git_jobs, integration_test_ui, multi_compare_ui, security_audit_ui,
+    };
+    let Some(kind) = &saved.kind else {
+        return false;
+    };
+    let has_conn = |t: &Tabular, id: i64| t.connections.iter().any(|c| c.id == Some(id));
+    let before = t.query_tabs.len();
+    let opened = match kind {
+        SessionTabKind::HttpConnection { connection_id }
+        | SessionTabKind::Redis { connection_id } => {
+            if has_conn(t, *connection_id) {
+                t.open_connection_tab(*connection_id);
+            }
+            t.query_tabs.len() > before
+        }
+        SessionTabKind::HttpDraft { state, .. } => {
+            match serde_json::from_value::<crate::models::structs::HttpClientState>(state.clone()) {
+                Ok(mut state) => {
+                    restore_saved_credentials(&mut state, &t.yaak_workspaces);
+                    editor::create_new_http_tab(t, saved.title.clone(), None);
+                    if let Some(tab) = t.query_tabs.get_mut(t.active_tab_index) {
+                        tab.http_client_state = Some(state);
+                    }
+                    true
+                }
+                Err(e) => {
+                    log::warn!("[SESSION] unreadable HTTP draft '{}': {}", saved.title, e);
+                    false
+                }
+            }
+        }
+        SessionTabKind::Diagram {
+            connection_id,
+            database,
+            focus_table,
+        } => {
+            if has_conn(t, *connection_id) {
+                match focus_table {
+                    Some(table) => {
+                        t.open_table_focus_diagram(*connection_id, database.clone(), table.clone())
+                    }
+                    None => t.open_database_diagram(*connection_id, database.clone()),
+                }
+            }
+            t.query_tabs.len() > before
+        }
+        SessionTabKind::DbaMonitor { connection_id, tab } => {
+            if has_conn(t, *connection_id) {
+                editor::open_dba_monitor_tab(t, *connection_id, *tab);
+            }
+            t.query_tabs.len() > before
+        }
+        SessionTabKind::UserManager { connection_id, tab } => {
+            if has_conn(t, *connection_id) {
+                editor::open_user_manager_tab(t, *connection_id, *tab);
+            }
+            t.query_tabs.len() > before
+        }
+        SessionTabKind::GitGraph { repo_key } => {
+            if t.git.repos.is_empty() {
+                git_jobs::reload_repos(t);
+            }
+            if t.git.path_of(repo_key).is_some() {
+                git_graph_jobs::open_graph(t, repo_key);
+            }
+            t.query_tabs.len() > before
+        }
+        SessionTabKind::Compare { saved_id } => {
+            if !t.multi_compare.saved_loaded {
+                crate::window_egui::multi_compare_jobs::reload_saved(t);
+            }
+            if t.multi_compare.saved.iter().any(|s| s.id == *saved_id) {
+                multi_compare_ui::open_saved(t, *saved_id);
+            }
+            t.query_tabs.len() > before
+        }
+        SessionTabKind::IntegrationTest { suite_id } => {
+            if crate::http_tests::load_suite(suite_id).is_some() {
+                integration_test_ui::open_suite(t, suite_id);
+            }
+            t.query_tabs.len() > before
+        }
+        SessionTabKind::SecurityAudit { project_id } => {
+            security_audit_ui::open_for_project(t, ctx, project_id) && t.query_tabs.len() > before
+        }
+    };
+    if !opened {
+        skipped.push(saved.title.clone());
+    }
+    opened
 }
 
 /// Minta penutupan satu tab; tampilkan konfirmasi jika ada perubahan.
@@ -1022,6 +1211,102 @@ mod tests {
         let before = live_fingerprint(&t, None);
         t.query_tabs[idx].database_name = Some("shop2".into());
         assert_ne!(before, live_fingerprint(&t, None));
+    }
+
+    fn special(title: &str, kind: SessionTabKind) -> SessionTab {
+        SessionTab {
+            title: title.into(),
+            connection_id: None,
+            database_name: None,
+            is_modified: false,
+            kind: Some(kind),
+            ..draft("")
+        }
+    }
+
+    #[test]
+    fn restore_skips_missing_targets_and_names_them() {
+        let mut t = Tabular::new();
+        let ctx = egui::Context::default();
+        t.query_tabs.clear();
+        let snap = SessionSnapshot {
+            version: SESSION_VERSION,
+            tabs: vec![
+                special(
+                    "Monitor: gone",
+                    SessionTabKind::DbaMonitor {
+                        connection_id: 999_999,
+                        tab: crate::models::enums::DbaMonitorTab::Processlist,
+                    },
+                ),
+                draft("SELECT 1"),
+            ],
+            ..Default::default()
+        };
+        restore_tabs(&mut t, &ctx, &snap);
+        assert_eq!(t.query_tabs.len(), 1);
+        assert!(t.query_tabs[0].dba_monitor_state.is_none());
+        assert!(
+            t.toasts
+                .messages()
+                .iter()
+                .any(|m| m.contains("Could not reopen 1 tab(s)") && m.contains("Monitor: gone")),
+            "{:?}",
+            t.toasts.messages()
+        );
+    }
+
+    #[test]
+    fn restored_draft_takes_credentials_from_its_saved_request() {
+        let req = crate::http_collection::SavedRequest {
+            id: "req-1".into(),
+            bearer_token: "tok-1".into(),
+            basic_pass: "pw-1".into(),
+            ..Default::default()
+        };
+        let req_id = req.id.clone();
+        let ws = crate::http_collection::HttpWorkspace {
+            id: "ws-1".into(),
+            requests: vec![req],
+            ..Default::default()
+        };
+        let mut state = crate::models::structs::HttpClientState {
+            saved_request_id: Some(req_id),
+            basic_pass: "typed-by-user".into(),
+            ..Default::default()
+        };
+        restore_saved_credentials(&mut state, &[ws]);
+        assert_eq!(state.bearer_token, "tok-1");
+        // Isian yang sudah ada tidak ditimpa.
+        assert_eq!(state.basic_pass, "typed-by-user");
+    }
+
+    #[test]
+    fn http_draft_restores_url_and_body() {
+        let mut t = Tabular::new();
+        let ctx = egui::Context::default();
+        let state = crate::models::structs::HttpClientState {
+            url: "https://x.test/a".into(),
+            body_text: "{\"a\":1}".into(),
+            ..Default::default()
+        };
+        let saved = special(
+            "Draft",
+            SessionTabKind::HttpDraft {
+                state: serde_json::to_value(&state).unwrap(),
+                had_secrets: false,
+            },
+        );
+        let mut skipped = Vec::new();
+        restore_tab(&mut t, &ctx, &saved, &mut skipped);
+        assert!(skipped.is_empty());
+        let http = t
+            .query_tabs
+            .iter()
+            .find_map(|tab| tab.http_client_state.as_ref())
+            .expect("tab HTTP dibuat");
+        assert_eq!(http.url, "https://x.test/a");
+        assert_eq!(http.body_text, "{\"a\":1}");
     }
 
     #[test]
