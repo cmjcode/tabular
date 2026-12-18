@@ -2377,6 +2377,7 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
     let search_lower = state.search_query.to_lowercase();
     let mut nodes_drawn = 0usize;
     let mut relations_request: Option<String> = None;
+    let mut column_view_request: Option<(String, ColumnViewChange)> = None;
 
     // For manual interaction & relation search:
     let selected_column = state.selected_column.clone();
@@ -2522,6 +2523,44 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                 }
                 return;
             }
+
+            // Tampilan kolom: hanya tampilan, relasi dan ekspor teks tetap lengkap.
+            if ui
+                .add_enabled(node.hides_columns(), egui::Button::new("Show All Columns"))
+                .clicked()
+            {
+                ui.close();
+                column_view_request = Some((node.id.clone(), ColumnViewChange::ShowAll));
+            }
+            let mut keys_only = node.keys_only;
+            if ui
+                .checkbox(&mut keys_only, "Show Keys Only")
+                .on_hover_text("Show only primary and foreign key columns")
+                .changed()
+            {
+                ui.close();
+                column_view_request =
+                    Some((node.id.clone(), ColumnViewChange::KeysOnly(keys_only)));
+            }
+            if !node.hidden_columns.is_empty() {
+                ui.menu_button(format!("Hidden: {}", node.hidden_columns.len()), |ui| {
+                    for c in &node.hidden_columns {
+                        if ui
+                            .button(format!(
+                                "{} {c}",
+                                egui_icons::icons::ICON_VISIBILITY.codepoint
+                            ))
+                            .on_hover_text("Show this column again")
+                            .clicked()
+                        {
+                            ui.close();
+                            column_view_request =
+                                Some((node.id.clone(), ColumnViewChange::Unhide(c.clone())));
+                        }
+                    }
+                });
+            }
+            ui.separator();
 
             let anchor = crate::models::structs::NoteAnchor::Table(node.id.clone());
             if ui
@@ -2945,6 +2984,21 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                         ui.close();
                         column_clicked_request = Some((node.id.clone(), col.clone()));
                     }
+                    // Tabel link mengikuti diagram sumber; tampilannya tidak diubah di sini.
+                    if !is_linked {
+                        ui.separator();
+                        if ui
+                            .button(format!(
+                                "{} Hide Column",
+                                egui_icons::icons::ICON_VISIBILITY_OFF.codepoint
+                            ))
+                            .clicked()
+                        {
+                            ui.close();
+                            column_view_request =
+                                Some((node.id.clone(), ColumnViewChange::Hide(col.clone())));
+                        }
+                    }
                 });
             }
 
@@ -3146,6 +3200,19 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                 node_pos_screen + egui::vec2(0.0, y_offset),
                 egui::vec2(node_rect.width(), item_height),
             );
+            if !is_hand_mode
+                && !is_linked
+                && ui
+                    .interact(
+                        footer_rect,
+                        ui.id().with("hidden_footer").with(&node.id),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_text("Show all columns")
+                    .clicked()
+            {
+                column_view_request = Some((node.id.clone(), ColumnViewChange::ShowAll));
+            }
             if clip.intersects(footer_rect) {
                 ui.painter().text(
                     footer_rect.left_top() + egui::vec2(8.0 * scale, 0.0),
@@ -3216,6 +3283,12 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
             Some(table)
         };
         state.endpoints_panel_query.clear();
+    }
+    if let Some((id, change)) = column_view_request
+        && let Some(node) = state.nodes.iter_mut().find(|n| n.id == id)
+    {
+        apply_column_view_change(node, change);
+        state.save_requested = true;
     }
     if let Some(table) = relations_request {
         state.relations_panel = Some(table);
@@ -5399,6 +5472,32 @@ fn node_header_height(node: &DiagramNode) -> f32 {
         30.0
     } else {
         24.0
+    }
+}
+
+/// Perubahan tampilan kolom dari menu tabel/kolom, diterapkan setelah loop node.
+#[derive(Debug, Clone, PartialEq)]
+enum ColumnViewChange {
+    ShowAll,
+    KeysOnly(bool),
+    Hide(String),
+    Unhide(String),
+}
+
+/// Terapkan perubahan tampilan kolom ke satu tabel.
+fn apply_column_view_change(node: &mut DiagramNode, change: ColumnViewChange) {
+    match change {
+        ColumnViewChange::ShowAll => {
+            node.keys_only = false;
+            node.hidden_columns.clear();
+        }
+        ColumnViewChange::KeysOnly(on) => node.keys_only = on,
+        ColumnViewChange::Hide(c) => {
+            if !node.hidden_columns.contains(&c) {
+                node.hidden_columns.push(c);
+            }
+        }
+        ColumnViewChange::Unhide(c) => node.hidden_columns.retain(|h| *h != c),
     }
 }
 
@@ -10534,6 +10633,21 @@ mod tests {
         let p = d.screen(&state, egui::pos2(760.0, 600.0));
         d.click(&mut state, p, egui::Modifiers::NONE);
         assert!(state.selected_nodes.is_empty());
+    }
+
+    #[test]
+    fn column_view_change_edits_node() {
+        let mut n = anchor_node();
+        apply_column_view_change(&mut n, ColumnViewChange::Hide("b".into()));
+        apply_column_view_change(&mut n, ColumnViewChange::Hide("b".into()));
+        assert_eq!(n.hidden_columns, ["b"]);
+        apply_column_view_change(&mut n, ColumnViewChange::KeysOnly(true));
+        assert!(n.keys_only);
+        apply_column_view_change(&mut n, ColumnViewChange::Unhide("b".into()));
+        assert!(n.hidden_columns.is_empty());
+        n.hidden_columns = vec!["a".into()];
+        apply_column_view_change(&mut n, ColumnViewChange::ShowAll);
+        assert!(!n.keys_only && n.hidden_columns.is_empty());
     }
 
     fn anchor_node() -> DiagramNode {

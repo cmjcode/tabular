@@ -164,6 +164,8 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Auto Arrange", "Diagram: Auto Arrange", None),
         Separator,
         Item("Crow's Foot Notation", "Diagram: Crow's Foot Notation", None),
+        Item("Show Keys Only", "Diagram: Show Keys Only", None),
+        Item("Show All Columns", "Diagram: Show All Columns", None),
     ]),
     ("Tools", &[
         Item("Plugins…", "Plugins: Open Plugins Manager", None),
@@ -361,6 +363,14 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Diagram: Crow's Foot Notation",
         "Show relation ends as crow's-foot cardinality symbols instead of dots",
+    ),
+    (
+        "Diagram: Show Keys Only",
+        "Show only primary and foreign key columns in the selected tables (or all tables)",
+    ),
+    (
+        "Diagram: Show All Columns",
+        "Show every column again in the selected tables (or all tables)",
     ),
     (
         "Tools: Agent Access",
@@ -1371,6 +1381,8 @@ mod tests {
         "Diagram: Auto Arrange",
         "Database: New MongoDB Query",
         "Diagram: Crow's Foot Notation",
+        "Diagram: Show Keys Only",
+        "Diagram: Show All Columns",
     ];
 
     #[test]

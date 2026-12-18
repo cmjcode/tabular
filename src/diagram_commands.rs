@@ -32,6 +32,11 @@ pub enum DiagramCommand {
     AutoArrange,
     /// Nyalakan/matikan notasi crow's foot.
     ToggleCrowsFoot,
+    /// Tampilan kolom untuk seleksi (atau semua tabel host bila seleksi kosong):
+    /// `keys_only` true = hanya PK/FK; false = tampilkan semua kolom lagi.
+    ColumnView {
+        keys_only: bool,
+    },
 }
 
 /// Jarak minimum antar tabel saat align memisahkan yang bertumpuk (sama dengan
@@ -110,6 +115,28 @@ pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, view_size: egui::Vec
             };
             state.save_requested = true;
             Applied::Done
+        }
+        DiagramCommand::ColumnView { keys_only } => {
+            let chosen = &state.selected_nodes;
+            let mut changed = false;
+            for node in state.nodes.iter_mut() {
+                if crate::diagram_links::is_linked_id(&node.id)
+                    || (!chosen.is_empty() && !chosen.contains(&node.id))
+                {
+                    continue;
+                }
+                node.keys_only = keys_only;
+                if !keys_only {
+                    node.hidden_columns.clear();
+                }
+                changed = true;
+            }
+            if changed {
+                state.save_requested = true;
+                Applied::Done
+            } else {
+                Applied::NotApplicable("No tables to change")
+            }
         }
         DiagramCommand::AutoArrange => {
             if state.nodes.is_empty() {
@@ -204,6 +231,8 @@ pub fn from_palette_key(key: &str) -> Option<DiagramCommand> {
         ),
         "Diagram: Auto Arrange" => Some(DiagramCommand::AutoArrange),
         "Diagram: Crow's Foot Notation" => Some(DiagramCommand::ToggleCrowsFoot),
+        "Diagram: Show Keys Only" => Some(DiagramCommand::ColumnView { keys_only: true }),
+        "Diagram: Show All Columns" => Some(DiagramCommand::ColumnView { keys_only: false }),
         _ => None,
     }
 }
@@ -535,6 +564,78 @@ mod tests {
         assert_eq!(
             from_palette_key("Diagram: Crow's Foot Notation"),
             Some(DiagramCommand::ToggleCrowsFoot)
+        );
+    }
+
+    fn column_view_state() -> DiagramState {
+        let mut state = DiagramState::default();
+        for id in ["a", "b", "lnk_abcd1234::users"] {
+            state.nodes.push(DiagramNode {
+                id: id.into(),
+                columns: vec!["id".into(), "note".into()],
+                ..Default::default()
+            });
+        }
+        state
+    }
+
+    #[test]
+    fn keys_only_command_applies_to_selection() {
+        let mut state = column_view_state();
+        state.selected_nodes = ["a".to_string()].into();
+        let size = egui::vec2(800.0, 600.0);
+        assert_eq!(
+            apply(
+                &mut state,
+                DiagramCommand::ColumnView { keys_only: true },
+                size
+            ),
+            Applied::Done
+        );
+        assert!(state.nodes[0].keys_only);
+        assert!(!state.nodes[1].keys_only);
+        assert!(state.save_requested);
+        assert_eq!(
+            from_palette_key("Diagram: Show Keys Only"),
+            Some(DiagramCommand::ColumnView { keys_only: true })
+        );
+    }
+
+    #[test]
+    fn keys_only_command_without_selection_applies_to_all_but_linked() {
+        let mut state = column_view_state();
+        let size = egui::vec2(800.0, 600.0);
+        apply(
+            &mut state,
+            DiagramCommand::ColumnView { keys_only: true },
+            size,
+        );
+        assert!(state.nodes[0].keys_only);
+        assert!(state.nodes[1].keys_only);
+        assert!(!state.nodes[2].keys_only, "linked tables are left alone");
+        assert!(state.save_requested);
+    }
+
+    #[test]
+    fn show_all_clears_hidden_columns() {
+        let mut state = column_view_state();
+        state.nodes[0].keys_only = true;
+        state.nodes[0].hidden_columns = vec!["note".into()];
+        state.nodes[1].hidden_columns = vec!["note".into()];
+        state.selected_nodes = ["a".to_string()].into();
+        let size = egui::vec2(800.0, 600.0);
+        apply(
+            &mut state,
+            DiagramCommand::ColumnView { keys_only: false },
+            size,
+        );
+        assert!(!state.nodes[0].keys_only);
+        assert!(state.nodes[0].hidden_columns.is_empty());
+        assert_eq!(state.nodes[1].hidden_columns, ["note"], "outside selection");
+        assert!(state.save_requested);
+        assert_eq!(
+            from_palette_key("Diagram: Show All Columns"),
+            Some(DiagramCommand::ColumnView { keys_only: false })
         );
     }
 
