@@ -716,8 +716,8 @@ secret store, never in that file.
 | Timeout (seconds) | 30 | Whole request. 0 waits forever. A request that runs out ends with "Request timed out after N s". |
 | Connect timeout (seconds) | 10 | Opening the connection only. |
 | Follow redirects / Maximum redirects | on / 10 | Off returns the 3xx response itself. Over the limit ends with "Too many redirects". |
-| Proxy | off | `http://` or `https://` proxy with optional username and password, plus "Bypass proxy for" (comma-separated hosts, `NO_PROXY` syntax). |
-| Hosts | none | One row per host pattern: verify the TLS certificate or not, and a client certificate and key. `api.example.com` matches that host only; `*.example.com` matches its subdomains but not `example.com` itself. Case and port are ignored. The first matching row wins. |
+| Proxy | off | `http://` or `https://` proxy with optional username and password, plus "Bypass proxy for" (comma-separated hosts, `NO_PROXY` syntax). A sign-in written in the URL (`http://user:pass@proxy:3128`) is moved into the Username and Password fields on Save. |
+| Hosts | none | One row per host pattern: verify the TLS certificate or not, and a client certificate and key. `api.example.com` matches that host only; `*.example.com` matches its subdomains but not `example.com` itself. Case and port are ignored. The first matching row wins. A redirect to a host with different TLS settings is stopped with an error instead of being followed. |
 | Keep cookies after restart | off | Stores each collection's persistent cookies in the secret store. |
 
 ### Cookies
@@ -727,7 +727,9 @@ more jar. Cookies follow RFC 6265: a cookie set by one host is not sent to
 another, `Secure` cookies are sent over `https://` only, and expired cookies
 are dropped. The **Cookies** tab of a response lists the cookies that response
 set (values hidden until you reveal them). **Tools > Manage Cookies…** shows
-every jar, deletes single cookies or clears a whole jar.
+every jar, deletes single cookies or clears a whole jar. Deleting also removes
+the cookie from the secret store, even when "Keep cookies after restart" is off,
+and turning that setting off deletes the stored jars.
 
 Integration-test suites do not use the jar. They keep passing cookies with
 `cookie:<name>` extracts, so every run starts from the same state.
@@ -741,7 +743,8 @@ Hover the time of a response to see:
 - **Connect + TLS**: opening the TCP connection and the TLS handshake. They are
   measured together.
 - **Waiting (TTFB)**: from the ready connection to the first response header.
-- **Download**: reading the body.
+- **Download**: reading the body. A timeout while reading the body also reports
+  "Request timed out after N s".
 
 For Digest, NTLM and OAuth 2.0 token requests, the breakdown shows the last
 connection.
@@ -750,7 +753,8 @@ connection.
 
 Tabular reads at most 50 MB of a response body. A larger body is cut there and
 the response shows "Truncated at 50 MB". Image, PDF and `application/octet-stream`
-bodies keep their raw bytes.
+bodies keep their raw bytes; the Body tab shows only the first 64 KB as text, and
+Save response body writes the raw bytes.
 
 ### Limits
 
@@ -759,7 +763,7 @@ bodies keep their raw bytes.
   when no proxy is set in Preferences.
 - Client certificates must be PEM files with an unencrypted key; PKCS#12
   (`.p12`/`.pfx`) is not read. Convert one with
-  `openssl pkcs12 -in client.p12 -out client.pem -nodes`, then use that file as
-  both the certificate and the key.
+  `openssl pkcs12 -in client.p12 -out client.pem -nodes`, then choose that one
+  file as both the certificate and the key (it is read once).
 - Connect and TLS times are measured together.
 - Suites do not use the cookie jar.

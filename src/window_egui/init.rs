@@ -943,7 +943,7 @@ impl super::Tabular {
                     .await
                     .unwrap_or_default()
             },
-            |t, settings| t.http_net.settings = std::sync::Arc::new(settings),
+            crate::window_egui::http_client_prefs::apply_loaded_settings,
         );
 
         // Asynchronously load and decode DB icon textures in background thread

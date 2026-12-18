@@ -3307,7 +3307,7 @@ fn render_response_cookies(ui: &mut egui::Ui, state: &mut HttpClientState) {
                             let value = if state.cookies_revealed {
                                 r.value.clone()
                             } else {
-                                crate::window_egui::preferences::mask_secret(&r.value)
+                                crate::http_cookies::masked_value(&r.value).to_string()
                             };
                             ui.label(
                                 egui::RichText::new(value).family(egui::FontFamily::Monospace),
@@ -3665,6 +3665,7 @@ fn save_response_to_file(
 ) {
     use crate::http_client_widgets::Syntax;
     let (name, ext) = match syntax {
+        _ if state.response_bytes.is_some() => ("response.bin", "bin"),
         Syntax::Json => ("response.json", "json"),
         Syntax::Xml => ("response.xml", "xml"),
         _ => ("response.txt", "txt"),
@@ -3676,7 +3677,12 @@ fn save_response_to_file(
     else {
         return;
     };
-    match std::fs::write(&path, state.response_body.as_bytes()) {
+    // Body biner disimpan dari byte mentah, bukan cuplikan teksnya.
+    let data: &[u8] = match &state.response_bytes {
+        Some(bytes) => bytes.as_slice(),
+        None => state.response_body.as_bytes(),
+    };
+    match std::fs::write(&path, data) {
         Ok(()) => toasts.success(format!("Saved to {}", path.display())),
         Err(e) => {
             log::error!(

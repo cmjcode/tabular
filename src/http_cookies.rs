@@ -226,14 +226,88 @@ pub fn load_stored(jars: &CookieJars, key: &str) -> Result<(), String> {
     jars.ensure_loaded(key, crate::secrets::get_secret)
 }
 
-/// Simpan cookie permanen jar `key` ke secret store.
-pub fn persist(key: &str, jar: &CollectionJar) -> Result<(), String> {
+/// Tulis cookie permanen `jar` ke entri `name`; tanpa cookie permanen,
+/// entrinya dihapus.
+fn write_jar(
+    name: &str,
+    jar: &CollectionJar,
+    set: impl Fn(&str, &str) -> bool,
+    delete: impl Fn(&str),
+) -> Result<(), String> {
+    if !jar.rows().iter().any(|r| !r.session) {
+        delete(name);
+        return Ok(());
+    }
     let json = jar.persistent_json()?;
-    if crate::secrets::set_secret(&secret_name(key), &json) {
+    if set(name, &json) {
         Ok(())
     } else {
         Err("Could not store cookies in the secret store".to_string())
     }
+}
+
+/// Simpan cookie permanen jar `key` ke secret store.
+pub fn persist(key: &str, jar: &CollectionJar) -> Result<(), String> {
+    write_jar(
+        &secret_name(key),
+        jar,
+        crate::secrets::set_secret,
+        crate::secrets::delete_secret,
+    )
+}
+
+/// Cookie yang dihapus dari jendela Cookie Jar.
+#[derive(Clone, Debug)]
+pub enum Removal {
+    One {
+        domain: String,
+        path: String,
+        name: String,
+    },
+    All,
+}
+
+/// Samakan jar tersimpan `key` dengan penghapusan pengguna. Keep cookies
+/// aktif: jar sesi (yang sudah memuat data tersimpan) ditulis ulang. Keep
+/// nonaktif: cookie tetap dihapus dari data tersimpan bila ada, supaya
+/// pengguna selalu bisa menghapusnya.
+pub fn update_stored_after_removal(
+    key: &str,
+    jar: &CollectionJar,
+    keep: bool,
+    removal: &Removal,
+    get: impl Fn(&str) -> Option<String>,
+    set: impl Fn(&str, &str) -> bool,
+    delete: impl Fn(&str),
+) -> Result<(), String> {
+    let name = secret_name(key);
+    if keep {
+        return write_jar(&name, jar, set, delete);
+    }
+    let Some(stored) = get(&name) else {
+        return Ok(());
+    };
+    match removal {
+        Removal::All => {
+            delete(&name);
+            Ok(())
+        }
+        Removal::One {
+            domain,
+            path,
+            name: cookie,
+        } => {
+            let left = CollectionJar::from_json(&stored)?;
+            left.remove(domain, path, cookie);
+            write_jar(&name, &left, set, delete)
+        }
+    }
+}
+
+/// Nilai cookie yang ditampilkan tersamar penuh; panjangnya pun tidak
+/// terlihat.
+pub fn masked_value(_value: &str) -> &'static str {
+    "********"
 }
 
 /// [`persist`] dari kode latar; kegagalan dilaporkan, tidak pernah diam.
@@ -416,6 +490,101 @@ mod tests {
         let aged = response_cookies(&[("Set-Cookie".into(), "a=b; Max-Age=60".into())]);
         assert_eq!(aged[0].expires.as_deref(), Some("in 60 s"));
         assert!(!aged[0].session);
+    }
+
+    /// Secret store tiruan untuk tes.
+    #[derive(Default)]
+    struct FakeStore(std::cell::RefCell<HashMap<String, String>>);
+
+    impl FakeStore {
+        fn get(&self, k: &str) -> Option<String> {
+            self.0.borrow().get(k).cloned()
+        }
+        fn set(&self, k: &str, v: &str) -> bool {
+            self.0.borrow_mut().insert(k.to_string(), v.to_string());
+            true
+        }
+        fn delete(&self, k: &str) {
+            self.0.borrow_mut().remove(k);
+        }
+    }
+
+    fn stored_jar() -> String {
+        let jar = CollectionJar::new();
+        set(
+            &jar,
+            "http://p.test/",
+            &["a=1; Path=/; Max-Age=3600", "b=2; Path=/; Max-Age=3600"],
+        );
+        jar.persistent_json().unwrap()
+    }
+
+    #[test]
+    fn delete_with_keep_off_removes_cookie_from_store() {
+        let store = FakeStore::default();
+        store.set("http_cookies:ws", &stored_jar());
+        // Jar sesi ini kosong: cookie tersimpan tidak dimuat saat Keep off.
+        let live = CollectionJar::new();
+        update_stored_after_removal(
+            "ws",
+            &live,
+            false,
+            &Removal::One {
+                domain: "p.test".into(),
+                path: "/".into(),
+                name: "a".into(),
+            },
+            |k| store.get(k),
+            |k, v| store.set(k, v),
+            |k| store.delete(k),
+        )
+        .unwrap();
+        let left = CollectionJar::from_json(&store.get("http_cookies:ws").unwrap()).unwrap();
+        let names: Vec<String> = left.rows().into_iter().map(|r| r.name).collect();
+        assert_eq!(names, vec!["b".to_string()]);
+    }
+
+    #[test]
+    fn clear_all_with_keep_off_deletes_stored_secret() {
+        let store = FakeStore::default();
+        store.set("http_cookies:ws", &stored_jar());
+        update_stored_after_removal(
+            "ws",
+            &CollectionJar::new(),
+            false,
+            &Removal::All,
+            |k| store.get(k),
+            |k, v| store.set(k, v),
+            |k| store.delete(k),
+        )
+        .unwrap();
+        assert!(store.get("http_cookies:ws").is_none());
+    }
+
+    #[test]
+    fn removal_with_keep_on_rewrites_or_deletes_store() {
+        let store = FakeStore::default();
+        store.set("http_cookies:ws", &stored_jar());
+        let live = CollectionJar::from_json(&stored_jar()).unwrap();
+        live.clear();
+        update_stored_after_removal(
+            "ws",
+            &live,
+            true,
+            &Removal::All,
+            |k| store.get(k),
+            |k, v| store.set(k, v),
+            |k| store.delete(k),
+        )
+        .unwrap();
+        assert!(store.get("http_cookies:ws").is_none());
+    }
+
+    #[test]
+    fn cookie_values_are_fully_masked() {
+        let masked = masked_value("abcdef-secret-value-1234");
+        assert_eq!(masked, "********");
+        assert_eq!(masked_value("x"), "********");
     }
 
     #[test]

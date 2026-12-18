@@ -141,7 +141,7 @@ pub struct HttpClientResponse {
     pub size_bytes: usize,
     pub error: Option<String>,
     /// Byte mentah body bila bukan teks (gambar, PDF, octet-stream, UTF-8 rusak).
-    pub body_bytes: Option<Arc<[u8]>>,
+    pub body_bytes: Option<Arc<Vec<u8>>>,
     /// Body dipotong di `http_send::MAX_BODY_BYTES`.
     pub truncated: bool,
     /// Rincian waktu (DNS, connect + TLS, menunggu, unduh) bila terukur.
@@ -238,7 +238,7 @@ pub struct HttpClientState {
 
     /// Byte mentah body respons terakhir (hanya untuk konten biner).
     #[serde(skip)]
-    pub response_bytes: Option<Arc<[u8]>>,
+    pub response_bytes: Option<Arc<Vec<u8>>>,
     /// Respons terakhir dipotong di batas ukuran body.
     #[serde(skip)]
     pub response_truncated: bool,

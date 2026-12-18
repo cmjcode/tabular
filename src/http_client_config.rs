@@ -156,6 +156,44 @@ impl ClientSettings {
         }
     }
 
+    /// Salinan siap simpan: kredensial di URL proxy (`user:pass@host`)
+    /// dipindah ke kolom Username/Password agar kata sandi tidak tertulis
+    /// polos di JSON. Galat bila bertentangan dengan isi kolom itu.
+    pub fn normalized(&self) -> Result<Self, String> {
+        let mut s = self.clone();
+        let Ok(mut url) = reqwest::Url::parse(s.proxy.url.trim()) else {
+            // URL tidak valid dilaporkan oleh `builder_for` saat kirim.
+            return Ok(s);
+        };
+        let decode = |v: &str| {
+            percent_encoding::percent_decode_str(v)
+                .decode_utf8_lossy()
+                .into_owned()
+        };
+        let user = decode(url.username());
+        let pass = url.password().map(decode);
+        if user.is_empty() && pass.is_none() {
+            return Ok(s);
+        }
+        let user_conflict = !s.proxy.username.is_empty() && s.proxy.username != user;
+        let pass_conflict =
+            !s.proxy.password.is_empty() && pass.as_ref().is_some_and(|p| *p != s.proxy.password);
+        if user_conflict || pass_conflict {
+            return Err(
+                "The proxy URL contains a sign-in that differs from the Username and Password fields. Keep it in the fields only."
+                    .to_string(),
+            );
+        }
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+        s.proxy.url = url.to_string();
+        s.proxy.username = user;
+        if let Some(p) = pass {
+            s.proxy.password = p;
+        }
+        Ok(s)
+    }
+
     /// Tulis ke `path` secara atomik. Kata sandi proxy diganti nilai dari
     /// `store_secret(nama, nilai)` (sentinel) sebelum ditulis.
     pub fn save_to(
@@ -163,8 +201,8 @@ impl ClientSettings {
         path: &Path,
         store_secret: impl Fn(&str, &str) -> String,
     ) -> Result<(), String> {
-        let mut persisted = self.clone();
-        persisted.proxy.password = store_secret(PROXY_SECRET, &self.proxy.password);
+        let mut persisted = self.normalized()?;
+        persisted.proxy.password = store_secret(PROXY_SECRET, &persisted.proxy.password);
         let json = serde_json::to_string_pretty(&persisted).map_err(|e| e.to_string())?;
         crate::directory::write_file_atomically(path, json.as_bytes())
             .map_err(|e| format!("Could not save {}: {e}", path.display()))
@@ -188,7 +226,8 @@ impl ClientSettings {
     /// store; bila gagal, simpan dibatalkan (tidak pernah jatuh ke teks
     /// polos di JSON).
     pub fn save(&self) -> Result<(), String> {
-        let password = &self.proxy.password;
+        let normalized = self.normalized()?;
+        let password = &normalized.proxy.password;
         if password.is_empty() {
             crate::secrets::delete_secret(PROXY_SECRET);
         } else if password != crate::secrets::SECRET_SENTINEL
@@ -196,7 +235,7 @@ impl ClientSettings {
         {
             return Err("Could not store the proxy password in the secret store".to_string());
         }
-        self.save_to(&settings_path(), |_, value| {
+        normalized.save_to(&settings_path(), |_, value| {
             if value.is_empty() {
                 String::new()
             } else {
@@ -246,8 +285,30 @@ impl ClientSettings {
                 self.connect_timeout_secs.into(),
             ));
         }
+        let host = reqwest::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_default();
+        let tls = self.tls_choice(&host);
         b = b.redirect(if self.follow_redirects {
-            reqwest::redirect::Policy::limited(self.max_redirects.into())
+            // Keputusan TLS (verifikasi, sertifikat klien) berlaku untuk
+            // seluruh klien, jadi redirect ke host dengan aturan TLS lain
+            // dihentikan agar cookie Secure dan sertifikat tidak sampai ke
+            // host yang tidak diverifikasi.
+            let limited = reqwest::redirect::Policy::limited(self.max_redirects.into());
+            let rules = self.clone();
+            let first_tls = tls.clone();
+            let first_host = host.clone();
+            reqwest::redirect::Policy::custom(move |attempt| {
+                let next = attempt.url().host_str().unwrap_or_default().to_string();
+                if rules.tls_choice(&next) != first_tls {
+                    return attempt.error(RedirectTlsMismatch {
+                        from: first_host.clone(),
+                        to: next,
+                    });
+                }
+                limited.redirect(attempt)
+            })
         } else {
             reqwest::redirect::Policy::none()
         });
@@ -262,10 +323,6 @@ impl ClientSettings {
             b = b.proxy(proxy);
         }
 
-        let host = reqwest::Url::parse(url)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_string))
-            .unwrap_or_default();
         if let Some(rule) = self.rule_for(&host)
             && rule.client_cert.is_some() != rule.client_key.is_some()
         {
@@ -274,15 +331,17 @@ impl ClientSettings {
                 rule.pattern
             ));
         }
-        let tls = self.tls_choice(&host);
         b = b.tls_danger_accept_invalid_certs(!tls.verify);
         if let Some((cert, key)) = tls.identity {
             let mut pem = std::fs::read(&cert)
                 .map_err(|e| format!("Cannot read client certificate {}: {e}", cert.display()))?;
-            let key_bytes = std::fs::read(&key)
-                .map_err(|e| format!("Cannot read client key {}: {e}", key.display()))?;
-            pem.push(b'\n');
-            pem.extend_from_slice(&key_bytes);
+            // Satu file gabungan (sertifikat + kunci) cukup dibaca sekali.
+            if key != cert {
+                let key_bytes = std::fs::read(&key)
+                    .map_err(|e| format!("Cannot read client key {}: {e}", key.display()))?;
+                pem.push(b'\n');
+                pem.extend_from_slice(&key_bytes);
+            }
             let identity = reqwest::Identity::from_pem(&pem).map_err(|e| {
                 format!(
                     "Client certificate {} is not a PEM certificate with an unencrypted key: {e}",
@@ -295,8 +354,34 @@ impl ClientSettings {
     }
 }
 
+/// Redirect dihentikan karena host tujuan punya aturan TLS berbeda.
+#[derive(Debug)]
+struct RedirectTlsMismatch {
+    from: String,
+    to: String,
+}
+
+impl std::fmt::Display for RedirectTlsMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Redirect from {} to {} was stopped: the hosts have different TLS settings (Preferences > HTTP Client > Hosts)",
+            self.from, self.to
+        )
+    }
+}
+
+impl std::error::Error for RedirectTlsMismatch {}
+
 /// Pesan galat kirim yang menyebut pengaturan yang relevan.
 pub fn describe_send_error(e: &reqwest::Error, settings: &ClientSettings) -> String {
+    let mut source = std::error::Error::source(e);
+    while let Some(s) = source {
+        if let Some(m) = s.downcast_ref::<RedirectTlsMismatch>() {
+            return m.to_string();
+        }
+        source = s.source();
+    }
     if e.is_timeout() {
         if e.is_connect() && settings.connect_timeout_secs > 0 {
             format!(
@@ -610,6 +695,132 @@ mod tests {
         assert!(err.contains(&missing.display().to_string()), "{err}");
         // Host lain tidak tersentuh aturan ini.
         assert!(s.builder_for("https://other.test/").is_ok());
+    }
+
+    /// Seperti [`get`] tetapi dengan spec lengkap (mis. auth OAuth 2.0).
+    fn get_spec(
+        settings: &ClientSettings,
+        spec: crate::http_send::RequestSpec,
+    ) -> Result<u16, String> {
+        let client = settings
+            .builder_for(&spec.full_url())?
+            .build()
+            .map_err(|e| e.to_string())?;
+        let settings = settings.clone();
+        crate::runtime::block_on(async move {
+            crate::http_auth::execute(&client, &spec, &settings)
+                .await
+                .map(|r| r.status().as_u16())
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn redirect_to_host_with_other_tls_rule_is_stopped() {
+        let (target, target_rx) = server(1, ok_reply);
+        let target_port = target.rsplit(':').next().unwrap().to_string();
+        let location = format!("http://localhost:{target_port}/next");
+        let (first, _rx) = server(1, move |_| {
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .into_bytes()
+        });
+        let settings = ClientSettings {
+            hosts: vec![HostRule {
+                pattern: "127.0.0.1".into(),
+                verify_tls: false,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let err = get(&settings, &format!("http://{first}/")).unwrap_err();
+        assert!(err.contains("different TLS settings"), "{err}");
+        assert!(err.contains("localhost"), "{err}");
+        assert!(
+            target_rx
+                .recv_timeout(std::time::Duration::from_millis(300))
+                .is_err(),
+            "the unverified hop must not be contacted"
+        );
+    }
+
+    #[test]
+    fn redirect_within_same_tls_rule_is_followed() {
+        let (addr, _rx) = server(2, |head| {
+            if head.starts_with("GET /next") {
+                ok_reply(head)
+            } else {
+                redirect_reply(head)
+            }
+        });
+        let settings = ClientSettings {
+            hosts: vec![HostRule {
+                pattern: "127.0.0.1".into(),
+                verify_tls: false,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(get(&settings, &format!("http://{addr}/")), Ok(200));
+    }
+
+    #[test]
+    fn oauth_token_fetch_uses_token_host_rules() {
+        let (addr, _rx) = server(1, ok_reply);
+        let missing = temp_dir().join("token-cert.pem");
+        let settings = ClientSettings {
+            hosts: vec![HostRule {
+                pattern: "token.invalid".into(),
+                client_cert: Some(missing.clone()),
+                client_key: Some(missing.clone()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut spec = crate::http_send::RequestSpec {
+            url: format!("http://{addr}/api"),
+            auth_type: crate::models::structs::HttpAuthType::OAuth2,
+            ..Default::default()
+        };
+        spec.auth.oauth2_grant = crate::http_auth::OAuth2Grant::ClientCredentials;
+        spec.auth.oauth2_token_url = "http://token.invalid/token".into();
+        spec.auth.oauth2_client_id = format!("id-{}", crate::http_collection::unique_id("t"));
+        let err = get_spec(&settings, spec).unwrap_err();
+        assert!(err.contains("Cannot read client certificate"), "{err}");
+    }
+
+    #[test]
+    fn proxy_url_credentials_move_to_fields() {
+        let path = temp_dir().join("http_client.json");
+        let mut s = ClientSettings::default();
+        s.proxy.enabled = true;
+        s.proxy.url = "http://me:p%40ss@proxy.local:3128".into();
+        let stored = std::cell::RefCell::new(String::new());
+        s.save_to(&path, |_, value| {
+            *stored.borrow_mut() = value.to_string();
+            "@secret".to_string()
+        })
+        .unwrap();
+        assert_eq!(*stored.borrow(), "p@ss");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("p%40ss") && !text.contains("p@ss"), "{text}");
+        let (back, _) = ClientSettings::load_from(&path, |_, _| "p@ss".to_string());
+        assert!(!back.proxy.url.contains('@'), "{}", back.proxy.url);
+        assert!(back.proxy.url.contains("proxy.local:3128"));
+        assert_eq!(back.proxy.username, "me");
+        assert_eq!(back.proxy.password, "p@ss");
+    }
+
+    #[test]
+    fn proxy_url_credentials_conflicting_with_fields_are_refused() {
+        let path = temp_dir().join("http_client.json");
+        let mut s = ClientSettings::default();
+        s.proxy.url = "http://me:pw@proxy.local:3128".into();
+        s.proxy.username = "someone-else".into();
+        let err = s.save_to(&path, |_, v| v.to_string()).unwrap_err();
+        assert!(err.contains("Username and Password"), "{err}");
+        assert!(!path.exists());
     }
 
     #[test]

@@ -69,16 +69,30 @@ pub(crate) fn jar_label(t: &Tabular, key: &str) -> String {
         .unwrap_or_else(|| key.to_string())
 }
 
-/// Simpan jar di latar bila cookie disimpan permanen; gagal → toast error.
-fn persist_in_background(t: &mut Tabular, key: String, jar: Arc<CollectionJar>) {
-    if !t.http_net.settings.keep_cookies {
-        return;
-    }
+/// Samakan data tersimpan dengan penghapusan di latar, juga saat Keep
+/// cookies nonaktif; gagal → toast error.
+fn persist_in_background(
+    t: &mut Tabular,
+    key: String,
+    jar: Arc<CollectionJar>,
+    removal: crate::http_cookies::Removal,
+) {
+    let keep = t.http_net.settings.keep_cookies;
     t.spawn_then(
         async move {
-            tokio::task::spawn_blocking(move || crate::http_cookies::persist(&key, &jar))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()))
+            tokio::task::spawn_blocking(move || {
+                crate::http_cookies::update_stored_after_removal(
+                    &key,
+                    &jar,
+                    keep,
+                    &removal,
+                    crate::secrets::get_secret,
+                    crate::secrets::set_secret,
+                    crate::secrets::delete_secret,
+                )
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
         },
         |t, result| {
             if let Err(e) = result {
@@ -110,7 +124,7 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
         .collect();
 
     let mut open = true;
-    let mut removed = false;
+    let mut removal: Option<crate::http_cookies::Removal> = None;
     let selected_label = jar_label(t, &win.selected_jar);
     egui::Window::new("Cookie Jar")
         .id(egui::Id::new("http_cookie_jar_window"))
@@ -173,7 +187,7 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
                                 let value = if win.reveal {
                                     r.value.clone()
                                 } else {
-                                    super::preferences::mask_secret(&r.value)
+                                    crate::http_cookies::masked_value(&r.value).to_string()
                                 };
                                 ui.label(
                                     egui::RichText::new(value).family(egui::FontFamily::Monospace),
@@ -188,7 +202,12 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
                                 )
                                 .clicked()
                                 {
-                                    removed |= jar.remove(&r.domain, &r.path, &r.name);
+                                    jar.remove(&r.domain, &r.path, &r.name);
+                                    removal = Some(crate::http_cookies::Removal::One {
+                                        domain: r.domain.clone(),
+                                        path: r.path.clone(),
+                                        name: r.name.clone(),
+                                    });
                                 }
                                 ui.end_row();
                             }
@@ -222,15 +241,15 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
         ) {
             style::ConfirmChoice::Confirmed => {
                 jar.clear();
-                removed = true;
+                removal = Some(crate::http_cookies::Removal::All);
                 win.confirm_clear = false;
             }
             style::ConfirmChoice::Cancelled => win.confirm_clear = false,
             style::ConfirmChoice::Pending => {}
         }
     }
-    if removed {
-        persist_in_background(t, win.selected_jar.clone(), jar);
+    if let Some(removal) = removal {
+        persist_in_background(t, win.selected_jar.clone(), jar, removal);
     }
     if open {
         t.cookies_window = Some(win);

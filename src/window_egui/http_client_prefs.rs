@@ -17,6 +17,54 @@ pub struct HttpClientPrefsState {
     /// None = draf belum dibuat dari pengaturan aktif.
     pub draft: Option<ClientSettings>,
     pub saving: bool,
+    /// Pengaturan dari disk sudah dimuat (Save menunggu ini agar default
+    /// tidak menimpa file pengguna).
+    pub loaded: bool,
+}
+
+/// Terapkan pengaturan hasil muat saat startup. Draf yang belum diubah
+/// dibuat ulang dari pengaturan ini; draf yang sudah diedit dibiarkan.
+pub(crate) fn apply_loaded_settings(t: &mut Tabular, settings: ClientSettings) {
+    let untouched = t
+        .http_client_prefs
+        .draft
+        .as_ref()
+        .is_none_or(|d| *d == *t.http_net.settings);
+    t.http_net.settings = Arc::new(settings);
+    t.http_client_prefs.loaded = true;
+    if untouched {
+        t.http_client_prefs.draft = None;
+    }
+}
+
+/// Save hanya aktif bila ada perubahan, tidak sedang menyimpan, dan
+/// pengaturan dari disk sudah dimuat.
+pub(crate) fn save_allowed(t: &Tabular, dirty: bool) -> bool {
+    dirty && !t.http_client_prefs.saving && t.http_client_prefs.loaded
+}
+
+/// Nama secret jar cookie yang harus dihapus saat "Keep cookies" dimatikan.
+pub(crate) fn cookie_secrets_to_forget(
+    old: &ClientSettings,
+    new: &ClientSettings,
+    keys: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    if !old.keep_cookies || new.keep_cookies {
+        return Vec::new();
+    }
+    let names: std::collections::BTreeSet<String> = keys
+        .into_iter()
+        .map(|k| crate::http_cookies::secret_name(&k))
+        .collect();
+    names.into_iter().collect()
+}
+
+/// Kunci semua jar yang dikenal: koleksi, scratch, dan jar sesi ini.
+fn known_jar_keys(t: &Tabular) -> Vec<String> {
+    let mut keys: Vec<String> = t.yaak_workspaces.iter().map(|w| w.id.clone()).collect();
+    keys.push(crate::http_cookies::SCRATCH_JAR.to_string());
+    keys.extend(t.http_net.jars.keys());
+    keys
 }
 
 const SAVE_TASK: &str = "http_client_settings_save";
@@ -31,8 +79,23 @@ pub(crate) fn apply_save_result(
     t.http_client_prefs.saving = false;
     match result {
         Ok(()) => {
+            let forget = cookie_secrets_to_forget(&t.http_net.settings, &saved, known_jar_keys(t));
             t.http_net.settings = Arc::new(saved);
+            t.http_client_prefs.draft = None;
             t.toasts.success("HTTP client settings saved");
+            if !forget.is_empty() {
+                t.spawn_then(
+                    async move {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            for name in &forget {
+                                crate::secrets::delete_secret(name);
+                            }
+                        })
+                        .await;
+                    },
+                    |_, _| {},
+                );
+            }
         }
         Err(e) => t
             .toasts
@@ -41,6 +104,15 @@ pub(crate) fn apply_save_result(
 }
 
 fn start_save(t: &mut Tabular, draft: ClientSettings) {
+    // Kredensial di URL proxy dipindah ke kolom sebelum disimpan.
+    let draft = match draft.normalized() {
+        Ok(d) => d,
+        Err(e) => {
+            t.toasts
+                .error(format!("HTTP client settings were not saved: {e}"));
+            return;
+        }
+    };
     t.http_client_prefs.saving = true;
     let to_save = draft.clone();
     let started = t.spawn_then_once(
@@ -259,7 +331,11 @@ pub fn render(t: &mut Tabular, ui: &mut egui::Ui) {
     });
 
     let dirty = draft != *t.http_net.settings;
+    let can_save = save_allowed(t, dirty);
     let saving = t.http_client_prefs.saving;
+    if !t.http_client_prefs.loaded {
+        hint(ui, "Loading saved settings…");
+    }
     if dirty {
         callout(ui, Tone::Info, |ui| {
             ui.label("You have unsaved changes.");
@@ -270,7 +346,7 @@ pub fn render(t: &mut Tabular, ui: &mut egui::Ui) {
     let mut revert = false;
     ui.horizontal(|ui| {
         save = ui
-            .add_enabled(dirty && !saving, egui::Button::new("Save"))
+            .add_enabled(can_save, egui::Button::new("Save"))
             .clicked();
         revert = ui
             .add_enabled(dirty && !saving, egui::Button::new("Revert"))
@@ -324,6 +400,65 @@ mod tests {
         let last = t.toasts.history().next().expect("toast");
         assert_eq!(last.kind, super::super::notifications::ToastKind::Error);
         assert!(last.message.contains("disk full"));
+    }
+
+    #[test]
+    fn turning_keep_cookies_off_forgets_stored_jars() {
+        let on = ClientSettings {
+            keep_cookies: true,
+            ..Default::default()
+        };
+        let off = ClientSettings::default();
+        let keys = vec!["ws1".to_string(), "scratch".to_string(), "ws1".to_string()];
+        let mut names = cookie_secrets_to_forget(&on, &off, keys.clone());
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                "http_cookies:scratch".to_string(),
+                "http_cookies:ws1".to_string()
+            ]
+        );
+        assert!(cookie_secrets_to_forget(&off, &off, keys.clone()).is_empty());
+        assert!(cookie_secrets_to_forget(&off, &on, keys).is_empty());
+    }
+
+    #[test]
+    fn startup_load_replaces_untouched_draft() {
+        let mut t = Tabular::new();
+        t.http_client_prefs.draft = Some((*t.http_net.settings).clone());
+        assert!(!save_allowed(&t, true), "Save must wait for the load");
+        let loaded = ClientSettings {
+            timeout_secs: 5,
+            ..Default::default()
+        };
+        apply_loaded_settings(&mut t, loaded);
+        assert_eq!(t.http_net.settings.timeout_secs, 5);
+        assert!(
+            t.http_client_prefs
+                .draft
+                .as_ref()
+                .is_none_or(|d| d.timeout_secs == 5)
+        );
+        assert!(save_allowed(&t, true));
+    }
+
+    #[test]
+    fn startup_load_keeps_edited_draft() {
+        let mut t = Tabular::new();
+        let edited = ClientSettings {
+            timeout_secs: 99,
+            ..Default::default()
+        };
+        t.http_client_prefs.draft = Some(edited.clone());
+        apply_loaded_settings(
+            &mut t,
+            ClientSettings {
+                timeout_secs: 5,
+                ..Default::default()
+            },
+        );
+        assert_eq!(t.http_client_prefs.draft.as_ref(), Some(&edited));
     }
 
     #[test]

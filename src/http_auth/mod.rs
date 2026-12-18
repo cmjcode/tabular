@@ -276,7 +276,12 @@ pub async fn execute(
     let map_err = |e: reqwest::Error| crate::http_client_config::describe_send_error(&e, settings);
     match spec.auth_type {
         HttpAuthType::OAuth2 if spec.auth.oauth2_access_token.trim().is_empty() => {
-            let token = oauth2::access_token(client, &spec.auth).await?;
+            // Token endpoint memakai aturan TLS/proxy milik host-nya sendiri.
+            let token_client = settings
+                .builder_for(spec.auth.oauth2_token_url.trim())?
+                .build()
+                .map_err(|e| format!("Could not build the HTTP client: {e}"))?;
+            let token = oauth2::access_token(&token_client, &spec.auth).await?;
             let header = (
                 "Authorization".to_string(),
                 authorization(&spec.auth.oauth2_prefix, &token),
@@ -473,7 +478,7 @@ mod tests {
         let mut s = spec(HttpAuthType::InternalToken);
         s.url = url;
         s.auth.internal_token = "svc-secret".into();
-        let resp = crate::http_send::send_blocking(s);
+        let resp = crate::http_send::send_blocking_with(&Default::default(), s);
         assert_eq!(resp.status, 200, "{:?}", resp.error);
         let (_, head) = rx.recv().unwrap();
         assert_eq!(header(&head, "x-internal-token"), Some("svc-secret"));
@@ -487,7 +492,7 @@ mod tests {
         s.url = url;
         s.basic_user = "u".into();
         s.basic_pass = "p".into();
-        let resp = crate::http_send::send_blocking(s);
+        let resp = crate::http_send::send_blocking_with(&Default::default(), s);
         assert_eq!(resp.status, 200, "{:?}", resp.error);
         let (_, first) = rx.recv().unwrap();
         assert!(header(&first, "authorization").is_none());
@@ -519,7 +524,7 @@ mod tests {
         s.url = url;
         s.basic_user = "CORP\\alice".into();
         s.basic_pass = "pw".into();
-        let resp = crate::http_send::send_blocking(s);
+        let resp = crate::http_send::send_blocking_with(&Default::default(), s);
         assert_eq!(resp.status, 200, "{:?}", resp.error);
         let (c1, first) = rx.recv().unwrap();
         assert!(

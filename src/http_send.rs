@@ -262,15 +262,22 @@ fn failed(error: String, time_ms: u128) -> HttpClientResponse {
 /// `truncated`.
 pub const MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
 
+/// Body biner (lihat [`keep_raw_bytes`]) hanya disalin sebagai teks sampai
+/// batas ini; byte lengkapnya ada di `body_bytes`.
+pub const TEXT_PREVIEW_BYTES: usize = 64 * 1024;
+
 /// Baca body per potong sampai `cap` byte. Mengembalikan `(byte, terpotong)`;
 /// `terpotong` true bila server masih mengirim data setelah batas tercapai.
 /// Memori tidak tumbuh melewati `cap` karena potongan sisanya tidak disimpan.
 pub(crate) async fn read_body(
     mut resp: reqwest::Response,
     cap: usize,
-) -> Result<(Vec<u8>, bool), String> {
-    let mut out: Vec<u8> = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+) -> Result<(Vec<u8>, bool), reqwest::Error> {
+    // Kapasitas awal dari Content-Length (dibatasi cap) agar Vec tidak
+    // tumbuh berlipat untuk body besar.
+    let hint = resp.content_length().unwrap_or(0).min(cap as u64) as usize;
+    let mut out: Vec<u8> = Vec::with_capacity(hint);
+    while let Some(chunk) = resp.chunk().await? {
         let room = cap - out.len();
         if chunk.len() > room {
             out.extend_from_slice(&chunk[..room]);
@@ -279,7 +286,7 @@ pub(crate) async fn read_body(
         out.extend_from_slice(&chunk);
         if out.len() == cap {
             // Tepat di batas: cek apakah masih ada data.
-            let more = resp.chunk().await.map_err(|e| e.to_string())?;
+            let more = resp.chunk().await?;
             return Ok((out, more.is_some_and(|c| !c.is_empty())));
         }
     }
@@ -416,22 +423,34 @@ async fn send_inner(
             let (bytes, truncated) = match read_body(response, MAX_BODY_BYTES).await {
                 Ok(r) => r,
                 Err(e) => {
-                    return failed(
-                        format!("Reading the response body failed: {e}"),
-                        start.elapsed().as_millis(),
-                    );
+                    let msg = if e.is_timeout() {
+                        crate::http_client_config::describe_send_error(&e, settings)
+                    } else {
+                        format!("Reading the response body failed: {e}")
+                    };
+                    return failed(msg, start.elapsed().as_millis());
                 }
             };
             let timing = probe.map(|p| {
                 crate::http_timing::finish(p, start, headers_at, std::time::Instant::now())
             });
-            let body_bytes = keep_raw_bytes(&content_type, &bytes)
-                .then(|| std::sync::Arc::<[u8]>::from(bytes.as_slice()));
+            let size_bytes = bytes.len();
+            // Body biner: byte dipindah (tanpa salin) ke Arc, teksnya hanya
+            // cuplikan. Body teks: UTF-8 valid, jadi String dibuat tanpa salin.
+            let (body, body_bytes) = if keep_raw_bytes(&content_type, &bytes) {
+                let preview = String::from_utf8_lossy(&bytes[..size_bytes.min(TEXT_PREVIEW_BYTES)])
+                    .into_owned();
+                (preview, Some(std::sync::Arc::new(bytes)))
+            } else {
+                let text = String::from_utf8(bytes)
+                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+                (text, None)
+            };
             HttpClientResponse {
                 status,
                 status_text,
-                size_bytes: bytes.len(),
-                body: String::from_utf8_lossy(&bytes).into_owned(),
+                size_bytes,
+                body,
                 headers,
                 time_ms: start.elapsed().as_millis(),
                 error: None,
@@ -805,7 +824,7 @@ mod tests {
     #[test]
     fn binary_body_sends_file_bytes_with_content_length() {
         let (url, rx) = capture_one();
-        let resp = send_blocking(RequestSpec {
+        let resp = send_test(RequestSpec {
             url,
             method: HttpMethod::POST,
             body_type: HttpBodyType::BinaryFile,
@@ -825,7 +844,7 @@ mod tests {
     #[test]
     fn binary_body_keeps_user_content_type() {
         let (url, rx) = capture_one();
-        let resp = send_blocking(RequestSpec {
+        let resp = send_test(RequestSpec {
             url,
             method: HttpMethod::PUT,
             body_type: HttpBodyType::BinaryFile,
@@ -841,7 +860,7 @@ mod tests {
     #[test]
     fn multipart_sends_text_and_file_parts() {
         let (url, rx) = capture_one();
-        let resp = send_blocking(RequestSpec {
+        let resp = send_test(RequestSpec {
             url,
             method: HttpMethod::POST,
             body_type: HttpBodyType::MultiPart,
@@ -865,7 +884,7 @@ mod tests {
     fn missing_upload_file_fails_before_sending() {
         let (url, rx) = capture_one();
         let missing = std::env::temp_dir().join("tabular-no-such-dir/x.bin");
-        let resp = send_blocking(RequestSpec {
+        let resp = send_test(RequestSpec {
             url,
             method: HttpMethod::POST,
             body_type: HttpBodyType::BinaryFile,
@@ -879,7 +898,7 @@ mod tests {
                 .is_err()
         );
 
-        let no_file = send_blocking(RequestSpec {
+        let no_file = send_test(RequestSpec {
             url: "http://127.0.0.1:9/".into(),
             method: HttpMethod::POST,
             body_type: HttpBodyType::BinaryFile,
@@ -891,7 +910,7 @@ mod tests {
     #[test]
     fn send_blocking_reports_connection_errors() {
         // Port 9 (discard) di localhost hampir pasti menolak koneksi.
-        let resp = send_blocking(RequestSpec {
+        let resp = send_test(RequestSpec {
             url: "http://127.0.0.1:9/".into(),
             ..Default::default()
         });
@@ -960,7 +979,7 @@ mod tests {
     fn binary_body_keeps_raw_bytes() {
         let png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
         let url = serve_raw(http_ok("image/png", &png));
-        let resp = send_blocking(RequestSpec {
+        let resp = send_test(RequestSpec {
             url,
             ..Default::default()
         });
@@ -973,7 +992,7 @@ mod tests {
     #[test]
     fn text_body_has_no_raw_copy() {
         let url = serve_raw(http_ok("application/json", br#"{"a":1}"#));
-        let resp = send_blocking(RequestSpec {
+        let resp = send_test(RequestSpec {
             url,
             ..Default::default()
         });
@@ -1080,6 +1099,70 @@ mod tests {
         assert!(
             rx.recv_timeout(std::time::Duration::from_millis(300))
                 .is_err()
+        );
+    }
+
+    /// Kirim tanpa membaca `http_client.json` milik pengembang.
+    fn send_test(spec: RequestSpec) -> HttpClientResponse {
+        send_blocking_with(&SendContext::default(), spec)
+    }
+
+    #[test]
+    fn body_read_timeout_names_the_setting() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let _ = writer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly-ten!!");
+            let _ = writer.flush();
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        });
+        let ctx = SendContext {
+            settings: std::sync::Arc::new(crate::http_client_config::ClientSettings {
+                timeout_secs: 1,
+                ..Default::default()
+            }),
+            jar: None,
+        };
+        let resp = send_blocking_with(
+            &ctx,
+            RequestSpec {
+                url,
+                ..Default::default()
+            },
+        );
+        let err = resp.error.expect("timeout error");
+        assert!(err.contains("timed out after 1 s"), "{err}");
+    }
+
+    #[test]
+    fn binary_body_keeps_bytes_without_full_text_copy() {
+        let body = vec![0xFFu8; 200_000];
+        let url = serve_raw(http_ok("application/octet-stream", &body));
+        let resp = send_test(RequestSpec {
+            url,
+            ..Default::default()
+        });
+        assert_eq!(resp.error, None);
+        let raw = resp.body_bytes.expect("raw bytes");
+        assert_eq!(raw.len(), 200_000);
+        assert!(raw.iter().all(|b| *b == 0xFF));
+        assert_eq!(resp.size_bytes, 200_000);
+        assert!(
+            resp.body.len() <= 3 * TEXT_PREVIEW_BYTES,
+            "text copy is {} bytes",
+            resp.body.len()
         );
     }
 
