@@ -79,6 +79,9 @@ pub(crate) fn import_har_with_cap(
         let mut base = url.clone();
         base.set_query(None);
         base.set_fragment(None);
+        // `user:pass@` tidak ikut ke collection.
+        let _ = base.set_username("");
+        let _ = base.set_password(None);
         let mut had_auth = false;
         let mut headers = Vec::new();
         for h in req
@@ -341,5 +344,25 @@ mod tests {
         assert_eq!(req.body_type, HttpBodyType::MultiPart);
         assert_eq!(req.form_data, vec![("t".into(), "1".into(), true)]);
         assert_eq!(req.form_files[0].0, "f");
+    }
+
+    #[test]
+    fn har_login_form_and_userinfo_are_blanked() {
+        let har = r#"{"log": {"entries": [{"request": {
+            "method": "POST",
+            "url": "https://bob:HAR-PASS-URL@login.test/session",
+            "headers": [{"name": "Content-Type", "value": "application/x-www-form-urlencoded"}],
+            "postData": {"mimeType": "application/x-www-form-urlencoded",
+                "params": [{"name": "username", "value": "alice"},
+                           {"name": "password", "value": "HAR-PASS-FORM"}]}
+        }}]}}"#;
+        let r = crate::http_import::import_any(har, "login.har").expect("import");
+        let json = serde_json::to_string(&r.workspaces).expect("json");
+        assert!(!json.contains("HAR-PASS"), "{json}");
+        assert!(!json.contains("bob@") && !json.contains("bob:"), "{json}");
+        assert!(
+            json.contains("alice") && json.contains("https://login.test/session"),
+            "{json}"
+        );
     }
 }

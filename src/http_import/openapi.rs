@@ -15,6 +15,9 @@ use crate::models::structs::{HttpAuthType, HttpBodyType, HttpMethod};
 const MAX_REF_DEPTH: usize = 32;
 /// Batas kedalaman contoh body dari schema.
 const MAX_SAMPLE_DEPTH: usize = 8;
+/// Batas jumlah node per contoh body: schema lebar yang saling merujuk
+/// (fan-out) bisa meledak secara eksponensial walau kedalaman dibatasi.
+const MAX_SAMPLE_NODES: usize = 5_000;
 
 const METHODS: [(&str, HttpMethod); 7] = [
     ("get", HttpMethod::GET),
@@ -396,7 +399,8 @@ fn set_body(doc: &Value, req: &mut SavedRequest, ct: &str, media: &Value, warn: 
         let multipart = ct.starts_with("multipart/");
         let mut rows = Vec::new();
         let mut files = Vec::new();
-        for (name, prop) in object_properties(doc, &schema, 0, &mut Vec::new()) {
+        let mut budget = MAX_SAMPLE_NODES;
+        for (name, prop) in object_properties(doc, &schema, 0, &mut Vec::new(), &mut budget) {
             let binary = matches!(str_at(&prop, &["format"]), Some("binary") | Some("base64"))
                 || str_at(&prop, &["type"]) == Some("file");
             if multipart && binary {
@@ -436,10 +440,12 @@ fn object_properties(
     schema: &Value,
     depth: usize,
     seen: &mut Vec<String>,
+    budget: &mut usize,
 ) -> Vec<(String, Value)> {
-    if depth > MAX_SAMPLE_DEPTH {
+    if depth > MAX_SAMPLE_DEPTH || *budget == 0 {
         return Vec::new();
     }
+    *budget -= 1;
     let reference = schema
         .get("$ref")
         .and_then(Value::as_str)
@@ -453,7 +459,9 @@ fn object_properties(
     let mut out = Vec::new();
     if let Some(s) = resolve_ref(root, schema) {
         if let Some(props) = s.get("properties").and_then(Value::as_object) {
-            out.extend(props.iter().map(|(k, v)| (k.clone(), v.clone())));
+            let take = props.len().min(*budget);
+            *budget -= take;
+            out.extend(props.iter().take(take).map(|(k, v)| (k.clone(), v.clone())));
         }
         for part in s
             .get("allOf")
@@ -461,7 +469,7 @@ fn object_properties(
             .into_iter()
             .flatten()
         {
-            for (k, v) in object_properties(root, part, depth + 1, seen) {
+            for (k, v) in object_properties(root, part, depth + 1, seen, budget) {
                 if !out.iter().any(|(n, _)| *n == k) {
                     out.push((k, v));
                 }
@@ -496,17 +504,29 @@ pub(crate) fn resolve_ref<'a>(root: &'a Value, v: &'a Value) -> Option<&'a Value
     None
 }
 
-/// Contoh nilai dari schema. `$ref` yang sudah ada di `seen` atau kedalaman
-/// lebih dari 8 menghasilkan `null`.
+/// Contoh nilai dari schema. `$ref` yang sudah ada di `seen`, kedalaman
+/// lebih dari 8, atau lebih dari [`MAX_SAMPLE_NODES`] node menghasilkan `null`.
 pub(crate) fn sample_from_schema(
     root: &Value,
     schema: &Value,
     depth: usize,
     seen: &mut Vec<String>,
 ) -> Value {
-    if depth > MAX_SAMPLE_DEPTH {
+    let mut budget = MAX_SAMPLE_NODES;
+    sample_budgeted(root, schema, depth, seen, &mut budget)
+}
+
+fn sample_budgeted(
+    root: &Value,
+    schema: &Value,
+    depth: usize,
+    seen: &mut Vec<String>,
+    budget: &mut usize,
+) -> Value {
+    if depth > MAX_SAMPLE_DEPTH || *budget == 0 {
         return Value::Null;
     }
+    *budget -= 1;
     let reference = schema
         .get("$ref")
         .and_then(Value::as_str)
@@ -518,7 +538,7 @@ pub(crate) fn sample_from_schema(
         seen.push(r.clone());
     }
     let out = match resolve_ref(root, schema) {
-        Some(s) => sample_resolved(root, s, depth, seen),
+        Some(s) => sample_resolved(root, s, depth, seen, budget),
         None => Value::Null,
     };
     if reference.is_some() {
@@ -527,7 +547,13 @@ pub(crate) fn sample_from_schema(
     out
 }
 
-fn sample_resolved(root: &Value, s: &Value, depth: usize, seen: &mut Vec<String>) -> Value {
+fn sample_resolved(
+    root: &Value,
+    s: &Value,
+    depth: usize,
+    seen: &mut Vec<String>,
+    budget: &mut usize,
+) -> Value {
     if let Some(ex) = s.get("example") {
         return ex.clone();
     }
@@ -540,15 +566,15 @@ fn sample_resolved(root: &Value, s: &Value, depth: usize, seen: &mut Vec<String>
     }
     for key in ["oneOf", "anyOf"] {
         if let Some(first) = s.get(key).and_then(Value::as_array).and_then(|l| l.first()) {
-            return sample_from_schema(root, first, depth + 1, seen);
+            return sample_budgeted(root, first, depth + 1, seen, budget);
         }
     }
-    let props = object_properties(root, s, depth, seen);
+    let props = object_properties(root, s, depth, seen, budget);
     let ty = s.get("type").and_then(Value::as_str).unwrap_or("");
     if !props.is_empty() || ty == "object" || s.get("allOf").is_some() {
         let mut obj = Map::new();
         for (k, prop) in props {
-            let v = sample_from_schema(root, &prop, depth + 1, seen);
+            let v = sample_budgeted(root, &prop, depth + 1, seen, budget);
             obj.insert(k, v);
         }
         return Value::Object(obj);
@@ -556,7 +582,7 @@ fn sample_resolved(root: &Value, s: &Value, depth: usize, seen: &mut Vec<String>
     match ty {
         "array" => {
             let items = s.get("items").cloned().unwrap_or(Value::Null);
-            json!([sample_from_schema(root, &items, depth + 1, seen)])
+            json!([sample_budgeted(root, &items, depth + 1, seen, budget)])
         }
         "integer" | "number" => json!(0),
         "boolean" => json!(true),
@@ -1047,5 +1073,54 @@ pub(crate) mod tests {
         assert_eq!(any.total_requests, 5);
         let any3 = crate::http_import::import_any(PETSTORE, "p.json").expect("any3");
         assert_eq!(any3.total_requests, 6);
+    }
+
+    /// Jumlah node JSON (untuk tes batas ukuran contoh body).
+    fn count_nodes(v: &Value) -> usize {
+        1 + match v {
+            Value::Array(a) => a.iter().map(count_nodes).sum(),
+            Value::Object(o) => o.values().map(count_nodes).sum(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn wide_fanout_sample_is_bounded() {
+        // 9 schema × 50 properti, tiap properti merujuk schema berikutnya:
+        // tanpa batas node, contoh body berisi 50^8 node.
+        let mut schemas = serde_json::Map::new();
+        for i in 0..9 {
+            let mut props = serde_json::Map::new();
+            for p in 0..50 {
+                let prop = if i < 8 {
+                    serde_json::json!({"$ref": format!("#/components/schemas/S{}", i + 1)})
+                } else {
+                    serde_json::json!({"type": "string"})
+                };
+                props.insert(format!("p{p}"), prop);
+            }
+            schemas.insert(
+                format!("S{i}"),
+                serde_json::json!({"type": "object", "properties": props}),
+            );
+        }
+        let doc = serde_json::json!({
+            "openapi": "3.0.3",
+            "info": {"title": "Wide", "version": "1"},
+            "components": {"schemas": schemas},
+            "paths": {"/x": {"post": {"requestBody": {"content": {"application/json": {
+                "schema": {"$ref": "#/components/schemas/S0"}}}}}}}
+        });
+        let started = std::time::Instant::now();
+        let r = import_openapi3(&doc, "w").expect("import");
+        assert!(
+            started.elapsed().as_secs_f32() < 5.0,
+            "{:?}",
+            started.elapsed()
+        );
+        let body = &all_requests(&r.workspaces[0])[0].body_text;
+        let v: Value = serde_json::from_str(body).expect("json body");
+        assert!(count_nodes(&v) <= 10_000, "{}", count_nodes(&v));
+        assert!(body.len() < 2_000_000, "{}", body.len());
     }
 }

@@ -1,7 +1,9 @@
 //! Ekspor collection sebagai Postman Collection v2.1.
 //!
 //! Tanpa "Include credentials", setiap nilai rahasia (token, password, nilai
-//! API key, secret OAuth/AWS/JWT) dikosongkan. Kunci yang dipakai sama
+//! API key, secret OAuth/AWS/JWT, header/param/baris form/variabel bernama
+//! rahasia, `user:pass@` di URL) dikosongkan lewat `strip_secrets`. Teks body
+//! mentah tidak diperiksa. Kunci yang dipakai sama
 //! dengan yang dibaca importer Postman (`http_collection::parse_postman_*`).
 
 use serde_json::{Value, json};
@@ -21,6 +23,17 @@ pub struct ExportOptions {
 
 /// Collection → JSON Postman v2.1.
 pub fn to_postman_v21(ws: &HttpWorkspace, opts: ExportOptions) -> Value {
+    // Tanpa kredensial: kosongkan rahasia di seluruh collection (header,
+    // param, URL, baris form, environment), bukan hanya blok auth.
+    let stripped;
+    let ws = if opts.include_credentials {
+        ws
+    } else {
+        let mut copy = ws.clone();
+        super::strip_secrets(&mut copy);
+        stripped = copy;
+        &stripped
+    };
     let mut items: Vec<Value> = ws.folders.iter().map(|f| folder_item(f, opts, 0)).collect();
     items.extend(ws.requests.iter().map(|r| request_item(r, opts)));
     let mut out = json!({
@@ -502,7 +515,33 @@ mod tests {
             ],
         }];
 
-        let hidden = to_postman_v21(&ws, ExportOptions::default()).to_string();
+        // Rahasia di luar blok auth: header, param query (juga di URL), baris form.
+        let mut leaky = req(
+            "leaky",
+            HttpMethod::POST,
+            "https://u:S3CR3T-userinfo@h.test/x?api_key=S3CR3T-urlquery&page=1",
+        );
+        leaky.headers = vec![("Authorization".into(), "Bearer S3CR3T-header".into(), true)];
+        leaky.params = vec![("api_key".into(), "S3CR3T-param".into(), true)];
+        leaky.body_type = HttpBodyType::UrlEncoded;
+        leaky.form_data = vec![
+            ("username".into(), "alice".into(), true),
+            ("password".into(), "S3CR3T-form".into(), true),
+        ];
+        leaky.auth.oauth1_token = "S3CR3T-oauth1_token".into();
+        leaky.auth_type = HttpAuthType::OAuth1;
+        ws.requests.push(leaky);
+
+        let hidden_json = to_postman_v21(&ws, ExportOptions::default());
+        let hidden = hidden_json.to_string();
+        let raw = hidden_json["item"]
+            .as_array()
+            .and_then(|items| items.iter().find(|i| i["name"] == "leaky"))
+            .and_then(|i| i["request"]["url"]["raw"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        assert!(raw.contains("api_key=") && !raw.contains("S3CR3T"), "{raw}");
+        assert!(hidden.contains("alice") && hidden.contains("page=1"));
         assert!(!hidden.contains("S3CR3T"), "{hidden}");
         assert!(hidden.contains("h.test"));
 
@@ -519,6 +558,12 @@ mod tests {
             "api_key_value",
             "parent",
             "env",
+            "header",
+            "param",
+            "urlquery",
+            "userinfo",
+            "form",
+            "oauth1_token",
         ]
         .into_iter()
         .chain(crate::http_auth::HttpAuthExtra::SECRET_FIELD_NAMES)

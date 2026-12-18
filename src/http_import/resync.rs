@@ -98,31 +98,58 @@ fn same_content(a: &SavedRequest, b: &SavedRequest) -> bool {
     serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
 }
 
-/// Asal URL (`scheme://host:port`, atau `{{var}}` di depan).
-fn origin(url: &str) -> &str {
-    if let Some(i) = url.find("://") {
-        let rest = &url[i + 3..];
-        let end = rest.find(['/', '?', '#']).map_or(url.len(), |j| i + 3 + j);
-        &url[..end]
-    } else if url.starts_with("{{") {
-        url.find("}}").map_or("", |j| &url[..j + 2])
+/// Pecah URL menjadi (asal, path, sisa `?query#fragmen`). Asal adalah
+/// `{{var}}` di depan, `scheme://host:port`, atau host tanpa skema
+/// (`localhost:8080`); `://` di dalam query (`?next=https://x`) diabaikan.
+fn split_url(url: &str) -> (&str, &str, &str) {
+    let origin_end = if url.starts_with("{{") {
+        url.find("}}").map_or(0, |j| j + 2)
     } else {
-        ""
+        let first_sep = url.find(['/', '?', '#']).unwrap_or(url.len());
+        match url.find("://") {
+            Some(i) if i < first_sep => {
+                let rest = &url[i + 3..];
+                i + 3 + rest.find(['/', '?', '#']).unwrap_or(rest.len())
+            }
+            // Host tanpa skema; URL yang diawali `/` tidak punya asal.
+            _ => first_sep,
+        }
+    };
+    let (origin, rest) = url.split_at(origin_end);
+    let path_end = rest.find(['?', '#']).unwrap_or(rest.len());
+    let (path, tail) = rest.split_at(path_end);
+    (origin, path, tail)
+}
+
+/// URL hasil re-sync. URL pengguna dipakai apa adanya (nilai path seperti
+/// `{{petId}}` → `42`, query, host lain) kecuali base path spec berubah dan
+/// path lama masih berbentuk template; saat itu hanya base path yang diganti.
+fn merge_url(old: &str, fresh: &str, route: Option<&str>) -> String {
+    let Some(route) = route else {
+        return old.to_string();
+    };
+    let template = super::openapi::path_to_tabular(route);
+    let (_, fresh_path, _) = split_url(fresh);
+    let Some(new_base) = fresh_path.strip_suffix(template.as_str()) else {
+        return old.to_string();
+    };
+    let (old_origin, old_path, old_tail) = split_url(old);
+    if old_path.starts_with(new_base) {
+        return old.to_string();
+    }
+    match old_path.strip_suffix(template.as_str()) {
+        Some(_) => format!("{old_origin}{new_base}{template}{old_tail}"),
+        None => old.to_string(),
     }
 }
 
-/// Gabung request lama dengan versi baru dari spec. Dari spec: URL (asal
-/// URL pengguna dipertahankan), method, route, deskripsi. Dari pengguna:
+/// Gabung request lama dengan versi baru dari spec. Dari spec: base path
+/// URL bila berubah (lihat [`merge_url`]), method, route, deskripsi. Dari pengguna:
 /// nama, auth, script, nilai baris param/header yang sudah ada, dan body
 /// yang sudah diisi.
 fn merge_request(old: &SavedRequest, fresh: &SavedRequest) -> SavedRequest {
     let mut out = old.clone();
-    let (old_origin, new_origin) = (origin(&old.url), origin(&fresh.url));
-    out.url = if !old_origin.is_empty() && !new_origin.is_empty() && old_origin != new_origin {
-        format!("{old_origin}{}", &fresh.url[new_origin.len()..])
-    } else {
-        fresh.url.clone()
-    };
+    out.url = merge_url(&old.url, &fresh.url, fresh.route.as_deref());
     out.method = fresh.method.clone();
     out.route = fresh.route.clone();
     out.description = fresh.description.clone();
@@ -360,5 +387,54 @@ mod tests {
         let back: HttpWorkspace =
             serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
         assert_eq!(back.openapi_source, with.openapi_source);
+    }
+
+    #[test]
+    fn resync_keeps_url_edits() {
+        let v1 = r#""/pets/{petId}": {"get": {"summary": "P"}},
+            "/login": {"get": {"summary": "L"}}"#;
+        let mut ws = spec(v1);
+        let p_id = by_route(&ws, "/pets/{petId}").id.clone();
+        let l_id = by_route(&ws, "/login").id.clone();
+        find_request_mut(&mut ws, &p_id).unwrap().url = "{{host}}/v1/pets/42?next=https://x".into();
+        find_request_mut(&mut ws, &l_id).unwrap().url =
+            "localhost:8080/v1/login?next=https://x".into();
+        // Spec berubah (deskripsi baru) tanpa mengubah base path.
+        let v2 = r#""/pets/{petId}": {"get": {"summary": "P", "description": "new"}},
+            "/login": {"get": {"summary": "L", "description": "new"}}"#;
+        let plan = plan_resync(&ws, &spec(v2));
+        apply_resync(&mut ws, plan);
+        assert_eq!(
+            by_route(&ws, "/pets/{petId}").url,
+            "{{host}}/v1/pets/42?next=https://x"
+        );
+        assert_eq!(
+            by_route(&ws, "/login").url,
+            "localhost:8080/v1/login?next=https://x"
+        );
+
+        // Base path spec berubah: hanya base path URL template yang diganti.
+        let v3 = format!(
+            r#"{{"openapi": "3.0.0", "info": {{"title": "S"}},
+                "servers": [{{"url": "https://api.test/v2"}}], "paths": {{{v1}}}}}"#
+        );
+        let fresh = import_openapi3(&serde_json::from_str(&v3).unwrap(), "s")
+            .unwrap()
+            .workspaces
+            .remove(0);
+        let mut ws2 = spec(v1);
+        let l2 = by_route(&ws2, "/login").id.clone();
+        find_request_mut(&mut ws2, &l2).unwrap().url =
+            "http://localhost:8080/v1/login?next=https://x".into();
+        let plan2 = plan_resync(&ws2, &fresh);
+        apply_resync(&mut ws2, plan2);
+        assert_eq!(
+            by_route(&ws2, "/login").url,
+            "http://localhost:8080/v2/login?next=https://x"
+        );
+        assert_eq!(
+            by_route(&ws2, "/pets/{petId}").url,
+            "https://api.test/v2/pets/{{petId}}"
+        );
     }
 }

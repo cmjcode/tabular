@@ -140,13 +140,28 @@ async fn read_location(location: String) -> Result<String, String> {
         }
         Ok(resp.body)
     } else {
-        tokio::task::spawn_blocking(move || {
-            std::fs::read_to_string(&location)
-                .map_err(|e| format!("Could not read {location}: {e}"))
-        })
-        .await
-        .map_err(|e| e.to_string())?
+        tokio::task::spawn_blocking(move || read_capped(&location, MAX_IMPORT_FILE_BYTES))
+            .await
+            .map_err(|e| e.to_string())?
     }
+}
+
+/// Batas ukuran file yang di-import (spec, export, HAR).
+const MAX_IMPORT_FILE_BYTES: u64 = 200 * 1024 * 1024;
+
+/// Baca file teks, ditolak sebelum dibaca bila lebih dari `limit` byte.
+fn read_capped(path: &str, limit: u64) -> Result<String, String> {
+    let len = std::fs::metadata(path)
+        .map_err(|e| format!("Could not read {path}: {e}"))?
+        .len();
+    if len > limit {
+        return Err(format!(
+            "{path} is {} MB; files over {} MB are not imported",
+            len / (1024 * 1024),
+            limit / (1024 * 1024)
+        ));
+    }
+    std::fs::read_to_string(path).map_err(|e| format!("Could not read {path}: {e}"))
 }
 
 /// Nama sumber untuk workspace tanpa judul (nama file atau host URL).
@@ -394,6 +409,11 @@ pub(crate) fn start_resync(t: &mut Tabular, workspace_id: String) {
         let name = source_name(&source.location);
         tokio::task::spawn_blocking(move || {
             let (format, result) = crate::http_import::import_any_detected(&text, &name)?;
+            // Spec tanpa operasi tidak boleh memindahkan semua request ke
+            // "Removed from spec".
+            if result.total_requests == 0 {
+                return Err("The spec has no operations; the collection was not changed".into());
+            }
             if !matches!(format, ImportFormat::OpenApi3 | ImportFormat::Swagger2) {
                 return Err(format!(
                     "{} is no longer an OpenAPI or Swagger spec",
@@ -562,7 +582,7 @@ fn render_export_dialog(t: &mut Tabular, ctx: &egui::Context) {
                         );
                         ui.label(
                             egui::RichText::new(
-                                "Without it, every secret value is left empty in the file.",
+                                "Without it, auth values and headers, parameters, form fields and variables with secret names are left empty. Raw body text is exported as it is.",
                             )
                             .small()
                             .weak(),
@@ -651,5 +671,18 @@ mod tests {
         assert_eq!(source_name("https://api.x.io/v3/openapi.json"), "api.x.io");
         assert_eq!(source_name("/tmp/petstore.yaml"), "petstore");
         assert_eq!(sha256_hex("a").len(), 64);
+    }
+
+    #[test]
+    fn oversized_files_are_refused_before_reading() {
+        let dir = std::env::temp_dir().join(format!("tabular_import_cap_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("big.json");
+        std::fs::write(&path, vec![b' '; 2 * 1024 * 1024]).expect("write");
+        let p = path.to_string_lossy().to_string();
+        let e = read_capped(&p, 1024 * 1024).expect_err("too big");
+        assert!(e.contains("over 1 MB"), "{e}");
+        assert!(read_capped(&p, 4 * 1024 * 1024).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

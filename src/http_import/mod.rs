@@ -161,6 +161,24 @@ pub fn import_any_detected(
             );
         }
     };
+    // Tanpa request dan tanpa variabel environment, hasilnya collection kosong
+    // yang tampak sukses: laporkan sebagai gagal. YAML yang hanya terbaca
+    // sebagian berakhir di sini juga.
+    let has_vars = result
+        .workspaces
+        .iter()
+        .flat_map(|w| &w.environments)
+        .any(|e| !e.variables.is_empty());
+    if result.total_requests == 0 && !has_vars {
+        let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+        if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
+            return Err(UNREADABLE_YAML.to_string());
+        }
+        return Err(format!(
+            "No requests were found in this {} file",
+            format.label()
+        ));
+    }
     let stripped: usize = result.workspaces.iter_mut().map(strip_secrets).sum();
     if stripped > 0 {
         result.warnings.push(secrets_warning(stripped));
@@ -199,7 +217,8 @@ pub(crate) fn strip_secrets(ws: &mut HttpWorkspace) -> usize {
         for (_, v) in extra.secret_fields_mut() {
             n += blank(v);
         }
-        n
+        // Token OAuth 1.0 bukan field rahasia di model, tetapi tetap kredensial.
+        n + blank(&mut extra.oauth1_token)
     }
     fn parent(a: &mut Option<crate::http_collection::ParentAuth>) -> usize {
         match a {
@@ -228,12 +247,13 @@ pub(crate) fn strip_secrets(ws: &mut HttpWorkspace) -> usize {
                 n += blank(v);
             }
         }
-        for (k, v, _) in &mut r.params {
+        // Param query dan baris form (mis. form login HAR dengan `password`).
+        for (k, v, _) in r.params.iter_mut().chain(r.form_data.iter_mut()) {
             if crate::http_tests::is_sensitive_var(k) {
                 n += blank(v);
             }
         }
-        n
+        n + strip_url_secrets(&mut r.url)
     }
     fn folder(f: &mut crate::http_collection::HttpFolder, depth: usize) -> usize {
         let mut n = parent(&mut f.auth);
@@ -256,6 +276,57 @@ pub(crate) fn strip_secrets(ws: &mut HttpWorkspace) -> usize {
                 n += blank(v);
             }
         }
+    }
+    n
+}
+
+/// Buang `user:pass@` dan nilai query bernama rahasia (`?api_key=…`) dari URL;
+/// kembalikan jumlah nilai yang dibuang. Rujukan `{{var}}` tetap.
+pub(crate) fn strip_url_secrets(url: &mut String) -> usize {
+    let mut n = 0;
+    let (head, fragment) = match url.find('#') {
+        Some(i) => (url[..i].to_string(), url[i..].to_string()),
+        None => (url.clone(), String::new()),
+    };
+    let (mut base, query) = match head.find('?') {
+        Some(i) => (head[..i].to_string(), Some(head[i + 1..].to_string())),
+        None => (head, None),
+    };
+    if let Some(pos) = base.find("://") {
+        let start = pos + 3;
+        let end = base[start..].find('/').map_or(base.len(), |i| start + i);
+        if let Some(at) = base[start..end].rfind('@') {
+            let userinfo = &base[start..start + at];
+            if !userinfo.contains("{{") {
+                base.replace_range(start..start + at + 1, "");
+                n += 1;
+            }
+        }
+    }
+    let query = query.map(|q| {
+        q.split('&')
+            .map(|pair| match pair.split_once('=') {
+                Some((k, v))
+                    if !v.is_empty()
+                        && !v.contains("{{")
+                        && crate::http_tests::is_sensitive_var(k) =>
+                {
+                    n += 1;
+                    format!("{k}=")
+                }
+                _ => pair.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("&")
+    });
+    if n > 0 {
+        let mut out = base;
+        if let Some(q) = query {
+            out.push('?');
+            out.push_str(&q);
+        }
+        out.push_str(&fragment);
+        *url = out;
     }
     n
 }
@@ -433,5 +504,54 @@ paths:
         assert_eq!(format, ImportFormat::Postman);
         let json = serde_json::to_string(&r.workspaces).expect("json");
         assert!(json.contains("h.test") && !json.contains("LIT"), "{json}");
+    }
+
+    #[test]
+    fn zero_request_imports_are_errors() {
+        let empty = r#"{"info": {"name": "E", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"}, "item": []}"#;
+        let e = import_any(empty, "e.json").expect_err("empty postman");
+        assert!(e.contains("No requests"), "{e}");
+
+        let har = r#"{"log": {"entries": [
+            {"request": {"method": "GET", "url": "data:image/png;base64,AAAA", "headers": []}},
+            {"request": {"method": "GET", "url": "wss://h.test/socket", "headers": []}}
+        ]}}"#;
+        let e = import_any(har, "x.har").expect_err("har without http");
+        assert!(e.contains("No requests") && e.contains("HAR"), "{e}");
+
+        // Subset YAML berhenti di scalar multi-baris: kunci `openapi` terbaca,
+        // `paths` tidak.
+        let partial = "openapi: 3.0.0\ninfo:\n  title: T\n  description: first line\n    continued here\npaths:\n  /a:\n    get:\n      summary: A\n";
+        match import_any(partial, "p.yaml") {
+            Err(e) => assert!(e.contains("export the spec as JSON"), "{e}"),
+            Ok(r) => assert!(
+                r.total_requests > 0,
+                "partial YAML must not look like success"
+            ),
+        }
+        let only_openapi = "openapi: 3.0.0\ninfo:\n  title: T\n";
+        assert!(import_any(only_openapi, "o.yaml").is_err());
+        // OpenAPI dengan `paths: {}` (YAML) memakai pesan YAML.
+        let no_ops = "openapi: 3.0.0\ninfo:\n  title: T\npaths: {}\n";
+        let e = import_any(no_ops, "n.yaml").expect_err("no operations");
+        assert!(e.contains("export the spec as JSON"), "{e}");
+    }
+
+    #[test]
+    fn aliased_megabyte_scalar_is_rejected_quickly() {
+        let mut text = format!(
+            "openapi: 3.0.0\ninfo:\n  title: &big {}\nx-refs:\n",
+            "x".repeat(1024 * 1024)
+        );
+        for _ in 0..200 {
+            text.push_str("  - *big\n");
+        }
+        let started = std::time::Instant::now();
+        assert!(import_any(&text, "bomb.yaml").is_err());
+        assert!(
+            started.elapsed().as_secs_f32() < 5.0,
+            "{:?}",
+            started.elapsed()
+        );
     }
 }

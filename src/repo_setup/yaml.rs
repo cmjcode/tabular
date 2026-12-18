@@ -18,6 +18,9 @@ const MAX_DEPTH: usize = 64;
 /// Total node yang boleh dihasilkan dari alias (`*x`), mencegah ledakan
 /// eksponensial ala "billion laughs".
 const ALIAS_BUDGET: usize = 100_000;
+/// Total byte teks (scalar dan kunci) yang boleh disalin oleh alias: scalar
+/// 1 MB yang di-alias berkali-kali hanya satu node tetapi besar.
+const ALIAS_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Yaml {
@@ -43,6 +46,16 @@ impl Yaml {
             Yaml::Null | Yaml::Str(_) => 1,
             Yaml::List(items) => 1 + items.iter().map(Yaml::size).sum::<usize>(),
             Yaml::Map(entries) => 1 + entries.iter().map(|(_, v)| v.size()).sum::<usize>(),
+        }
+    }
+
+    /// Jumlah byte teks (scalar dan kunci), untuk anggaran byte alias.
+    fn bytes(&self) -> usize {
+        match self {
+            Yaml::Null => 0,
+            Yaml::Str(s) => s.len(),
+            Yaml::List(items) => items.iter().map(Yaml::bytes).sum(),
+            Yaml::Map(entries) => entries.iter().map(|(k, v)| k.len() + v.bytes()).sum(),
         }
     }
 
@@ -138,6 +151,7 @@ pub fn parse(text: &str) -> Yaml {
         anchors: HashMap::new(),
         depth: 0,
         alias_budget: ALIAS_BUDGET,
+        alias_bytes: ALIAS_BYTES,
     };
     p.skip_blank();
     if p.pos >= p.lines.len() {
@@ -153,6 +167,7 @@ struct Parser {
     anchors: HashMap<String, Yaml>,
     depth: usize,
     alias_budget: usize,
+    alias_bytes: usize,
 }
 
 impl Parser {
@@ -295,12 +310,14 @@ impl Parser {
             let Some(v) = self.anchors.get(name.trim()) else {
                 return Yaml::Null;
             };
-            let size = v.size();
-            if size > self.alias_budget {
+            let (size, bytes) = (v.size(), v.bytes());
+            if size > self.alias_budget || bytes > self.alias_bytes {
                 self.alias_budget = 0;
+                self.alias_bytes = 0;
                 return Yaml::Null;
             }
             self.alias_budget -= size;
+            self.alias_bytes -= bytes;
             return v.clone();
         }
         if rest.starts_with('|') || rest.starts_with('>') {
@@ -591,6 +608,37 @@ services:
         }
         let y = parse(&bomb);
         assert!(y.size() < 2 * ALIAS_BUDGET, "{}", y.size());
+    }
+
+    /// Byte teks pohon YAML (tanpa memakai API parser yang diuji).
+    fn text_bytes(y: &Yaml) -> usize {
+        match y {
+            Yaml::Null => 0,
+            Yaml::Str(s) => s.len(),
+            Yaml::List(items) => items.iter().map(text_bytes).sum(),
+            Yaml::Map(entries) => entries.iter().map(|(k, v)| k.len() + text_bytes(v)).sum(),
+        }
+    }
+
+    #[test]
+    fn large_aliased_scalar_is_bounded() {
+        // Scalar 1 MB di-alias 100 kali: tanpa anggaran byte hasilnya 100 MB.
+        let mut text = format!("big: &big {}\nrefs:\n", "x".repeat(1024 * 1024));
+        for _ in 0..100 {
+            text.push_str("  - *big\n");
+        }
+        let started = std::time::Instant::now();
+        let y = parse(&text);
+        assert!(
+            started.elapsed().as_secs_f32() < 5.0,
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(text_bytes(&y) <= 18 * 1024 * 1024, "{}", text_bytes(&y));
+        assert_eq!(
+            y.get("big").and_then(Yaml::as_str).map(str::len),
+            Some(1024 * 1024)
+        );
     }
 
     #[test]

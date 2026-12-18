@@ -83,7 +83,10 @@ fn origin_of(url: &str) -> Option<(String, bool)> {
     let pos = url.find("://")?;
     let after = &url[pos + 3..];
     let end = after.find(['/', '?', '#']).unwrap_or(after.len());
-    Some((format!("{}{}", &url[..pos + 3], &after[..end]), false))
+    let authority = &after[..end];
+    // `user:pass@host` → `host`: kredensial tidak masuk `servers`.
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    Some((format!("{}{}", &url[..pos + 3], host), false))
 }
 
 /// Nama `{x}` di route.
@@ -285,7 +288,12 @@ fn add_operation(
     }
     for (k, v, on) in &r.headers {
         let lower = k.trim().to_ascii_lowercase();
-        if *on && !lower.is_empty() && !SKIPPED_HEADERS.contains(&lower.as_str()) {
+        // Header rahasia (X-Api-Key, X-Auth-Token, …) tidak diekspor sama sekali.
+        if *on
+            && !lower.is_empty()
+            && !SKIPPED_HEADERS.contains(&lower.as_str())
+            && !crate::http_tests::is_sensitive_var(k.trim())
+        {
             params.push(param("header", k.trim(), v));
         }
     }
@@ -330,8 +338,9 @@ fn add_operation(
 
 fn param(place: &str, name: &str, value: &str) -> Value {
     let mut p = json!({"name": name, "in": place, "schema": {"type": "string"}});
-    // Contoh hanya untuk nilai literal; `{{var}}` tidak berarti bagi pembaca spec.
-    if !value.is_empty() && !value.contains("{{") {
+    // Contoh hanya untuk nilai literal; `{{var}}` tidak berarti bagi pembaca
+    // spec, dan nilai bernama rahasia (`access_token`) tidak pernah ditulis.
+    if !value.is_empty() && !value.contains("{{") && !crate::http_tests::is_sensitive_var(name) {
         p["example"] = json!(value);
     }
     p
@@ -559,5 +568,41 @@ mod tests {
         assert_eq!(doc["info"]["x-tabular-skipped"], json!(["Second"]));
         assert_eq!(doc["paths"]["/a"]["get"]["summary"], "First");
         assert!(doc["paths"]["/a"]["post"].is_object());
+    }
+
+    #[test]
+    fn sensitive_header_and_query_values_are_not_exported() {
+        let mut r = req(
+            "Secret",
+            HttpMethod::GET,
+            "https://bob:hunter2@api.example.com/items?access_token=QS-LEAK",
+        );
+        r.headers = vec![
+            ("X-Api-Key".into(), "HDR-LEAK".into(), true),
+            ("X-Trace".into(), "t1".into(), true),
+        ];
+        r.params = vec![
+            ("access_token".into(), "QRY-LEAK".into(), true),
+            ("page".into(), "2".into(), true),
+        ];
+        let ws = HttpWorkspace {
+            name: "W".into(),
+            requests: vec![r],
+            ..Default::default()
+        };
+        let text = to_openapi3(&ws).to_string();
+        for leak in [
+            "HDR-LEAK",
+            "QRY-LEAK",
+            "QS-LEAK",
+            "hunter2",
+            "bob",
+            "X-Api-Key",
+        ] {
+            assert!(!text.contains(leak), "{leak} in {text}");
+        }
+        // Nilai biasa tetap menjadi contoh; parameter rahasia tetap terdaftar tanpa contoh.
+        assert!(text.contains("t1") && text.contains("\"access_token\""));
+        assert!(text.contains("https://api.example.com"));
     }
 }
