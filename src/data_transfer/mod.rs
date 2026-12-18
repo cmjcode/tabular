@@ -11,6 +11,7 @@ pub mod data_files;
 pub mod encoding;
 pub mod encrypt;
 pub mod formats;
+pub mod mongo_edit;
 pub mod mongo_source;
 pub mod multi_compare;
 pub mod multi_compare_saved;

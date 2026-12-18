@@ -866,6 +866,7 @@ pub(crate) fn render_grid_windows(t: &mut Tabular, ctx: &egui::Context) {
     render_jump_window(t, ctx);
     render_fk_picker(t, ctx);
     render_row_json_window(t, ctx);
+    crate::window_egui::mongo_document_editor::render(t, ctx);
     render_move_column_window(t, ctx);
     render_column_profile_window(t, ctx);
 }

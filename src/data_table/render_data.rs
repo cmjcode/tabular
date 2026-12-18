@@ -204,6 +204,8 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
             let db_type_for_menu = tabular
                 .current_connection_id
                 .and_then(|cid| super::grid_state::connection_db_type(tabular, cid));
+            // Menu dokumen hanya untuk hasil find MongoDB yang punya `_id` per baris.
+            let mongo_menu = crate::window_egui::mongo_document_editor::menu_available(tabular);
 
             // Store sort state locally to avoid borrowing issues
             let current_sort_column = tabular.sort_column;
@@ -1514,6 +1516,20 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                                         }
                                                     }
                                                     ui.separator();
+                                                    if mongo_menu {
+                                                        use crate::window_egui::mongo_document_editor::MongoDocAction as Doc;
+                                                        for (action, icon, label) in [
+                                                            (Doc::Edit, egui_icons::icons::ICON_EDIT, "Edit Document…"),
+                                                            (Doc::Duplicate, egui_icons::icons::ICON_CONTENT_COPY, "Duplicate Document…"),
+                                                            (Doc::Delete, egui_icons::icons::ICON_DELETE, "Delete Document…"),
+                                                        ] {
+                                                            if ui.button(format!("{} {label}", icon.codepoint)).clicked() {
+                                                                grid_req.mongo_doc = Some((action, Some(row_index)));
+                                                                ui.close();
+                                                            }
+                                                        }
+                                                        ui.separator();
+                                                    }
                                                     if ui.button(format!("{} Refresh Data", egui_icons::icons::ICON_REFRESH.codepoint)).clicked() {
                                                         refresh_request_data = true;
                                                         ui.close();
@@ -1733,6 +1749,15 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                         ui.vertical(|ui| {
                             if ui.button(format!("{} Refresh Data", egui_icons::icons::ICON_REFRESH.codepoint)).clicked() {
                                 refresh_request_data = true;
+                                ui.close();
+                            }
+                            if mongo_menu
+                                && ui.button(format!("{} Insert Document…", egui_icons::icons::ICON_ADD.codepoint)).clicked()
+                            {
+                                grid_req.mongo_doc = Some((
+                                    crate::window_egui::mongo_document_editor::MongoDocAction::Insert,
+                                    None,
+                                ));
                                 ui.close();
                             }
                             if table_sel_anchor.is_some()

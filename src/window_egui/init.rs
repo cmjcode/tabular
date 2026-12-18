@@ -752,6 +752,8 @@ impl super::Tabular {
             visual_filter: crate::models::structs::VisualFilterState::default(),
             cell_inspector: crate::data_table::CellInspectorState::default(),
             grid_ext: crate::data_table::GridExtState::default(),
+            mongo_doc_editor: None,
+            mongo_doc_delete: None,
             pinned_columns: std::collections::HashSet::new(),
             show_csv_import_dialog: false,
             csv_import_state: None,

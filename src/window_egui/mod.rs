@@ -67,6 +67,7 @@ pub mod integration_test_jobs;
 pub mod integration_test_quick;
 pub mod integration_test_ui;
 pub mod migrations_ui;
+pub(crate) mod mongo_document_editor;
 mod mongo_sample_jobs;
 pub mod multi_compare_jobs;
 pub mod multi_compare_ui;
@@ -971,6 +972,10 @@ pub struct Tabular {
     pub cell_inspector: crate::data_table::CellInspectorState,
     // Fitur data grid: review/undo/rewind, find, highlight, kolom (lihat data_table::grid_state)
     pub grid_ext: crate::data_table::GridExtState,
+    /// Editor dokumen MongoDB yang terbuka (Edit/Duplicate/Insert).
+    pub(crate) mongo_doc_editor: Option<mongo_document_editor::MongoDocEditor>,
+    /// Hapus dokumen MongoDB yang menunggu konfirmasi.
+    pub(crate) mongo_doc_delete: Option<mongo_document_editor::MongoDocDelete>,
     // Pinned columns for data table freeze
     pub pinned_columns: std::collections::HashSet<String>,
     // CSV Import wizard

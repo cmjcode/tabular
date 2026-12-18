@@ -407,6 +407,11 @@ pub struct GridRequests {
     pub rule_from_cell: Option<(String, String)>,
     pub review_save: bool,
     pub discard: bool,
+    /// Menu dokumen MongoDB: tindakan dan baris halaman grid.
+    pub mongo_doc: Option<(
+        crate::window_egui::mongo_document_editor::MongoDocAction,
+        Option<usize>,
+    )>,
 }
 
 // ─── Helper umum ───────────────────────────────────────────────────────────
@@ -1781,6 +1786,9 @@ pub(crate) fn apply_grid_requests(t: &mut Tabular, req: GridRequests) {
     }
     if let Some(row) = req.open_row_json {
         open_row_json(t, row);
+    }
+    if let Some((action, row)) = req.mongo_doc {
+        crate::window_egui::mongo_document_editor::start(t, action, row);
     }
     if let Some((row, col, fk)) = req.open_fk_picker {
         open_fk_picker(t, row, col, fk);
