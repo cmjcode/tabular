@@ -110,6 +110,7 @@ pub mod http_env;
 pub mod http_history;
 pub mod http_import;
 pub mod http_repo;
+pub mod http_response_diff;
 pub mod http_script;
 pub mod http_send;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
