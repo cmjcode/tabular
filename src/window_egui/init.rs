@@ -748,6 +748,8 @@ impl super::Tabular {
             multi_compare: Default::default(),
             integration_tests: Default::default(),
             project_home: Default::default(),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            terminal: super::terminal_ui::TerminalUi::new(),
             trail: Default::default(),
             visual_filter: crate::models::structs::VisualFilterState::default(),
             cell_inspector: crate::data_table::CellInspectorState::default(),

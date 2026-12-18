@@ -104,6 +104,8 @@ pub mod style;
 pub mod sync_tick;
 pub mod table_group_dialog;
 pub mod table_wizard;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod terminal_ui;
 pub mod trail_ui;
 pub(crate) mod transfer_compare_ui;
 pub(crate) mod transfer_dialogs;
@@ -962,6 +964,9 @@ pub struct Tabular {
     pub integration_tests: integration_test_jobs::IntegrationTestUi,
     /// Ringkasan Project Home per project id.
     pub project_home: project_home_ui::HomeCache,
+    /// Panel terminal tersemat (desktop saja).
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    pub terminal: terminal_ui::TerminalUi,
     /// Jendela jejak lintas alat (tabel/endpoint).
     pub trail: trail_ui::TrailState,
     /// State integrasi platform: deep link, Handoff, environment koneksi, Touch ID.

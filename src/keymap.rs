@@ -41,6 +41,7 @@ pub enum Action {
     Quit,
     ToggleSplit,
     FocusOtherPane,
+    ToggleTerminal,
 }
 
 /// Deskripsi statis sebuah aksi.
@@ -88,6 +89,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     ActionSpec { action: Action::Quit, id: "quit", label: "Quit Tabular", category: "Application", defaults: &["Cmd+Q"] },
     ActionSpec { action: Action::ToggleSplit, id: "toggle_split", label: "Split right / close split", category: "View", defaults: &["Cmd+Backslash"] },
     ActionSpec { action: Action::FocusOtherPane, id: "focus_other_pane", label: "Focus other pane", category: "View", defaults: &["Cmd+Alt+Backslash"] },
+    ActionSpec { action: Action::ToggleTerminal, id: "toggle_terminal", label: "Toggle terminal", category: "Application", defaults: &["Ctrl+Backtick"] },
 ];
 
 /// Shortcut editor yang ditangani langsung oleh editor (belum lewat keymap).
@@ -355,6 +357,12 @@ impl Keymap {
             .filter(|a| *a != action && self.shortcuts(*a).contains(&shortcut))
             .collect()
     }
+}
+
+/// Aksi global yang tetap jalan saat terminal tersemat fokus. Sisanya
+/// (Ctrl+C, Ctrl+W, Ctrl+R, ...) diteruskan ke shell.
+pub fn allowed_while_terminal_focused(action: Action) -> bool {
+    matches!(action, Action::QuickOpen | Action::ToggleTerminal)
 }
 
 /// True (dan event dikonsumsi) jika salah satu binding `action` ditekan di

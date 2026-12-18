@@ -5026,6 +5026,16 @@ impl App for Tabular {
             use crate::keymap::{Action, consume};
             // Shortcut global dari registry keymap. Setiap shortcut dikonsumsi
             // agar tidak diproses dua kali oleh widget atau handler lain.
+            // Saat terminal fokus (status frame sebelumnya), Ctrl+huruf milik
+            // shell: hanya Quick Open dan Toggle Terminal yang tetap global (D4).
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            let term_focus = self.terminal.visible && self.terminal.has_focus;
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            let term_focus = false;
+            let consume = |ctx: &egui::Context, keymap: &crate::keymap::Keymap, a: Action| {
+                (!term_focus || crate::keymap::allowed_while_terminal_focused(a))
+                    && consume(ctx, keymap, a)
+            };
             if !is_diagram_active && consume(ctx, &self.keymap, Action::SaveTab) {
                 save_shortcut = true;
             }
@@ -5088,6 +5098,13 @@ impl App for Tabular {
             if !overlay_open && consume(ctx, &self.keymap, Action::FocusOtherPane) {
                 crate::window_egui::split_view::focus_other_pane(self);
             }
+            if consume(ctx, &self.keymap, Action::ToggleTerminal) {
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                super::terminal_ui::toggle(self);
+                #[cfg(any(target_os = "ios", target_os = "android"))]
+                self.toasts
+                    .info("The terminal is available in the desktop app");
+            }
             if !overlay_open && consume(ctx, &self.keymap, Action::NextTab) {
                 editor::cycle_tab(self, true);
             }
@@ -5096,7 +5113,7 @@ impl App for Tabular {
             }
             // Ctrl+Tab memakai Control fisik juga di macOS. Dikonsumsi sebelum
             // editor dirender supaya tidak menyisipkan karakter tab.
-            if !overlay_open {
+            if !overlay_open && !term_focus {
                 let ctrl_tab = ctx.input_mut(|i| {
                     let pressed = i.events.iter().any(|e| {
                         matches!(e, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. }
@@ -5851,6 +5868,11 @@ impl App for Tabular {
 
         // ─── AI Assistant Right Panel ───────────────────────────────────────────────
         self.render_ai_right_panel(root_ui);
+
+        // Panel terminal di bawah editor (desktop saja), sebelum panel tengah
+        // supaya event keyboard yang ditanganinya tidak sampai ke editor.
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        super::terminal_ui::render_panel(self, root_ui);
 
         // Central panel (main editor / data / structure)
         self.render_central_panel(root_ui);
