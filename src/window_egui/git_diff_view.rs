@@ -5,9 +5,13 @@
 //! ringan. Teks memakai `FontId::monospace` langsung (painter tidak terkena
 //! `override_font_id` tema).
 
+use std::collections::BTreeSet;
+
 use eframe::egui;
 
+use super::style;
 use crate::git::diff::{DiffRow, RowKind};
+use crate::git::patch::LineSel;
 
 const FONT_SIZE: f32 = 12.5;
 const GUTTER_CHARS: usize = 5;
@@ -112,23 +116,58 @@ fn paint_cell(
     }
 }
 
+/// Opsi tampilan diff interaktif.
+pub struct DiffViewOpts<'a> {
+    pub side_by_side: bool,
+    pub limit: Option<usize>,
+    /// Label tombol di header hunk; kosong = tanpa tombol.
+    pub hunk_buttons: &'a [&'static str],
+    /// None = baris tidak bisa dipilih.
+    pub selection: Option<&'a BTreeSet<LineSel>>,
+}
+
+/// Interaksi pengguna dengan diff, dikumpulkan selama satu frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffViewEvent {
+    ShowAll,
+    HunkButton {
+        hunk: usize,
+        button: usize,
+    },
+    LineClick {
+        sel: LineSel,
+        shift: bool,
+        toggle: bool,
+    },
+}
+
 /// Baris tampilan unified.
 #[derive(Clone, Copy)]
 enum Line<'a> {
-    Hunk(&'a str),
+    /// Header hunk dan indeks hunk-nya.
+    Hunk(&'a str, usize),
     Context(Option<u32>, Option<u32>, &'a str),
-    Removed(Option<u32>, &'a str),
-    Added(Option<u32>, &'a str),
+    Removed(Option<u32>, &'a str, Option<LineSel>),
+    Added(Option<u32>, &'a str, Option<LineSel>),
+}
+
+fn sel_of(hunk: Option<usize>, line: Option<usize>) -> Option<LineSel> {
+    Some(LineSel {
+        hunk: hunk?,
+        line: line?,
+    })
 }
 
 fn unified_lines(rows: &[DiffRow]) -> Vec<Line<'_>> {
     let mut out = Vec::with_capacity(rows.len() + rows.len() / 4);
     let mut i = 0;
+    let mut hunk_no = 0;
     while i < rows.len() {
         let r = &rows[i];
         match r.kind {
             RowKind::Hunk => {
-                out.push(Line::Hunk(&r.hunk_header));
+                out.push(Line::Hunk(&r.hunk_header, hunk_no));
+                hunk_no += 1;
                 i += 1;
             }
             RowKind::Context => {
@@ -146,20 +185,69 @@ fn unified_lines(rows: &[DiffRow]) -> Vec<Line<'_>> {
                     i += 1;
                 }
                 let block = &rows[start..i];
-                out.extend(
-                    block
-                        .iter()
-                        .filter_map(|b| b.left.as_deref().map(|t| Line::Removed(b.left_num, t))),
-                );
-                out.extend(
-                    block
-                        .iter()
-                        .filter_map(|b| b.right.as_deref().map(|t| Line::Added(b.right_num, t))),
-                );
+                out.extend(block.iter().filter_map(|b| {
+                    b.left
+                        .as_deref()
+                        .map(|t| Line::Removed(b.left_num, t, sel_of(b.hunk, b.left_line)))
+                }));
+                out.extend(block.iter().filter_map(|b| {
+                    b.right
+                        .as_deref()
+                        .map(|t| Line::Added(b.right_num, t, sel_of(b.hunk, b.right_line)))
+                }));
             }
         }
     }
     out
+}
+
+/// Baris yang bisa dipilih (+/- saja) dalam urutan tampilan.
+pub fn selectable_order(rows: &[DiffRow], side_by_side: bool) -> Vec<LineSel> {
+    if side_by_side {
+        rows.iter()
+            .filter(|r| r.kind == RowKind::Change)
+            .flat_map(|r| [sel_of(r.hunk, r.left_line), sel_of(r.hunk, r.right_line)])
+            .flatten()
+            .collect()
+    } else {
+        unified_lines(rows)
+            .iter()
+            .filter_map(|l| match l {
+                Line::Removed(_, _, s) | Line::Added(_, _, s) => *s,
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// Terapkan satu klik ke pilihan baris. `shift` = rentang dari anchor
+/// menurut `order`; `toggle` (Cmd/Ctrl) = tambah/hapus satu baris; klik
+/// biasa = hanya baris ini.
+pub fn apply_click(
+    sel: &mut BTreeSet<LineSel>,
+    anchor: &mut Option<LineSel>,
+    order: &[LineSel],
+    click: LineSel,
+    shift: bool,
+    toggle: bool,
+) {
+    if shift {
+        let pos = |x: LineSel| order.iter().position(|o| *o == x);
+        if let Some((i, j)) = anchor.and_then(pos).zip(pos(click)) {
+            sel.clear();
+            sel.extend(order[i.min(j)..=i.max(j)].iter().copied());
+            return;
+        }
+    }
+    if toggle {
+        if !sel.remove(&click) {
+            sel.insert(click);
+        }
+    } else {
+        sel.clear();
+        sel.insert(click);
+    }
+    *anchor = Some(click);
 }
 
 /// Render diff. `limit` membatasi jumlah baris yang ditampilkan (sisanya
@@ -172,7 +260,40 @@ pub fn render_diff(
     side_by_side: bool,
     limit: Option<usize>,
 ) -> bool {
+    let mut events = Vec::new();
+    let opts = DiffViewOpts {
+        side_by_side,
+        limit,
+        hunk_buttons: &[],
+        selection: None,
+    };
+    render_diff_with(ui, id_salt, rows, &opts, &mut events);
+    events.contains(&DiffViewEvent::ShowAll)
+}
+
+/// Tandai sel yang dipilih: latar lebih terang dan garis 1 px warna info.
+fn paint_selected(painter: &egui::Painter, rect: egui::Rect, info: egui::Color32) {
+    painter.rect_filled(rect, 0.0, info.gamma_multiply(0.18));
+    painter.rect_stroke(
+        rect.shrink(0.5),
+        0.0,
+        egui::Stroke::new(1.0, info),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// Seperti [`render_diff`], dengan tombol di header hunk dan pemilihan
+/// baris. Interaksi dikumpulkan ke `events`; pemanggil yang mengubah state.
+pub fn render_diff_with(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    rows: &[DiffRow],
+    opts: &DiffViewOpts,
+    events: &mut Vec<DiffViewEvent>,
+) {
+    let side_by_side = opts.side_by_side;
     let pal = palette(ui.ctx());
+    let info = style::theme_info(ui.ctx());
     let font = egui::FontId::monospace(FONT_SIZE);
     let (char_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font, '0'), f.row_height(&font) + 4.0));
     let gutter_w = char_w * GUTTER_CHARS as f32 + 8.0;
@@ -181,22 +302,40 @@ pub fn render_diff(
     } else {
         unified_lines(rows)
     };
+    // Indeks hunk untuk tiap baris header side-by-side.
+    let header_hunk: Vec<usize> = if side_by_side {
+        let mut n = 0;
+        rows.iter()
+            .map(|r| {
+                let h = n;
+                if r.kind == RowKind::Hunk {
+                    n += 1;
+                }
+                h
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let total = if side_by_side {
         rows.len()
     } else {
         lines.len()
     };
-    let shown = limit.map_or(total, |l| l.min(total));
+    let shown = opts.limit.map_or(total, |l| l.min(total));
     let hidden = total - shown;
-    let mut show_all = false;
+    let selection = opts.selection;
+    let is_sel =
+        |s: Option<LineSel>| s.is_some_and(|s| selection.is_some_and(|set| set.contains(&s)));
 
     // Lebar konten unified mengikuti baris terpanjang supaya bisa digeser.
     let longest = lines[..shown.min(lines.len())]
         .iter()
         .map(|l| match l {
-            Line::Hunk(t) | Line::Context(_, _, t) | Line::Removed(_, t) | Line::Added(_, t) => {
-                t.len()
-            }
+            Line::Hunk(t, _)
+            | Line::Context(_, _, t)
+            | Line::Removed(_, t, _)
+            | Line::Added(_, t, _) => t.len(),
         })
         .max()
         .unwrap_or(0);
@@ -221,25 +360,99 @@ pub fn render_diff(
                     ui.horizontal(|ui| {
                         ui.label(format!("{hidden} more lines not shown."));
                         if ui.button("Show all").clicked() {
-                            show_all = true;
+                            events.push(DiffViewEvent::ShowAll);
                         }
                     });
                     continue;
                 }
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(full_w, row_h), egui::Sense::hover());
+                // Sel yang bisa diklik di baris ini: (rect, LineSel).
+                let mut cells: Vec<(egui::Rect, LineSel)> = Vec::new();
+                let mut hunk_row: Option<usize> = None;
+                let (rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(full_w, row_h),
+                    if selection.is_some() {
+                        egui::Sense::click()
+                    } else {
+                        egui::Sense::hover()
+                    },
+                );
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
-                let painter = ui.painter();
+                let painter = ui.painter().clone();
                 if side_by_side {
-                    paint_side_by_side(painter, rect, &rows[i], &pal, char_w);
+                    let row = &rows[i];
+                    paint_side_by_side(&painter, rect, row, &pal, char_w);
+                    if row.kind == RowKind::Hunk {
+                        hunk_row = Some(header_hunk[i]);
+                    } else if row.kind == RowKind::Change && selection.is_some() {
+                        let mid = rect.center().x;
+                        let l =
+                            egui::Rect::from_min_max(rect.min, egui::pos2(mid - 0.5, rect.max.y));
+                        let r =
+                            egui::Rect::from_min_max(egui::pos2(mid + 0.5, rect.min.y), rect.max);
+                        let ls = sel_of(row.hunk, row.left_line);
+                        let rs = sel_of(row.hunk, row.right_line);
+                        for (cell, s) in [(l, ls), (r, rs)] {
+                            if let Some(s) = s {
+                                if is_sel(Some(s)) {
+                                    paint_selected(&painter, cell, info);
+                                }
+                                cells.push((cell, s));
+                            }
+                        }
+                    }
                 } else {
-                    paint_unified(painter, rect, lines[i], &pal, char_w);
+                    let line = lines[i];
+                    paint_unified(&painter, rect, line, &pal, char_w);
+                    match line {
+                        Line::Hunk(_, h) => hunk_row = Some(h),
+                        Line::Removed(_, _, Some(s)) | Line::Added(_, _, Some(s))
+                            if selection.is_some() =>
+                        {
+                            if is_sel(Some(s)) {
+                                paint_selected(&painter, rect, info);
+                            }
+                            cells.push((rect, s));
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(pos) = resp.hover_pos() {
+                    if let Some((_, s)) = cells.iter().find(|(c, _)| c.contains(pos)) {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        if resp.clicked() {
+                            let m = ui.input(|inp| inp.modifiers);
+                            events.push(DiffViewEvent::LineClick {
+                                sel: *s,
+                                shift: m.shift,
+                                toggle: m.command,
+                            });
+                        }
+                    }
+                }
+                if let (Some(hunk), false) = (hunk_row, opts.hunk_buttons.is_empty()) {
+                    // Tombol rata kanan di bagian yang terlihat dari baris header.
+                    let right = rect.max.x.min(ui.clip_rect().max.x) - style::tokens::SPACE_XS;
+                    let area = egui::Rect::from_min_max(
+                        egui::pos2((right - 360.0).max(rect.min.x), rect.min.y),
+                        egui::pos2(right, rect.max.y),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(area)
+                            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                        |ui| {
+                            for (b, label) in opts.hunk_buttons.iter().enumerate().rev() {
+                                if ui.small_button(*label).clicked() {
+                                    events.push(DiffViewEvent::HunkButton { hunk, button: b });
+                                }
+                            }
+                        },
+                    );
                 }
             }
         });
-    show_all
 }
 
 fn paint_hunk(painter: &egui::Painter, rect: egui::Rect, header: &str, pal: &Palette) {
@@ -311,13 +524,13 @@ fn paint_unified(
     char_w: f32,
 ) {
     let (old, new, mark, text, bg, mark_color) = match line {
-        Line::Hunk(h) => {
+        Line::Hunk(h, _) => {
             paint_hunk(painter, rect, h, pal);
             return;
         }
         Line::Context(o, n, t) => (o, n, " ", t, egui::Color32::TRANSPARENT, pal.text),
-        Line::Removed(o, t) => (o, None, "-", t, pal.del_bg, pal.del_mark),
-        Line::Added(n, t) => (None, n, "+", t, pal.add_bg, pal.add_mark),
+        Line::Removed(o, t, _) => (o, None, "-", t, pal.del_bg, pal.del_mark),
+        Line::Added(n, t, _) => (None, n, "+", t, pal.add_bg, pal.add_mark),
     };
     let font = egui::FontId::monospace(FONT_SIZE);
     let gutter_w = char_w * GUTTER_CHARS as f32 + 8.0;
@@ -364,4 +577,48 @@ pub fn stat_label(ui: &mut egui::Ui, additions: u64, deletions: u64) {
             .color(pal.del_mark)
             .size(11.5),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::diff::parse_patch;
+    use std::collections::BTreeSet;
+
+    const PATCH: &str = "diff --git a/x.rs b/x.rs\nindex 1..2 100644\n--- a/x.rs\n+++ b/x.rs\n@@ -1,4 +1,5 @@\n a\n-b\n-c\n+B\n+C\n+D\n d\n@@ -10,2 +11,1 @@ fn z\n x\n-y\n";
+
+    fn ls(hunk: usize, line: usize) -> LineSel {
+        LineSel { hunk, line }
+    }
+
+    #[test]
+    fn apply_click_plain_shift_toggle() {
+        let (a, b, c, d) = (ls(0, 1), ls(0, 2), ls(0, 3), ls(0, 4));
+        let order = [a, b, c, d];
+        let mut sel = BTreeSet::new();
+        let mut anchor = None;
+        apply_click(&mut sel, &mut anchor, &order, b, false, false);
+        assert_eq!(sel, BTreeSet::from([b]));
+        assert_eq!(anchor, Some(b));
+        apply_click(&mut sel, &mut anchor, &order, d, true, false);
+        assert_eq!(sel, BTreeSet::from([b, c, d]));
+        apply_click(&mut sel, &mut anchor, &order, c, false, true);
+        assert_eq!(sel, BTreeSet::from([b, d]));
+        // Shift ke atas dari anchor juga mengambil rentangnya.
+        apply_click(&mut sel, &mut anchor, &order, a, true, false);
+        assert_eq!(sel, BTreeSet::from([a, b, c]));
+    }
+
+    #[test]
+    fn selectable_order_skips_context_and_headers() {
+        let rows = parse_patch(PATCH);
+        assert_eq!(
+            selectable_order(&rows, false),
+            vec![ls(0, 1), ls(0, 2), ls(0, 3), ls(0, 4), ls(0, 5), ls(1, 1)]
+        );
+        assert_eq!(
+            selectable_order(&rows, true),
+            vec![ls(0, 1), ls(0, 3), ls(0, 2), ls(0, 4), ls(0, 5), ls(1, 1)]
+        );
+    }
 }
