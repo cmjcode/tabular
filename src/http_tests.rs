@@ -38,10 +38,12 @@ pub enum AssertOp {
     /// Angka sama dalam toleransi: nilai `"100"` (toleransi 0.001) atau
     /// `"100 +- 0.5"`. Untuk kolom decimal/float.
     Approx,
+    /// Nilai cocok dengan JSON Schema (nilai assertion = teks skema).
+    MatchesSchema,
 }
 
 impl AssertOp {
-    pub const ALL: [AssertOp; 10] = [
+    pub const ALL: [AssertOp; 11] = [
         AssertOp::Equals,
         AssertOp::NotEquals,
         AssertOp::Contains,
@@ -52,6 +54,7 @@ impl AssertOp {
         AssertOp::GreaterThan,
         AssertOp::Matches,
         AssertOp::Approx,
+        AssertOp::MatchesSchema,
     ];
 
     pub fn label(self) -> &'static str {
@@ -66,6 +69,7 @@ impl AssertOp {
             AssertOp::GreaterThan => ">",
             AssertOp::Matches => "matches",
             AssertOp::Approx => "approx",
+            AssertOp::MatchesSchema => "matches schema",
         }
     }
 
@@ -85,6 +89,7 @@ impl AssertOp {
             "greater_than" | "gt" | ">" => AssertOp::GreaterThan,
             "matches" | "regex" => AssertOp::Matches,
             "approx" | "approximately" | "about" | "~" | "~=" | "close_to" => AssertOp::Approx,
+            "schema" | "matches_schema" | "json_schema" => AssertOp::MatchesSchema,
             _ => AssertOp::Equals,
         }
     }
@@ -109,7 +114,8 @@ pub struct Assertion {
 impl Assertion {
     pub fn describe(&self) -> String {
         match self.op {
-            AssertOp::Exists | AssertOp::NotExists => {
+            // Teks skema terlalu panjang untuk laporan.
+            AssertOp::Exists | AssertOp::NotExists | AssertOp::MatchesSchema => {
                 format!("{} {}", self.target, self.op.label())
             }
             _ => format!("{} {} {}", self.target, self.op.label(), self.value),
@@ -944,6 +950,9 @@ pub fn evaluate_actual(
     a: &Assertion,
     vars: &HashMap<String, String>,
 ) -> AssertResult {
+    if a.op == AssertOp::MatchesSchema {
+        return evaluate_schema(actual, a);
+    }
     let expected = crate::http_test_db::expected_value(&a.value, vars);
     let passed = match (a.op, actual.as_deref()) {
         (AssertOp::Exists, v) => v.is_some(),
@@ -970,12 +979,43 @@ pub fn evaluate_actual(
             let (want, tol) = crate::http_test_db::split_tolerance(&expected);
             matches!((as_number(v), as_number(&want)), (Some(x), Some(y)) if (x - y).abs() <= tol)
         }
+        // Sudah ditangani `evaluate_schema` di atas.
+        (AssertOp::MatchesSchema, Some(_)) => false,
     };
     AssertResult {
         assertion: a.clone(),
         passed,
         actual,
     }
+}
+
+/// Assertion `matches schema`: nilai assertion adalah teks JSON Schema
+/// literal (tanpa substitusi variabel). Nilai aktual yang bukan JSON dianggap
+/// string. `actual` hasil berisi ringkasan galat tanpa nilai instance.
+fn evaluate_schema(actual: Option<String>, a: &Assertion) -> AssertResult {
+    let result = |passed: bool, actual: Option<String>| AssertResult {
+        assertion: a.clone(),
+        passed,
+        actual,
+    };
+    let schema: Value = match serde_json::from_str(&a.value) {
+        Ok(v) => v,
+        Err(e) => return result(false, Some(format!("invalid schema: {e}"))),
+    };
+    let Some(text) = actual else {
+        return result(false, None);
+    };
+    let instance = serde_json::from_str(&text).unwrap_or(Value::String(text));
+    let errors = crate::json_schema_check::validate(
+        &schema,
+        &instance,
+        &schema,
+        crate::json_schema_check::Dialect::Draft2020,
+    );
+    result(
+        errors.is_empty(),
+        Some(crate::json_schema_check::summarize(&errors)),
+    )
 }
 
 // ─── Relasi antar langkah ───────────────────────────────────────────────────
@@ -4307,6 +4347,90 @@ mod tests {
         assert!(check("time_ms", AssertOp::LessThan, "1000"));
         assert!(check("json:$.email", AssertOp::Matches, r"^\w+@"));
         assert!(!check("json:$.missing", AssertOp::Equals, ""));
+    }
+
+    #[test]
+    fn schema_assertion_passes_and_fails_without_values() {
+        let r = resp(200, r#"{"id":"7"}"#);
+        let check = |schema: &str| {
+            evaluate(
+                &r,
+                &Assertion {
+                    target: "json:$".into(),
+                    op: AssertOp::MatchesSchema,
+                    value: schema.into(),
+                },
+                &HashMap::new(),
+            )
+        };
+        let bad = check(r#"{"properties":{"id":{"type":"integer"}}}"#);
+        assert!(!bad.passed);
+        let actual = bad.actual.unwrap_or_default();
+        assert!(actual.contains("$.id"), "{actual}");
+        assert!(actual.contains("expected integer"), "{actual}");
+        assert!(!actual.contains('7'), "{actual}");
+        let good = check(r#"{"type":"object"}"#);
+        assert!(good.passed);
+        assert_eq!(good.actual.as_deref(), Some("valid"));
+        // Teks non-JSON dianggap string.
+        let s = evaluate(
+            &resp(200, r#"{"name":"bob"}"#),
+            &Assertion {
+                target: "json:$.name".into(),
+                op: AssertOp::MatchesSchema,
+                value: r#"{"type":"string","minLength":2}"#.into(),
+            },
+            &HashMap::new(),
+        );
+        assert!(s.passed, "{:?}", s.actual);
+        let described = Assertion {
+            target: "json:$".into(),
+            op: AssertOp::MatchesSchema,
+            value: r#"{"type":"object"}"#.into(),
+        }
+        .describe();
+        assert_eq!(described, "json:$ matches schema");
+    }
+
+    #[test]
+    fn schema_assertion_rejects_bad_schema() {
+        let r = evaluate(
+            &resp(200, "{}"),
+            &Assertion {
+                target: "json:$".into(),
+                op: AssertOp::MatchesSchema,
+                value: "{not json".into(),
+            },
+            &HashMap::new(),
+        );
+        assert!(!r.passed);
+        assert!(
+            r.actual
+                .as_deref()
+                .is_some_and(|a| a.starts_with("invalid schema")),
+            "{:?}",
+            r.actual
+        );
+        let missing = evaluate_actual(
+            None,
+            &Assertion {
+                target: "json:$.x".into(),
+                op: AssertOp::MatchesSchema,
+                value: "{}".into(),
+            },
+            &HashMap::new(),
+        );
+        assert!(!missing.passed);
+    }
+
+    #[test]
+    fn assert_op_parse_roundtrip() {
+        for op in AssertOp::ALL {
+            let name = serde_json::to_value(op).unwrap();
+            assert_eq!(AssertOp::parse(name.as_str().unwrap()), op, "{name}");
+        }
+        assert_eq!(AssertOp::parse("json_schema"), AssertOp::MatchesSchema);
+        assert_eq!(AssertOp::parse("schema"), AssertOp::MatchesSchema);
     }
 
     #[test]

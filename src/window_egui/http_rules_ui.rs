@@ -42,6 +42,7 @@ pub(crate) fn op_text(op: AssertOp) -> &'static str {
         AssertOp::NotExists => "does not exist",
         AssertOp::Matches => "matches regex",
         AssertOp::Approx => "is about (number)",
+        AssertOp::MatchesSchema => "matches JSON schema",
     }
 }
 
@@ -210,6 +211,8 @@ pub(crate) fn assertion_rows(
                     });
                 if matches!(a.op, AssertOp::Exists | AssertOp::NotExists) {
                     ui.label("");
+                } else if a.op == AssertOp::MatchesSchema {
+                    changed |= schema_value_editor(ui, &mut a.value);
                 } else {
                     changed |= ui
                         .add(
@@ -286,6 +289,36 @@ pub(crate) fn set_var_rows(
         rows.remove(n);
         changed = true;
     }
+    changed
+}
+
+/// Batas teks skema di editor assertion.
+const SCHEMA_MAX_CHARS: usize = 64 * 1024;
+
+/// Editor JSON Schema multi-baris; galat parse ditampilkan di bawahnya
+/// (parse ≤ 64 KiB per frame hanya CPU, tanpa I/O).
+pub(crate) fn schema_value_editor(ui: &mut egui::Ui, value: &mut String) -> bool {
+    let mut changed = false;
+    ui.vertical(|ui| {
+        changed = ui
+            .add(
+                egui::TextEdit::multiline(value)
+                    .code_editor()
+                    .desired_rows(6)
+                    .desired_width(240.0)
+                    .char_limit(SCHEMA_MAX_CHARS)
+                    .hint_text(r#"{"type": "object", "required": ["id"]}"#),
+            )
+            .on_hover_text("JSON Schema (Draft 2020-12 keywords). Variables are not substituted.")
+            .changed();
+        if let Err(e) = serde_json::from_str::<serde_json::Value>(value) {
+            ui.label(
+                egui::RichText::new(format!("Not valid JSON: {e}"))
+                    .small()
+                    .color(style::tone_color(ui.ctx(), style::Tone::Danger)),
+            );
+        }
+    });
     changed
 }
 
