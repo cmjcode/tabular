@@ -74,11 +74,11 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
     }
 }
 
-/// Sel teks; `NULL` dan string kosong menjadi `None`.
+/// Sel teks; NULL (penanda executor atau teks `NULL`) dan string kosong menjadi `None`.
 fn cell(row: &[String], i: usize) -> Option<String> {
     row.get(i)
         .map(|s| s.to_string())
-        .filter(|s| !s.is_empty() && s != "NULL")
+        .filter(|s| !s.is_empty() && s != "NULL" && s != crate::data_transfer::NULL_MARKER)
 }
 
 fn cell_or_empty(row: &[String], i: usize) -> String {
@@ -849,6 +849,9 @@ pub(crate) mod tests {
         assert_eq!(orders.primary_key, vec!["id".to_string()]);
         let total = orders.columns.iter().find(|c| c.name == "total").unwrap();
         assert_eq!(total.default.as_deref(), Some("0"));
+        // NULL dari executor bukan teks default.
+        let user_id = orders.columns.iter().find(|c| c.name == "user_id").unwrap();
+        assert_eq!(user_id.default, None);
         assert!(m.views.contains_key("v_orders"));
         assert_eq!(m.triggers["trg_orders"].table.as_deref(), Some("orders"));
         assert!(m.routines.is_empty());

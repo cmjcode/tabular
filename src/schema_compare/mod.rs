@@ -9,4 +9,6 @@ pub mod fetch;
 pub mod model;
 pub mod script;
 
+pub use diff::{SchemaCompareOptions, SchemaDiff, diff_schema};
 pub use model::*;
+pub use script::{MigrationScript, ScriptOptions, ScriptPair, forward_script, script_pair};

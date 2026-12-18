@@ -6,12 +6,13 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::diff::{ChangeKind, ObjectKey, ObjectSnapshot, SchemaChange, SchemaDiff};
+use super::diff::{SchemaCompareOptions, diff_schema};
 use super::model::*;
 use crate::data_transfer::compare_structure::{
     ColumnAttribute, ColumnDiff, ColumnDiffKind, StructureResult, StructureSyncParts,
     structure_sync_statements, types_match,
 };
-use crate::data_transfer::types::{SourceColumn, map_type};
+use crate::data_transfer::types::{Logical, SourceColumn, map_type, parse_type};
 use crate::models::enums::DatabaseType;
 use crate::schema_objects::sql::{
     ConstraintKind, ForeignKeyDraft, add_check_sql, add_foreign_key_sql, create_index_sql,
@@ -645,6 +646,127 @@ fn script_definition(b: &mut Builder, c: &SchemaChange) {
     }
 }
 
+/// Skrip maju (`up`) dan skrip rollback (`down`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptPair {
+    pub up: MigrationScript,
+    pub down: MigrationScript,
+}
+
+/// `down` = `forward_script(diff_schema(target, source))`, dibatasi pada
+/// perubahan yang benar-benar dijalankan `up`, ditambah peringatan untuk
+/// data yang dihancurkan `up` dan tidak bisa dipulihkan rollback.
+pub fn script_pair(
+    source: &SchemaModel,
+    target: &SchemaModel,
+    opts: &SchemaCompareOptions,
+    script: &ScriptOptions,
+) -> ScriptPair {
+    let up_diff = diff_schema(source, target, opts);
+    let mut up = forward_script(&up_diff, script);
+
+    let mut down_diff = diff_schema(target, source, opts);
+    // Create di down = Drop di up. Bila up tidak men-drop, objek itu masih ada
+    // dan down tidak boleh membuatnya lagi.
+    if !script.include_drops {
+        down_diff.changes.retain(|c| c.kind != ChangeKind::Create);
+    }
+    let down_opts = ScriptOptions {
+        include_drops: true,
+        kinds: script.kinds.clone(),
+    };
+    let mut down = forward_script(&down_diff, &down_opts);
+
+    let executed = |c: &&SchemaChange| {
+        script.kinds.contains(&c.key.kind) && (script.include_drops || c.kind != ChangeKind::Drop)
+    };
+    for c in up_diff.changes.iter().filter(executed) {
+        if let Some(w) = data_loss(&up_diff, c) {
+            match w {
+                Loss::Dropped(what) => {
+                    up.warnings.push(format!("Drops data: {what}"));
+                    down.warnings
+                        .push(format!("Data in {what} is not restored by the rollback"));
+                }
+                Loss::Narrowed(what) => {
+                    up.warnings.push(format!("Narrows type: {what}"));
+                    down.warnings.push(format!(
+                        "{what} was narrowed; values may have been truncated"
+                    ));
+                }
+            }
+        }
+    }
+    for c in down_diff.changes.iter() {
+        if !down_opts.kinds.contains(&c.key.kind) {
+            continue;
+        }
+        if let Some(w) = data_loss(&down_diff, c) {
+            match w {
+                Loss::Dropped(what) => down.warnings.push(format!("Drops data: {what}")),
+                Loss::Narrowed(what) => down.warnings.push(format!("Narrows type: {what}")),
+            }
+        }
+    }
+    ScriptPair { up, down }
+}
+
+enum Loss {
+    Dropped(String),
+    Narrowed(String),
+}
+
+/// Kehilangan data yang ditimbulkan satu perubahan.
+fn data_loss(diff: &SchemaDiff, c: &SchemaChange) -> Option<Loss> {
+    match (c.key.kind, c.kind) {
+        (ObjectKind::Table, ChangeKind::Drop) => Some(Loss::Dropped(c.key.name.clone())),
+        (ObjectKind::Column, ChangeKind::Drop) => Some(Loss::Dropped(c.key.display())),
+        (ObjectKind::Column, ChangeKind::Alter) => match (&c.source, &c.target) {
+            (Some(ObjectSnapshot::Column(s)), Some(ObjectSnapshot::Column(d)))
+                if !types_match(&s.data_type, &d.data_type, &diff.source_db, &diff.target_db)
+                    && narrower(
+                        &parse_type(&diff.source_db, &s.data_type),
+                        &parse_type(&diff.target_db, &d.data_type),
+                    ) =>
+            {
+                Some(Loss::Narrowed(c.key.display()))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `new` menampung lebih sedikit nilai daripada `old`.
+fn narrower(new: &Logical, old: &Logical) -> bool {
+    use Logical::*;
+    let int_rank = |l: &Logical| match l {
+        Bool => Some(0),
+        SmallInt => Some(1),
+        Int => Some(2),
+        BigInt => Some(3),
+        _ => None,
+    };
+    let text_len = |l: &Logical| match l {
+        Char(n) | Varchar(n) => Some(n.unwrap_or(u32::MAX)),
+        Text => Some(u32::MAX),
+        _ => None,
+    };
+    if let (Some(a), Some(b)) = (int_rank(new), int_rank(old)) {
+        return a < b;
+    }
+    if let (Some(a), Some(b)) = (text_len(new), text_len(old)) {
+        return a < b;
+    }
+    match (new, old) {
+        (Decimal(Some((p, s))), Decimal(Some((p2, s2)))) => p < p2 || s < s2,
+        (Float, Double) => true,
+        (n, Decimal(_) | Float | Double) if int_rank(n).is_some() => true,
+        (Float, Decimal(_)) => true,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -900,5 +1022,137 @@ mod tests {
         // Skrip yang dirender bisa dipecah lagi menjadi statement yang sama.
         let split = crate::schema_objects::exec::split_for_engine(&DatabaseType::MsSQL, &ms);
         assert_eq!(split.len(), 1, "{split:?}");
+    }
+
+    mod round_trip {
+        use super::super::*;
+        use crate::schema_compare::diff::{SchemaCompareOptions, diff_schema};
+        use crate::schema_compare::fetch::tests::sqlite_endpoint;
+        use crate::schema_compare::fetch::{FetchScope, fetch_schema};
+        use std::sync::atomic::AtomicBool;
+
+        const A: &str = "
+            CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT, b INTEGER DEFAULT 0);
+            CREATE INDEX ix_b ON t(b);
+            CREATE VIEW v AS SELECT id, b FROM t;
+            CREATE TRIGGER tg AFTER INSERT ON t BEGIN SELECT 1; END;
+        ";
+        const B: &str = "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT);";
+
+        async fn fetch(ep: &crate::data_transfer::catalog::Endpoint) -> SchemaModel {
+            fetch_schema(ep, &FetchScope::default(), &AtomicBool::new(false))
+                .await
+                .expect("fetch")
+        }
+
+        #[tokio::test]
+        async fn round_trip_up_then_down_restores_target() {
+            let a = sqlite_endpoint(A).await;
+            let b = sqlite_endpoint(B).await;
+            let (ma, mb) = (fetch(&a).await, fetch(&b).await);
+            let opts = SchemaCompareOptions::default();
+            let pair = script_pair(&ma, &mb, &opts, &ScriptOptions::default());
+            assert!(!pair.up.statements.is_empty());
+            b.execute(&pair.up.statements).await.expect("up");
+            let mb2 = fetch(&b).await;
+            let after_up = diff_schema(&ma, &mb2, &opts);
+            assert!(after_up.is_empty(), "{:#?}", after_up.changes);
+            b.execute(&pair.down.statements).await.expect("down");
+            let mb3 = fetch(&b).await;
+            let after_down = diff_schema(&mb, &mb3, &opts);
+            assert!(after_down.is_empty(), "{:#?}", after_down.changes);
+            // Rollback men-drop kolom b yang dibuat up: datanya hilang.
+            assert!(
+                pair.down.warnings.iter().any(|w| w == "Drops data: t.b"),
+                "{:?}",
+                pair.down.warnings
+            );
+        }
+
+        #[tokio::test]
+        async fn round_trip_without_drops_keeps_target_only_objects() {
+            // Target punya kolom ekstra yang tidak di-drop up; down tidak boleh
+            // mencoba membuatnya lagi.
+            let a = sqlite_endpoint("CREATE TABLE t (id INTEGER PRIMARY KEY, x TEXT);").await;
+            let b = sqlite_endpoint("CREATE TABLE t (id INTEGER PRIMARY KEY, extra TEXT);").await;
+            let (ma, mb) = (fetch(&a).await, fetch(&b).await);
+            let opts = SchemaCompareOptions::default();
+            let pair = script_pair(&ma, &mb, &opts, &ScriptOptions::default());
+            b.execute(&pair.up.statements)
+                .await
+                .unwrap_or_else(|e| panic!("up {:?}: {e}", pair.up.statements));
+            b.execute(&pair.down.statements)
+                .await
+                .unwrap_or_else(|e| panic!("down {:?}: {e}", pair.down.statements));
+            let after_down = diff_schema(&mb, &fetch(&b).await, &opts);
+            assert!(after_down.is_empty(), "{:#?}", after_down.changes);
+        }
+    }
+
+    #[test]
+    fn rollback_warns_about_dropped_column_data() {
+        let lite = DatabaseType::SQLite;
+        let src = model(lite.clone(), vec![table("orders", &[("id", "integer")])]);
+        let dst = model(
+            lite,
+            vec![table("orders", &[("id", "integer"), ("note", "text")])],
+        );
+        let pair = script_pair(
+            &src,
+            &dst,
+            &SchemaCompareOptions::default(),
+            &ScriptOptions {
+                include_drops: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            pair.up.statements,
+            vec![r#"ALTER TABLE "orders" DROP COLUMN "note""#.to_string()]
+        );
+        assert_eq!(
+            pair.up.warnings,
+            vec!["Drops data: orders.note".to_string()]
+        );
+        assert!(
+            pair.down
+                .statements
+                .iter()
+                .any(|s| s.contains(r#"ADD COLUMN "note""#)),
+            "{:?}",
+            pair.down.statements
+        );
+        assert!(
+            pair.down
+                .warnings
+                .contains(&"Data in orders.note is not restored by the rollback".to_string()),
+            "{:?}",
+            pair.down.warnings
+        );
+        assert!(
+            pair.down
+                .render(&DatabaseType::SQLite)
+                .contains("-- warning: Data in orders.note is not restored by the rollback")
+        );
+    }
+
+    #[test]
+    fn rollback_warns_about_narrowed_type() {
+        let my = DatabaseType::MySQL;
+        let src = model(my.clone(), vec![table("orders", &[("total", "int")])]);
+        let dst = model(my, vec![table("orders", &[("total", "bigint")])]);
+        let pair = script_pair(
+            &src,
+            &dst,
+            &SchemaCompareOptions::default(),
+            &ScriptOptions::default(),
+        );
+        assert!(
+            pair.down
+                .warnings
+                .contains(&"orders.total was narrowed; values may have been truncated".to_string()),
+            "{:?}",
+            pair.down.warnings
+        );
     }
 }
