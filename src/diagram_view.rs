@@ -1080,7 +1080,11 @@ fn column_type_color(type_name: &str) -> egui::Color32 {
 }
 
 /// Legenda warna kunci & relasi di pojok kiri bawah kanvas (mode detail).
-fn draw_key_legend(ui: &egui::Ui, rect: egui::Rect) {
+fn draw_key_legend(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    notation: crate::diagram_notation::RelationNotation,
+) {
     let items: [(egui::Color32, &str); 4] = [
         (PK_COLOR, "PK"),
         (FK_COLOR, "FK"),
@@ -1094,8 +1098,14 @@ fn draw_key_legend(ui: &egui::Ui, rect: egui::Rect) {
         .iter()
         .map(|(_, t)| painter.layout_no_wrap((*t).to_owned(), font.clone(), text_color))
         .collect();
+    let hint_text = match notation {
+        crate::diagram_notation::RelationNotation::CrowsFoot => {
+            "crow's foot: many side, bar: one, circle: optional"
+        }
+        crate::diagram_notation::RelationNotation::Dots => "relation: FK side to referenced side",
+    };
     let hint = painter.layout_no_wrap(
-        "relation: FK side to referenced side".to_owned(),
+        hint_text.to_owned(),
         font.clone(),
         egui::Color32::from_gray(150),
     );
@@ -1259,6 +1269,22 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
             .clicked()
         {
             state.save_requested = true;
+        }
+        {
+            let mut crows =
+                state.relation_notation == crate::diagram_notation::RelationNotation::CrowsFoot;
+            if ui
+                .checkbox(&mut crows, "Crow's foot notation")
+                .on_hover_text("Show relation ends as one / zero-or-one / many symbols")
+                .clicked()
+            {
+                state.relation_notation = if crows {
+                    crate::diagram_notation::RelationNotation::CrowsFoot
+                } else {
+                    crate::diagram_notation::RelationNotation::Dots
+                };
+                state.save_requested = true;
+            }
         }
         if ui
             .checkbox(&mut state.show_notes, "Show notes")
@@ -3605,6 +3631,22 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                         {
                             state.save_requested = true;
                         }
+        {
+            let mut crows = state.relation_notation
+                == crate::diagram_notation::RelationNotation::CrowsFoot;
+            if ui
+                .checkbox(&mut crows, "Crow's foot notation")
+                .on_hover_text("Show relation ends as one / zero-or-one / many symbols")
+                .clicked()
+            {
+                state.relation_notation = if crows {
+                    crate::diagram_notation::RelationNotation::CrowsFoot
+                } else {
+                    crate::diagram_notation::RelationNotation::Dots
+                };
+                state.save_requested = true;
+            }
+        }
                         ui.add_enabled_ui(state.show_relations, |ui| {
                             ui.indent("relation_kinds", |ui| {
                                 for (value, label, hint) in [
@@ -4570,7 +4612,7 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
 
     let key_legend = lod == Lod::Detail && !state.nodes.is_empty();
     if key_legend {
-        draw_key_legend(ui, rect);
+        draw_key_legend(ui, rect, state.relation_notation);
     }
     // Legenda flow hanya saat ada card di layar.
     let card_on_screen = flow_frame
@@ -5962,6 +6004,7 @@ fn draw_fk_edges(
     let mut seen: HashSet<(&str, &str)> = HashSet::new();
     let mut shapes: Vec<egui::Shape> = Vec::new();
     let mut clicked = None;
+    let mut labels: Vec<(egui::Pos2, String)> = Vec::new();
 
     for edge in &state.edges {
         stats.total += 1;
@@ -5988,21 +6031,24 @@ fn draw_fk_edges(
                 }
             }
         }
-        let curves: Vec<(Option<(&str, &str)>, [egui::Pos2; 4])> = if pairs.is_empty() {
+        let curves: Vec<(Option<(&str, &str)>, [egui::Pos2; 4], (f32, f32))> = if pairs.is_empty() {
             // Kolom kosong tidak ditemukan, jadi anchor jatuh ke tengah tabel.
-            let (_, _, _, bezier) = column_curve(src, "", dst, "", to_screen, scale);
-            vec![(None, bezier.points)]
+            let (_, _, dirs, bezier) = column_curve(src, "", dst, "", to_screen, scale);
+            vec![(None, bezier.points, dirs)]
         } else {
             pairs
                 .iter()
                 .map(|&(c, p)| {
-                    let (_, _, _, bezier) = column_curve(src, c, dst, p, to_screen, scale);
-                    (Some((c, p)), bezier.points)
+                    let (_, _, dirs, bezier) = column_curve(src, c, dst, p, to_screen, scale);
+                    (Some((c, p)), bezier.points, dirs)
                 })
                 .collect()
         };
 
-        for (cols, points) in curves {
+        for (cols, points, dirs) in curves {
+            let (c_col, p_col) = cols.unwrap_or(("", ""));
+            let (child_end, parent_end) =
+                crate::diagram_notation::cardinality(src, c_col, dst, p_col);
             if !curve_visible(&points, ctx.clip, 4.0) {
                 continue;
             }
@@ -6068,6 +6114,12 @@ fn draw_fk_edges(
                 if pointer_down {
                     clicked = Some((edge.source.clone(), edge.target.clone()));
                 }
+                let kind = crate::diagram_notation::describe(child_end, parent_end);
+                let text = match cols {
+                    Some((c, p)) => format!("{c} x {p} · {kind}"),
+                    None => kind,
+                };
+                labels.push((bezier.sample(0.5), text));
                 if !is_selected {
                     relation_line(
                         &mut shapes,
@@ -6098,21 +6150,59 @@ fn draw_fk_edges(
                 false,
                 scale,
             );
-            // Ujung child: lingkaran kosong (sisi "banyak"); ujung parent: titik penuh.
-            shapes.push(egui::Shape::circle_stroke(
-                points[0],
-                2.8 * scale,
-                egui::Stroke::new(1.2 * scale.max(0.5), child_color),
-            ));
-            shapes.push(egui::Shape::circle_filled(
-                points[3],
-                3.2 * scale,
-                parent_color,
-            ));
+            if state.relation_notation == crate::diagram_notation::RelationNotation::CrowsFoot {
+                let stroke_w = 1.3 * scale.max(0.5);
+                push_marker(
+                    &mut shapes,
+                    &crate::diagram_notation::marker(points[0], dirs.0, child_end, 9.0 * scale),
+                    egui::Stroke::new(stroke_w, child_color),
+                );
+                push_marker(
+                    &mut shapes,
+                    &crate::diagram_notation::marker(points[3], dirs.1, parent_end, 9.0 * scale),
+                    egui::Stroke::new(stroke_w, parent_color),
+                );
+            } else {
+                // Ujung child: lingkaran kosong (sisi "banyak"); ujung parent: titik penuh.
+                shapes.push(egui::Shape::circle_stroke(
+                    points[0],
+                    2.8 * scale,
+                    egui::Stroke::new(1.2 * scale.max(0.5), child_color),
+                ));
+                shapes.push(egui::Shape::circle_filled(
+                    points[3],
+                    3.2 * scale,
+                    parent_color,
+                ));
+            }
         }
     }
     ui.painter().extend(shapes);
+    // Label relasi yang di-hover: kolom dan kardinalitasnya.
+    for (at, text) in labels {
+        ui.painter().text(
+            at - egui::vec2(0.0, 10.0),
+            egui::Align2::CENTER_BOTTOM,
+            text,
+            egui::FontId::proportional(11.0),
+            ui.visuals().strong_text_color(),
+        );
+    }
     clicked
+}
+
+/// Gambar simbol ujung relasi (crow's foot) sebagai shape egui.
+fn push_marker(
+    shapes: &mut Vec<egui::Shape>,
+    m: &crate::diagram_notation::Marker,
+    stroke: egui::Stroke,
+) {
+    for l in &m.lines {
+        shapes.push(egui::Shape::line_segment(*l, stroke));
+    }
+    if let Some((c, r)) = m.circle {
+        shapes.push(egui::Shape::circle_stroke(c, r, stroke));
+    }
 }
 
 /// Relasi bawaan diagram sumber link database (read-only, putus-putus tipis).
@@ -6256,9 +6346,30 @@ fn draw_virtual_relations(
             ctx.dashed || selected || hovered,
             scale,
         );
-        shapes.push(egui::Shape::circle_filled(end, 3.0 * scale, color));
+        let (child_end, parent_end) = crate::diagram_notation::cardinality(
+            child,
+            &rel.child_column,
+            parent,
+            &rel.parent_column,
+        );
+        if state.relation_notation == crate::diagram_notation::RelationNotation::CrowsFoot {
+            let stroke = egui::Stroke::new(1.3 * scale.max(0.5), color);
+            push_marker(
+                &mut shapes,
+                &crate::diagram_notation::marker(start, dir.0, child_end, 9.0 * scale),
+                stroke,
+            );
+            push_marker(
+                &mut shapes,
+                &crate::diagram_notation::marker(end, dir.1, parent_end, 9.0 * scale),
+                stroke,
+            );
+        } else {
+            shapes.push(egui::Shape::circle_filled(end, 3.0 * scale, color));
+        }
 
         if selected || hovered {
+            let kind = crate::diagram_notation::describe(child_end, parent_end);
             let origin = match rel.origin {
                 RelationOrigin::Inferred => "suggested",
                 RelationOrigin::Manual => "manual",
@@ -6269,11 +6380,14 @@ fn draw_virtual_relations(
                 bezier.sample(0.5),
                 if hovered {
                     format!(
-                        "{} x {} ({origin}) · double-click to edit",
+                        "{} x {} ({origin}, {kind}) · double-click to edit",
                         rel.child_column, rel.parent_column
                     )
                 } else {
-                    format!("{} x {} ({origin})", rel.child_column, rel.parent_column)
+                    format!(
+                        "{} x {} ({origin}, {kind})",
+                        rel.child_column, rel.parent_column
+                    )
                 },
                 color,
                 child_btn_rect,
@@ -10383,6 +10497,46 @@ mod tests {
         let p = d.screen(&state, egui::pos2(760.0, 600.0));
         d.click(&mut state, p, egui::Modifiers::NONE);
         assert!(state.selected_nodes.is_empty());
+    }
+
+    /// Crow's foot aktif: frame dengan relasi FK (child nullable dan tidak)
+    /// tergambar tanpa panic, juga saat garisnya di-hover.
+    #[test]
+    fn crows_foot_frame_renders() {
+        use crate::models::structs::{DiagramColumn, DiagramEdge, ForeignKey};
+        let mut state = selection_fixture();
+        state.relation_notation = crate::diagram_notation::RelationNotation::CrowsFoot;
+        let meta = |n: &str, pk: bool, nullable: bool| DiagramColumn {
+            name: n.into(),
+            type_name: "int".into(),
+            is_pk: pk,
+            nullable,
+        };
+        state.nodes[0].columns = vec!["id".into(), "b_id".into()];
+        state.nodes[0].column_meta = vec![meta("id", true, false), meta("b_id", false, true)];
+        state.nodes[0].foreign_keys.push(ForeignKey {
+            constraint_name: "fk".into(),
+            table_name: "a".into(),
+            column_name: "b_id".into(),
+            referenced_table_name: "b".into(),
+            referenced_column_name: "id".into(),
+        });
+        state.edges.push(DiagramEdge {
+            source: "a".into(),
+            target: "b".into(),
+            label: String::new(),
+        });
+        let mut d = SelDriver::new(&mut state);
+        let (a, b) = (state.nodes[0].clone(), state.nodes[1].clone());
+        let to_screen = |p: egui::Pos2| d.screen(&state, p);
+        let (_, _, _, bezier) = column_curve(&a, "b_id", &b, "id", &to_screen, state.zoom);
+        let mid = bezier.sample(0.5);
+        d.frame(
+            &mut state,
+            vec![egui::Event::PointerMoved(mid)],
+            egui::Modifiers::NONE,
+        );
+        d.frame(&mut state, vec![], egui::Modifiers::NONE);
     }
 
     /// Klik garis relasi memilih relasinya tanpa mengosongkan seleksi tabel.

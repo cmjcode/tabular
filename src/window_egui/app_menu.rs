@@ -162,6 +162,8 @@ const MENUS: &[(&str, &[Entry])] = &[
             None,
         ),
         Item("Auto Arrange", "Diagram: Auto Arrange", None),
+        Separator,
+        Item("Crow's Foot Notation", "Diagram: Crow's Foot Notation", None),
     ]),
     ("Tools", &[
         Item("Plugins…", "Plugins: Open Plugins Manager", None),
@@ -355,6 +357,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Diagram: Auto Arrange",
         "Arrange all tables, then compact groups and resolve overlaps",
+    ),
+    (
+        "Diagram: Crow's Foot Notation",
+        "Show relation ends as crow's-foot cardinality symbols instead of dots",
     ),
     (
         "Tools: Agent Access",
@@ -1364,6 +1370,7 @@ mod tests {
         "Diagram: Arrange by Relations (Left to Right)",
         "Diagram: Auto Arrange",
         "Database: New MongoDB Query",
+        "Diagram: Crow's Foot Notation",
     ];
 
     #[test]

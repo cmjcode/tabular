@@ -1097,6 +1097,9 @@ pub struct DiagramState {
     /// Tampilkan relasi foreign key database.
     #[serde(default = "default_true")]
     pub show_fk_relations: bool,
+    /// Notasi ujung relasi (titik atau crow's foot). Preferensi tampilan lokal.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub relation_notation: crate::diagram_notation::RelationNotation,
     /// Tampilkan relasi virtual (disarankan, manual, impor).
     #[serde(default = "default_true")]
     pub show_virtual_relations: bool,
@@ -1825,6 +1828,7 @@ impl Default for DiagramState {
             show_grid: true,
             prevent_overlap: true,
             show_relations: true,
+            relation_notation: Default::default(),
             show_fk_relations: true,
             show_virtual_relations: true,
             show_linked_relations: true,

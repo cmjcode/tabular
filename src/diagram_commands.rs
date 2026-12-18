@@ -30,6 +30,8 @@ pub enum DiagramCommand {
     ArrangeByRelations(LayoutDirection),
     /// Auto Arrange lama (smart layout) untuk seluruh diagram.
     AutoArrange,
+    /// Nyalakan/matikan notasi crow's foot.
+    ToggleCrowsFoot,
 }
 
 /// Jarak minimum antar tabel saat align memisahkan yang bertumpuk (sama dengan
@@ -100,6 +102,15 @@ pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, view_size: egui::Vec
             }
         }
         DiagramCommand::ArrangeByRelations(dir) => arrange_by_relations(state, dir, view_size),
+        DiagramCommand::ToggleCrowsFoot => {
+            use crate::diagram_notation::RelationNotation;
+            state.relation_notation = match state.relation_notation {
+                RelationNotation::Dots => RelationNotation::CrowsFoot,
+                RelationNotation::CrowsFoot => RelationNotation::Dots,
+            };
+            state.save_requested = true;
+            Applied::Done
+        }
         DiagramCommand::AutoArrange => {
             if state.nodes.is_empty() {
                 Applied::NotApplicable("No tables to arrange")
@@ -192,6 +203,7 @@ pub fn from_palette_key(key: &str) -> Option<DiagramCommand> {
             DiagramCommand::ArrangeByRelations(LayoutDirection::LeftRight),
         ),
         "Diagram: Auto Arrange" => Some(DiagramCommand::AutoArrange),
+        "Diagram: Crow's Foot Notation" => Some(DiagramCommand::ToggleCrowsFoot),
         _ => None,
     }
 }
@@ -498,6 +510,31 @@ mod tests {
         assert_eq!(
             from_palette_key("Diagram: Auto Arrange"),
             Some(DiagramCommand::AutoArrange)
+        );
+    }
+
+    #[test]
+    fn toggle_crows_foot_command_flips_and_saves() {
+        use crate::diagram_notation::RelationNotation;
+        let mut state = DiagramState::default();
+        let size = egui::vec2(800.0, 600.0);
+        assert_eq!(state.relation_notation, RelationNotation::Dots);
+        assert_eq!(
+            apply(&mut state, DiagramCommand::ToggleCrowsFoot, size),
+            Applied::Done
+        );
+        assert_eq!(state.relation_notation, RelationNotation::CrowsFoot);
+        assert!(state.save_requested);
+        state.save_requested = false;
+        assert_eq!(
+            apply(&mut state, DiagramCommand::ToggleCrowsFoot, size),
+            Applied::Done
+        );
+        assert_eq!(state.relation_notation, RelationNotation::Dots);
+        assert!(state.save_requested);
+        assert_eq!(
+            from_palette_key("Diagram: Crow's Foot Notation"),
+            Some(DiagramCommand::ToggleCrowsFoot)
         );
     }
 

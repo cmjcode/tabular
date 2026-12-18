@@ -28,6 +28,7 @@ const LOCAL_ONLY_FIELDS: &[&str] = &[
     "show_notes",
     "show_endpoints",
     "endpoint_display",
+    "relation_notation",
     "auto_save",
     "remote_id",
 ];
@@ -546,6 +547,15 @@ pub fn write_base(path: &std::path::Path, base: &SyncBase) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn notation_is_local_only() {
+        let a = DiagramState::default();
+        let mut b = DiagramState::default();
+        b.relation_notation = crate::diagram_notation::RelationNotation::CrowsFoot;
+        assert!(same_content(&a, &b));
+    }
+
     use super::*;
     use crate::models::structs::{DiagramGroup, DiagramNode, RelationOrigin, VirtualRelation};
     use eframe::egui::{Color32, pos2, vec2};
