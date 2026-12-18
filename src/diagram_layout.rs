@@ -134,8 +134,8 @@ pub fn hierarchical_layout(
     }
     let mut comps: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut isolated: Vec<usize> = Vec::new();
-    for k in 0..n {
-        if has_edge[k] {
+    for (k, &connected) in has_edge.iter().enumerate() {
+        if connected {
             let r = find(&mut root, k);
             comps.entry(r).or_default().push(k);
         } else {
