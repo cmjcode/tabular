@@ -1545,7 +1545,7 @@ pub fn render_shortcut_badge(ui: &mut egui::Ui, shortcut: &str) {
         });
 }
 
-/// Render an interactive execution time / row count badge (e.g. ⚡ 14ms • 200 rows)
+/// Render an interactive execution time / row count badge (e.g. 14ms • 200 rows)
 pub fn render_execution_pill(ui: &mut egui::Ui, duration_ms: u128, row_count: usize) {
     let is_dark = ui.visuals().dark_mode;
     let bg = if is_dark {
@@ -1572,7 +1572,11 @@ pub fn render_execution_pill(ui: &mut egui::Ui, duration_ms: u128, row_count: us
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
-                ui.label(egui::RichText::new("⚡").size(11.0).color(text_col));
+                ui.label(
+                    egui::RichText::new(egui_icons::icons::ICON_BOLT.codepoint)
+                        .size(11.0)
+                        .color(text_col),
+                );
                 ui.label(
                     egui::RichText::new(format!("{}ms • {} rows", duration_ms, row_count))
                         .size(11.5)

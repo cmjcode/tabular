@@ -1861,7 +1861,7 @@ impl Tabular {
                                                 ui.painter().text(
                                                     right_slot_rect.center(),
                                                     egui::Align2::CENTER_CENTER,
-                                                    "📌",
+                                                    egui_icons::icons::ICON_PUSH_PIN.codepoint,
                                                     egui::FontId::proportional(12.0),
                                                     text_color,
                                                 );
@@ -1934,7 +1934,7 @@ impl Tabular {
                                                         ui.painter().text(
                                                             hover_pin_rect.center(),
                                                             egui::Align2::CENTER_CENTER,
-                                                            "📌",
+                                                            egui_icons::icons::ICON_PUSH_PIN.codepoint,
                                                             egui::FontId::proportional(11.0),
                                                             icon_color,
                                                         );
@@ -1975,14 +1975,14 @@ impl Tabular {
                                             let cur_tabs_len = self.query_tabs.len();
                                             tab_resp.context_menu(|ui| {
                                                 if tab_is_pinned {
-                                                    if ui.button("📌 Unpin Tab").clicked() {
+                                                    if ui.button(format!("{} Unpin Tab", egui_icons::icons::ICON_PUSH_PIN.codepoint)).clicked() {
                                                         eprintln!("[TabPin] Context menu 'Unpin Tab' clicked: tab #{} ('{}')", i, tab.title);
                                                         log::info!("[TabPin] Context menu 'Unpin Tab' clicked: tab #{} ('{}')", i, tab.title);
                                                         to_toggle_pin = Some(i);
                                                         ui.close();
                                                     }
                                                 } else {
-                                                    if ui.button("📌 Pin Tab").clicked() {
+                                                    if ui.button(format!("{} Pin Tab", egui_icons::icons::ICON_PUSH_PIN.codepoint)).clicked() {
                                                         eprintln!("[TabPin] Context menu 'Pin Tab' clicked: tab #{} ('{}')", i, tab.title);
                                                         log::info!("[TabPin] Context menu 'Pin Tab' clicked: tab #{} ('{}')", i, tab.title);
                                                         to_toggle_pin = Some(i);
@@ -2079,7 +2079,7 @@ impl Tabular {
                                                             egui::Order::Tooltip,
                                                             egui::Id::new("tab_drag_badge"),
                                                         ));
-                                                        let ghost_title = format!("{} {}", if drag_tab.is_pinned { "📌" } else { "📑" }, drag_tab.title);
+                                                        let ghost_title = format!("{} {}", if drag_tab.is_pinned { egui_icons::icons::ICON_PUSH_PIN.codepoint } else { egui_icons::icons::ICON_TAB.codepoint }, drag_tab.title);
                                                         let font_id = egui::FontId::proportional(12.0);
                                                         let text_w = painter.layout_no_wrap(ghost_title.clone(), font_id.clone(), egui::Color32::WHITE).size().x;
                                                         let badge_w = (text_w + 24.0).clamp(80.0, 220.0);
@@ -3103,7 +3103,7 @@ impl Tabular {
                                         let conn_name = self.connections.iter().find(|c| c.id == Some(conn_id)).map(|c| c.name.clone()).unwrap_or_else(|| "DB".to_string());
                                         crate::editor::create_new_tab_with_connection_and_database(
                                             self,
-                                            format!("👥 Users: {}", conn_name),
+                                            crate::editor::user_manager_tab_title(&conn_name),
                                             query,
                                             Some(conn_id),
                                             db_name,

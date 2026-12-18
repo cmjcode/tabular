@@ -19,12 +19,10 @@ src/dialog.rs 13
 src/dialog_backup_restore.rs 26
 src/dialog_copy_database.rs 10
 src/dialog_export_import_all.rs 24
-src/editor.rs 5
 src/editor_autocomplete_new.rs 9
 src/http_client.rs 2
 src/http_repo.rs 1
 src/index_check.rs 12
-src/models/enums.rs 6
 src/plugin_runtime/ui.rs 1
 src/query_diagram/render.rs 2
 src/query_profiler/compare_view.rs 1
@@ -41,7 +39,7 @@ src/syntax_ts.rs 1
 src/user_manager.rs 70
 src/window_egui/ai_cli_settings.rs 1
 src/window_egui/ai_history_ui.rs 1
-src/window_egui/app_impl.rs 32
+src/window_egui/app_impl.rs 25
 src/window_egui/git_review_view.rs 3
 src/window_egui/preferences.rs 3
 src/window_egui/query_stats_ui.rs 2
@@ -49,7 +47,6 @@ src/window_egui/render_dialogs.rs 15
 src/window_egui/schema_menus.rs 17
 src/window_egui/search.rs 5
 src/window_egui/sidebar_tree.rs 77
-src/window_egui/style.rs 1
 src/window_egui/sync_tick.rs 2
 src/window_egui/table_group_dialog.rs 1
 src/window_egui/update.rs 4

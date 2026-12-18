@@ -187,6 +187,24 @@ pub(crate) fn create_new_http_tab(
 }
 
 /// Open or switch to a Live DBA Process & Lock Monitor tab for a connection
+/// Judul tab DBA Monitor: ikon dari egui_icons + nama koneksi.
+pub(crate) fn dba_monitor_tab_title(conn_name: &str) -> String {
+    format!(
+        "{} Monitor: {}",
+        egui_icons::icons::ICON_MONITOR_HEART.codepoint,
+        conn_name
+    )
+}
+
+/// Judul tab User Manager: ikon dari egui_icons + nama koneksi.
+pub(crate) fn user_manager_tab_title(conn_name: &str) -> String {
+    format!(
+        "{} Users: {}",
+        egui_icons::icons::ICON_ACCOUNT_GROUP.codepoint,
+        conn_name
+    )
+}
+
 pub(crate) fn open_dba_monitor_tab(
     tabular: &mut window_egui::Tabular,
     conn_id: i64,
@@ -196,7 +214,7 @@ pub(crate) fn open_dba_monitor_tab(
     let conn_name = conn
         .map(|c| c.name.clone())
         .unwrap_or_else(|| "DB".to_string());
-    let title = format!("⚡ Monitor: {}", conn_name);
+    let title = dba_monitor_tab_title(&conn_name);
 
     // If an existing monitor tab for this connection is already open, just switch to it
     for (idx, tab) in tabular.query_tabs.iter().enumerate() {
@@ -237,7 +255,7 @@ pub(crate) fn open_user_manager_tab(
     let conn_name = conn
         .map(|c| c.name.clone())
         .unwrap_or_else(|| "DB".to_string());
-    let title = format!("👥 Users: {}", conn_name);
+    let title = user_manager_tab_title(&conn_name);
 
     // If an existing user manager tab for this connection is already open, just switch to it
     for (idx, tab) in tabular.query_tabs.iter().enumerate() {
@@ -3774,14 +3792,14 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
             ui.separator();
         }
         if ui
-            .button(format!("🔍 Go to DDL / Structure ({})", tabular.keymap.label(crate::keymap::Action::GoToDefinition)))
+            .button(format!("{} Go to DDL / Structure ({})", egui_icons::icons::ICON_SEARCH.codepoint, tabular.keymap.label(crate::keymap::Action::GoToDefinition)))
             .clicked()
         {
             jump_to_definition_at_cursor(tabular);
             ui.close();
         }
         ui.separator();
-        if ui.button(format!("⚡ Execute Statement ({})", tabular.keymap.label(crate::keymap::Action::RunQuery))).clicked() {
+        if ui.button(format!("{} Execute Statement ({})", egui_icons::icons::ICON_BOLT.codepoint, tabular.keymap.label(crate::keymap::Action::RunQuery))).clicked() {
             execute_selected_command(tabular);
             ui.close();
         }
@@ -5003,7 +5021,7 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
             let system = crate::ai_assistant::sql_system_prompt_with_schema(&schema_context);
 
             // Insert a loading placeholder at the current cursor position (new empty line after --)
-            let placeholder = "-- ✨ AI: Thinking...\n";
+            let placeholder = "-- AI: Thinking...\n";
             let cursor_pos = tabular.cursor_position.min(tabular.editor.text.len());
             tabular.editor.text.insert_str(cursor_pos, placeholder);
             let placeholder_start = cursor_pos;
@@ -11360,6 +11378,28 @@ pub(crate) fn jump_to_definition_at_cursor(tabular: &mut window_egui::Tabular) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn is_pua(c: char) -> bool {
+        matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
+    }
+
+    #[test]
+    fn special_tab_titles_use_icon_font() {
+        let monitor = dba_monitor_tab_title("pg");
+        assert!(monitor.starts_with(egui_icons::icons::ICON_MONITOR_HEART.codepoint));
+        assert!(monitor.ends_with("Monitor: pg"));
+        let users = user_manager_tab_title("pg");
+        assert!(users.starts_with(egui_icons::icons::ICON_ACCOUNT_GROUP.codepoint));
+        assert!(users.ends_with("Users: pg"));
+        for title in [&monitor, &users] {
+            for c in title.chars() {
+                assert!(
+                    c.is_ascii() || is_pua(c),
+                    "karakter non-ikon {c:?} di {title:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn initial_blank_tab_ignores_tool_tabs() {
