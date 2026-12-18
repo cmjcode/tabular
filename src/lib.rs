@@ -107,6 +107,7 @@ pub mod http_code_export;
 pub mod http_collection;
 pub mod http_cookies;
 pub mod http_env;
+pub mod http_history;
 pub mod http_import;
 pub mod http_repo;
 pub mod http_script;

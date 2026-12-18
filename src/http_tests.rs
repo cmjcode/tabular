@@ -558,7 +558,7 @@ fn suites_dir() -> std::path::PathBuf {
     crate::directory::get_app_data_dir().join("http_tests")
 }
 
-fn safe_file_id(id: &str) -> String {
+pub(crate) fn safe_file_id(id: &str) -> String {
     id.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
