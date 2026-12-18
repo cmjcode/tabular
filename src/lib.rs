@@ -94,6 +94,7 @@ pub mod history_harness;
 pub mod http_ai;
 pub mod http_auth;
 pub mod http_client;
+pub mod http_client_config;
 pub mod http_client_widgets;
 pub mod http_code_export;
 pub mod http_collection;
