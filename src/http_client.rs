@@ -3154,12 +3154,18 @@ fn render_response_panel(
             badge: None,
             dot: state.ai.explanation.is_some(),
         },
+        TabItem {
+            label: "Cookies",
+            badge: Some(crate::http_cookies::response_cookies(&state.response_headers).len()),
+            dot: false,
+        },
     ];
     let active = match state.response_tab {
         HttpResponseTab::Body => 0,
         HttpResponseTab::Headers => 1,
         HttpResponseTab::Raw => 2,
         HttpResponseTab::Ai => 3,
+        HttpResponseTab::Cookies => 4,
     };
     let show_body_tools = matches!(state.response_tab, HttpResponseTab::Body);
     let match_count = if show_body_tools && !state.response_search.is_empty() {
@@ -3200,7 +3206,8 @@ fn render_response_panel(
             0 => HttpResponseTab::Body,
             1 => HttpResponseTab::Headers,
             2 => HttpResponseTab::Raw,
-            _ => HttpResponseTab::Ai,
+            3 => HttpResponseTab::Ai,
+            _ => HttpResponseTab::Cookies,
         };
     }
     ui.add_space(8.0);
@@ -3247,6 +3254,87 @@ fn render_response_panel(
             );
         }
         HttpResponseTab::Ai => render_ai_explanation(ui, state, ai),
+        HttpResponseTab::Cookies => render_response_cookies(ui, state),
+    }
+}
+
+/// Tab "Cookies": cookie dari header `Set-Cookie` respons ini. Nilai
+/// tersamar sampai pengguna membukanya.
+fn render_response_cookies(ui: &mut egui::Ui, state: &mut HttpClientState) {
+    use crate::window_egui::style::{self, tokens};
+    let rows = crate::http_cookies::response_cookies(&state.response_headers);
+    if rows.is_empty() {
+        ui.add_space(tokens::SPACE_2XL);
+        style::empty_state(
+            ui,
+            egui_icons::icons::ICON_COOKIE.codepoint,
+            "No cookies in this response",
+            "The server sent no Set-Cookie header.",
+        );
+    } else {
+        ui.horizontal(|ui| {
+            if style::icon_toggle(
+                ui,
+                egui_icons::icons::ICON_VISIBILITY.codepoint,
+                "Show cookie values",
+                state.cookies_revealed,
+            )
+            .clicked()
+            {
+                state.cookies_revealed = !state.cookies_revealed;
+            }
+        });
+        egui::ScrollArea::both()
+            .id_salt("http_response_cookies_scroll")
+            .max_height((ui.available_height() - 40.0).max(80.0))
+            .show(ui, |ui| {
+                egui::Grid::new("http_response_cookies_grid")
+                    .num_columns(7)
+                    .striped(true)
+                    .spacing([tokens::SPACE_LG, tokens::SPACE_XS])
+                    .show(ui, |ui| {
+                        for title in [
+                            "Name", "Value", "Domain", "Path", "Expires", "Secure", "HttpOnly",
+                        ] {
+                            ui.label(egui::RichText::new(title).size(tokens::TEXT_SMALL).strong());
+                        }
+                        ui.end_row();
+                        let yes_no = |b: bool| if b { "Yes" } else { "No" };
+                        for r in &rows {
+                            ui.label(
+                                egui::RichText::new(&r.name).family(egui::FontFamily::Monospace),
+                            );
+                            let value = if state.cookies_revealed {
+                                r.value.clone()
+                            } else {
+                                crate::window_egui::preferences::mask_secret(&r.value)
+                            };
+                            ui.label(
+                                egui::RichText::new(value).family(egui::FontFamily::Monospace),
+                            );
+                            ui.label(if r.domain.is_empty() {
+                                "(this host)"
+                            } else {
+                                &r.domain
+                            });
+                            ui.label(if r.path.is_empty() { "/" } else { &r.path });
+                            ui.label(r.expires.as_deref().unwrap_or("Session"));
+                            ui.label(yes_no(r.secure));
+                            ui.label(yes_no(r.http_only));
+                            ui.end_row();
+                        }
+                    });
+            });
+    }
+    ui.add_space(tokens::SPACE_SM);
+    if ui
+        .button(format!(
+            "{} Open Cookie Jar",
+            egui_icons::icons::ICON_COOKIE.codepoint
+        ))
+        .clicked()
+    {
+        state.open_cookie_jar = true;
     }
 }
 

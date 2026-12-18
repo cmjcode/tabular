@@ -83,6 +83,8 @@ pub enum HttpResponseTab {
     Raw,
     /// Penjelasan response dari AI.
     Ai,
+    /// Cookie yang dikirim server lewat `Set-Cookie`.
+    Cookies,
 }
 
 fn default_http_split_ratio() -> f32 {
@@ -243,6 +245,13 @@ pub struct HttpClientState {
     /// Rincian waktu respons terakhir.
     #[serde(skip)]
     pub response_timing: Option<crate::http_timing::RequestTiming>,
+    /// Nilai cookie di tab Cookies ditampilkan tanpa samaran.
+    #[serde(skip)]
+    pub cookies_revealed: bool,
+    /// Diminta membuka jendela Cookie Jar untuk jar tab ini (diproses
+    /// pemanggil yang punya akses ke `Tabular`).
+    #[serde(skip)]
+    pub open_cookie_jar: bool,
 
     // ── Collection / Saved-request sidebar ───────────────────────────────────
     /// All imported/saved workspaces. Skipped from JSON (loaded separately).
@@ -346,6 +355,8 @@ impl Default for HttpClientState {
             response_bytes: None,
             response_truncated: false,
             response_timing: None,
+            cookies_revealed: false,
+            open_cookie_jar: false,
             workspaces: Vec::new(),
             collection_panel: crate::http_collection::CollectionPanelState::default(),
             saved_request_id: None,

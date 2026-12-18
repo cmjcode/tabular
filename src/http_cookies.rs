@@ -243,6 +243,36 @@ pub fn persist_or_report(key: &str, jar: &CollectionJar) {
     }
 }
 
+/// Cookie dari header `Set-Cookie` sebuah respons, untuk tab Cookies.
+/// Header yang tidak bisa diurai dilewati. Domain/Path kosong bila server
+/// tidak mengirim atribut itu.
+pub fn response_cookies(headers: &[(String, String)]) -> Vec<CookieRow> {
+    headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+        .filter_map(|(_, v)| cookie_store::RawCookie::parse(v.trim().to_string()).ok())
+        .filter(|c| !c.name().is_empty())
+        .map(|c| {
+            let expires = match (c.max_age(), c.expires_datetime()) {
+                (Some(age), _) => Some(format!("in {} s", age.whole_seconds())),
+                (None, Some(at)) => chrono::DateTime::from_timestamp(at.unix_timestamp(), 0)
+                    .map(|d| d.format("%Y-%m-%d %H:%M:%S UTC").to_string()),
+                (None, None) => None,
+            };
+            CookieRow {
+                domain: c.domain().unwrap_or_default().to_string(),
+                path: c.path().unwrap_or_default().to_string(),
+                name: c.name().to_string(),
+                value: c.value().to_string(),
+                session: expires.is_none(),
+                expires,
+                secure: c.secure().unwrap_or(false),
+                http_only: c.http_only().unwrap_or(false),
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,6 +395,27 @@ mod tests {
         // Data rusak: galat, jar tetap kosong.
         assert!(jars.ensure_loaded("bad", |_| Some("{x".into())).is_err());
         assert!(jars.jar("bad").rows().is_empty());
+    }
+
+    #[test]
+    fn response_cookies_parses_attributes() {
+        let headers = vec![
+            ("Content-Type".to_string(), "text/plain".to_string()),
+            (
+                "Set-Cookie".to_string(),
+                "sid=1; Path=/; Secure; HttpOnly".to_string(),
+            ),
+            ("set-cookie".to_string(), "=;;garbage".to_string()),
+        ];
+        let rows = response_cookies(&headers);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let r = &rows[0];
+        assert_eq!((r.name.as_str(), r.value.as_str()), ("sid", "1"));
+        assert_eq!(r.path, "/");
+        assert!(r.secure && r.http_only && r.session);
+        let aged = response_cookies(&[("Set-Cookie".into(), "a=b; Max-Age=60".into())]);
+        assert_eq!(aged[0].expires.as_deref(), Some("in 60 s"));
+        assert!(!aged[0].session);
     }
 
     #[test]

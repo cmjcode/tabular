@@ -1609,6 +1609,7 @@ impl Tabular {
             let mut saved_ws_id = None;
             let mut saved_folder_id = None;
             let mut workspaces_saved = false;
+            let mut open_jar = None;
             if let Some(state) = &mut tab.http_client_state {
                 state.env_vars = http_env_vars;
                 workspaces_saved = crate::http_client::render_http_client(
@@ -1622,6 +1623,11 @@ impl Tabular {
                     &self.yaak_workspaces,
                     &self.http_net,
                 );
+                if std::mem::take(&mut state.open_cookie_jar) {
+                    open_jar = Some(crate::http_cookies::jar_key(
+                        state.saved_workspace_id.as_deref(),
+                    ));
+                }
                 if workspaces_saved {
                     saved_ws_id = state.saved_workspace_id.clone();
                     saved_folder_id = state.saved_folder_id.clone();
@@ -1646,6 +1652,9 @@ impl Tabular {
                 if self.sync_account.is_some() {
                     self.sync_trigger_http = true;
                 }
+            }
+            if let Some(key) = open_jar {
+                super::http_cookies_ui::open(self, Some(&key));
             }
             rendered = true;
         }
@@ -5806,6 +5815,7 @@ impl App for Tabular {
         self.render_agent_access(ctx);
         super::ai_fix::render_ai_fix_window(self, ctx);
         super::history_harness_ui::render(self, ctx);
+        super::http_cookies_ui::render(self, ctx);
 
         // Centralized, non-blocking toast notifications. Rendered last so they
         // stack above all panels and dialogs.

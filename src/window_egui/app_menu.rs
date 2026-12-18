@@ -150,6 +150,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("New HTTP Request", "HTTP: New Request", None),
         Item("Send HTTP Request", "HTTP: Send Request", None),
         Item("HTTP Client Settings…", "HTTP: Client Settings", None),
+        Item("Manage Cookies…", "HTTP: Manage Cookies", None),
         Separator,
         Item("Install 'tabular' Command in PATH", "Shell Command: Install 'tabular' Command in PATH", None),
         Item("Uninstall 'tabular' Command from PATH", "Shell Command: Uninstall 'tabular' Command from PATH", None),
@@ -361,6 +362,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "HTTP: Client Settings",
         "Timeout, proxy, redirects, TLS per host and cookies for HTTP requests",
+    ),
+    (
+        "HTTP: Manage Cookies",
+        "View and delete the cookies stored for each HTTP collection",
     ),
     (
         "Tests: Run Suite",
@@ -800,6 +805,9 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             t.open_agent_access();
         }
+        "HTTP: Manage Cookies" => {
+            super::http_cookies_ui::open(t, None);
+        }
         "HTTP: Client Settings" => {
             t.settings_active_pref_tab = super::PrefTab::HttpClient;
             t.show_settings_window = true;
@@ -1060,6 +1068,7 @@ mod tests {
 
     const NEW_COMMANDS: &[&str] = &[
         "HTTP: Client Settings",
+        "HTTP: Manage Cookies",
         "Git: Fetch",
         "Git: Pull",
         "Git: Push",

@@ -55,6 +55,7 @@ pub mod git_view;
 pub mod history_harness_ui;
 pub mod history_panel;
 pub(crate) mod http_client_prefs;
+pub(crate) mod http_cookies_ui;
 pub mod init;
 pub mod integration_test_jobs;
 pub mod integration_test_quick;
@@ -938,6 +939,8 @@ pub struct Tabular {
     pub git: git_jobs::GitUiState,
     /// Draf halaman Preferences › HTTP Client.
     pub http_client_prefs: http_client_prefs::HttpClientPrefsState,
+    /// Jendela Cookie Jar (None = tertutup).
+    pub cookies_window: Option<http_cookies_ui::CookiesWindow>,
     /// Repository setup otomatis (koneksi, API, diagram dari folder git) dan
     /// watcher perubahannya.
     pub repo_setup: repo_setup_jobs::RepoSetupState,

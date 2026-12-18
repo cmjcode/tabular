@@ -242,6 +242,7 @@ pub fn render(t: &mut Tabular, ui: &mut egui::Ui) {
 
     section(ui, "Hosts", |ui| render_hosts(ui, &mut draft.hosts));
 
+    let mut open_cookies = false;
     section(ui, "Cookies", |ui| {
         toggle_row(
             ui,
@@ -249,6 +250,12 @@ pub fn render(t: &mut Tabular, ui: &mut egui::Ui) {
             "Keep cookies after restart",
             Some("Cookies of each collection are stored in the secret store"),
         );
+        open_cookies = ui
+            .button(format!(
+                "{} Manage Cookies…",
+                egui_icons::icons::ICON_COOKIE.codepoint
+            ))
+            .clicked();
     });
 
     let dirty = draft != *t.http_net.settings;
@@ -277,6 +284,9 @@ pub fn render(t: &mut Tabular, ui: &mut egui::Ui) {
         start_save(t, draft.clone());
     }
     t.http_client_prefs.draft = Some(draft);
+    if open_cookies {
+        super::http_cookies_ui::open(t, None);
+    }
 }
 
 #[cfg(test)]
