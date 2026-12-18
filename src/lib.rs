@@ -117,6 +117,7 @@ pub mod http_timing;
 pub mod i18n;
 pub mod in_app_docs;
 pub mod index_check;
+pub mod json_schema_check;
 pub mod keymap;
 pub mod managed_policy;
 pub mod models;
