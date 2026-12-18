@@ -4253,6 +4253,37 @@ mod tests {
     }
 
     #[test]
+    fn suite_runner_ignores_request_script() {
+        let step = HttpTestStep {
+            name: "get".into(),
+            request: SavedRequest {
+                url: "http://h/x".into(),
+                script: crate::http_script::RequestScript {
+                    before: vec![crate::http_script::SetVar {
+                        var: "y".into(),
+                        value: "1".into(),
+                        enabled: true,
+                    }],
+                    extract: vec![Extract {
+                        var: "x".into(),
+                        from: "json:$.email".into(),
+                    }],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            enabled: true,
+            ..Default::default()
+        };
+        let mut v = HashMap::new();
+        let send = |_spec: RequestSpec| resp(200, r#"{"email":"x@y.z"}"#);
+        let r = run_step(0, &step, &mut v, &send);
+        assert!(r.passed());
+        assert!(!v.contains_key("x"));
+        assert!(!v.contains_key("y"));
+    }
+
+    #[test]
     fn parses_ai_suites_and_fills_base_vars() {
         let cat = FolderCatalog {
             folder_id: "f1".into(),
