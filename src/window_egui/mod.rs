@@ -978,10 +978,6 @@ pub struct Tabular {
     pub cached_connection_types: std::collections::HashMap<i64, models::enums::DatabaseType>,
     // Pending clipboard text (written to egui clipboard on next frame)
     pub pending_clipboard_text: Option<String>,
-    // Schema Diff dialog
-    pub show_schema_diff_dialog: bool,
-    pub schema_diff_state: Option<models::structs::SchemaDiffState>,
-    pub schema_diff_receiver: Option<std::sync::mpsc::Receiver<models::structs::SchemaDiffResult>>,
     /// Pengambilan skema diagram ERD yang sedang berjalan di background.
     pub diagram_schema_jobs: Vec<diagram::DiagramSchemaJob>,
     /// Tab fokus diagram (dari Quick Open) yang menunggu skema database-nya.

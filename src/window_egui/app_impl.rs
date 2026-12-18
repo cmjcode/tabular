@@ -5420,11 +5420,6 @@ impl App for Tabular {
         // Dialog Git (konfirmasi buang/hapus, clone): sekali per frame.
         crate::window_egui::git_sidebar::render_dialogs(self, ctx);
 
-        // Schema Diff dialog
-        if self.show_schema_diff_dialog {
-            crate::window_egui::render_dialogs::render_schema_diff_dialog(self, ctx);
-        }
-
         // Database Backup dialog
         if self.show_backup_dialog {
             crate::dialog_backup_restore::render_backup_dialog(self, ctx);

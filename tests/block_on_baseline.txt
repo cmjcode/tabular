@@ -20,7 +20,7 @@ src/cache_data.rs 14
 src/connection/crud.rs 5
 src/connection/metadata/columns.rs 1
 src/connection/metadata/databases.rs 1
-src/connection/metadata/ddl.rs 4
+src/connection/metadata/ddl.rs 3
 src/data_table/grid_state.rs 8
 src/data_table/result_views.rs 3
 src/driver_api/sqlite_adapter.rs 4

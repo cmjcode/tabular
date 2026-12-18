@@ -4,7 +4,7 @@
 //! atau command palette. Menu bar ini memakai eksekutor yang sama dengan
 //! palette (`editor::execute_command`) sehingga satu perintah selalu berperilaku
 //! sama dari mana pun dipanggil. Perintah yang sebelumnya hanya ada di menu
-//! konteks (Backup, Restore, Schema Diff, ...) ditambahkan di [`run_extra_command`]
+//! konteks (Backup, Restore, Schema Compare, ...) ditambahkan di [`run_extra_command`]
 //! dan juga muncul di palette lewat [`PALETTE_COMMANDS`].
 
 use eframe::egui;
@@ -107,7 +107,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Backup Database…", "Database: Backup", None),
         Item("Restore Database…", "Database: Restore", None),
         Item("Copy Database…", "Database: Copy Database", None),
-        Item("Schema Diff…", "Database: Schema Diff", None),
+        Item("Schema Compare…", "Database: Schema Compare", None),
         Item("Transfer Tables…", "Data: Transfer Tables", None),
         Item("Compare Two Tables…", "Data: Compare Data", None),
         Separator,
@@ -234,8 +234,8 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
         "Copy the active database to another connection",
     ),
     (
-        "Database: Schema Diff",
-        "Compare the schema of the active database with another",
+        "Database: Schema Compare",
+        "Compare two databases (tables, keys, indexes, views, routines, triggers) with forward and rollback scripts",
     ),
     (
         "Project: Database Diagram",
@@ -767,15 +767,12 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                     ));
             }
         }
-        "Database: Schema Diff" => {
-            if let Some((conn_id, db)) = t.menu_target_or_hint() {
-                t.show_schema_diff_dialog = true;
-                t.schema_diff_state = Some(crate::models::structs::SchemaDiffState::new(
-                    conn_id,
-                    db,
-                    &t.connections,
-                ));
-            }
+        // "Database: Schema Diff" = kunci lama, tetap ditangani untuk keymap tersimpan.
+        "Database: Schema Compare" | "Database: Schema Diff" => {
+            let source = t
+                .menu_target()
+                .map(|(conn_id, db)| (conn_id, Some(db).filter(|d| !d.trim().is_empty())));
+            crate::window_egui::schema_compare_ui::open_schema_compare_tab(t, source);
         }
         "Project: Database Diagram" => {
             if let Some((conn_id, db)) = t.menu_target_or_hint() {
@@ -1080,7 +1077,18 @@ mod tests {
         "HTTP: New Request",
         "HTTP: Send Request",
         "Tests: Run Suite",
+        "Database: Schema Compare",
     ];
+
+    #[test]
+    fn schema_diff_alias_opens_schema_compare() {
+        let mut t = Tabular::new();
+        assert!(run_extra_command(&mut t, "Database: Schema Diff"));
+        let tab = &t.query_tabs[t.active_tab_index];
+        assert!(tab.schema_compare_state.is_some());
+        // Alias lama tidak tampil di menu/palette, hanya ditangani.
+        assert!(!command_keys().any(|k| k == "Database: Schema Diff"));
+    }
 
     #[test]
     fn project_home_command_is_handled() {

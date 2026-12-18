@@ -28,6 +28,6 @@ pub(crate) use databases::fetch_databases_with_pool;
 pub(crate) use columns::fetch_columns_from_database;
 
 pub(crate) use ddl::{
-    compute_schema_diff, fetch_mssql_foreign_keys, fetch_procedure_definition,
-    fetch_table_definition, fetch_view_definition, write_foreign_key_cache,
+    fetch_mssql_foreign_keys, fetch_procedure_definition, fetch_table_definition,
+    fetch_view_definition, write_foreign_key_cache,
 };

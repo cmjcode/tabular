@@ -50,7 +50,7 @@ pub(crate) use execute::{prepare_query_job, spawn_query_job, spawn_query_job_bat
 pub use metadata::fetch_databases_background_task; // fully pub in original
 #[allow(deprecated)]
 pub(crate) use metadata::{
-    compute_schema_diff, fetch_columns_from_database, fetch_databases_from_connection_blocking,
+    fetch_columns_from_database, fetch_databases_from_connection_blocking,
     fetch_procedure_definition, fetch_table_definition, fetch_view_definition,
 };
 

@@ -233,7 +233,7 @@ impl super::Tabular {
         let mut generate_ddl_requests: Vec<(i64, Option<String>, String)> = Vec::new();
         let mut copy_ddl_requests: Vec<(i64, Option<String>, String)> = Vec::new();
         let mut open_diagram_requests: Vec<(i64, String)> = Vec::new();
-        let mut schema_diff_requests: Vec<(i64, String)> = Vec::new();
+        let mut schema_compare_requests: Vec<(i64, String)> = Vec::new();
         let mut backup_requests: Vec<(i64, String)> = Vec::new();
         let mut restore_requests: Vec<(i64, String)> = Vec::new();
         let mut copy_database_requests: Vec<(i64, String)> = Vec::new();
@@ -273,7 +273,7 @@ impl super::Tabular {
                 edit_custom_view_request,
                 csv_import_request,
                 copy_ddl_request,
-                schema_diff_request,
+                schema_compare_request,
                 backup_request,
                 restore_request,
                 copy_database_request,
@@ -368,8 +368,8 @@ impl super::Tabular {
             if let Some((conn_id, db_name)) = open_diagram_request {
                 open_diagram_requests.push((conn_id, db_name));
             }
-            if let Some((conn_id, db_name)) = schema_diff_request {
-                schema_diff_requests.push((conn_id, db_name));
+            if let Some((conn_id, db_name)) = schema_compare_request {
+                schema_compare_requests.push((conn_id, db_name));
             }
             if let Some((conn_id, db_name)) = backup_request {
                 backup_requests.push((conn_id, db_name));
@@ -688,13 +688,12 @@ impl super::Tabular {
             }
         }
 
-        for (conn_id, db_name) in schema_diff_requests {
-            self.show_schema_diff_dialog = true;
-            self.schema_diff_state = Some(crate::models::structs::SchemaDiffState::new(
-                conn_id,
-                db_name,
-                &self.connections,
-            ));
+        for (conn_id, db_name) in schema_compare_requests {
+            let database = Some(db_name).filter(|d| !d.trim().is_empty());
+            crate::window_egui::schema_compare_ui::open_schema_compare_tab(
+                self,
+                Some((conn_id, database)),
+            );
         }
 
         for (conn_id, db_name) in backup_requests {
@@ -2206,7 +2205,7 @@ impl super::Tabular {
         let mut request_add_replication_dialog: Option<i64> = None;
         let mut csv_import_request: Option<(i64, Option<String>, String)> = None;
         let mut copy_ddl_request: Option<(i64, Option<String>, String)> = None;
-        let mut schema_diff_request: Option<(i64, String)> = None;
+        let mut schema_compare_request: Option<(i64, String)> = None;
         let mut backup_request: Option<(i64, String)> = None;
         let mut restore_request: Option<(i64, String)> = None;
         let mut copy_database_request: Option<(i64, String)> = None;
@@ -3219,13 +3218,13 @@ impl super::Tabular {
                                     dba_click_request = Some((conn_id, models::enums::NodeType::UsersFolder));
                                     ui.close();
                                 }
-                                if ui.button(format!("{} Schema Diff…", egui_icons::icons::ICON_DIFFERENCE.codepoint)).clicked() {
+                                if ui.button(format!("{} Schema Compare…", egui_icons::icons::ICON_DIFFERENCE.codepoint)).clicked() {
                                     let database_name = node
                                         .database_name
                                         .clone()
                                         .or_else(|| Some(node.name.clone()))
                                         .unwrap_or_default();
-                                    schema_diff_request = Some((conn_id, database_name));
+                                    schema_compare_request = Some((conn_id, database_name));
                                     ui.close();
                                 }
                                 if ui.button(format!("{} Backup Database…", egui_icons::icons::ICON_SAVE.codepoint)).clicked() {
@@ -3650,7 +3649,7 @@ impl super::Tabular {
                             child_edit_custom_view,
                             _child_csv_import_request,
                             child_copy_ddl_request,
-                            child_schema_diff_request,
+                            child_schema_compare_request,
                             child_backup_request,
                             child_restore_request,
                             child_copy_database_request,
@@ -3723,8 +3722,8 @@ impl super::Tabular {
                         if let Some(v) = child_copy_ddl_request {
                             copy_ddl_request = Some(v);
                         }
-                        if let Some(v) = child_schema_diff_request {
-                            schema_diff_request = Some(v);
+                        if let Some(v) = child_schema_compare_request {
+                            schema_compare_request = Some(v);
                         }
                         if let Some(v) = child_backup_request {
                             backup_request = Some(v);
@@ -3791,7 +3790,7 @@ impl super::Tabular {
                                 child_edit_custom_view_request,
                                 child_csv_import_request,
                                 child_copy_ddl_request2,
-                                child_schema_diff_request2,
+                                child_schema_compare_request2,
                                 child_backup_request2,
                                 child_restore_request2,
                                 child_copy_database_request2,
@@ -3879,8 +3878,8 @@ impl super::Tabular {
                             if let Some(v) = child_copy_ddl_request2 {
                                 copy_ddl_request = Some(v);
                             }
-                            if let Some(v) = child_schema_diff_request2 {
-                                schema_diff_request = Some(v);
+                            if let Some(v) = child_schema_compare_request2 {
+                                schema_compare_request = Some(v);
                             }
                             if let Some(v) = child_backup_request2 {
                                 backup_request = Some(v);
@@ -4775,7 +4774,7 @@ impl super::Tabular {
             edit_custom_view_request,
             csv_import_request,
             copy_ddl_request,
-            schema_diff_request,
+            schema_compare_request,
             backup_request,
             restore_request,
             copy_database_request,
