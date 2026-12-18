@@ -4,6 +4,7 @@
 //! Headless: tidak memakai `window_egui`, tidak menyentuh jaringan. Setiap
 //! importer menghasilkan [`HttpWorkspace`] dari model yang sudah ada.
 
+pub mod openapi;
 
 use serde_json::Value;
 
