@@ -1,0 +1,9 @@
+//! Schema Compare: bandingkan dua database pada kolom, primary key, indeks,
+//! foreign key, check constraint, view, routine dan trigger, lalu susun skrip
+//! maju dan skrip rollback. Headless: tidak bergantung pada `window_egui`.
+//! Lihat `docs/DATA_TRANSFER.md` bagian "Schema Compare".
+
+pub mod catalog_sql;
+pub mod model;
+
+pub use model::*;
