@@ -772,6 +772,16 @@ pub struct Tabular {
     pub auto_hide_menu_bar: bool,
     /// Status bar di bawah window (pref).
     pub show_status_bar: bool,
+    /// Tema mengikuti tampilan terang/gelap sistem operasi.
+    pub follow_system_theme: bool,
+    /// Tema terang yang dipakai saat sistem dalam mode terang.
+    pub system_light_theme: crate::config::AppTheme,
+    /// Skala antarmuka yang disimpan (zoom egui).
+    pub ui_scale: f32,
+    /// Tampilkan tab Welcome saat tidak ada sesi yang dipulihkan.
+    pub show_welcome_on_startup: bool,
+    /// Versi terakhir yang What's New-nya sudah ditampilkan.
+    pub last_seen_version: String,
     /// Jendela Notifications (riwayat toast) terbuka.
     pub show_notification_center: bool,
     /// Jendela Background Tasks dari status bar terbuka.

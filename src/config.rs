@@ -20,6 +20,21 @@ impl AppTheme {
     pub fn is_dark(self) -> bool {
         self == AppTheme::Dark
     }
+    /// Varian terang yang sah: Dark dipetakan ke Light.
+    pub fn light_variant(self) -> AppTheme {
+        match self {
+            AppTheme::Dark => AppTheme::Light,
+            other => other,
+        }
+    }
+    /// Tema efektif saat mengikuti sistem.
+    pub fn for_system(system_dark: bool, light: AppTheme) -> AppTheme {
+        if system_dark {
+            AppTheme::Dark
+        } else {
+            light.light_variant()
+        }
+    }
     pub fn as_str(self) -> &'static str {
         match self {
             AppTheme::Dark => "DARK",
@@ -694,6 +709,40 @@ pub struct AppPreferences {
     /// Sidebar terbuka atau disembunyikan.
     #[serde(default = "default_true")]
     pub sidebar_visible: bool,
+    /// Tema mengikuti tampilan terang/gelap sistem operasi.
+    #[serde(default)]
+    pub follow_system_theme: bool,
+    /// Tema terang yang dipakai saat sistem dalam mode terang.
+    #[serde(default = "default_system_light_theme")]
+    pub system_light_theme: AppTheme,
+    /// Skala antarmuka (zoom egui), dijepit oleh `clamp_ui_scale`.
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
+    /// Tampilkan tab Welcome saat tidak ada sesi yang dipulihkan.
+    #[serde(default = "default_true")]
+    pub show_welcome_on_startup: bool,
+    /// Versi aplikasi terakhir yang What's New-nya sudah ditampilkan.
+    #[serde(default)]
+    pub last_seen_version: String,
+}
+
+fn default_system_light_theme() -> AppTheme {
+    AppTheme::Light
+}
+
+fn default_ui_scale() -> f32 {
+    1.0
+}
+
+pub const UI_SCALE_MIN: f32 = 0.75;
+pub const UI_SCALE_MAX: f32 = 2.0;
+
+/// NaN/inf → 1.0; dijepit ke [MIN, MAX]; dibulatkan ke kelipatan 0.05.
+pub fn clamp_ui_scale(v: f32) -> f32 {
+    if !v.is_finite() {
+        return 1.0;
+    }
+    ((v.clamp(UI_SCALE_MIN, UI_SCALE_MAX) * 20.0).round() / 20.0).clamp(UI_SCALE_MIN, UI_SCALE_MAX)
 }
 
 fn default_sidebar_menu() -> String {
@@ -769,6 +818,11 @@ impl Default for AppPreferences {
             show_status_bar: true,
             sidebar_menu: default_sidebar_menu(),
             sidebar_visible: true,
+            follow_system_theme: false,
+            system_light_theme: default_system_light_theme(),
+            ui_scale: default_ui_scale(),
+            show_welcome_on_startup: true,
+            last_seen_version: String::new(),
         }
     }
 }
@@ -884,6 +938,13 @@ pub(crate) fn apply_kv_pair(
         }
         "auto_hide_menu_bar" => prefs.auto_hide_menu_bar = v != "0",
         "show_status_bar" => prefs.show_status_bar = v != "0",
+        "follow_system_theme" => prefs.follow_system_theme = v == "1",
+        "system_light_theme" => {
+            prefs.system_light_theme = v.parse().unwrap_or(AppTheme::Light).light_variant()
+        }
+        "ui_scale" => prefs.ui_scale = clamp_ui_scale(v.parse().unwrap_or(1.0)),
+        "show_welcome_on_startup" => prefs.show_welcome_on_startup = v != "0",
+        "last_seen_version" => prefs.last_seen_version = v.trim().to_string(),
         "sidebar_menu" if !v.is_empty() => prefs.sidebar_menu = v.to_string(),
         "sidebar_visible" => prefs.sidebar_visible = v != "0",
         "ai_panel_width" => {
@@ -1062,6 +1123,11 @@ impl ConfigStore {
                 show_status_bar: true,
                 sidebar_menu: default_sidebar_menu(),
                 sidebar_visible: true,
+                follow_system_theme: false,
+                system_light_theme: default_system_light_theme(),
+                ui_scale: default_ui_scale(),
+                show_welcome_on_startup: true,
+                last_seen_version: String::new(),
             };
 
             // Set when a legacy plaintext AI key was migrated to the secret
@@ -1180,8 +1246,9 @@ impl ConfigStore {
                 }
             };
             let ai_panel_width_str = prefs.ai_panel_width.to_string();
+            let ui_scale_str = prefs.ui_scale.to_string();
             let notify_threshold_secs = prefs.notify_threshold_secs.to_string();
-            let entries: [(&str, &str); 43] = [
+            let entries: [(&str, &str); 48] = [
                 ("theme", prefs.theme.as_str()),
                 ("ui_mode", prefs.ui_mode.as_str()),
                 (
@@ -1310,6 +1377,21 @@ impl ConfigStore {
                     "sidebar_visible",
                     if prefs.sidebar_visible { "1" } else { "0" },
                 ),
+                (
+                    "follow_system_theme",
+                    if prefs.follow_system_theme { "1" } else { "0" },
+                ),
+                ("system_light_theme", prefs.system_light_theme.as_str()),
+                ("ui_scale", &ui_scale_str),
+                (
+                    "show_welcome_on_startup",
+                    if prefs.show_welcome_on_startup {
+                        "1"
+                    } else {
+                        "0"
+                    },
+                ),
+                ("last_seen_version", prefs.last_seen_version.as_str()),
             ];
 
             let mut first_error: Option<String> = None;
@@ -1735,6 +1817,69 @@ pub fn load_fast_preferences() -> AppPreferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wave_1d_prefs_round_trip_through_kv() {
+        let p = preferences_from_kv([
+            ("follow_system_theme", "1"),
+            ("system_light_theme", "LIGHT_SOFT"),
+            ("ui_scale", "1.25"),
+            ("show_welcome_on_startup", "0"),
+            ("last_seen_version", "1.17.0"),
+        ]);
+        assert!(p.follow_system_theme);
+        assert_eq!(p.system_light_theme, AppTheme::LightSoft);
+        assert_eq!(p.ui_scale, 1.25);
+        assert!(!p.show_welcome_on_startup);
+        assert_eq!(p.last_seen_version, "1.17.0");
+        let p = preferences_from_kv([("system_light_theme", "DARK"), ("ui_scale", "9")]);
+        assert_eq!(p.system_light_theme, AppTheme::Light);
+        assert_eq!(p.ui_scale, 2.0);
+    }
+
+    #[test]
+    fn wave_1d_prefs_default_when_missing_from_json() {
+        let mut v = serde_json::to_value(AppPreferences::default()).unwrap();
+        let obj = v.as_object_mut().unwrap();
+        for k in [
+            "follow_system_theme",
+            "system_light_theme",
+            "ui_scale",
+            "show_welcome_on_startup",
+            "last_seen_version",
+        ] {
+            assert!(obj.remove(k).is_some(), "{k} missing from the JSON");
+        }
+        let p: AppPreferences = serde_json::from_value(v).unwrap();
+        assert!(!p.follow_system_theme);
+        assert_eq!(p.system_light_theme, AppTheme::Light);
+        assert_eq!(p.ui_scale, 1.0);
+        assert!(p.show_welcome_on_startup);
+        assert!(p.last_seen_version.is_empty());
+    }
+
+    #[test]
+    fn clamp_ui_scale_bounds_and_rounds() {
+        assert_eq!(clamp_ui_scale(f32::NAN), 1.0);
+        assert_eq!(clamp_ui_scale(f32::INFINITY), 1.0);
+        assert_eq!(clamp_ui_scale(0.1), 0.75);
+        assert_eq!(clamp_ui_scale(3.0), 2.0);
+        assert!((clamp_ui_scale(1.12) - 1.1).abs() < 1e-6);
+        assert!((clamp_ui_scale(1.13) - 1.15).abs() < 1e-6);
+    }
+
+    #[test]
+    fn for_system_picks_dark_or_light_variant() {
+        assert_eq!(
+            AppTheme::for_system(true, AppTheme::LightSoft),
+            AppTheme::Dark
+        );
+        assert_eq!(
+            AppTheme::for_system(false, AppTheme::LightSoft),
+            AppTheme::LightSoft
+        );
+        assert_eq!(AppTheme::for_system(false, AppTheme::Dark), AppTheme::Light);
+    }
 
     #[test]
     fn corrupt_prefs_json_is_quarantined_only_when_really_corrupt() {

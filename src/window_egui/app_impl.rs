@@ -4021,6 +4021,11 @@ impl Tabular {
                     notify_threshold_secs: self.notify_threshold_secs,
                     auto_hide_menu_bar: self.auto_hide_menu_bar,
                     show_status_bar: self.show_status_bar,
+                    follow_system_theme: self.follow_system_theme,
+                    system_light_theme: self.system_light_theme,
+                    ui_scale: self.ui_scale,
+                    show_welcome_on_startup: self.show_welcome_on_startup,
+                    last_seen_version: self.last_seen_version.clone(),
                     sidebar_menu: self.selected_menu.clone(),
                     sidebar_visible: self.intended_sidebar_visible(),
                 };

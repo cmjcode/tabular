@@ -72,6 +72,11 @@ impl super::Tabular {
         self.show_system_objects = prefs.show_system_objects;
         self.auto_hide_menu_bar = prefs.auto_hide_menu_bar;
         self.show_status_bar = prefs.show_status_bar;
+        self.follow_system_theme = prefs.follow_system_theme;
+        self.system_light_theme = prefs.system_light_theme.light_variant();
+        self.ui_scale = crate::config::clamp_ui_scale(prefs.ui_scale);
+        self.show_welcome_on_startup = prefs.show_welcome_on_startup;
+        self.last_seen_version = prefs.last_seen_version.clone();
         self.selected_menu = prefs.sidebar_menu.clone();
         self.sidebar_visible = prefs.sidebar_visible;
         crate::schema_objects::set_show_system_objects(prefs.show_system_objects);
@@ -650,6 +655,11 @@ impl super::Tabular {
             sidebar_visible: fast_prefs.sidebar_visible,
             auto_hide_menu_bar: fast_prefs.auto_hide_menu_bar,
             show_status_bar: fast_prefs.show_status_bar,
+            follow_system_theme: fast_prefs.follow_system_theme,
+            system_light_theme: fast_prefs.system_light_theme.light_variant(),
+            ui_scale: crate::config::clamp_ui_scale(fast_prefs.ui_scale),
+            show_welcome_on_startup: fast_prefs.show_welcome_on_startup,
+            last_seen_version: fast_prefs.last_seen_version.clone(),
             show_notification_center: false,
             show_tasks_popup: false,
             menu_bar_revealed: false,
