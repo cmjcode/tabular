@@ -2,6 +2,21 @@
 
 ## 1.18.0
 
+### HTTP client settings, cookies and timing
+
+- **Preferences > HTTP Client** (also Tools > HTTP Client Settings…): request
+  timeout (30 s by default), connect timeout, redirect policy, an HTTP(S)
+  proxy, and per-host rules to skip TLS verification or send a client
+  certificate.
+- **Cookies**: each collection has its own cookie jar. The new Cookies tab of a
+  response lists what the server set, and Tools > Manage Cookies… shows and
+  clears every jar. Turn on "Keep cookies after restart" to store them in the
+  secret store.
+- **Timing**: hover the time of a response to see DNS lookup, connect + TLS,
+  waiting (TTFB) and download.
+- Responses over 50 MB are cut at 50 MB and say so; images and PDFs keep their
+  raw bytes.
+
 ### A workspace that remembers where you were
 
 - Tabular reopens every kind of tab on startup: queries, HTTP requests, Redis

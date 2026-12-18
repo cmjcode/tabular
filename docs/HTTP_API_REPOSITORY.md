@@ -702,3 +702,64 @@ API that returns its token in a cookie, extract it with `cookie:<name>` and send
 it with a `Cookie: <name>={{token}}` header. Assertions use `equals`, `not_equals`, `contains`,
 `not_contains`, `exists`, `not_exists`, `less_than`, `greater_than` or `matches`
 (regular expression).
+
+## Client settings, cookies and timing
+
+Every request sent from an HTTP tab, a test suite, the Quick test or the
+`tabular test` command goes through one client built from
+**Preferences > HTTP Client** (Tools > HTTP Client Settings…). The settings
+are stored in `<data dir>/http_client.json`; the proxy password is kept in the
+secret store, never in that file.
+
+| Setting | Default | Notes |
+|---|---|---|
+| Timeout (seconds) | 30 | Whole request. 0 waits forever. A request that runs out ends with "Request timed out after N s". |
+| Connect timeout (seconds) | 10 | Opening the connection only. |
+| Follow redirects / Maximum redirects | on / 10 | Off returns the 3xx response itself. Over the limit ends with "Too many redirects". |
+| Proxy | off | `http://` or `https://` proxy with optional username and password, plus "Bypass proxy for" (comma-separated hosts, `NO_PROXY` syntax). |
+| Hosts | none | One row per host pattern: verify the TLS certificate or not, and a client certificate and key. `api.example.com` matches that host only; `*.example.com` matches its subdomains but not `example.com` itself. Case and port are ignored. The first matching row wins. |
+| Keep cookies after restart | off | Stores each collection's persistent cookies in the secret store. |
+
+### Cookies
+
+Each collection has its own cookie jar; requests outside a collection share one
+more jar. Cookies follow RFC 6265: a cookie set by one host is not sent to
+another, `Secure` cookies are sent over `https://` only, and expired cookies
+are dropped. The **Cookies** tab of a response lists the cookies that response
+set (values hidden until you reveal them). **Tools > Manage Cookies…** shows
+every jar, deletes single cookies or clears a whole jar.
+
+Integration-test suites do not use the jar. They keep passing cookies with
+`cookie:<name>` extracts, so every run starts from the same state.
+
+### Timing
+
+Hover the time of a response to see:
+
+- **DNS lookup**: empty when the host is an IP address. Through a proxy it is
+  the lookup of the proxy's name.
+- **Connect + TLS**: opening the TCP connection and the TLS handshake. They are
+  measured together.
+- **Waiting (TTFB)**: from the ready connection to the first response header.
+- **Download**: reading the body.
+
+For Digest, NTLM and OAuth 2.0 token requests, the breakdown shows the last
+connection.
+
+### Response size
+
+Tabular reads at most 50 MB of a response body. A larger body is cut there and
+the response shows "Truncated at 50 MB". Image, PDF and `application/octet-stream`
+bodies keep their raw bytes.
+
+### Limits
+
+- SOCKS proxies and the system proxy settings are not supported. Proxy
+  environment variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`) still apply
+  when no proxy is set in Preferences.
+- Client certificates must be PEM files with an unencrypted key; PKCS#12
+  (`.p12`/`.pfx`) is not read. Convert one with
+  `openssl pkcs12 -in client.p12 -out client.pem -nodes`, then use that file as
+  both the certificate and the key.
+- Connect and TLS times are measured together.
+- Suites do not use the cookie jar.
