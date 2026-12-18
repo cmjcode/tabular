@@ -115,6 +115,7 @@ pub mod http_test_report;
 pub mod http_test_validate;
 pub mod http_tests;
 pub mod http_timing;
+pub mod http_vars;
 pub mod i18n;
 pub mod in_app_docs;
 pub mod index_check;

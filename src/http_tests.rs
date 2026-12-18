@@ -682,6 +682,8 @@ pub fn remove_suite(id: &str) -> Result<(), String> {
 // ─── Variabel & evaluasi ────────────────────────────────────────────────────
 
 /// Ganti `{{nama}}` dengan nilai variabel; yang tidak dikenal dibiarkan.
+/// Nama dinamis (`$uuid`, `$timestamp`, ...) diisi nilai baru per kemunculan
+/// bila tidak ada variabel pengguna dengan nama yang sama.
 pub fn substitute(text: &str, vars: &HashMap<String, String>) -> String {
     if !text.contains("{{") {
         return text.to_string();
@@ -696,7 +698,10 @@ pub fn substitute(text: &str, vars: &HashMap<String, String>) -> String {
                 let name = after[..end].trim();
                 match vars.get(name) {
                     Some(v) => out.push_str(v),
-                    None => out.push_str(&rest[start..start + 2 + end + 2]),
+                    None => match crate::http_vars::dynamic_value(name) {
+                        Some(v) => out.push_str(&v),
+                        None => out.push_str(&rest[start..start + 2 + end + 2]),
+                    },
                 }
                 rest = &after[end + 2..];
             }
@@ -710,7 +715,7 @@ pub fn substitute(text: &str, vars: &HashMap<String, String>) -> String {
     out
 }
 
-/// Nama variabel `{{x}}` yang belum punya nilai.
+/// Nama variabel `{{x}}` yang belum punya nilai (variabel dinamis tidak dihitung).
 pub fn unresolved_vars(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text;
@@ -718,7 +723,7 @@ pub fn unresolved_vars(text: &str) -> Vec<String> {
         let after = &rest[start + 2..];
         let Some(end) = after.find("}}") else { break };
         let name = after[..end].trim().to_string();
-        if !name.is_empty() && !out.contains(&name) {
+        if !name.is_empty() && !crate::http_vars::is_dynamic(&name) && !out.contains(&name) {
             out.push(name);
         }
         rest = &after[end + 2..];
@@ -4079,6 +4084,29 @@ pub fn spawn_step_generate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dynamic_each_occurrence_is_fresh() {
+        let out = substitute("{{$uuid}} {{$uuid}}", &HashMap::new());
+        let parts: Vec<&str> = out.split(' ').collect();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].len(), 36);
+        assert_ne!(parts[0], parts[1]);
+    }
+
+    #[test]
+    fn dynamic_user_var_named_like_dynamic_wins() {
+        let vars: HashMap<String, String> = [("$uuid".to_string(), "mine".to_string())].into();
+        assert_eq!(substitute("{{$uuid}}", &vars), "mine");
+    }
+
+    #[test]
+    fn dynamic_names_are_not_unresolved() {
+        assert_eq!(
+            unresolved_vars("{{$uuid}} {{$nope}} {{x}}"),
+            vec!["$nope".to_string(), "x".to_string()]
+        );
+    }
 
     fn inherit_ws() -> crate::http_collection::HttpWorkspace {
         crate::http_collection::HttpWorkspace {

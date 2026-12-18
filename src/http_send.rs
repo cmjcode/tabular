@@ -191,9 +191,8 @@ impl RequestSpec {
     /// Ganti `{{KEY}}` yang dikenal di semua bagian request dengan nilai dari
     /// environment project. Placeholder yang tidak dikenal dibiarkan.
     pub fn with_vars(mut self, vars: &std::collections::HashMap<String, String>) -> Self {
-        if vars.is_empty() {
-            return self;
-        }
+        // Tanpa early return untuk `vars` kosong: variabel dinamis tetap harus
+        // diisi. `substitute` sendiri langsung kembali bila teks tanpa `{{`.
         let sub = |s: &str| crate::http_tests::substitute(s, vars);
         let rows = |r: &[(String, String)]| -> Vec<(String, String)> {
             r.iter().map(|(k, v)| (sub(k), sub(v))).collect()
@@ -544,6 +543,22 @@ impl HttpNet {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn with_vars_expands_dynamic_without_env() {
+        let state = HttpClientState {
+            url: "http://h/{{$timestamp}}".into(),
+            ..Default::default()
+        };
+        let spec = RequestSpec::from_state(&state).with_vars(&Default::default());
+        assert!(!spec.url.contains("{{"), "{}", spec.url);
+        assert!(
+            spec.url
+                .trim_start_matches("http://h/")
+                .parse::<i64>()
+                .is_ok()
+        );
+    }
 
     #[test]
     fn with_vars_substitutes_all_parts() {
