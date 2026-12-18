@@ -750,7 +750,8 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "View: Notifications" => super::status_bar::toggle_notification_center(t),
         "View: Background Tasks" => t.show_tasks_popup = !t.show_tasks_popup,
         "Git: Fetch" | "Git: Pull" | "Git: Push" | "Git: Commit" | "Git: Open Graph" => {
-            match super::git_jobs::command_repo_key(t) {
+            let needs_status = matches!(key, "Git: Push" | "Git: Commit");
+            match super::git_jobs::command_target(t, needs_status) {
                 Ok(repo) => match key {
                     "Git: Fetch" => super::git_jobs::fetch(t, &repo),
                     "Git: Pull" => super::git_jobs::pull(t, &repo),

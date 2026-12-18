@@ -735,6 +735,22 @@ pub(crate) fn command_repo_key(t: &Tabular) -> Result<String, String> {
     .ok_or_else(|| "Choose a repository in the Git sidebar first".to_string())
 }
 
+/// Sasaran perintah Git dari palette/menu. Memuat daftar repo bila belum
+/// dimuat (perintah bisa dipakai tanpa membuka sidebar Git). `needs_status`:
+/// Push/Commit butuh status repo; bila belum ada, status dimuat dan perintah
+/// ditolak dengan pesan, bukan diam saja atau salah melapor.
+pub(crate) fn command_target(t: &mut Tabular, needs_status: bool) -> Result<String, String> {
+    if !t.git.repos_loaded {
+        reload_repos(t);
+    }
+    let key = command_repo_key(t)?;
+    if needs_status && t.git.ui(&key).and_then(|u| u.status.as_ref()).is_none() {
+        refresh_status_of(t, &key);
+        return Err("Repository status is still loading; try again in a moment".to_string());
+    }
+    Ok(key)
+}
+
 pub fn active_project(t: &Tabular) -> Option<(String, String)> {
     super::project_ui::active(t).map(|p| (p.id.clone(), p.name.clone()))
 }
@@ -2566,6 +2582,21 @@ mod tests {
         assert_eq!(command_repo_key(&t), Ok("b".to_string()));
         t.git.repos = vec![repo("only")];
         assert_eq!(command_repo_key(&t), Ok("only".to_string()));
+    }
+
+    /// Push/Commit dari palette tanpa status repo yang sudah dimuat tidak boleh
+    /// diam saja atau melapor "Nothing to commit": beri tahu dan muat status.
+    #[test]
+    fn git_command_waits_for_repository_status() {
+        let mut t = Tabular::new();
+        t.git.repos = vec![repo("only")];
+        t.git.repos_loaded = true;
+        assert_eq!(command_target(&mut t, false), Ok("only".to_string()));
+        let err = command_target(&mut t, true).unwrap_err();
+        assert!(err.contains("still loading"), "{err}");
+        assert!(t.git.ui("only").is_some_and(|u| u.status_loading));
+        t.git.ui_mut("only").status = Some(Default::default());
+        assert_eq!(command_target(&mut t, true), Ok("only".to_string()));
     }
 
     fn run_for_test() -> ReviewRun {

@@ -340,6 +340,20 @@ impl Tabular {
         }
     }
 
+    /// Visibilitas sidebar yang dipilih user, untuk disimpan di preferensi.
+    /// Mode sempit dan tab Integration Test menyembunyikannya sementara; nilai
+    /// sebelum penyembunyian itulah yang disimpan.
+    pub(crate) fn intended_sidebar_visible(&self) -> bool {
+        let base = self
+            .platform_ui
+            .panels_before_compact
+            .map_or(self.sidebar_visible, |(sidebar, _)| sidebar);
+        match self.integration_tests.sidebar_auto {
+            Some((_, restore)) if !base => restore,
+            _ => base,
+        }
+    }
+
     /// M11: saat jendela menyempit (Split View / Slide Over), sembunyikan
     /// sidebar dan panel AI; kembalikan keadaan semula saat melebar lagi.
     /// Pengguna tetap bisa membuka sidebar manual dalam mode sempit.
@@ -557,6 +571,23 @@ pub(crate) fn paint_environment_strip(ui: &egui::Ui, rect: egui::Rect, env: Envi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sidebar yang disembunyikan otomatis (mode sempit, tab Integration Test)
+    /// tidak boleh tersimpan sebagai pilihan user.
+    #[test]
+    fn auto_hidden_sidebar_is_not_saved_as_hidden() {
+        let mut t = crate::window_egui::Tabular::new();
+        t.sidebar_visible = true;
+        assert!(t.intended_sidebar_visible());
+        t.platform_ui.panels_before_compact = Some((true, false));
+        t.sidebar_visible = false;
+        assert!(t.intended_sidebar_visible());
+        t.platform_ui.panels_before_compact = None;
+        t.integration_tests.sidebar_auto = Some((7, true));
+        assert!(t.intended_sidebar_visible());
+        t.integration_tests.sidebar_auto = Some((7, false));
+        assert!(!t.intended_sidebar_visible());
+    }
 
     #[test]
     fn compact_transition_only_fires_on_threshold_crossing() {

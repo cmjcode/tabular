@@ -72,6 +72,9 @@ pub struct IntegrationTestTabState {
     renaming: Option<(String, String)>,
     /// Group yang akan dijalankan, menunggu konfirmasi (kosong = semua).
     confirm_run: Option<Vec<String>>,
+    /// Perintah "Tests: Run Suite" meminta run; render tab mengubahnya menjadi
+    /// `ask_run` supaya konfirmasi Production/lint tetap berlaku.
+    run_requested: bool,
     allow_production: bool,
     confirm_delete_suite: bool,
     picker: Option<String>,
@@ -190,15 +193,17 @@ pub fn open_suite(t: &mut Tabular, suite_id: &str) {
     }
 }
 
-/// Jalankan suite di tab Integration Test yang aktif (perintah "Tests: Run Suite").
+/// Minta run suite di tab Integration Test yang aktif (perintah "Tests: Run
+/// Suite"). Run sebenarnya dimulai oleh render tab lewat `ask_run`, sama
+/// dengan tombol Run: simpan dulu, konfirmasi bila Production atau lint.
 pub(crate) fn run_active_suite(t: &mut Tabular) -> Result<(), String> {
-    let suite = t
+    let st = t
         .query_tabs
-        .get(t.active_tab_index)
-        .and_then(|tab| tab.integration_test_state.as_ref())
-        .map(|s| s.suite.clone())
+        .get_mut(t.active_tab_index)
+        .and_then(|tab| tab.integration_test_state.as_mut())
         .ok_or_else(|| "Open an integration test suite first".to_string())?;
-    jobs::start_run(t, suite, RunScope::default())
+    st.run_requested = true;
+    Ok(())
 }
 
 /// Tombol header: buka suite project aktif, atau buat suite kosong bila belum ada.
@@ -543,6 +548,9 @@ pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
         View::History => history_view(ui, &mut st),
     }
 
+    if std::mem::take(&mut st.run_requested) && st.confirm_run.is_none() {
+        ask_run(&mut st, &live, Vec::new(), &mut acts);
+    }
     confirm_run_modal(ui.ctx(), &mut st, &live, &mut acts);
     variables_window(ui.ctx(), &mut st, &live);
     confirm_delete_modal(ui.ctx(), &mut st, &mut acts);
@@ -5795,5 +5803,33 @@ fn open_step_in_http(
     crate::editor::create_new_tab(t, format!("Step: {}", step.name), String::new());
     if let Some(tab) = t.query_tabs.get_mut(t.active_tab_index) {
         tab.http_client_state = Some(state);
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+
+    /// "Tests: Run Suite" tidak boleh langsung menjalankan suite: ia harus
+    /// lewat konfirmasi yang sama dengan tombol Run (Production, lint).
+    #[test]
+    fn run_suite_command_goes_through_the_run_confirmation() {
+        let mut t = Tabular::new();
+        let suite = HttpTestSuite {
+            id: "cmd-suite".into(),
+            name: "Checkout".into(),
+            ..Default::default()
+        };
+        open_tab(&mut t, suite);
+        assert!(run_active_suite(&mut t).is_ok());
+        assert!(
+            !t.integration_tests.runs.contains_key("cmd-suite"),
+            "the command started the run without the confirmation check"
+        );
+        let st = t.query_tabs[t.active_tab_index]
+            .integration_test_state
+            .as_ref()
+            .unwrap();
+        assert!(st.run_requested);
     }
 }

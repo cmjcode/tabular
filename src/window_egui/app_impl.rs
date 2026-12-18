@@ -4011,7 +4011,7 @@ impl Tabular {
                     auto_hide_menu_bar: self.auto_hide_menu_bar,
                     show_status_bar: self.show_status_bar,
                     sidebar_menu: self.selected_menu.clone(),
-                    sidebar_visible: self.sidebar_visible,
+                    sidebar_visible: self.intended_sidebar_visible(),
                 };
                 // Simpan beruntun: tulis yang lebih lama dilewati bila sudah ada
                 // permintaan yang lebih baru, sehingga urutan selesai task tidak

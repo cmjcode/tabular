@@ -234,6 +234,8 @@ pub struct QuickOpenState {
     pub scroll_to_selected: bool,
     /// Pencarian semantik (indeks vektor) yang berjalan di latar.
     pub semantic: SemanticSearchState,
+    /// `http_tests::suites_revision()` saat item suite terakhir dimuat.
+    pub suites_rev: Option<u64>,
 }
 
 /// Jeda setelah ketikan terakhir sebelum pencarian vektor dijalankan.
@@ -295,6 +297,7 @@ impl QuickOpenState {
     pub fn invalidate(&mut self) {
         self.items.clear();
         self.filtered_items.clear();
+        self.suites_rev = None;
     }
 
     /// Close the modal
@@ -1005,22 +1008,8 @@ pub fn load_all_quick_open_items(tabular: &mut Tabular) -> Vec<QuickOpenItem> {
         }
     }
 
-    // 5b. Repository Git, suite integration test, comparison tersimpan
-    if !tabular.git.repos_loaded {
-        crate::window_egui::git_jobs::reload_repos(tabular);
-    }
-    if !tabular.multi_compare.saved_loaded {
-        crate::window_egui::multi_compare_jobs::reload_saved(tabular);
-    }
-    let extra = git_repo_items(&tabular.git.repos)
-        .into_iter()
-        .chain(suite_items(&crate::http_tests::load_suites()))
-        .chain(comparison_items(&tabular.multi_compare.saved));
-    for item in extra {
-        if seen_ids.insert(item.id.clone()) {
-            items.push(item);
-        }
-    }
+    // 5b. Repository Git, suite test, dan comparison ditambahkan oleh
+    // `refresh_tool_items` setiap Quick Open dibuka.
 
     // 6. ACTIONS & COMMANDS
     let commands = [
@@ -1291,6 +1280,34 @@ fn simple_item(id: String, title: String, subtitle: String, kind: QuickOpenKind)
         None,
         Some("↵ Open".to_string()),
     )
+}
+
+/// Perbarui item repo Git, suite test, dan comparison. Repo dan comparison
+/// diambil dari RAM setiap kali; suite dibaca ulang dari disk hanya bila
+/// revisinya berubah (simpan/hapus suite).
+fn refresh_tool_items(tabular: &mut Tabular) {
+    if !tabular.git.repos_loaded {
+        crate::window_egui::git_jobs::reload_repos(tabular);
+    }
+    if !tabular.multi_compare.saved_loaded {
+        crate::window_egui::multi_compare_jobs::reload_saved(tabular);
+    }
+    let repos = git_repo_items(&tabular.git.repos);
+    let compares = comparison_items(&tabular.multi_compare.saved);
+    let rev = crate::http_tests::suites_revision();
+    let suites = (tabular.quick_open_state.suites_rev != Some(rev))
+        .then(|| suite_items(&crate::http_tests::load_suites()));
+    let state = &mut tabular.quick_open_state;
+    state.items.retain(|it| {
+        !matches!(it.kind, QuickOpenKind::GitRepo | QuickOpenKind::Comparison)
+            && (suites.is_none() || it.kind != QuickOpenKind::TestSuite)
+    });
+    state.items.extend(repos);
+    state.items.extend(compares);
+    if let Some(suites) = suites {
+        state.items.extend(suites);
+        state.suites_rev = Some(rev);
+    }
 }
 
 /// Repository Git yang punya folder lokal (dibuka sebagai Git Graph).
@@ -1726,6 +1743,7 @@ pub fn open_quick_open(tabular: &mut Tabular) {
         items.retain(|it| it.kind != QuickOpenKind::HttpRequest);
         items.extend(fresh);
     }
+    refresh_tool_items(tabular);
     tabular.quick_open_state.is_open = true;
     tabular.quick_open_state.query.clear();
     tabular.quick_open_state.selected_index = 0;
@@ -2817,6 +2835,34 @@ mod tests {
         let seq = state.semantic.seq;
         state.close();
         assert_ne!(state.semantic.seq, seq);
+    }
+
+    /// Comparison/repo yang dibuat atau diganti nama setelah Quick Open pertama
+    /// kali dibuka harus ikut terbaru saat dibuka lagi.
+    #[test]
+    fn tool_items_refresh_on_reopen() {
+        use crate::data_transfer::multi_compare_saved::SavedMultiCompare;
+        let mut t = crate::window_egui::Tabular::new();
+        t.git.repos.clear();
+        t.git.repos_loaded = true;
+        t.multi_compare.saved_loaded = true;
+        let mut old = SavedMultiCompare {
+            id: 9,
+            ..Default::default()
+        };
+        old.spec.name = "Old name".into();
+        t.quick_open_state.items = comparison_items(&[old.clone()]);
+        old.spec.name = "Orders vs ledger".into();
+        t.multi_compare.saved = vec![old];
+        refresh_tool_items(&mut t);
+        let titles: Vec<_> = t
+            .quick_open_state
+            .items
+            .iter()
+            .filter(|i| i.kind == QuickOpenKind::Comparison)
+            .map(|i| i.title.clone())
+            .collect();
+        assert_eq!(titles, vec!["Orders vs ledger".to_string()]);
     }
 
     #[test]
