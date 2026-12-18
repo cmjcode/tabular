@@ -73,6 +73,8 @@ pub enum HttpRequestTab {
     Params,
     Headers,
     Auth,
+    /// Script deklaratif: before send, simpan dari respons, checks.
+    Scripts,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -85,6 +87,8 @@ pub enum HttpResponseTab {
     Ai,
     /// Cookie yang dikirim server lewat `Set-Cookie`.
     Cookies,
+    /// Hasil checks dan variabel yang disimpan dari script request.
+    Checks,
 }
 
 fn default_http_split_ratio() -> f32 {

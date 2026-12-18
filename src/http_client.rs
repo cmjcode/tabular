@@ -1972,12 +1972,18 @@ fn render_request_panel(
                 HttpAuthType::NoAuth | HttpAuthType::InheritParent
             ),
         },
+        TabItem {
+            label: "Scripts",
+            badge: None,
+            dot: !state.script.is_empty(),
+        },
     ];
     let active = match state.active_tab {
         HttpRequestTab::Body => 0,
         HttpRequestTab::Params => 1,
         HttpRequestTab::Headers => 2,
         HttpRequestTab::Auth => 3,
+        HttpRequestTab::Scripts => 4,
     };
 
     let vertical = state.layout_vertical;
@@ -2006,7 +2012,8 @@ fn render_request_panel(
             0 => HttpRequestTab::Body,
             1 => HttpRequestTab::Params,
             2 => HttpRequestTab::Headers,
-            _ => HttpRequestTab::Auth,
+            3 => HttpRequestTab::Auth,
+            _ => HttpRequestTab::Scripts,
         };
     }
 
@@ -2046,6 +2053,7 @@ fn render_request_panel(
                 },
             ),
             HttpRequestTab::Auth => render_auth_panel(ui, state),
+            HttpRequestTab::Scripts => render_scripts_panel(ui, state),
             HttpRequestTab::Body => {}
         });
 }
@@ -3134,6 +3142,7 @@ fn render_response_panel(
     ui.add_space(6.0);
 
     // ── Tab ──
+    let checks_failed = state.last_script.as_ref().map_or(0, |o| o.failed());
     let items = [
         TabItem {
             label: "Body",
@@ -3160,6 +3169,11 @@ fn render_response_panel(
             badge: Some(crate::http_cookies::response_cookies(&state.response_headers).len()),
             dot: false,
         },
+        TabItem {
+            label: "Checks",
+            badge: Some(checks_failed),
+            dot: checks_failed > 0,
+        },
     ];
     let active = match state.response_tab {
         HttpResponseTab::Body => 0,
@@ -3167,6 +3181,7 @@ fn render_response_panel(
         HttpResponseTab::Raw => 2,
         HttpResponseTab::Ai => 3,
         HttpResponseTab::Cookies => 4,
+        HttpResponseTab::Checks => 5,
     };
     let show_body_tools = matches!(state.response_tab, HttpResponseTab::Body);
     let match_count = if show_body_tools && !state.response_search.is_empty() {
@@ -3208,7 +3223,8 @@ fn render_response_panel(
             1 => HttpResponseTab::Headers,
             2 => HttpResponseTab::Raw,
             3 => HttpResponseTab::Ai,
-            _ => HttpResponseTab::Cookies,
+            4 => HttpResponseTab::Cookies,
+            _ => HttpResponseTab::Checks,
         };
     }
     ui.add_space(8.0);
@@ -3256,7 +3272,229 @@ fn render_response_panel(
         }
         HttpResponseTab::Ai => render_ai_explanation(ui, state, ai),
         HttpResponseTab::Cookies => render_response_cookies(ui, state),
+        HttpResponseTab::Checks => render_response_checks(ui, state),
     }
+}
+
+/// Tab request "Scripts": before send, simpan dari respons, checks. Di tab
+/// langkah suite hanya catatan, karena editor langkah memegang aturannya.
+fn render_scripts_panel(ui: &mut egui::Ui, state: &mut HttpClientState) {
+    use crate::window_egui::http_rules_ui::{self as rules, RowHints};
+    use crate::window_egui::style::{self, tokens};
+    use egui_icons::icons as ic;
+
+    if state.test_step.is_some() {
+        ui.add_space(tokens::SPACE_XL);
+        style::empty_state(
+            ui,
+            ic::ICON_RULE.codepoint,
+            "Scripts are edited in the suite",
+            "This request is a test step; edit its extract and checks in the suite.",
+        );
+        return;
+    }
+    let results = state
+        .last_script
+        .as_ref()
+        .map(|o| o.assertions.clone())
+        .unwrap_or_default();
+    let script = &mut state.script;
+
+    style::section_header(
+        ui,
+        ic::ICON_FUNCTIONS.codepoint,
+        "Before send",
+        Some("Set variables right before the request is sent. Later rows may use earlier ones."),
+    );
+    rules::set_var_rows(
+        ui,
+        "http_script_before",
+        &mut script.before,
+        RowHints {
+            first: "order_id",
+            second: "{{$uuid}}, {{$timestamp}}, text with {{vars}}",
+            help: "Dynamic values: {{$uuid}}, {{$timestamp}}, {{$timestampMs}}, \
+                   {{$isoTimestamp}}, {{$randomInt}}, {{$randomString}}, {{$randomEmail}}. \
+                   Each value is created once per send.",
+        },
+    );
+    if ui
+        .small_button(format!("{} Add variable", ic::ICON_ADD.codepoint))
+        .clicked()
+    {
+        script.before.push(crate::http_script::SetVar {
+            var: String::new(),
+            value: "{{$uuid}}".into(),
+            enabled: true,
+        });
+    }
+    ui.add_space(tokens::SPACE_LG);
+
+    style::section_header(
+        ui,
+        ic::ICON_DATA_OBJECT.codepoint,
+        "Save from response",
+        Some("Saved values become session variables for every request in this collection."),
+    );
+    rules::extract_rows(
+        ui,
+        "http_script_extract",
+        &mut script.extract,
+        RowHints {
+            first: "token",
+            second: "json:$.token, header:Location, cookie:session, status",
+            help: rules::RESPONSE_FIELD_HELP,
+        },
+    );
+    if ui
+        .small_button(format!("{} Add value", ic::ICON_ADD.codepoint))
+        .clicked()
+    {
+        script.extract.push(crate::http_tests::Extract {
+            var: String::new(),
+            from: "json:$.token".into(),
+        });
+    }
+    ui.add_space(tokens::SPACE_LG);
+
+    style::section_header(
+        ui,
+        ic::ICON_RULE.codepoint,
+        "Checks",
+        Some("Checked on every response; results appear in the Checks response tab."),
+    );
+    // Hasil terakhir sejajar dengan baris check bila tidak ada baris kosong
+    // yang dilewati runner; extract yang hilang ada di belakang daftar hasil.
+    let n = script.assertions.len();
+    let aligned = (n > 0
+        && results.len() >= n
+        && script
+            .assertions
+            .iter()
+            .all(|a| !a.target.trim().is_empty()))
+    .then(|| &results[..n]);
+    rules::assertion_rows(
+        ui,
+        "http_script_checks",
+        &mut script.assertions,
+        aligned,
+        RowHints {
+            first: "status",
+            second: "200",
+            help: rules::RESPONSE_FIELD_HELP,
+        },
+    );
+    if ui
+        .small_button(format!("{} Add check", ic::ICON_ADD.codepoint))
+        .clicked()
+    {
+        script.assertions.push(crate::http_tests::Assertion {
+            target: "status".into(),
+            op: crate::http_tests::AssertOp::Equals,
+            value: "200".into(),
+        });
+    }
+}
+
+/// Tab respons "Checks": hasil checks dan variabel yang disimpan dari
+/// script request untuk respons terakhir.
+fn render_response_checks(ui: &mut egui::Ui, state: &HttpClientState) {
+    use crate::window_egui::http_rules_ui as rules;
+    use crate::window_egui::style::{self, Tone, tokens};
+    use egui_icons::icons as ic;
+
+    let Some(outcome) = state.last_script.as_ref() else {
+        ui.add_space(tokens::SPACE_2XL);
+        style::empty_state(
+            ui,
+            ic::ICON_RULE.codepoint,
+            "No checks",
+            "Add checks in the Scripts tab to verify each response.",
+        );
+        return;
+    };
+    let (passed, failed) = rules::results_summary(outcome);
+    let ctx = ui.ctx().clone();
+    egui::ScrollArea::vertical()
+        .id_salt("http_response_checks")
+        .auto_shrink([false; 2])
+        .show(ui, |ui| {
+            let (tone, text) = if failed == 0 {
+                (Tone::Success, format!("{passed} passed"))
+            } else {
+                (Tone::Danger, format!("{failed} failed, {passed} passed"))
+            };
+            ui.label(
+                egui::RichText::new(text)
+                    .size(tokens::TEXT_TITLE)
+                    .strong()
+                    .color(style::tone_color(&ctx, tone)),
+            );
+            ui.add_space(tokens::SPACE_SM);
+            for r in &outcome.assertions {
+                ui.horizontal(|ui| {
+                    let (glyph, tone) = if r.passed {
+                        (ic::ICON_CHECK_CIRCLE.codepoint, Tone::Success)
+                    } else {
+                        (ic::ICON_ERROR.codepoint, Tone::Danger)
+                    };
+                    ui.label(
+                        egui::RichText::new(glyph)
+                            .size(tokens::TEXT_BODY)
+                            .color(style::tone_color(&ctx, tone)),
+                    );
+                    ui.label(
+                        egui::RichText::new(r.assertion.describe())
+                            .family(egui::FontFamily::Monospace)
+                            .size(tokens::TEXT_SMALL),
+                    );
+                    let actual = match &r.actual {
+                        Some(v) => crate::http_tests::display_var_value(&r.assertion.target, v),
+                        None => "(missing)".into(),
+                    };
+                    ui.label(
+                        egui::RichText::new(format!("actual: {actual}"))
+                            .size(tokens::TEXT_SMALL)
+                            .color(style::tone_color(&ctx, Tone::Muted)),
+                    );
+                });
+            }
+            if outcome.assertions.is_empty() {
+                ui.label(
+                    egui::RichText::new("Add checks in the Scripts tab to verify each response.")
+                        .size(tokens::TEXT_SMALL)
+                        .color(style::tone_color(&ctx, Tone::Muted)),
+                );
+            }
+            if !outcome.set.is_empty() {
+                ui.add_space(tokens::SPACE_LG);
+                style::section_header(
+                    ui,
+                    ic::ICON_DATA_OBJECT.codepoint,
+                    "Saved variables",
+                    Some("Session variables for this collection, kept until the app closes."),
+                );
+                egui::Grid::new("http_checks_saved_vars")
+                    .num_columns(2)
+                    .spacing([tokens::SPACE_MD, tokens::SPACE_XS])
+                    .show(ui, |ui| {
+                        for (name, value) in &outcome.set {
+                            ui.label(
+                                egui::RichText::new(format!("{{{{{name}}}}}"))
+                                    .family(egui::FontFamily::Monospace)
+                                    .size(tokens::TEXT_SMALL),
+                            );
+                            ui.label(
+                                egui::RichText::new(crate::http_tests::display_var_value(
+                                    name, value,
+                                ))
+                                .size(tokens::TEXT_SMALL),
+                            );
+                            ui.end_row();
+                        }
+                    });
+            }
+        });
 }
 
 /// Tab "Cookies": cookie dari header `Set-Cookie` respons ini. Nilai

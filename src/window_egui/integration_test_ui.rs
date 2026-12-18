@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use eframe::egui;
 use egui_icons::icons as ic;
 
+use super::http_rules_ui as rules;
 use super::integration_test_jobs as jobs;
 use super::integration_test_quick::{self as quick_ui, QuickAct, QuickStage};
 use super::{Tabular, style};
@@ -3405,28 +3406,7 @@ fn settings_section(
     changed
 }
 
-/// Nama operator yang mudah dibaca untuk daftar pilihan.
-fn op_text(op: AssertOp) -> &'static str {
-    match op {
-        AssertOp::LessThan => "is less than",
-        AssertOp::GreaterThan => "is greater than",
-        AssertOp::Equals => "equals",
-        AssertOp::NotEquals => "does not equal",
-        AssertOp::Contains => "contains",
-        AssertOp::NotContains => "does not contain",
-        AssertOp::Exists => "exists",
-        AssertOp::NotExists => "does not exist",
-        AssertOp::Matches => "matches regex",
-        AssertOp::Approx => "is about (number)",
-    }
-}
-
-const FIELD_HELP: &str = "What to check in the response:\n\
-status: the HTTP status code\n\
-time_ms: the response time in ms\n\
-body: the whole response body\n\
-header:Content-Type: a response header\n\
-json:$.data.id: a value in the JSON body";
+const FIELD_HELP: &str = rules::RESPONSE_FIELD_HELP;
 
 const DB_FIELD_HELP: &str = "What to check in the query result:\n\
 row_count: number of rows\n\
@@ -3803,56 +3783,22 @@ fn extract_section(ui: &mut egui::Ui, step: &mut HttpTestStep) -> bool {
         "Save values for later steps",
         Some("Later steps use a saved value as {{name}} in the URL, headers or body."),
     );
-    let mut remove: Option<usize> = None;
     if step.extract.is_empty() {
         weak(
             ui,
             "Nothing saved. Add a value when a later step needs, for example, the id this step creates.",
         );
     } else {
-        egui::Grid::new("it_extract")
-            .num_columns(4)
-            .spacing([6.0, 6.0])
-            .show(ui, |ui| {
-                weak(ui, "Name");
-                ui.label("");
-                ui.horizontal(|ui| {
-                    weak(ui, "Taken from");
-                    help_icon(ui, FIELD_HELP);
-                });
-                ui.label("");
-                ui.end_row();
-                for (n, ex) in step.extract.iter_mut().enumerate() {
-                    changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut ex.var)
-                                .desired_width(110.0)
-                                .hint_text("po_id"),
-                        )
-                        .changed();
-                    ui.label(
-                        egui::RichText::new(ic::ICON_ARROW_BACK.codepoint)
-                            .size(13.0)
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                    changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut ex.from)
-                                .desired_width(170.0)
-                                .font(egui::TextStyle::Monospace)
-                                .hint_text("json:$.id"),
-                        )
-                        .changed();
-                    if icon_button(ui, ic::ICON_CLOSE.codepoint, "Remove this value").clicked() {
-                        remove = Some(n);
-                    }
-                    ui.end_row();
-                }
-            });
-    }
-    if let Some(n) = remove {
-        step.extract.remove(n);
-        changed = true;
+        changed |= rules::extract_rows(
+            ui,
+            "it_extract",
+            &mut step.extract,
+            rules::RowHints {
+                first: "po_id",
+                second: "json:$.id",
+                help: FIELD_HELP,
+            },
+        );
     }
     ui.add_space(2.0);
     if ui
@@ -3888,7 +3834,6 @@ fn assertions_section(
     } else {
         ("status", "200", ("status", "200"))
     };
-    let mut remove: Option<usize> = None;
     if step.assertions.is_empty() {
         ui.label(
             egui::RichText::new("No checks yet. Without checks, any answer counts as passed.")
@@ -3896,83 +3841,17 @@ fn assertions_section(
                 .color(style::theme_warning(ui.ctx())),
         );
     } else {
-        egui::Grid::new("it_asserts")
-            .num_columns(5)
-            .spacing([6.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("");
-                ui.horizontal(|ui| {
-                    weak(ui, "Field");
-                    help_icon(ui, help);
-                });
-                weak(ui, "Condition");
-                weak(ui, "Value");
-                ui.label("");
-                ui.end_row();
-                for (n, a) in step.assertions.iter_mut().enumerate() {
-                    match result.and_then(|r| r.assertions.get(n)) {
-                        Some(r) => {
-                            let (g, c, tip) = if r.passed {
-                                (
-                                    ic::ICON_CHECK_CIRCLE.codepoint,
-                                    style::theme_success(ui.ctx()),
-                                    "Held in the last run",
-                                )
-                            } else {
-                                (
-                                    ic::ICON_CANCEL.codepoint,
-                                    style::theme_danger(ui.ctx()),
-                                    "Did not hold in the last run",
-                                )
-                            };
-                            ui.label(egui::RichText::new(g).color(c))
-                                .on_hover_text(format!(
-                                    "{tip}. Actual: {}",
-                                    r.actual.clone().unwrap_or_else(|| "(missing)".into())
-                                ));
-                        }
-                        None => {
-                            ui.label("");
-                        }
-                    }
-                    changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut a.target)
-                                .desired_width(110.0)
-                                .font(egui::TextStyle::Monospace)
-                                .hint_text(target_hint),
-                        )
-                        .changed();
-                    egui::ComboBox::from_id_salt(("it_op", n))
-                        .selected_text(op_text(a.op))
-                        .width(110.0)
-                        .show_ui(ui, |ui| {
-                            for op in AssertOp::ALL {
-                                changed |=
-                                    ui.selectable_value(&mut a.op, op, op_text(op)).changed();
-                            }
-                        });
-                    if matches!(a.op, AssertOp::Exists | AssertOp::NotExists) {
-                        ui.label("");
-                    } else {
-                        changed |= ui
-                            .add(
-                                egui::TextEdit::singleline(&mut a.value)
-                                    .desired_width(80.0)
-                                    .hint_text(value_hint),
-                            )
-                            .changed();
-                    }
-                    if icon_button(ui, ic::ICON_CLOSE.codepoint, "Remove this check").clicked() {
-                        remove = Some(n);
-                    }
-                    ui.end_row();
-                }
-            });
-    }
-    if let Some(n) = remove {
-        step.assertions.remove(n);
-        changed = true;
+        changed |= rules::assertion_rows(
+            ui,
+            "it_asserts",
+            &mut step.assertions,
+            result.map(|r| r.assertions.as_slice()),
+            rules::RowHints {
+                first: target_hint,
+                second: value_hint,
+                help,
+            },
+        );
     }
     ui.add_space(2.0);
     ui.horizontal(|ui| {

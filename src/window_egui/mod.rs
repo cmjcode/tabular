@@ -57,6 +57,7 @@ pub mod history_harness_ui;
 pub mod history_panel;
 pub(crate) mod http_client_prefs;
 pub(crate) mod http_cookies_ui;
+pub(crate) mod http_rules_ui;
 pub mod init;
 pub mod integration_test_jobs;
 pub mod integration_test_quick;
