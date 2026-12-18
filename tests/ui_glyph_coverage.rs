@@ -299,3 +299,35 @@ fn scanner_skips_logs_comments_and_test_modules() {
     assert_eq!(n, 2);
     assert!(!is_emoji_icon('\u{2318}'));
 }
+
+/// `U+FE0F` (variation selector emoji, mis. "✏️") TIDAK digambar sebagai kotak:
+/// font bawaan egui 0.36 memetakannya ke glyph tanpa ukuran dan tanpa lebar,
+/// sedangkan glyph yang benar-benar hilang (✕) memakai glyph pengganti
+/// berukuran. Karena itu `U+FE0F` tidak masuk `MISSING_GLYPHS`. Bila egui kelak
+/// menggambarnya, tes ini gagal: tambahkan ke `MISSING_GLYPHS` dan hapus dari
+/// string UI.
+#[test]
+fn variation_selector_is_invisible() {
+    use eframe::egui;
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+    out.textures_delta.clear();
+    // (lebar uv, advance) glyph kedua pada "A<c>".
+    let second_glyph = |c: char| {
+        ctx.fonts_mut(|f| {
+            let g = f.layout_no_wrap(
+                format!("A{c}"),
+                egui::FontId::proportional(14.0),
+                egui::Color32::WHITE,
+            );
+            let gl = &g.rows[0].row.glyphs[1];
+            (gl.uv_rect.size.x, gl.advance_width)
+        })
+    };
+    let (box_uv, box_advance) = second_glyph('\u{2715}');
+    assert!(
+        box_uv > 0.0 && box_advance > 0.0,
+        "✕ should draw the replacement box"
+    );
+    assert_eq!(second_glyph('\u{FE0F}'), (0.0, 0.0));
+}
