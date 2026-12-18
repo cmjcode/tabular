@@ -141,6 +141,7 @@ pub mod migrations;
 pub mod models;
 pub mod modules;
 pub mod obsidian;
+pub mod openapi_spec;
 pub mod os_notify;
 pub mod outside_mcp;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
