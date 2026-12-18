@@ -2965,27 +2965,15 @@ impl Tabular {
                                         .and_then(|tab| tab.redis_browser_state.as_ref())
                                         .map(|state| state.keyspace_label.clone())
                                         .unwrap_or_else(|| crate::driver_redis::REDIS_CLUSTER_KEYSPACE.to_string());
-                                    let preview = crate::driver_redis::fetch_redis_browser_preview(
-                                        self,
-                                        conn_id,
-                                        &database_name,
-                                        &key_name,
-                                        &key_type,
-                                    );
-                                    if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index)
-                                        && let Some(state) = &mut tab.redis_browser_state {
-                                        state.selected_key = Some(key_name);
-                                        match preview {
-                                            Ok(preview) => {
-                                                state.selected_key_type = Some(preview.key_type.clone());
-                                                state.preview = Some(preview);
-                                                state.last_error = None;
-                                            }
-                                            Err(error) => {
-                                                state.selected_key_type = Some(key_type);
-                                                state.last_error = Some(error);
-                                            }
-                                        }
+                                    let tab_id = self.query_tabs.get(self.active_tab_index).map(|tab| tab.id);
+                                    if let Some(tab_id) = tab_id {
+                                        self.start_redis_browser_preview(
+                                            tab_id,
+                                            conn_id,
+                                            database_name,
+                                            key_name,
+                                            key_type,
+                                        );
                                     }
                                 }
                             }

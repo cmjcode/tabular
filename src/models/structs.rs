@@ -432,6 +432,8 @@ pub struct RedisBrowserState {
     pub selected_key: Option<String>,
     pub selected_key_type: Option<String>,
     pub preview: Option<RedisBrowserPreview>,
+    /// Preview key sedang diambil di latar.
+    pub preview_loading: bool,
     pub last_error: Option<String>,
     pub status_text: String,
 }

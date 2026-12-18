@@ -1135,37 +1135,13 @@ impl super::Tabular {
                                         editor::switch_to_tab(self, existing_index);
                                     }
                                 } else {
-                                    let preview_result =
-                                        crate::driver_redis::fetch_redis_key_pretty_json(
-                                            self,
-                                            connection_id,
-                                            &keyspace,
-                                            &table_name,
-                                            &k_type,
-                                        );
-
-                                    let tab_content = match preview_result {
-                                        Ok(pretty_json) => pretty_json,
-                                        Err(error) => serde_json::to_string_pretty(
-                                            &serde_json::json!({
-                                                "key": table_name,
-                                                "type": k_type,
-                                                "database": keyspace,
-                                                "error": error,
-                                            }),
-                                        )
-                                        .unwrap_or_else(|_| {
-                                            "{\n  \"error\": \"Failed to build Redis preview\"\n}"
-                                                .to_string()
-                                        }),
-                                    };
-
-                                    editor::create_new_tab_with_connection_and_database(
-                                        self,
+                                    self.open_redis_key_tab(
                                         tab_title,
-                                        tab_content,
-                                        Some(connection_id),
+                                        connection_id,
                                         database_name.clone(),
+                                        keyspace.clone(),
+                                        table_name.clone(),
+                                        k_type.clone(),
                                     );
 
                                     if let Some(active_tab) =

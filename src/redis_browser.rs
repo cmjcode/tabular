@@ -343,6 +343,12 @@ pub fn render_redis_browser(
             });
 
             right.vertical(|ui| {
+                if state.preview_loading {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Loading key…");
+                    });
+                }
                 if let Some(preview) = &state.preview {
                     ui.horizontal(|ui| {
                         let badge = egui::RichText::new(display_key_type(&preview.key_type))

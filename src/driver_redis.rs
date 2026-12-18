@@ -399,59 +399,35 @@ pub(crate) fn fetch_redis_key_preview_filename(key_name: &str) -> String {
     redis_key_preview_filename(key_name)
 }
 
-pub(crate) fn fetch_redis_browser_preview(
-    tabular: &mut window_egui::Tabular,
-    connection_id: i64,
-    database_name: &str,
-    key_name: &str,
-    key_type: &str,
+/// Preview key untuk Redis browser (tipe, TTL, ukuran, panjang, nilai).
+/// Async dan tanpa `Tabular`; cache dibaca/ditulis pemanggil di thread UI.
+pub(crate) async fn redis_browser_preview_async(
+    connection: models::structs::ConnectionConfig,
+    database_name: String,
+    key_name: String,
+    key_type: String,
 ) -> Result<models::structs::RedisBrowserPreview, String> {
-    if let Some(preview) = cache_data::get_redis_browser_preview_from_cache(
-        tabular,
-        connection_id,
-        database_name,
-        key_name,
-    ) {
-        return Ok(preview);
-    }
+    let (database_name, key_name, key_type) =
+        (database_name.as_str(), key_name.as_str(), key_type.as_str());
+    let resolved_key_type = if key_type.trim().is_empty()
+        || key_type.eq_ignore_ascii_case("unknown")
+    {
+        retry_on_moved_required_string_command(&connection, database_name, key_name, "TYPE", &[])
+            .await?
+    } else {
+        key_type.to_string()
+    };
 
-    let connection = tabular
-        .connections
-        .iter()
-        .find(|candidate| candidate.id == Some(connection_id))
-        .cloned()
-        .ok_or_else(|| format!("Redis connection {} not found", connection_id))?;
-
-    let resolved_key_type =
-        if key_type.trim().is_empty() || key_type.eq_ignore_ascii_case("unknown") {
-            // Runtime aplikasi yang berumur panjang, bukan runtime sekali pakai.
-            let runtime = tabular.get_runtime();
-            runtime.block_on(async {
-                retry_on_moved_required_string_command(
-                    &connection,
-                    database_name,
-                    key_name,
-                    "TYPE",
-                    &[],
-                )
-                .await
-            })?
-        } else {
-            key_type.to_string()
-        };
-
-    let json_text = fetch_redis_key_pretty_json(
-        tabular,
-        connection_id,
-        database_name,
-        key_name,
-        &resolved_key_type,
-    )?;
-
-    let runtime = tabular.get_runtime();
+    let json_text = redis_key_pretty_json_async(
+        connection.clone(),
+        database_name.to_string(),
+        key_name.to_string(),
+        resolved_key_type.clone(),
+    )
+    .await?;
 
     let resolved_key_type_for_length = resolved_key_type.clone();
-    let (ttl_label, size_label, length_label) = runtime.block_on(async move {
+    let (ttl_label, size_label, length_label) = async {
         let ttl = retry_on_moved_i64_command(&connection, database_name, key_name, "TTL", &[])
             .await
             .unwrap_or(-1);
@@ -499,7 +475,8 @@ pub(crate) fn fetch_redis_browser_preview(
                 .map(|value| value.to_string())
                 .unwrap_or_else(|| "-".to_string()),
         )
-    });
+    }
+    .await;
 
     let preview = models::structs::RedisBrowserPreview {
         key_name: key_name.to_string(),
@@ -510,8 +487,6 @@ pub(crate) fn fetch_redis_browser_preview(
         length_label,
         json_text,
     };
-
-    cache_data::save_redis_browser_preview_to_cache(tabular, connection_id, &preview);
 
     Ok(preview)
 }
@@ -632,111 +607,88 @@ pub(crate) fn load_cached_redis_browser_state(
     })
 }
 
-pub(crate) fn fetch_redis_key_pretty_json(
-    tabular: &mut window_egui::Tabular,
-    connection_id: i64,
-    database_name: &str,
-    key_name: &str,
-    key_type: &str,
+/// Nilai key Redis sebagai JSON rapi. Async dan tanpa `Tabular`, jadi aman
+/// dijalankan di task latar.
+pub(crate) async fn redis_key_pretty_json_async(
+    connection: models::structs::ConnectionConfig,
+    database_name: String,
+    key_name: String,
+    key_type: String,
 ) -> Result<String, String> {
-    let connection = tabular
-        .connections
-        .iter()
-        .find(|candidate| candidate.id == Some(connection_id))
-        .cloned()
-        .ok_or_else(|| format!("Redis connection {} not found", connection_id))?;
-
-    let runtime = tabular.get_runtime();
-
-    runtime.block_on(async move {
-        let value = match key_type.to_lowercase().as_str() {
-            "string" => {
-                let value = retry_on_moved_string_command(
-                    &connection,
-                    database_name,
-                    key_name,
-                    "GET",
-                    &[],
-                )
-                .await?;
-                value.map(parse_string_as_json).unwrap_or(Value::Null)
-            }
-            "hash" => {
-                let hash_data = retry_on_moved_vec_command(
-                    &connection,
-                    database_name,
-                    key_name,
-                    "HGETALL",
-                    &[],
-                )
-                .await?;
-                let mut object = Map::new();
-                for chunk in hash_data.chunks(2) {
-                    if chunk.len() == 2 {
-                        object.insert(chunk[0].clone(), parse_string_as_json(chunk[1].clone()));
-                    }
+    let (database_name, key_name, key_type) =
+        (database_name.as_str(), key_name.as_str(), key_type.as_str());
+    let value = match key_type.to_lowercase().as_str() {
+        "string" => {
+            let value =
+                retry_on_moved_string_command(&connection, database_name, key_name, "GET", &[])
+                    .await?;
+            value.map(parse_string_as_json).unwrap_or(Value::Null)
+        }
+        "hash" => {
+            let hash_data =
+                retry_on_moved_vec_command(&connection, database_name, key_name, "HGETALL", &[])
+                    .await?;
+            let mut object = Map::new();
+            for chunk in hash_data.chunks(2) {
+                if chunk.len() == 2 {
+                    object.insert(chunk[0].clone(), parse_string_as_json(chunk[1].clone()));
                 }
-                Value::Object(object)
             }
-            "list" => {
-                let items = retry_on_moved_vec_command(
-                    &connection,
-                    database_name,
-                    key_name,
-                    "LRANGE",
-                    &["0", "-1"],
-                )
-                .await?;
-                Value::Array(items.into_iter().map(parse_string_as_json).collect())
-            }
-            "set" => {
-                let items = retry_on_moved_vec_command(
-                    &connection,
-                    database_name,
-                    key_name,
-                    "SMEMBERS",
-                    &[],
-                )
-                .await?;
-                Value::Array(items.into_iter().map(parse_string_as_json).collect())
-            }
-            "zset" | "sorted_set" => {
-                let items = retry_on_moved_vec_command(
-                    &connection,
-                    database_name,
-                    key_name,
-                    "ZRANGE",
-                    &["0", "-1", "WITHSCORES"],
-                )
-                .await?;
-                let entries = items
-                    .chunks(2)
-                    .filter(|chunk| chunk.len() == 2)
-                    .map(|chunk| {
-                        json!({
-                            "member": parse_string_as_json(chunk[0].clone()),
-                            "score": chunk[1].parse::<f64>().map(Value::from).unwrap_or(Value::String(chunk[1].clone())),
-                        })
+            Value::Object(object)
+        }
+        "list" => {
+            let items = retry_on_moved_vec_command(
+                &connection,
+                database_name,
+                key_name,
+                "LRANGE",
+                &["0", "-1"],
+            )
+            .await?;
+            Value::Array(items.into_iter().map(parse_string_as_json).collect())
+        }
+        "set" => {
+            let items =
+                retry_on_moved_vec_command(&connection, database_name, key_name, "SMEMBERS", &[])
+                    .await?;
+            Value::Array(items.into_iter().map(parse_string_as_json).collect())
+        }
+        "zset" | "sorted_set" => {
+            let items = retry_on_moved_vec_command(
+                &connection,
+                database_name,
+                key_name,
+                "ZRANGE",
+                &["0", "-1", "WITHSCORES"],
+            )
+            .await?;
+            let entries = items
+                .chunks(2)
+                .filter(|chunk| chunk.len() == 2)
+                .map(|chunk| {
+                    json!({
+                        "member": parse_string_as_json(chunk[0].clone()),
+                        "score": chunk[1].parse::<f64>().map(Value::from).unwrap_or(Value::String(chunk[1].clone())),
                     })
-                    .collect();
-                Value::Array(entries)
-            }
-            "stream" => json!({
-                "message": "Stream preview is not implemented yet",
-            }),
-            other => json!({
-                "message": format!("Preview is not implemented for Redis type {}", other),
-            }),
-        };
+                })
+                .collect();
+            Value::Array(entries)
+        }
+        "stream" => json!({
+            "message": "Stream preview is not implemented yet",
+        }),
+        other => json!({
+            "message": format!("Preview is not implemented for Redis type {}", other),
+        }),
+    };
 
-        serde_json::to_string_pretty(&json!({
-            "key": key_name,
-            "type": key_type,
-            "database": database_name,
-            "value": value,
-        }))
-        .map_err(|error| format!("Failed to format Redis key preview as JSON: {}", error))
-    })
+    serde_json::to_string_pretty(&json!({
+        "key": key_name,
+        "type": key_type,
+        "database": database_name,
+        "value": value,
+    }))
+    .map_err(|error| format!("Failed to format Redis key preview as JSON: {}", error))
 }
 
 fn parse_cluster_master_addresses(cluster_nodes: &str) -> Vec<(String, String)> {
