@@ -456,6 +456,7 @@ async fn send_inner(
                 body_bytes,
                 truncated,
                 timing,
+                json: None,
             }
         }
         Err(e) => failed(e, start.elapsed().as_millis()),

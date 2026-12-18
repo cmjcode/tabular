@@ -1699,6 +1699,8 @@ impl Tabular {
             if let Some(key) = open_jar {
                 super::http_cookies_ui::open(self, Some(&key));
             }
+            super::http_history_jobs::tick(self, idx);
+            super::http_preview_ui::tick(self, idx);
             rendered = true;
         }
         rendered
@@ -5923,6 +5925,7 @@ impl App for Tabular {
         super::ai_fix::render_ai_fix_window(self, ctx);
         super::history_harness_ui::render(self, ctx);
         super::http_cookies_ui::render(self, ctx);
+        super::http_diff_ui::render(self, ctx);
         super::http_import_ui::render(self, ctx);
 
         // Centralized, non-blocking toast notifications. Rendered last so they

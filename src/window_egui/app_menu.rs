@@ -193,6 +193,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Import API Collection…", "HTTP: Import Collection", None),
         Item("Show HTTP Variables", "HTTP: Show Variables", None),
         Item("Clear HTTP Session Variables", "HTTP: Clear Session Variables", None),
+        Item("Compare Last Two Responses", "HTTP: Compare Last Two Responses", None),
         Separator,
         Item("Install 'tabular' Command in PATH", "Shell Command: Install 'tabular' Command in PATH", None),
         Item("Uninstall 'tabular' Command from PATH", "Shell Command: Uninstall 'tabular' Command from PATH", None),
@@ -515,6 +516,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "HTTP: Clear Session Variables",
         "Forget the session variables of the active HTTP tab's collection",
+    ),
+    (
+        "HTTP: Compare Last Two Responses",
+        "Compare the two newest responses of the active HTTP request",
     ),
     (
         "Tests: Run Suite",
@@ -1006,6 +1011,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                 None => t.toasts.error("Open an HTTP request tab first"),
             }
         }
+        "HTTP: Compare Last Two Responses" => super::http_diff_ui::compare_last_two(t),
         "HTTP: Clear Session Variables" => {
             let idx = super::split_view::focused_tab_index(t);
             let scope = t
@@ -1329,6 +1335,26 @@ mod tests {
     }
 
     #[test]
+    fn compare_last_two_needs_two_responses() {
+        use crate::window_egui::split_view::tests::{Kind, add, fresh};
+        let mut t = fresh();
+        let idx = add(&mut t, Kind::Http);
+        crate::editor::switch_to_tab(&mut t, idx);
+        assert!(run_extra_command(
+            &mut t,
+            "HTTP: Compare Last Two Responses"
+        ));
+        assert!(
+            t.toasts
+                .messages()
+                .contains(&"Send this request twice to compare responses"),
+            "{:?}",
+            t.toasts.messages()
+        );
+        assert!(t.http_diff.is_none());
+    }
+
+    #[test]
     fn clear_session_variables_command_clears_scope() {
         use crate::http_script::scope_key;
         use crate::window_egui::split_view::tests::{Kind, add, fresh};
@@ -1350,6 +1376,7 @@ mod tests {
     }
 
     const NEW_COMMANDS: &[&str] = &[
+        "HTTP: Compare Last Two Responses",
         "HTTP: Import Collection",
         "HTTP: Show Variables",
         "HTTP: Clear Session Variables",

@@ -89,6 +89,8 @@ pub enum HttpResponseTab {
     Cookies,
     /// Hasil checks dan variabel yang disimpan dari script request.
     Checks,
+    /// Riwayat respons request ini.
+    History,
 }
 
 fn default_http_split_ratio() -> f32 {
@@ -150,6 +152,9 @@ pub struct HttpClientResponse {
     pub truncated: bool,
     /// Rincian waktu (DNS, connect + TLS, menunggu, unduh) bila terukur.
     pub timing: Option<crate::http_timing::RequestTiming>,
+    /// Body JSON yang sudah di-parse di thread kirim (≤ `MAX_TREE_BYTES`),
+    /// untuk tampilan pohon tanpa parsing di thread UI.
+    pub json: Option<Arc<serde_json::Value>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -343,6 +348,53 @@ pub struct HttpClientState {
     /// Nama environment kustom yang sedang diketik di popover.
     #[serde(skip)]
     pub env_new_name: String,
+
+    // ── Riwayat, diff, pohon JSON, pratinjau respons ─────────────────────────
+    /// Riwayat respons (terbaru di depan). `None` = belum dimuat.
+    #[serde(skip)]
+    pub history: Option<Vec<crate::http_history::HistoryEntry>>,
+    /// Entri dari respons terakhir, menunggu disimpan oleh pemanggil.
+    #[serde(skip)]
+    pub history_pending: Option<crate::http_history::HistoryEntry>,
+    /// Riwayat sedang dimuat dari disk.
+    #[serde(skip)]
+    pub history_loading: bool,
+    /// Index entri riwayat yang sedang ditampilkan di Body/Headers/Raw.
+    #[serde(skip)]
+    pub viewing_history: Option<usize>,
+    /// Entri riwayat yang dicentang untuk dibandingkan (`at_ms`).
+    #[serde(skip)]
+    pub history_checked: Vec<i64>,
+    /// Aksi riwayat yang diminta UI, dijalankan pemanggil yang punya `Tabular`.
+    #[serde(skip)]
+    pub history_action: Option<HistoryAction>,
+    /// Dialog konfirmasi "Clear History" sedang terbuka.
+    #[serde(skip)]
+    pub history_clear_confirm: bool,
+    /// Tampilan body: teks, pohon, atau pratinjau.
+    #[serde(skip)]
+    pub response_view: crate::data_table::json_tree::ResponseView,
+    /// Status lipatan dan pencarian pohon JSON body.
+    #[serde(skip)]
+    pub json_tree: crate::data_table::json_tree::JsonTreeState,
+    /// Body JSON respons terakhir yang sudah di-parse (thread kirim).
+    #[serde(skip)]
+    pub response_json: Option<Arc<serde_json::Value>>,
+    /// Pratinjau gambar/SVG/HTML respons terakhir.
+    #[serde(skip)]
+    pub preview: crate::http_preview::PreviewState,
+}
+
+/// Aksi riwayat respons dari panel, diproses `http_history_jobs::tick`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HistoryAction {
+    /// Hapus seluruh riwayat request ini (sudah dikonfirmasi user).
+    Clear,
+    /// Buka jendela diff: (lama, baru).
+    Compare(
+        Box<crate::http_history::HistoryEntry>,
+        Box<crate::http_history::HistoryEntry>,
+    ),
 }
 
 impl Default for HttpClientState {
@@ -414,6 +466,17 @@ impl Default for HttpClientState {
             env_popover_scope: None,
             env_adding_custom: false,
             env_new_name: String::new(),
+            history: None,
+            history_pending: None,
+            history_loading: false,
+            viewing_history: None,
+            history_checked: Vec::new(),
+            history_action: None,
+            history_clear_confirm: false,
+            response_view: Default::default(),
+            json_tree: Default::default(),
+            response_json: None,
+            preview: Default::default(),
         }
     }
 }

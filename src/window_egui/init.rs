@@ -747,6 +747,7 @@ impl super::Tabular {
             git: crate::window_egui::git_jobs::GitUiState::new(),
             http_client_prefs: Default::default(),
             cookies_window: None,
+            http_diff: None,
             http_import: Default::default(),
             repo_setup: Default::default(),
             multi_compare: Default::default(),

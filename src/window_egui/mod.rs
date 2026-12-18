@@ -59,7 +59,10 @@ pub mod history_harness_ui;
 pub mod history_panel;
 pub(crate) mod http_client_prefs;
 pub(crate) mod http_cookies_ui;
+pub(crate) mod http_diff_ui;
+pub(crate) mod http_history_jobs;
 pub(crate) mod http_import_ui;
+pub(crate) mod http_preview_ui;
 pub(crate) mod http_rules_ui;
 pub mod init;
 pub mod integration_test_extras;
@@ -953,6 +956,8 @@ pub struct Tabular {
     pub http_client_prefs: http_client_prefs::HttpClientPrefsState,
     /// Jendela Cookie Jar (None = tertutup).
     pub cookies_window: Option<http_cookies_ui::CookiesWindow>,
+    /// Jendela perbandingan dua respons HTTP (None = tertutup).
+    pub(crate) http_diff: Option<http_diff_ui::DiffWindow>,
     /// Import/ekspor collection HTTP: picker, dialog URL/ekspor, re-sync.
     pub(crate) http_import: http_import_ui::ImportUi,
     /// Repository setup otomatis (koneksi, API, diagram dari folder git) dan

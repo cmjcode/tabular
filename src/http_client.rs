@@ -1,3 +1,4 @@
+use crate::data_table::json_tree::ResponseView;
 use crate::models::structs::{
     CodeLang, HttpAuthType, HttpBodyType, HttpClientResponse, HttpClientState, HttpMethod,
     HttpRequestTab, HttpResponseTab,
@@ -3355,6 +3356,11 @@ fn render_response_panel(
             badge: Some(checks_failed),
             dot: checks_failed > 0,
         },
+        TabItem {
+            label: "History",
+            badge: state.history.as_ref().map(|h| h.len()),
+            dot: false,
+        },
     ];
     let active = match state.response_tab {
         HttpResponseTab::Body => 0,
@@ -3363,6 +3369,7 @@ fn render_response_panel(
         HttpResponseTab::Ai => 3,
         HttpResponseTab::Cookies => 4,
         HttpResponseTab::Checks => 5,
+        HttpResponseTab::History => 6,
     };
     let show_body_tools = matches!(state.response_tab, HttpResponseTab::Body);
     let match_count = if show_body_tools && !state.response_search.is_empty() {
@@ -3405,13 +3412,60 @@ fn render_response_panel(
             2 => HttpResponseTab::Raw,
             3 => HttpResponseTab::Ai,
             4 => HttpResponseTab::Cookies,
-            _ => HttpResponseTab::Checks,
+            5 => HttpResponseTab::Checks,
+            _ => HttpResponseTab::History,
         };
     }
     ui.add_space(8.0);
 
+    // Entri riwayat yang sedang dilihat menggantikan respons terbaru di tab
+    // Body/Headers/Raw.
+    let history_entry = state
+        .viewing_history
+        .and_then(|i| state.history.as_ref()?.get(i).cloned());
+    if history_entry.is_none() {
+        state.viewing_history = None;
+    }
+    if let Some(entry) = &history_entry
+        && matches!(
+            state.response_tab,
+            HttpResponseTab::Body | HttpResponseTab::Headers | HttpResponseTab::Raw
+        )
+    {
+        render_history_banner(ui, state, entry);
+    }
+
     match state.response_tab {
         HttpResponseTab::Body => {
+            if let Some(entry) = &history_entry {
+                let mut body: &str = entry.body.as_str();
+                w::render_code_view(
+                    ui,
+                    &mut body,
+                    CodeView {
+                        id_salt: "http_response_history_body_view",
+                        syntax: response_syntax(&entry.headers, &entry.body),
+                        wrap: state.response_wrap,
+                        hint: "",
+                        search: &state.response_search,
+                    },
+                );
+                return;
+            }
+            render_body_view_switch(ui, state);
+            match state.response_view {
+                ResponseView::Tree if state.response_json.is_some() => {
+                    render_response_tree(ui, state, toasts);
+                    return;
+                }
+                ResponseView::Preview
+                    if state.preview.kind != crate::http_preview::PreviewKind::None =>
+                {
+                    crate::window_egui::http_preview_ui::render_preview(ui, state);
+                    return;
+                }
+                _ => {}
+            }
             if state.response_body.is_empty() {
                 ui.add_space(24.0);
                 crate::window_egui::style::empty_state(
@@ -3435,9 +3489,15 @@ fn render_response_panel(
                 },
             );
         }
-        HttpResponseTab::Headers => render_response_headers(ui, state, toasts),
+        HttpResponseTab::Headers => match &history_entry {
+            Some(entry) => render_response_headers(ui, &entry.headers, toasts),
+            None => render_response_headers(ui, &state.response_headers, toasts),
+        },
         HttpResponseTab::Raw => {
-            let raw = raw_response_text(state);
+            let raw = match &history_entry {
+                Some(e) => raw_text(e.status, "", &e.headers, &e.body),
+                None => raw_response_text(state),
+            };
             let mut raw_ref: &str = raw.as_str();
             w::render_code_view(
                 ui,
@@ -3454,6 +3514,7 @@ fn render_response_panel(
         HttpResponseTab::Ai => render_ai_explanation(ui, state, ai),
         HttpResponseTab::Cookies => render_response_cookies(ui, state),
         HttpResponseTab::Checks => render_response_checks(ui, state),
+        HttpResponseTab::History => render_response_history(ui, state),
     }
 }
 
@@ -3905,33 +3966,360 @@ fn render_ai_explanation(ui: &mut egui::Ui, state: &mut HttpClientState, ai: &Ai
     }
 }
 
+// ─── Riwayat respons, pohon JSON ─────────────────────────────────────────────
+
+/// Satu baris daftar riwayat.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HistoryRow {
+    pub when: String,
+    pub status: String,
+    pub tone: crate::window_egui::style::Tone,
+    pub time: String,
+    pub size: String,
+}
+
+/// Waktu relatif: "just now", "5 min ago", "today 14:03", "yesterday 14:03",
+/// atau tanggal lengkap (zona waktu lokal).
+pub(crate) fn relative_when(at_ms: i64, now_ms: i64) -> String {
+    use chrono::{Local, TimeZone};
+    let age = now_ms.saturating_sub(at_ms);
+    if age < 60_000 {
+        return "just now".to_string();
+    }
+    if age < 60 * 60_000 {
+        return format!("{} min ago", age / 60_000);
+    }
+    let (Some(at), Some(now)) = (
+        Local.timestamp_millis_opt(at_ms).single(),
+        Local.timestamp_millis_opt(now_ms).single(),
+    ) else {
+        return String::new();
+    };
+    let days = (now.date_naive() - at.date_naive()).num_days();
+    let hm = at.format("%H:%M");
+    match days {
+        0 => format!("today {hm}"),
+        1 => format!("yesterday {hm}"),
+        _ => at.format("%Y-%m-%d %H:%M").to_string(),
+    }
+}
+
+/// Baris tampilan untuk daftar riwayat.
+pub(crate) fn history_rows(
+    entries: &[crate::http_history::HistoryEntry],
+    now_ms: i64,
+) -> Vec<HistoryRow> {
+    use crate::window_egui::style::Tone;
+    entries
+        .iter()
+        .map(|e| {
+            let (status, tone) = match (&e.error, e.status) {
+                (Some(_), _) => ("Error".to_string(), Tone::Danger),
+                (None, s) if s >= 500 => (s.to_string(), Tone::Danger),
+                (None, s) if s >= 300 => (s.to_string(), Tone::Warning),
+                (None, s) if s >= 200 => (s.to_string(), Tone::Success),
+                (None, s) => (s.to_string(), Tone::Muted),
+            };
+            HistoryRow {
+                when: relative_when(e.at_ms, now_ms),
+                status,
+                tone,
+                time: crate::http_client_widgets::format_duration(e.time_ms),
+                size: crate::http_client_widgets::format_bytes(e.size_bytes),
+            }
+        })
+        .collect()
+}
+
+/// Banner di atas Body/Headers/Raw saat entri riwayat yang ditampilkan.
+fn render_history_banner(
+    ui: &mut egui::Ui,
+    state: &mut HttpClientState,
+    entry: &crate::http_history::HistoryEntry,
+) {
+    use crate::window_egui::style::{self, Tone, tokens};
+    let ctx = ui.ctx().clone();
+    let when = relative_when(entry.at_ms, chrono::Utc::now().timestamp_millis());
+    style::ai_notice_frame(style::tone_color(&ctx, Tone::Info)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!(
+                    "{}  Showing a response from {when}",
+                    egui_icons::icons::ICON_HISTORY.codepoint
+                ))
+                .size(tokens::TEXT_SMALL),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Back to Latest").clicked() {
+                    state.viewing_history = None;
+                }
+            });
+        });
+    });
+    ui.add_space(tokens::SPACE_SM);
+}
+
+/// Pilihan tampilan body: Text | Tree (JSON) | Preview (gambar/SVG/HTML).
+fn render_body_view_switch(ui: &mut egui::Ui, state: &mut HttpClientState) {
+    use crate::window_egui::style::tokens;
+    let has_tree = state.response_json.is_some();
+    let has_preview = state.preview.kind != crate::http_preview::PreviewKind::None;
+    if !has_tree && !has_preview {
+        state.response_view = ResponseView::Text;
+        return;
+    }
+    let mut views = vec![(ResponseView::Text, "Text")];
+    if has_tree {
+        views.push((ResponseView::Tree, "Tree"));
+    }
+    if has_preview {
+        views.push((ResponseView::Preview, "Preview"));
+    }
+    let labels: Vec<&str> = views.iter().map(|(_, l)| *l).collect();
+    let selected = views
+        .iter()
+        .position(|(v, _)| *v == state.response_view)
+        .unwrap_or(0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = tokens::SPACE_SM;
+        if let Some(i) = crate::window_egui::preferences::segmented(ui, &labels, selected) {
+            state.response_view = views[i].0;
+        }
+        if state.response_view == ResponseView::Tree && has_tree {
+            if crate::window_egui::style::ai_icon_button(
+                ui,
+                egui_icons::icons::ICON_UNFOLD_MORE.codepoint,
+                "Expand All",
+            )
+            .clicked()
+            {
+                state.json_tree.collapsed.clear();
+            }
+            if crate::window_egui::style::ai_icon_button(
+                ui,
+                egui_icons::icons::ICON_UNFOLD_LESS.codepoint,
+                "Collapse All",
+            )
+            .clicked()
+                && let Some(v) = &state.response_json
+            {
+                state.json_tree.collapsed = crate::data_table::json_tree::expandable_paths(v);
+            }
+            crate::window_egui::style::render_search_field(
+                ui,
+                &mut state.json_tree.search,
+                "Search keys / values",
+                180.0,
+            );
+        }
+    });
+    ui.add_space(tokens::SPACE_SM);
+}
+
+/// Body JSON sebagai pohon yang bisa dilipat.
+fn render_response_tree(
+    ui: &mut egui::Ui,
+    state: &mut HttpClientState,
+    toasts: &mut crate::window_egui::notifications::ToastManager,
+) {
+    let Some(value) = state.response_json.clone() else {
+        return;
+    };
+    if let Some(text) = crate::data_table::json_tree::render_json_tree(
+        ui,
+        "http_response_json_tree",
+        &value,
+        &mut state.json_tree,
+    ) {
+        ui.ctx().copy_text(text);
+        toasts.success("Copied");
+    }
+}
+
+/// Tab History: daftar respons terakhir, centang untuk dibandingkan.
+fn render_response_history(ui: &mut egui::Ui, state: &mut HttpClientState) {
+    use crate::http_history::HistoryEntry;
+    use crate::models::structs::HistoryAction;
+    use crate::window_egui::style::{self, tokens};
+    let ctx = ui.ctx().clone();
+    let Some(entries) = state.history.clone() else {
+        ui.add_space(tokens::SPACE_XL);
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("Loading history…");
+        });
+        return;
+    };
+    if entries.is_empty() {
+        ui.add_space(tokens::SPACE_XL);
+        let subtitle = if state.saved_request_id.is_some() {
+            "No responses yet."
+        } else {
+            "Responses of unsaved requests are kept until the tab closes."
+        };
+        style::empty_state(
+            ui,
+            egui_icons::icons::ICON_HISTORY.codepoint,
+            "Response history",
+            subtitle,
+        );
+        return;
+    }
+    // Centang yang tidak lagi ada di daftar dibuang.
+    state
+        .history_checked
+        .retain(|at| entries.iter().any(|e| e.at_ms == *at));
+    let checked: Vec<&HistoryEntry> = entries
+        .iter()
+        .filter(|e| state.history_checked.contains(&e.at_ms))
+        .collect();
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = tokens::SPACE_SM;
+        let compare_label = format!("{}  Compare", egui_icons::icons::ICON_DIFFERENCE.codepoint);
+        let latest_label = format!(
+            "{}  Compare with Latest",
+            egui_icons::icons::ICON_DIFFERENCE.codepoint
+        );
+        if checked.len() == 2 {
+            if ui
+                .button(compare_label)
+                .on_hover_text("Compare the two checked responses")
+                .clicked()
+            {
+                // Daftar terbaru di depan: entri kedua yang lebih lama.
+                state.history_action = Some(HistoryAction::Compare(
+                    Box::new(checked[1].clone()),
+                    Box::new(checked[0].clone()),
+                ));
+            }
+        } else if checked.len() == 1 {
+            if ui
+                .button(latest_label)
+                .on_hover_text("Compare the checked response with the latest one")
+                .clicked()
+            {
+                state.history_action = Some(HistoryAction::Compare(
+                    Box::new(checked[0].clone()),
+                    Box::new(entries[0].clone()),
+                ));
+            }
+        } else {
+            ui.label(
+                egui::RichText::new("Check one or two responses to compare")
+                    .size(tokens::TEXT_SMALL)
+                    .color(style::theme_muted_text(&ctx)),
+            );
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .button(format!(
+                    "{}  Clear History",
+                    egui_icons::icons::ICON_DELETE_SWEEP.codepoint
+                ))
+                .clicked()
+            {
+                state.history_clear_confirm = true;
+            }
+        });
+    });
+    ui.add_space(tokens::SPACE_SM);
+
+    let rows = history_rows(&entries, chrono::Utc::now().timestamp_millis());
+    egui::ScrollArea::vertical()
+        .id_salt("http_response_history_scroll")
+        .auto_shrink([false; 2])
+        .show(ui, |ui| {
+            egui::Grid::new("http_response_history_grid")
+                .num_columns(5)
+                .spacing([tokens::SPACE_MD, tokens::SPACE_SM])
+                .striped(true)
+                .show(ui, |ui| {
+                    for (i, (entry, row)) in entries.iter().zip(rows.iter()).enumerate() {
+                        let mut on = state.history_checked.contains(&entry.at_ms);
+                        if ui.checkbox(&mut on, "").changed() {
+                            if on {
+                                state.history_checked.push(entry.at_ms);
+                                // Paling banyak dua yang dicentang.
+                                if state.history_checked.len() > 2 {
+                                    state.history_checked.remove(0);
+                                }
+                            } else {
+                                state.history_checked.retain(|a| *a != entry.at_ms);
+                            }
+                        }
+                        let viewing = state.viewing_history == Some(i);
+                        if ui
+                            .selectable_label(viewing, &row.when)
+                            .on_hover_text("Show this response in Body, Headers and Raw")
+                            .clicked()
+                        {
+                            state.viewing_history = Some(i);
+                            state.response_tab = HttpResponseTab::Body;
+                        }
+                        style::pill(ui, None, &row.status, style::tone_color(&ctx, row.tone));
+                        ui.label(egui::RichText::new(&row.time).size(tokens::TEXT_SMALL));
+                        ui.label(egui::RichText::new(&row.size).size(tokens::TEXT_SMALL));
+                        ui.end_row();
+                    }
+                });
+        });
+
+    if state.history_clear_confirm {
+        match style::confirm_dialog_with(
+            &ctx,
+            "http_history_clear",
+            &style::ConfirmSpec {
+                title: "Clear response history for this request?",
+                body: "All saved responses of this request are deleted.",
+                action_label: "Clear History",
+                tone: style::ConfirmTone::Destructive,
+                irreversible: true,
+            },
+        ) {
+            style::ConfirmChoice::Pending => {}
+            style::ConfirmChoice::Confirmed => {
+                state.history_clear_confirm = false;
+                state.history_action = Some(HistoryAction::Clear);
+            }
+            style::ConfirmChoice::Cancelled => state.history_clear_confirm = false,
+        }
+    }
+}
+
 /// Response lengkap dalam format mirip wire: status line, header, baris
 /// kosong, lalu body.
 fn raw_response_text(state: &HttpClientState) -> String {
-    let mut out = format!(
-        "HTTP {} {}\n",
+    raw_text(
         state.response_status.unwrap_or(0),
-        state.response_status_text
-    );
-    for (k, v) in &state.response_headers {
+        &state.response_status_text,
+        &state.response_headers,
+        &state.response_body,
+    )
+}
+
+fn raw_text(status: u16, status_text: &str, headers: &[(String, String)], body: &str) -> String {
+    let mut out = format!("HTTP {} {}\n", status, status_text);
+    for (k, v) in headers {
         out.push_str(k);
         out.push_str(": ");
         out.push_str(v);
         out.push('\n');
     }
     out.push('\n');
-    out.push_str(&state.response_body);
+    out.push_str(body);
     out
 }
 
 fn render_response_headers(
     ui: &mut egui::Ui,
-    state: &HttpClientState,
+    headers: &[(String, String)],
     toasts: &mut crate::window_egui::notifications::ToastManager,
 ) {
     use crate::window_egui::style;
     let ctx = ui.ctx().clone();
-    if state.response_headers.is_empty() {
+    if headers.is_empty() {
         ui.add_space(24.0);
         crate::window_egui::style::empty_state(
             ui,
@@ -3951,7 +4339,7 @@ fn render_response_headers(
                 .spacing([18.0, 6.0])
                 .striped(true)
                 .show(ui, |ui| {
-                    for (k, v) in &state.response_headers {
+                    for (k, v) in headers {
                         ui.label(
                             egui::RichText::new(k)
                                 .family(egui::FontFamily::Monospace)
@@ -4180,6 +4568,9 @@ fn execute_request(state: &mut HttpClientState, net: &crate::http_send::HttpNet)
     state.response_error = None;
     state.request_started = Some(std::time::Instant::now());
     state.last_script = None;
+    state.response_json = None;
+    state.preview = Default::default();
+    state.viewing_history = None;
 
     // Script "Before send" (bukan untuk tab langkah suite: editor langkah
     // yang memegang extract dan assertion di sana).
@@ -4203,7 +4594,8 @@ fn execute_request(state: &mut HttpClientState, net: &crate::http_send::HttpNet)
         if keep && let Err(e) = crate::http_cookies::load_stored(&jars, &jar_key) {
             crate::persist_notice::report("http_cookies", crate::persist_notice::Level::Warning, e);
         }
-        let resp = crate::http_send::send_blocking_with(&ctx, spec);
+        let mut resp = crate::http_send::send_blocking_with(&ctx, spec);
+        resp.json = parse_json_for_tree(&resp);
         if keep && let Some(jar) = &ctx.jar {
             crate::http_cookies::persist_or_report(&jar_key, jar);
         }
@@ -4275,7 +4667,61 @@ fn render_timing_breakdown(ui: &mut egui::Ui, timing: &crate::http_timing::Reque
     );
 }
 
+/// Parse body JSON untuk tampilan pohon (dipanggil di thread kirim). Body di
+/// atas `MAX_TREE_BYTES`, bukan JSON, atau respons error → `None`.
+fn parse_json_for_tree(resp: &HttpClientResponse) -> Option<Arc<serde_json::Value>> {
+    if resp.error.is_some() || resp.body.len() > crate::data_table::json_tree::MAX_TREE_BYTES {
+        return None;
+    }
+    let trimmed = resp.body.trim_start();
+    if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
+        return None;
+    }
+    serde_json::from_str::<serde_json::Value>(trimmed)
+        .ok()
+        .map(Arc::new)
+}
+
 fn apply_response(state: &mut HttpClientState, resp: HttpClientResponse) {
+    // Entri riwayat dibuat dari respons asli (disamarkan di `entry_from`);
+    // tab langkah suite tidak mencatat riwayat.
+    if state.test_step.is_none() {
+        state.history_pending = Some(crate::http_history::entry_from(
+            state.method.label(),
+            &state.url,
+            &resp,
+            chrono::Utc::now().timestamp_millis(),
+        ));
+    }
+    state.viewing_history = None;
+    state.json_tree = crate::data_table::json_tree::JsonTreeState {
+        collapsed: resp
+            .json
+            .as_deref()
+            .map(crate::data_table::json_tree::nested_paths)
+            .unwrap_or_default(),
+        search: std::mem::take(&mut state.json_tree.search),
+    };
+    state.response_json = resp.json.clone();
+    state.preview = crate::http_preview::PreviewState {
+        kind: crate::http_preview::preview_kind(
+            &resp.headers,
+            resp.body_bytes.as_deref().map(|b| b.as_slice()),
+            &resp.body,
+        ),
+        token: crate::http_preview::next_token(),
+        ..Default::default()
+    };
+    if state.response_json.is_none()
+        && state.response_view == crate::data_table::json_tree::ResponseView::Tree
+    {
+        state.response_view = crate::data_table::json_tree::ResponseView::Text;
+    }
+    if state.preview.kind == crate::http_preview::PreviewKind::None
+        && state.response_view == crate::data_table::json_tree::ResponseView::Preview
+    {
+        state.response_view = crate::data_table::json_tree::ResponseView::Text;
+    }
     state.is_loading = false;
     state.response_receiver = None;
     state.request_started = None;
@@ -5149,6 +5595,102 @@ mod tests {
         );
         assert_eq!(state.env_vars.get("tok").map(String::as_str), Some("x"));
         assert_eq!(state.last_script.as_ref().map(|o| o.failed()), Some(0));
+    }
+
+    #[test]
+    fn apply_response_queues_history_entry() {
+        let mut state = HttpClientState {
+            url: "https://h/login?token=t".into(),
+            method: HttpMethod::POST,
+            viewing_history: Some(3),
+            ..Default::default()
+        };
+        let resp = HttpClientResponse {
+            status: 200,
+            body: r#"{"access_token":"abc","items":[{"a":1}]}"#.into(),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            json: Some(Arc::new(
+                serde_json::json!({"access_token":"abc","items":[{"a":1}]}),
+            )),
+            ..Default::default()
+        };
+        apply_response(&mut state, resp.clone());
+        let e = state.history_pending.take().expect("entry queued");
+        assert_eq!(e.method, "POST");
+        assert_eq!(e.status, 200);
+        assert!(!e.body.contains("abc"));
+        assert!(!e.url.contains("token=t"));
+        assert_eq!(state.viewing_history, None);
+        assert!(state.response_json.is_some());
+        assert!(state.json_tree.collapsed.contains("$.items"));
+
+        // Tab langkah suite tidak mencatat riwayat.
+        let mut step = HttpClientState {
+            test_step: Some(Default::default()),
+            ..Default::default()
+        };
+        apply_response(&mut step, resp);
+        assert!(step.history_pending.is_none());
+    }
+
+    #[test]
+    fn parse_json_for_tree_only_for_json_bodies() {
+        let r = |body: &str| HttpClientResponse {
+            body: body.into(),
+            ..Default::default()
+        };
+        assert!(parse_json_for_tree(&r(" {\"a\":1}")).is_some());
+        assert!(parse_json_for_tree(&r("<html>")).is_none());
+        assert!(parse_json_for_tree(&r("{broken")).is_none());
+        let big = format!(
+            "[{}]",
+            "1,".repeat(crate::data_table::json_tree::MAX_TREE_BYTES / 2) + "1"
+        );
+        assert!(parse_json_for_tree(&r(&big)).is_none());
+    }
+
+    #[test]
+    fn history_rows_tone_and_labels() {
+        use crate::window_egui::style::Tone;
+        let now = 1_800_000_000_000i64;
+        let entry =
+            |at_ms: i64, status: u16, error: Option<&str>| crate::http_history::HistoryEntry {
+                at_ms,
+                method: "GET".into(),
+                url: "https://h/".into(),
+                status,
+                error: error.map(String::from),
+                time_ms: 1500,
+                size_bytes: 2048,
+                headers: Vec::new(),
+                body: String::new(),
+                body_truncated: false,
+            };
+        let rows = history_rows(
+            &[
+                entry(now - 5_000, 200, None),
+                entry(now - 5 * 60_000, 302, None),
+                entry(now - 10 * 60_000, 404, None),
+                entry(now - 24 * 3_600_000, 503, None),
+                entry(now - 30 * 60_000, 0, Some("timeout")),
+            ],
+            now,
+        );
+        assert_eq!(rows[0].when, "just now");
+        assert_eq!(rows[0].tone, Tone::Success);
+        assert_eq!(rows[0].status, "200");
+        assert_eq!(rows[1].when, "5 min ago");
+        assert_eq!(rows[1].tone, Tone::Warning);
+        assert_eq!(rows[2].tone, Tone::Warning);
+        assert!(rows[3].when.starts_with("yesterday "), "{}", rows[3].when);
+        assert_eq!(rows[3].tone, Tone::Danger);
+        assert_eq!(rows[4].status, "Error");
+        assert_eq!(rows[4].tone, Tone::Danger);
+        assert_eq!(
+            rows[0].time,
+            crate::http_client_widgets::format_duration(1500)
+        );
+        assert_eq!(rows[0].size, crate::http_client_widgets::format_bytes(2048));
     }
 
     #[test]

@@ -971,6 +971,14 @@ pub fn apply_saved_request(saved: &SavedRequest, state: &mut HttpClientState) {
     state.response_error = None;
     state.is_loading = false;
     state.response_receiver = None;
+    // Riwayat milik request ini dimuat ulang dari disk pada frame berikutnya.
+    state.history = None;
+    state.history_pending = None;
+    state.history_loading = false;
+    state.viewing_history = None;
+    state.history_checked.clear();
+    state.response_json = None;
+    state.preview = Default::default();
 }
 
 /// Snapshot the current `HttpClientState` into a new `SavedRequest`.
