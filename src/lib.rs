@@ -105,6 +105,7 @@ pub mod http_send;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod http_test_cli;
 pub mod http_test_codefix;
+pub mod http_test_control;
 pub mod http_test_db;
 pub mod http_test_findings;
 pub mod http_test_jsonpath;
