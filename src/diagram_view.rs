@@ -1166,6 +1166,15 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
     if rail.action.is_some() {
         action = rail.action.take();
     }
+    // Perintah dari menu bar / command palette (lihat `diagram_commands`).
+    if !state.pending_commands.is_empty() {
+        let view_size = ui.available_rect_before_wrap().size();
+        for cmd in std::mem::take(&mut state.pending_commands) {
+            if let Some(a) = crate::diagram_commands::apply_to_action(state, cmd, view_size) {
+                action = Some(a);
+            }
+        }
+    }
     let rect = ui.available_rect_before_wrap();
     // Semua gambar & interaksi dibatasi ke area diagram, supaya node/group
     // yang digeser ke atas tidak menutupi tab bar.
@@ -1297,7 +1306,22 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
     note_card_rects.extend(crate::diagram_endpoints_view::last_scroll_rect(ui));
 
     // Zoom & Shortcut Input Handling
+    let mut key_command: Option<crate::diagram_commands::DiagramCommand> = None;
     ui.input_mut(|i| {
+        // Undo/redo kanvas; saat mengetik, Cmd+Z milik field teks.
+        if !typing {
+            use crate::diagram_commands::DiagramCommand;
+            // Cmd+Shift+Z dicek dulu: Cmd+Z tanpa Shift juga cocok dengan Shift.
+            if i.consume_key(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                egui::Key::Z,
+            ) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)
+            {
+                key_command = Some(DiagramCommand::Redo);
+            } else if i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z) {
+                key_command = Some(DiagramCommand::Undo);
+            }
+        }
         // Toggle Hand Tool (H) & Switch to Select (V / Esc)
         if !typing {
             if i.consume_key(egui::Modifiers::NONE, egui::Key::H) {
@@ -1389,6 +1413,12 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
             }
         }
     });
+
+    if let Some(cmd) = key_command
+        && let Some(a) = crate::diagram_commands::apply_to_action(state, cmd, rect.size())
+    {
+        action = Some(a);
+    }
 
     let is_hand_mode = state.hand_tool || space_held;
 
@@ -3333,6 +3363,34 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                     .clicked()
                 {
                     state.hand_tool = !state.hand_tool;
+                }
+
+                ui.separator();
+
+                // --- Undo / Redo ---
+                let mut toolbar_command = None;
+                ui.add_enabled_ui(state.history.can_undo(), |ui| {
+                    if toolbar_square_button(ui, egui_icons::icons::ICON_UNDO.codepoint, "Undo", false)
+                        .on_hover_text("Undo (Cmd+Z)")
+                        .on_disabled_hover_text("Nothing to undo")
+                        .clicked()
+                    {
+                        toolbar_command = Some(crate::diagram_commands::DiagramCommand::Undo);
+                    }
+                });
+                ui.add_enabled_ui(state.history.can_redo(), |ui| {
+                    if toolbar_square_button(ui, egui_icons::icons::ICON_REDO.codepoint, "Redo", false)
+                        .on_hover_text("Redo (Cmd+Shift+Z)")
+                        .on_disabled_hover_text("Nothing to redo")
+                        .clicked()
+                    {
+                        toolbar_command = Some(crate::diagram_commands::DiagramCommand::Redo);
+                    }
+                });
+                if let Some(cmd) = toolbar_command
+                    && let Some(a) = crate::diagram_commands::apply_to_action(state, cmd, rect.size())
+                {
+                    action = Some(a);
                 }
 
                 ui.separator();
@@ -9556,6 +9614,94 @@ mod tests {
         let mut history = std::mem::take(&mut state.history);
         assert!(history.undo(&mut state));
         assert_eq!(state.nodes[0].pos, start_pos);
+    }
+
+    fn cmd_key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// Cmd+Z membatalkan perubahan terakhir; Cmd+Shift+Z mengulanginya.
+    #[test]
+    fn cmd_z_undoes_last_change() {
+        let ctx = egui::Context::default();
+        let mut state = history_fixture();
+        history_step(&ctx, &mut state, 1.0, vec![]);
+        let start = state.nodes[0].pos;
+        state.nodes[0].pos = start + egui::vec2(50.0, 0.0);
+        state.save_requested = true;
+        // Frame kosong: perubahan dicommit sebagai langkah undo.
+        history_step(&ctx, &mut state, 2.0, vec![]);
+        assert!(state.history.can_undo());
+        history_step(
+            &ctx,
+            &mut state,
+            3.0,
+            vec![cmd_key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(state.nodes[0].pos, start);
+        history_step(
+            &ctx,
+            &mut state,
+            4.0,
+            vec![cmd_key(
+                egui::Key::Z,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            )],
+        );
+        assert_eq!(state.nodes[0].pos, start + egui::vec2(50.0, 0.0));
+    }
+
+    /// Selama field teks fokus (search box), Cmd+Z milik field itu.
+    #[test]
+    fn cmd_z_is_ignored_while_typing() {
+        let ctx = egui::Context::default();
+        let mut state = history_fixture();
+        history_step(&ctx, &mut state, 1.0, vec![]);
+        let start = state.nodes[0].pos;
+        state.nodes[0].pos = start + egui::vec2(50.0, 0.0);
+        state.save_requested = true;
+        history_step(&ctx, &mut state, 2.0, vec![]);
+        assert!(state.history.can_undo());
+        // Search box kosong merebut fokus saat dibuka.
+        state.show_search = true;
+        history_step(&ctx, &mut state, 3.0, vec![]);
+        history_step(&ctx, &mut state, 4.0, vec![]);
+        assert!(
+            ctx.memory(|m| m.focused().is_some()),
+            "search field focused"
+        );
+        history_step(
+            &ctx,
+            &mut state,
+            5.0,
+            vec![cmd_key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(state.nodes[0].pos, start + egui::vec2(50.0, 0.0));
+        assert!(state.history.can_undo());
+    }
+
+    /// Perintah dari menu/palette diantrekan dan dijalankan frame berikutnya.
+    #[test]
+    fn pending_commands_run_on_next_frame() {
+        let ctx = egui::Context::default();
+        let mut state = history_fixture();
+        history_step(&ctx, &mut state, 1.0, vec![]);
+        let start = state.nodes[0].pos;
+        state.nodes[0].pos = start + egui::vec2(50.0, 0.0);
+        state.save_requested = true;
+        history_step(&ctx, &mut state, 2.0, vec![]);
+        state
+            .pending_commands
+            .push(crate::diagram_commands::DiagramCommand::Undo);
+        history_step(&ctx, &mut state, 3.0, vec![]);
+        assert!(state.pending_commands.is_empty());
+        assert_eq!(state.nodes[0].pos, start);
     }
 
     /// Impor JSON mengganti dokumen tapi riwayat tetap: impor = satu langkah undo.
