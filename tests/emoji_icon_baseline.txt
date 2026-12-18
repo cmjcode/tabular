@@ -4,7 +4,7 @@
 # egui_icons::icons::ICON_* (lihat tabel pemetaan di
 # docs/superpowers/plans/2026-12-18-wave-1e-design-system.md).
 # Buat ulang: cargo test --test ui_glyph_coverage -- --ignored --nocapture
-# total 563 in 49 files
+# total 559 in 48 files
 src/backup_restore.rs 2
 src/connection/sql.rs 1
 src/data_table/filter_sort.rs 2
@@ -43,7 +43,6 @@ src/window_egui/ai_cli_settings.rs 1
 src/window_egui/ai_history_ui.rs 1
 src/window_egui/app_impl.rs 32
 src/window_egui/git_review_view.rs 3
-src/window_egui/notifications.rs 4
 src/window_egui/preferences.rs 3
 src/window_egui/query_stats_ui.rs 2
 src/window_egui/render_dialogs.rs 16

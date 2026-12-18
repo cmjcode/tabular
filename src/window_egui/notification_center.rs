@@ -3,31 +3,8 @@
 //! menyimpan pesan yang sudah hilang dari layar.
 
 use eframe::egui;
-use egui_icons::icons;
 
 use super::Tabular;
-use super::notifications::ToastKind;
-
-fn kind_icon(kind: ToastKind) -> (&'static str, egui::Color32) {
-    match kind {
-        ToastKind::Success => (
-            icons::ICON_CHECK_CIRCLE.codepoint,
-            egui::Color32::from_rgb(34, 160, 90),
-        ),
-        ToastKind::Error => (
-            icons::ICON_ALERT_CIRCLE.codepoint,
-            egui::Color32::from_rgb(200, 64, 64),
-        ),
-        ToastKind::Warning => (
-            icons::ICON_ALERT.codepoint,
-            egui::Color32::from_rgb(200, 150, 40),
-        ),
-        ToastKind::Info => (
-            icons::ICON_INFORMATION_OUTLINE.codepoint,
-            egui::Color32::from_rgb(70, 120, 200),
-        ),
-    }
-}
 
 /// Isi panel Notifications: daftar terbaru dulu dan tombol Clear.
 pub(crate) fn render_notification_center(t: &mut Tabular, ui: &mut egui::Ui) {
@@ -52,7 +29,7 @@ pub(crate) fn render_notification_center(t: &mut Tabular, ui: &mut egui::Ui) {
         .auto_shrink([false, true])
         .show(ui, |ui| {
             for record in t.toasts.history() {
-                let (icon, color) = kind_icon(record.kind);
+                let (icon, color) = (record.kind.icon(), record.kind.accent(ui.ctx()));
                 let time = chrono::DateTime::<chrono::Local>::from(record.at)
                     .format("%H:%M:%S")
                     .to_string();

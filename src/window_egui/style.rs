@@ -1107,8 +1107,8 @@ pub fn render_close_icon_button(ui: &mut egui::Ui) -> egui::Response {
         ui.painter().text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
-            "×",
-            egui::FontId::proportional(15.0),
+            egui_icons::icons::ICON_CLOSE.codepoint,
+            egui::FontId::proportional(tokens::ICON_INLINE),
             icon_color,
         );
     }

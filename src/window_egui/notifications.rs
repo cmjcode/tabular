@@ -30,22 +30,30 @@ pub enum ToastKind {
 }
 
 impl ToastKind {
-    fn icon(self) -> &'static str {
+    /// Ikon dari font ikon; sama untuk toast dan riwayat notifikasi.
+    pub(crate) fn icon(self) -> &'static str {
+        use egui_icons::icons;
         match self {
-            ToastKind::Success => "✅",
-            ToastKind::Error => "⛔",
-            ToastKind::Warning => "⚠",
-            ToastKind::Info => "ℹ",
+            ToastKind::Success => icons::ICON_CHECK_CIRCLE.codepoint,
+            ToastKind::Error => icons::ICON_ALERT_CIRCLE.codepoint,
+            ToastKind::Warning => icons::ICON_ALERT.codepoint,
+            ToastKind::Info => icons::ICON_INFORMATION_OUTLINE.codepoint,
         }
     }
 
-    fn accent(self) -> egui::Color32 {
+    pub(crate) fn tone(self) -> super::style::Tone {
+        use super::style::Tone;
         match self {
-            ToastKind::Success => egui::Color32::from_rgb(34, 160, 90),
-            ToastKind::Error => egui::Color32::from_rgb(200, 64, 64),
-            ToastKind::Warning => egui::Color32::from_rgb(200, 150, 40),
-            ToastKind::Info => egui::Color32::from_rgb(70, 120, 200),
+            ToastKind::Success => Tone::Success,
+            ToastKind::Error => Tone::Danger,
+            ToastKind::Warning => Tone::Warning,
+            ToastKind::Info => Tone::Info,
         }
+    }
+
+    /// Warna aksen mengikuti tema (lewat `style::Tone`).
+    pub(crate) fn accent(self, ctx: &egui::Context) -> egui::Color32 {
+        super::style::tone_color(ctx, self.tone())
     }
 
     /// Default time a toast stays before auto-dismissing. Errors are sticky so
@@ -234,7 +242,7 @@ impl ToastManager {
             .show(ctx, |ui| {
                 ui.set_max_width(380.0);
                 for (idx, toast) in self.toasts.iter().enumerate() {
-                    let accent = toast.kind.accent();
+                    let accent = toast.kind.accent(ctx);
                     let dark = ui.visuals().dark_mode;
                     let toast_bg = if dark {
                         egui::Color32::from_rgb(26, 28, 35)
@@ -244,7 +252,7 @@ impl ToastManager {
                     let frame = egui::Frame::new()
                         .fill(toast_bg)
                         .stroke(egui::Stroke::new(1.0, accent))
-                        .corner_radius(8.0)
+                        .corner_radius(super::style::tokens::RADIUS_LG)
                         .shadow(egui::Shadow {
                             offset: [0, 4],
                             blur: 12,
@@ -264,8 +272,11 @@ impl ToastManager {
                                     .strong(),
                             );
                             ui.add(
-                                egui::Label::new(egui::RichText::new(&toast.message).size(13.0))
-                                    .wrap(),
+                                egui::Label::new(
+                                    egui::RichText::new(&toast.message)
+                                        .size(super::style::tokens::TEXT_BODY),
+                                )
+                                .wrap(),
                             );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                                 if super::style::render_close_icon_button(ui).clicked() {
@@ -288,6 +299,34 @@ impl ToastManager {
 #[cfg(test)]
 mod history_tests {
     use super::*;
+
+    #[test]
+    fn toast_icons_come_from_icon_font() {
+        let kinds = [
+            ToastKind::Success,
+            ToastKind::Error,
+            ToastKind::Warning,
+            ToastKind::Info,
+        ];
+        for k in kinds {
+            assert!(
+                k.icon().chars().all(|c| {
+                    let u = c as u32;
+                    (0xE000..=0xF8FF).contains(&u) || (0xF0000..=0xFFFFD).contains(&u)
+                }),
+                "{k:?} icon is not from the icon font"
+            );
+        }
+        let mut icons: Vec<&str> = kinds.iter().map(|k| k.icon()).collect();
+        icons.sort();
+        icons.dedup();
+        assert_eq!(icons.len(), 4);
+        let ctx = egui::Context::default();
+        assert_eq!(
+            ToastKind::Error.accent(&ctx),
+            crate::window_egui::style::theme_danger(&ctx)
+        );
+    }
 
     #[test]
     fn history_keeps_newest_first_and_caps() {
