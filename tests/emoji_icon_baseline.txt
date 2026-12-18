@@ -6,7 +6,7 @@
 # Sisa sidebar_tree.rs (5): awalan emoji yang dibuang oleh
 # sanitize_display_table_name (parser nama, bukan ikon).
 # Buat ulang: cargo test --test ui_glyph_coverage -- --ignored --nocapture
-# total 276 in 36 files
+# total 273 in 36 files
 src/backup_restore.rs 2
 src/connection/sql.rs 1
 src/diagram_repo.rs 2
@@ -37,7 +37,7 @@ src/window_egui/app_impl.rs 25
 src/window_egui/git_review_view.rs 3
 src/window_egui/preferences.rs 3
 src/window_egui/query_stats_ui.rs 2
-src/window_egui/render_dialogs.rs 15
+src/window_egui/render_dialogs.rs 12
 src/window_egui/search.rs 5
 src/window_egui/sidebar_tree.rs 5
 src/window_egui/sync_tick.rs 2
