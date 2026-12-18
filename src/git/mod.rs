@@ -14,6 +14,7 @@ pub mod history;
 pub mod history_ops;
 pub mod log;
 pub mod ops;
+pub mod patch;
 pub mod refs;
 pub mod repos;
 pub mod review;
