@@ -2763,6 +2763,17 @@ impl Tabular {
                 rendered_compare = true;
             }
 
+            // Tab Migrations.
+            if !rendered_compare
+                && self
+                    .query_tabs
+                    .get(self.active_tab_index)
+                    .is_some_and(|t| t.migrations_state.is_some())
+            {
+                crate::window_egui::migrations_ui::render_active_tab(self, ui);
+                rendered_compare = true;
+            }
+
             // Tab Welcome.
             if !rendered_compare
                 && self

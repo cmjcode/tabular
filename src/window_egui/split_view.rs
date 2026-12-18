@@ -56,6 +56,7 @@ pub(crate) fn pane_capable(tab: &QueryTab) -> bool {
         || tab.schema_compare_state.is_some()
         || tab.integration_test_state.is_some()
         || tab.security_audit_state.is_some()
+        || tab.migrations_state.is_some()
 }
 
 /// Index tab panel kanan, atau None bila id hilang, sama dengan tab aktif, atau bukan pane-capable.
@@ -449,6 +450,8 @@ fn render_secondary_pane(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
             crate::window_egui::integration_test_ui::render_tab(t, ui, idx);
         } else if tab.security_audit_state.is_some() {
             crate::window_egui::security_audit_ui::render_tab(t, ui, idx);
+        } else if tab.migrations_state.is_some() {
+            crate::window_egui::migrations_ui::render_tab(t, ui, idx);
         } else if tab.file_viewer_state.is_some() {
             crate::window_egui::file_viewer_ui::render_tab(t, ui, idx);
         }

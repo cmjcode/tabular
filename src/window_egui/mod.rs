@@ -62,6 +62,7 @@ pub mod init;
 pub mod integration_test_jobs;
 pub mod integration_test_quick;
 pub mod integration_test_ui;
+pub mod migrations_ui;
 mod mongo_sample_jobs;
 pub mod multi_compare_jobs;
 pub mod multi_compare_ui;

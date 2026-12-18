@@ -2113,6 +2113,8 @@ pub struct QueryTab {
     pub security_audit_state: Option<crate::window_egui::security_audit_ui::SecurityAuditTabState>,
     /// Tab Project Home satu project.
     pub project_home_state: Option<crate::window_egui::project_home_ui::ProjectHomeTabState>,
+    /// Tab Migrations satu project.
+    pub migrations_state: Option<crate::window_egui::migrations_ui::MigrationsTabState>,
     /// Tab Welcome (tidak pernah disimpan ke sesi).
     pub welcome_state: Option<crate::window_egui::welcome_ui::WelcomeTabState>,
 
@@ -3330,6 +3332,7 @@ mod tests {
             file_viewer_state: None,
             security_audit_state: None,
             project_home_state: None,
+            migrations_state: None,
             welcome_state: None,
             tx_mode: false,
             tx_active: false,

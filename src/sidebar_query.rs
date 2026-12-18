@@ -573,6 +573,7 @@ pub(crate) fn open_query_file(
         file_viewer_state: None,
         security_audit_state: None,
         project_home_state: None,
+        migrations_state: None,
         welcome_state: None,
         tx_mode: false,
         tx_active: false,

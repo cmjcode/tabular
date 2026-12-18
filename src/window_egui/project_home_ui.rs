@@ -109,16 +109,58 @@ pub fn reload(t: &mut Tabular, project_id: &str) {
     };
     let catalog = project_catalog(t, &p);
     let id = p.id.clone();
+    let migration_dir = crate::migrations::migrations_root(
+        &crate::directory::get_query_dir(),
+        Some(&p.query_folder),
+    );
+    // Hanya koneksi yang sudah tersambung: Project Home tidak membuka
+    // koneksi baru (mis. ke Production) hanya untuk menghitung migrasi.
+    let endpoints: Vec<(i64, String, crate::data_transfer::catalog::Endpoint)> = p
+        .member_connections(&t.connections)
+        .into_iter()
+        .filter(|c| crate::data_transfer::catalog::supports_sql(&c.connection_type))
+        .filter_map(|c| c.id.map(|id| (id, c.name.clone())))
+        .filter(|(id, _)| t.connection_pools.contains_key(id))
+        .filter_map(|(id, name)| t.transfer_endpoint(id, "").map(|ep| (id, name, ep)))
+        .collect();
     let started = t.spawn_then_once(
         job_key(&id),
         {
             let id = id.clone();
             async move {
-                tokio::task::spawn_blocking(move || {
-                    project_home::summarize(&project_home::load_inputs(&id, catalog))
+                let dir = migration_dir.clone();
+                let (mut home, files) = tokio::task::spawn_blocking(move || {
+                    let home = project_home::summarize(&project_home::load_inputs(&id, catalog));
+                    let files = crate::migrations::files::list(&dir).map(|f| f.len());
+                    (home, files)
                 })
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+                home.migration_files = files.as_ref().ok().copied();
+                if files.is_ok_and(|n| n > 0) {
+                    for (connection_id, connection, ep) in endpoints {
+                        let status = tokio::time::timeout(
+                            std::time::Duration::from_secs(10),
+                            crate::migrations::run::load_status(&ep, &migration_dir),
+                        )
+                        .await;
+                        match status {
+                            Ok(Ok(report)) => home.migrations.push(project_home::MigrationLine {
+                                connection_id,
+                                connection,
+                                pending: report.pending_count(),
+                                blocked: report.blocking.is_some(),
+                            }),
+                            Ok(Err(e)) => {
+                                log::debug!("[PROJECT_HOME] migration status of {connection}: {e}")
+                            }
+                            Err(_) => log::debug!(
+                                "[PROJECT_HOME] migration status of {connection} timed out"
+                            ),
+                        }
+                    }
+                }
+                Ok::<_, String>(home)
             }
         },
         {
@@ -210,6 +252,7 @@ enum HomeAction {
     OpenAudit,
     OpenDataHealth,
     GenerateTests,
+    OpenMigrations(Option<i64>),
 }
 
 fn snapshot(t: &Tabular, project_id: &str) -> Option<Snapshot> {
@@ -285,12 +328,13 @@ pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
             ui.add_space(8.0);
             header(ui, &snap, &mut acts);
             ui.add_space(8.0);
-            let cards: [fn(&mut egui::Ui, &Snapshot, &mut Vec<HomeAction>); 7] = [
+            let cards: [fn(&mut egui::Ui, &Snapshot, &mut Vec<HomeAction>); 8] = [
                 connections_card,
                 repos_card,
                 suites_card,
                 audit_card,
                 checks_card,
+                migrations_card,
                 untested_card,
                 activity_card,
             ];
@@ -336,6 +380,11 @@ fn apply(t: &mut Tabular, ctx: &egui::Context, project_id: &str, act: HomeAction
         HomeAction::OpenDataHealth => super::data_health_ui::open_for_project(t, ctx, project_id),
         HomeAction::GenerateTests => {
             super::integration_test_ui::open_for_project(t, Some(project_id.to_string()))
+        }
+        HomeAction::OpenMigrations(conn) => {
+            if !super::migrations_ui::open_for(t, project_id, conn, None) {
+                t.toasts.error("The project no longer exists");
+            }
         }
     }
 }
@@ -537,6 +586,35 @@ fn checks_card(ui: &mut egui::Ui, snap: &Snapshot, acts: &mut Vec<HomeAction>) {
                         );
                         ui.label(name);
                     });
+                }
+            }
+        });
+    });
+}
+
+fn migrations_card(ui: &mut egui::Ui, snap: &Snapshot, acts: &mut Vec<HomeAction>) {
+    card(ui, &icons::ICON_DATABASE_ARROW_UP, "Migrations", |ui| {
+        with_home(ui, snap, acts, |ui, home, acts| {
+            match home.migration_files {
+                None | Some(0) => {
+                    if ui.link("No migrations yet").clicked() {
+                        acts.push(HomeAction::OpenMigrations(None));
+                    }
+                }
+                Some(n) if home.migrations.is_empty() => {
+                    let text = format!(
+                        "{n} migration files; connect to a project connection to see what is pending"
+                    );
+                    if ui.link(text).clicked() {
+                        acts.push(HomeAction::OpenMigrations(None));
+                    }
+                }
+                Some(_) => {
+                    for line in &home.migrations {
+                        if ui.link(line.text()).clicked() {
+                            acts.push(HomeAction::OpenMigrations(Some(line.connection_id)));
+                        }
+                    }
                 }
             }
         });

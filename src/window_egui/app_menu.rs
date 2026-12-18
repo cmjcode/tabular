@@ -129,6 +129,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         ),
         Item("Data Health", "Project: Data Health", None),
         Item("Security Audit", "Project: Security Audit", None),
+        Item("Migrations", "Project: Migrations", None),
         Item("Run Test Suite", "Tests: Run Suite", None),
         Item("Set Up from Git Folder…", "Project: Set Up from Git Folder", None),
     ]),
@@ -262,6 +263,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Project: Security Audit",
         "Check this project's databases, REST API and source code for security and governance problems",
+    ),
+    (
+        "Project: Migrations",
+        "Show and apply the project's numbered SQL migrations",
     ),
     (
         "Project: Set Up from Git Folder",
@@ -814,6 +819,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "Project: Set Up from Git Folder" => {
             super::repo_setup_jobs::pick_and_start(t);
         }
+        "Project: Migrations" => super::migrations_ui::open_migrations_tab(t),
         "Tools: Agent Access" => {
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             t.open_agent_access();
@@ -1169,6 +1175,7 @@ mod tests {
         "Database: Schema Compare",
         "Diagram: Undo",
         "Diagram: Redo",
+        "Project: Migrations",
     ];
 
     #[test]

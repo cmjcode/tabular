@@ -97,6 +97,14 @@ pub enum SessionTabKind {
     ProjectHome {
         project_id: String,
     },
+    /// Tab Migrations: project dan koneksi terpilih, tanpa status.
+    Migrations {
+        project_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_id: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        database: Option<String>,
+    },
     /// Tab Schema Compare: kedua sisi (id koneksi + nama) dan opsinya, tanpa hasil.
     SchemaCompare {
         source: crate::window_egui::schema_compare_ui::CompareSide,
@@ -178,6 +186,7 @@ pub(crate) fn is_plain_query_tab(tab: &crate::models::structs::QueryTab) -> bool
         && tab.file_viewer_state.is_none()
         && tab.security_audit_state.is_none()
         && tab.project_home_state.is_none()
+        && tab.migrations_state.is_none()
         && tab.welcome_state.is_none()
         && !tab.is_table_browse_mode
 }
@@ -354,6 +363,13 @@ fn tab_kind(tab: &crate::models::structs::QueryTab) -> Result<Option<SessionTabK
     if let Some(home) = &tab.project_home_state {
         return Ok(Some(SessionTabKind::ProjectHome {
             project_id: home.project_id.clone(),
+        }));
+    }
+    if let Some(m) = &tab.migrations_state {
+        return Ok(Some(SessionTabKind::Migrations {
+            project_id: m.project_id.clone(),
+            connection_id: m.connection_id,
+            database: m.database.clone(),
         }));
     }
     if tab.is_table_browse_mode {
@@ -959,6 +975,18 @@ fn restore_tab(
             crate::window_egui::project_home_ui::open_for_project(t, project_id)
                 && opened_as(t, before, kind)
         }
+        SessionTabKind::Migrations {
+            project_id,
+            connection_id,
+            database,
+        } => {
+            crate::window_egui::migrations_ui::open_for(
+                t,
+                project_id,
+                *connection_id,
+                database.clone(),
+            ) && opened_as(t, before, kind)
+        }
         SessionTabKind::SchemaCompare {
             source,
             target,
@@ -1399,6 +1427,11 @@ mod tests {
             },
             SessionTabKind::ProjectHome {
                 project_id: "p-1".into(),
+            },
+            SessionTabKind::Migrations {
+                project_id: "p-1".into(),
+                connection_id: Some(3),
+                database: Some("shop".into()),
             },
             SessionTabKind::SchemaCompare {
                 source: crate::window_egui::schema_compare_ui::CompareSide {

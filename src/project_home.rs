@@ -87,6 +87,36 @@ pub struct ProjectHome {
     pub untested: Vec<String>,
     /// Terbaru lebih dulu, paling banyak [`ACTIVITY_CAP`].
     pub activity: Vec<ActivityRow>,
+    /// Jumlah file migrasi project (`None` = belum dihitung).
+    pub migration_files: Option<usize>,
+    /// Status migrasi per koneksi project yang sudah tersambung.
+    pub migrations: Vec<MigrationLine>,
+}
+
+/// Satu baris kartu Migrations: migrasi tertunda di satu koneksi.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MigrationLine {
+    pub connection_id: i64,
+    pub connection: String,
+    pub pending: usize,
+    /// Apply ditolak (migrasi gagal di tengah atau file berubah).
+    pub blocked: bool,
+}
+
+impl MigrationLine {
+    /// Teks baris kartu, mis. "2 pending migrations on shop-dev".
+    pub fn text(&self) -> String {
+        let mut out = format!(
+            "{} pending migration{} on {}",
+            self.pending,
+            if self.pending == 1 { "" } else { "s" },
+            self.connection
+        );
+        if self.blocked {
+            out.push_str(" (blocked)");
+        }
+        out
+    }
 }
 
 /// Endpoint katalog yang tidak dipanggil oleh langkah HTTP aktif dari suite
@@ -212,6 +242,8 @@ pub fn summarize(inputs: &HomeInputs) -> ProjectHome {
         catalog_size,
         untested: untested_endpoints(&suites, &inputs.catalog),
         activity: recent_activity(inputs),
+        migration_files: None,
+        migrations: Vec::new(),
     }
 }
 
