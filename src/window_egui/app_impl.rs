@@ -4385,6 +4385,13 @@ impl Tabular {
                     restore_session: self.restore_session,
                     show_system_objects: self.show_system_objects,
                     ai_panel_width: self.ai_panel_width,
+                    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                    terminal_height: self.terminal.height,
+                    #[cfg(any(target_os = "ios", target_os = "android"))]
+                    terminal_height: self
+                        .last_saved_prefs
+                        .as_ref()
+                        .map_or(260.0, |p| p.terminal_height),
                     notify_long_queries: self.notify_long_queries,
                     notify_threshold_secs: self.notify_threshold_secs,
                     auto_hide_menu_bar: self.auto_hide_menu_bar,
@@ -5957,6 +5964,14 @@ impl Tabular {
         let closed_tunnels = crate::ssh_tunnel::shutdown_all();
         if closed_tunnels > 0 {
             log::info!("[SSH] closed {} tunnel(s) at exit", closed_tunnels);
+        }
+        // Shell terminal tersemat dimatikan dan di-reap sebelum keluar (tanpa zombie).
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        {
+            let closed_terminals = crate::terminal::session::shutdown_all();
+            if closed_terminals > 0 {
+                log::info!("[TERMINAL] killed {} shell(s) at exit", closed_terminals);
+            }
         }
         self.platform_on_exit();
     }

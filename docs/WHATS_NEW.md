@@ -42,6 +42,17 @@
   to disk. See them with the Variables button in the URL bar or Tools > Show
   HTTP Variables.
 
+### Terminal
+
+- **View > Toggle Terminal** (Ctrl+Backtick, Cmd+Backtick on macOS, or the terminal button in the
+  status bar) opens a terminal panel under the editor, in the active project's
+  repository folder. Each project keeps its own sessions.
+- `tabular test`, `tabular query` and `tabular migrate` in that terminal use
+  the same data as the app.
+- Ctrl+C, Ctrl+W and other Ctrl keys go to the shell while it has focus.
+  Selection, copy, paste and 5000 lines of scrollback are supported. Every
+  shell is ended when you quit Tabular.
+
 ### Dev Toolbox
 
 - **Tools > Dev Toolbox** opens one tab with small offline tools: decode a JWT

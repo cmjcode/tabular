@@ -138,3 +138,33 @@ with offline helpers. Pick a tool in the list on the left:
 
 Nothing leaves your machine, and the tab never saves what you paste: after a
 restart it reopens on the same tool with empty fields.
+
+## Terminal
+
+View > Toggle Terminal (Ctrl+Backtick, Cmd+Backtick on macOS, or the terminal
+button in the status bar) shows a terminal panel under the editor. Tools > New
+Terminal opens another session.
+
+- A new terminal starts your login shell in the first cloned repository of the
+  active project. A project without a cloned repository starts in your home
+  folder, shown as "~" in the session title.
+- Each project keeps its own sessions. Switching projects shows that project's
+  terminals; the others keep running in the background.
+- The shell sees `TABULAR_DATA_DIR` and has the app's folder first in `PATH`,
+  so `tabular test`, `tabular query` and `tabular migrate` use the same data as
+  the app.
+- While the terminal has focus, Ctrl+C, Ctrl+W, Ctrl+R and other Ctrl keys go
+  to the shell. Only Quick Open (Cmd+P) and Toggle Terminal stay global. On
+  macOS, Cmd shortcuts keep working.
+- Drag to select text, double-click to select a word, and copy with Cmd+C
+  (Ctrl+C with a selection on Windows and Linux) or the right-click menu,
+  which also has Paste and Clear. Multi-line pastes are sent as one paste, not
+  run line by line, when the shell supports bracketed paste.
+- Scroll with the mouse wheel to read the last 5000 lines; typing jumps back to
+  the prompt.
+- When the shell exits, the panel shows its exit code and a Restart button.
+  Kill terminal (the bin icon) ends a session. Quitting Tabular ends every
+  shell it started.
+
+The panel height is remembered; sessions are not restored after a restart.
+The terminal is not available in the mobile apps.

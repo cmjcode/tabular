@@ -65,6 +65,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Toggle Sidebar", "View: Toggle Sidebar", None),
         Item("Toggle AI Assistant", "View: Toggle AI Assistant", Some(Action::ToggleAiPanel)),
         Item("Toggle Query History", "View: Toggle Query History", None),
+        Item("Toggle Terminal", "View: Toggle Terminal", Some(Action::ToggleTerminal)),
         Item("Toggle Auto-Hide Menu Bar", "View: Toggle Auto-Hide Menu Bar", None),
         Item("Toggle Status Bar", "View: Toggle Status Bar", None),
         Item("Notifications", "View: Notifications", None),
@@ -168,6 +169,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Engram Memory…", "Tools: Engram Memory", None),
         Item("Decrypt Exported File…", "Data: Decrypt Exported File", None),
         Item("Dev Toolbox", "Tools: Dev Toolbox", None),
+        Item("New Terminal", "Tools: New Terminal", None),
         Separator,
         Item("Git: Fetch", "Git: Fetch", None),
         Item("Git: Pull", "Git: Pull", None),
@@ -383,6 +385,11 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "View: Toggle Query History",
         "Show or hide the Query History panel on the right of the editor",
+    ),
+    ("View: Toggle Terminal", "Show or hide the terminal panel"),
+    (
+        "Tools: New Terminal",
+        "Open a new terminal in the project's repository folder",
     ),
     (
         "History: Harness History",
@@ -1082,6 +1089,14 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         }
         "Project: Home" => super::project_home_ui::open_for_active_project(t),
         "Tools: Dev Toolbox" => super::dev_toolbox_ui::open(t, None),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        "View: Toggle Terminal" => super::terminal_ui::toggle(t),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        "Tools: New Terminal" => super::terminal_ui::new_session(t),
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        "View: Toggle Terminal" | "Tools: New Terminal" => t
+            .toasts
+            .info("The terminal is available in the desktop app"),
         "Tools: Decode JWT" => {
             super::dev_toolbox_ui::open(t, Some(super::dev_toolbox_ui::Tool::Jwt))
         }
@@ -1399,6 +1414,28 @@ mod tests {
         t.projects.ui.active_id = None;
         assert!(run_extra_command(&mut t, "Project: Home"));
         assert!(command_keys().any(|k| k == "Project: Home"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_commands_are_handled() {
+        let _g = crate::terminal::test_lock();
+        let mut t = Tabular::new();
+        t.projects.loaded = true;
+        t.projects.list.clear();
+        t.projects.ui.active_id = None;
+        t.git.repos_loaded = true;
+        t.terminal.shell_override = Some(("/bin/sh".into(), Vec::new()));
+        for key in ["View: Toggle Terminal", "Tools: New Terminal"] {
+            assert!(command_keys().any(|k| k == key), "{key} not listed");
+        }
+        assert!(run_extra_command(&mut t, "View: Toggle Terminal"));
+        assert!(t.terminal.visible);
+        assert_eq!(t.terminal.tabs.len(), 1);
+        assert!(run_extra_command(&mut t, "Tools: New Terminal"));
+        assert_eq!(t.terminal.tabs.len(), 2);
+        assert!(run_extra_command(&mut t, "View: Toggle Terminal"));
+        assert!(!t.terminal.visible);
     }
 
     #[test]

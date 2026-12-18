@@ -53,6 +53,10 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
 
     let mut toggle_tasks = false;
     let mut toggle_notes = false;
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let mut toggle_terminal = false;
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let terminal_visible = t.terminal.visible;
     let mut open_home = false;
     egui::Panel::bottom("status_bar")
         .resizable(false)
@@ -110,11 +114,31 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
                     {
                         toggle_tasks = true;
                     }
+                    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                    {
+                        let text = egui::RichText::new(icons::ICON_TERMINAL.codepoint).small();
+                        let text = if terminal_visible {
+                            text.color(super::style::tone_color(ui.ctx(), super::style::Tone::Info))
+                        } else {
+                            text
+                        };
+                        if ui
+                            .add(egui::Button::new(text).frame(false))
+                            .on_hover_text("Toggle terminal")
+                            .clicked()
+                        {
+                            toggle_terminal = true;
+                        }
+                    }
                 });
             });
         });
     if toggle_tasks {
         t.show_tasks_popup = !t.show_tasks_popup;
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if toggle_terminal {
+        super::terminal_ui::toggle(t);
     }
     if toggle_notes {
         toggle_notification_center(t);

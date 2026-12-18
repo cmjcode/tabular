@@ -691,6 +691,10 @@ pub struct AppPreferences {
     /// Lebar panel AI Assistant di sebelah kanan (pixel).
     #[serde(default = "default_ai_panel_width")]
     pub ai_panel_width: f32,
+    /// Tinggi panel terminal di bawah editor (pixel). Hanya tinggi yang
+    /// disimpan; sesi shell tidak dipulihkan saat start.
+    #[serde(default = "default_terminal_height")]
+    pub terminal_height: f32,
     /// Notifikasi OS saat query panjang selesai dan jendela tidak fokus.
     #[serde(default = "default_true")]
     pub notify_long_queries: bool,
@@ -757,6 +761,10 @@ fn default_ai_panel_width() -> f32 {
     350.0
 }
 
+fn default_terminal_height() -> f32 {
+    260.0
+}
+
 fn default_redis_browser_auto_refresh_seconds() -> u32 {
     5
 }
@@ -812,6 +820,7 @@ impl Default for AppPreferences {
             restore_session: true,
             show_system_objects: false,
             ai_panel_width: default_ai_panel_width(),
+            terminal_height: default_terminal_height(),
             notify_long_queries: true,
             notify_threshold_secs: default_notify_threshold_secs(),
             auto_hide_menu_bar: true,
@@ -952,6 +961,12 @@ pub(crate) fn apply_kv_pair(
                 .parse()
                 .unwrap_or_else(|_| default_ai_panel_width())
                 .clamp(280.0, 800.0);
+        }
+        "terminal_height" => {
+            prefs.terminal_height = v
+                .parse()
+                .unwrap_or_else(|_| default_terminal_height())
+                .clamp(120.0, 2000.0);
         }
         _ => {}
     }
@@ -1117,6 +1132,7 @@ impl ConfigStore {
                 restore_session: true,
                 show_system_objects: false,
                 ai_panel_width: default_ai_panel_width(),
+                terminal_height: default_terminal_height(),
                 notify_long_queries: true,
                 notify_threshold_secs: default_notify_threshold_secs(),
                 auto_hide_menu_bar: true,
@@ -1246,9 +1262,10 @@ impl ConfigStore {
                 }
             };
             let ai_panel_width_str = prefs.ai_panel_width.to_string();
+            let terminal_height_str = prefs.terminal_height.to_string();
             let ui_scale_str = prefs.ui_scale.to_string();
             let notify_threshold_secs = prefs.notify_threshold_secs.to_string();
-            let entries: [(&str, &str); 48] = [
+            let entries: [(&str, &str); 49] = [
                 ("theme", prefs.theme.as_str()),
                 ("ui_mode", prefs.ui_mode.as_str()),
                 (
@@ -1359,6 +1376,7 @@ impl ConfigStore {
                     if prefs.show_system_objects { "1" } else { "0" },
                 ),
                 ("ai_panel_width", &ai_panel_width_str),
+                ("terminal_height", &terminal_height_str),
                 (
                     "notify_long_queries",
                     if prefs.notify_long_queries { "1" } else { "0" },
