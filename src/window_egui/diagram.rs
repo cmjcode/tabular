@@ -1174,6 +1174,9 @@ impl super::Tabular {
                 }
             }
             merge_schema(&mut state, snapshot, conn_id, db_name, conn_name.as_deref());
+            // Skema baru: langkah undo lama bisa menghidupkan lagi kolom atau
+            // tabel yang sudah di-drop, jadi riwayat dimulai ulang.
+            state.history.clear();
             if replaced {
                 // Isi link ikut terbuang saat state diganti.
                 self.materialize_links(&mut state, None);
@@ -1989,6 +1992,42 @@ fn link_dialog_fetch_key(conn_id: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reload skema menghapus riwayat undo: undo sesudahnya tidak boleh
+    /// menghidupkan lagi kolom/tabel yang sudah di-drop.
+    #[test]
+    fn schema_apply_clears_history() {
+        let dir =
+            std::env::temp_dir().join(format!("tabular_diagram_history_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let mut t = crate::window_egui::Tabular::new();
+        t.data_directory = dir.to_string_lossy().into_owned();
+        crate::editor::create_new_tab(&mut t, "Diagram".into(), String::new());
+        let idx = t.active_tab_index;
+        t.query_tabs[idx].connection_id = Some(7);
+        t.query_tabs[idx].database_name = Some("shop".into());
+        let mut state = models::structs::DiagramState::default();
+        state.nodes.push(models::structs::DiagramNode {
+            id: "orders".into(),
+            title: "orders".into(),
+            ..Default::default()
+        });
+        state.history.observe(&state.clone(), false, false);
+        state.nodes[0].pos = eframe::egui::pos2(40.0, 0.0);
+        let snap = state.clone();
+        state.history.observe(&snap, true, false);
+        assert!(state.history.can_undo());
+        t.query_tabs[idx].diagram_state = Some(state);
+
+        let snapshot = crate::diagram_schema::SchemaSnapshot {
+            tables: Some(vec!["orders".into()]),
+            ..Default::default()
+        };
+        t.apply_diagram_schema(7, "shop", &snapshot);
+        let state = t.query_tabs[idx].diagram_state.as_ref().expect("diagram");
+        assert!(!state.history.can_undo());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn async_save_keeps_latest_layout() {

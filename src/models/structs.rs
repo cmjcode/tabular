@@ -1228,6 +1228,9 @@ pub struct DiagramState {
     /// Jendela progress generate alur bisnis (AI).
     #[serde(skip)]
     pub flow_gen: Option<FlowGenWindow>,
+    /// Riwayat undo/redo dokumen diagram (runtime saja, tidak disimpan).
+    #[serde(skip)]
+    pub history: crate::diagram_history::DiagramHistory,
 }
 
 /// Endpoint HTTP API yang membaca/menulis sebuah tabel diagram.
@@ -1797,6 +1800,7 @@ impl Default for DiagramState {
             focus_flow: None,
             flow_play: None,
             flow_gen: None,
+            history: Default::default(),
         }
     }
 }
