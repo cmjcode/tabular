@@ -363,13 +363,16 @@ pub(crate) fn data_set_window(
         return None;
     }
     let mut open = true;
-    let mut action = None;
+    // Pratinjau pertama otomatis saat jendela dibuka (dibaca di job latar).
+    let mut action = (st.suite.data.is_some() && st.data_preview.is_none() && !st.data_loading)
+        .then_some(DataAction::Preview);
     let mut changed = false;
     egui::Window::new(format!("{} Data set", ic::ICON_TABLE_ROWS.codepoint))
         .id(egui::Id::new(("it_data_window", st.suite_id().to_string())))
         .open(&mut open)
         .resizable(true)
         .default_width(520.0)
+        .default_pos(ctx.content_rect().center() - egui::vec2(260.0, 160.0))
         .collapsible(false)
         .show(ctx, |ui| {
             ui.label(

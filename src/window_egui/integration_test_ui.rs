@@ -3779,6 +3779,14 @@ fn data_flow_section(
             None if live.known_vars.contains(v) => {
                 Some(format!("Needs {{{{{v}}}}} from the environment"))
             }
+            None if st
+                .suite
+                .data
+                .as_ref()
+                .is_some_and(|d| crate::http_test_data::may_provide(d, v)) =>
+            {
+                Some(format!("Needs {{{{{v}}}}} from the data set"))
+            }
             None => None,
         };
         match text {

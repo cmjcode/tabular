@@ -192,6 +192,12 @@ pub fn parse_json(text: &str) -> Result<Vec<Row>, String> {
         .collect()
 }
 
+/// Variabel `v` mungkin diisi data set: `iteration`, kolom baris inline, atau
+/// apa saja bila datanya dari file (kolom file tidak dibaca tanpa I/O).
+pub fn may_provide(data: &DataSet, v: &str) -> bool {
+    v == "iteration" || !data.file.trim().is_empty() || data.rows.iter().any(|r| r.contains_key(v))
+}
+
 /// Nama kolom gabungan semua baris, terurut.
 pub fn columns(rows: &[Row]) -> Vec<String> {
     let set: std::collections::BTreeSet<&String> = rows.iter().flat_map(|r| r.keys()).collect();
@@ -374,6 +380,23 @@ mod tests {
         assert!(err.contains("1000"), "{err}");
         let err = parse_json(r#"[{"bad col":1}]"#).unwrap_err();
         assert!(err.contains("bad col"), "{err}");
+    }
+
+    #[test]
+    fn data_set_provides_its_columns_and_iteration() {
+        let inline = DataSet {
+            rows: vec![BTreeMap::from([("email".to_string(), "a@x".to_string())])],
+            ..Default::default()
+        };
+        assert!(may_provide(&inline, "email"));
+        assert!(may_provide(&inline, "iteration"));
+        assert!(!may_provide(&inline, "token"));
+        // Kolom file tidak diketahui tanpa membaca file.
+        let file = DataSet {
+            file: "/tmp/rows.csv".into(),
+            ..Default::default()
+        };
+        assert!(may_provide(&file, "token"));
     }
 
     #[test]

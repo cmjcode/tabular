@@ -1241,13 +1241,11 @@ pub fn lint(
         .as_ref()
         .map(|d| crate::http_test_data::columns(&d.rows))
         .unwrap_or_default();
-    let data_from_file = suite
-        .data
-        .as_ref()
-        .is_some_and(|d| !d.file.trim().is_empty());
     let data_provides = |v: &str| {
-        suite.data.is_some()
-            && (v == "iteration" || data_from_file || data_columns.iter().any(|c| c == v))
+        suite
+            .data
+            .as_ref()
+            .is_some_and(|d| crate::http_test_data::may_provide(d, v))
     };
     for col in &data_columns {
         if crate::http_test_data::RESERVED_COLUMNS.contains(&col.as_str()) {

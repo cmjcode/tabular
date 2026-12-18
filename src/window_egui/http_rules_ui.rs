@@ -212,7 +212,8 @@ pub(crate) fn assertion_rows(
                 if matches!(a.op, AssertOp::Exists | AssertOp::NotExists) {
                     ui.label("");
                 } else if a.op == AssertOp::MatchesSchema {
-                    changed |= schema_value_editor(ui, &mut a.value);
+                    // Editor skema lebar di bawah tabel; sel grid terlalu sempit.
+                    weak(ui, "Schema below");
                 } else {
                     changed |= ui
                         .add(
@@ -228,6 +229,17 @@ pub(crate) fn assertion_rows(
                 ui.end_row();
             }
         });
+    for (n, a) in rows.iter_mut().enumerate() {
+        if a.op != AssertOp::MatchesSchema {
+            continue;
+        }
+        ui.add_space(tokens::SPACE_XS);
+        weak(
+            ui,
+            &format!("Schema for check {} ({})", n + 1, a.target.trim()),
+        );
+        changed |= schema_value_editor(ui, &mut a.value);
+    }
     if let Some(n) = remove {
         rows.remove(n);
         changed = true;
@@ -305,7 +317,7 @@ pub(crate) fn schema_value_editor(ui: &mut egui::Ui, value: &mut String) -> bool
                 egui::TextEdit::multiline(value)
                     .code_editor()
                     .desired_rows(6)
-                    .desired_width(240.0)
+                    .desired_width(f32::INFINITY)
                     .char_limit(SCHEMA_MAX_CHARS)
                     .hint_text(r#"{"type": "object", "required": ["id"]}"#),
             )
