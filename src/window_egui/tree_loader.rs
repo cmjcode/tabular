@@ -824,172 +824,6 @@ impl super::Tabular {
             }
         }
     }
-    pub fn populate_sample_databases_for_folder(
-        &mut self,
-        connection_id: i64,
-        databases_folder: &mut models::structs::TreeNode,
-    ) {
-        // Find the connection to determine type
-        if let Some(connection) = self
-            .connections
-            .iter()
-            .find(|c| c.id == Some(connection_id))
-        {
-            let sample_databases = match connection.connection_type {
-                models::enums::DatabaseType::MySQL => vec![
-                    "information_schema".to_string(),
-                    "sakila".to_string(),
-                    "world".to_string(),
-                    "test".to_string(),
-                ],
-                models::enums::DatabaseType::PostgreSQL => vec![
-                    "postgres".to_string(),
-                    "template1".to_string(),
-                    "dvdrental".to_string(),
-                ],
-                models::enums::DatabaseType::SQLite => vec!["main".to_string()],
-                models::enums::DatabaseType::Redis => vec!["redis".to_string(), "info".to_string()],
-                models::enums::DatabaseType::MsSQL => vec![
-                    "master".to_string(),
-                    "tempdb".to_string(),
-                    "model".to_string(),
-                    "msdb".to_string(),
-                ],
-                models::enums::DatabaseType::MongoDB => {
-                    vec!["admin".to_string(), "local".to_string()]
-                }
-                models::enums::DatabaseType::ApiHttp | models::enums::DatabaseType::Plugin(_) => {
-                    vec![]
-                }
-            };
-
-            // Clear loading message
-            databases_folder.children.clear();
-
-            // Add sample databases
-            for db_name in sample_databases {
-                // Skip system databases for display
-                if matches!(
-                    connection.connection_type,
-                    models::enums::DatabaseType::MySQL
-                ) && ["information_schema", "performance_schema", "mysql", "sys"]
-                    .contains(&db_name.as_str())
-                {
-                    continue;
-                }
-
-                let mut db_node = models::structs::TreeNode::new(
-                    db_name.clone(),
-                    models::enums::NodeType::Database,
-                );
-                db_node.connection_id = Some(connection_id);
-                db_node.database_name = Some(db_name.clone());
-                db_node.is_loaded = false;
-
-                // Add subfolders for each database
-                let mut db_children = Vec::new();
-
-                // Tables folder
-                let mut tables_folder = models::structs::TreeNode::new(
-                    "Tables".to_string(),
-                    models::enums::NodeType::TablesFolder,
-                );
-                tables_folder.connection_id = Some(connection_id);
-                tables_folder.database_name = Some(db_name.clone());
-                tables_folder.is_loaded = false;
-                db_children.push(tables_folder);
-
-                // Views folder
-                let mut views_folder = models::structs::TreeNode::new(
-                    "Views".to_string(),
-                    models::enums::NodeType::ViewsFolder,
-                );
-                views_folder.connection_id = Some(connection_id);
-                views_folder.database_name = Some(db_name.clone());
-                views_folder.is_loaded = false;
-                db_children.push(views_folder);
-
-                if matches!(
-                    connection.connection_type,
-                    models::enums::DatabaseType::MySQL
-                ) {
-                    // Stored Procedures folder
-                    let mut sp_folder = models::structs::TreeNode::new(
-                        "Stored Procedures".to_string(),
-                        models::enums::NodeType::StoredProceduresFolder,
-                    );
-                    sp_folder.connection_id = Some(connection_id);
-                    sp_folder.database_name = Some(db_name.clone());
-                    sp_folder.is_loaded = false;
-                    db_children.push(sp_folder);
-
-                    // User Functions folder
-                    let mut uf_folder = models::structs::TreeNode::new(
-                        "User Functions".to_string(),
-                        models::enums::NodeType::UserFunctionsFolder,
-                    );
-                    uf_folder.connection_id = Some(connection_id);
-                    uf_folder.database_name = Some(db_name.clone());
-                    uf_folder.is_loaded = false;
-                    db_children.push(uf_folder);
-
-                    // Triggers folder
-                    let mut triggers_folder = models::structs::TreeNode::new(
-                        "Triggers".to_string(),
-                        models::enums::NodeType::TriggersFolder,
-                    );
-                    triggers_folder.connection_id = Some(connection_id);
-                    triggers_folder.database_name = Some(db_name.clone());
-                    triggers_folder.is_loaded = false;
-                    db_children.push(triggers_folder);
-
-                    // Events folder
-                    let mut events_folder = models::structs::TreeNode::new(
-                        "Events".to_string(),
-                        models::enums::NodeType::EventsFolder,
-                    );
-                    events_folder.connection_id = Some(connection_id);
-                    events_folder.database_name = Some(db_name.clone());
-                    events_folder.is_loaded = false;
-                    db_children.push(events_folder);
-                } else if matches!(
-                    connection.connection_type,
-                    models::enums::DatabaseType::MsSQL
-                ) {
-                    // For MsSQL, add Procedures, Functions, and Triggers (no Events)
-                    let mut sp_folder = models::structs::TreeNode::new(
-                        "Stored Procedures".to_string(),
-                        models::enums::NodeType::StoredProceduresFolder,
-                    );
-                    sp_folder.connection_id = Some(connection_id);
-                    sp_folder.database_name = Some(db_name.clone());
-                    sp_folder.is_loaded = false;
-                    db_children.push(sp_folder);
-
-                    let mut fn_folder = models::structs::TreeNode::new(
-                        "Functions".to_string(),
-                        models::enums::NodeType::UserFunctionsFolder,
-                    );
-                    fn_folder.connection_id = Some(connection_id);
-                    fn_folder.database_name = Some(db_name.clone());
-                    fn_folder.is_loaded = false;
-                    db_children.push(fn_folder);
-
-                    let mut trg_folder = models::structs::TreeNode::new(
-                        "Triggers".to_string(),
-                        models::enums::NodeType::TriggersFolder,
-                    );
-                    trg_folder.connection_id = Some(connection_id);
-                    trg_folder.database_name = Some(db_name.clone());
-                    trg_folder.is_loaded = false;
-                    db_children.push(trg_folder);
-                }
-
-                db_node.children = db_children;
-                databases_folder.children.push(db_node);
-            }
-        }
-    }
     pub fn load_redis_databases_for_folder(
         &mut self,
         connection_id: i64,
@@ -1899,24 +1733,7 @@ impl super::Tabular {
                 table_type
             );
 
-            node.children = cached_items
-                .into_iter()
-                .map(|item_name| {
-                    let node_type = match folder_type {
-                        models::enums::NodeType::TablesFolder => models::enums::NodeType::Table,
-                        models::enums::NodeType::ViewsFolder => models::enums::NodeType::View,
-                        _ => models::enums::NodeType::Table,
-                    };
-
-                    let mut item_node = models::structs::TreeNode::new(item_name, node_type);
-                    item_node.connection_id = Some(connection_id);
-                    item_node.database_name = Some("main".to_string());
-                    item_node.is_loaded = false; // Will load columns on expansion if it's a table
-                    item_node
-                })
-                .collect();
-
-            node.children.sort_by_key(|a| a.name.to_lowercase());
+            node.children = nodes_from_fetch(Some(cached_items), &folder_type, connection_id);
             return;
         }
 
@@ -1926,80 +1743,36 @@ impl super::Tabular {
             table_type
         );
 
-        if let Some(real_items) =
-            driver_sqlite::fetch_tables_from_sqlite_connection(self, connection_id, table_type)
-        {
-            debug!(
-                "Successfully fetched {} {} from SQLite database",
-                real_items.len(),
-                table_type
-            );
-
-            // Save to cache for future use
-            let table_data: Vec<(String, String)> = real_items
-                .iter()
-                .map(|name| (name.clone(), table_type.to_string()))
-                .collect();
-            cache_data::save_tables_to_cache(self, connection_id, "main", &table_data);
-
-            // Create tree nodes from fetched data
-            let child_nodes: Vec<models::structs::TreeNode> = real_items
-                .into_iter()
-                .map(|item_name| {
-                    let node_type = match folder_type {
-                        models::enums::NodeType::TablesFolder => models::enums::NodeType::Table,
-                        models::enums::NodeType::ViewsFolder => models::enums::NodeType::View,
-                        _ => models::enums::NodeType::Table,
-                    };
-
-                    let mut item_node = models::structs::TreeNode::new(item_name, node_type);
-                    item_node.connection_id = Some(connection_id);
-                    item_node.database_name = Some("main".to_string());
-                    item_node.is_loaded = false; // Will load columns on expansion if it's a table
-                    item_node
-                })
-                .collect();
-
-            node.children = child_nodes;
-            node.children.sort_by_key(|a| a.name.to_lowercase());
-        } else {
-            // If database fetch fails, add sample data as fallback
-            debug!(
-                "Failed to fetch from SQLite, using sample {} data",
-                table_type
-            );
-
-            let sample_items = match folder_type {
-                models::enums::NodeType::TablesFolder => vec![
-                    "users".to_string(),
-                    "products".to_string(),
-                    "orders".to_string(),
-                    "categories".to_string(),
-                ],
-                models::enums::NodeType::ViewsFolder => {
-                    vec!["user_summary".to_string(), "order_details".to_string()]
-                }
-                _ => vec![],
-            };
-
-            let item_type = match folder_type {
-                models::enums::NodeType::TablesFolder => models::enums::NodeType::Table,
-                models::enums::NodeType::ViewsFolder => models::enums::NodeType::View,
-                _ => models::enums::NodeType::Column, // fallback
-            };
-
-            node.children = sample_items
-                .into_iter()
-                .map(|item_name| {
-                    let mut item_node =
-                        models::structs::TreeNode::new(item_name.clone(), item_type.clone());
-                    item_node.connection_id = Some(connection_id);
-                    item_node.database_name = Some("main".to_string());
-                    item_node.is_loaded = false;
-                    item_node
-                })
-                .collect();
+        let fetched =
+            driver_sqlite::fetch_tables_from_sqlite_connection(self, connection_id, table_type);
+        match &fetched {
+            Some(real_items) => {
+                // Save to cache for future use
+                let table_data: Vec<(String, String)> = real_items
+                    .iter()
+                    .map(|name| (name.clone(), table_type.to_string()))
+                    .collect();
+                cache_data::save_tables_to_cache(self, connection_id, "main", &table_data);
+            }
+            None => {
+                // Jangan pernah mengarang isi: folder dibiarkan kosong. Pemanggil
+                // tetap menandai folder termuat agar fetch tidak diulang tiap
+                // frame; coba lagi lewat Refresh Connection.
+                let kind = if table_type == "view" {
+                    "views"
+                } else {
+                    "tables"
+                };
+                let name = connection_display_name(self, connection_id);
+                self.toasts.error_once(
+                    &format!("sqlite_tree_fetch_{connection_id}_{table_type}"),
+                    format!(
+                        "Could not load {kind} for \"{name}\". Check that the database file exists and is readable, then use Refresh Connection."
+                    ),
+                );
+            }
         }
+        node.children = nodes_from_fetch(fetched, &folder_type, connection_id);
 
         debug!(
             "Loaded {} items into {:?} folder for SQLite",
@@ -2133,24 +1906,16 @@ impl super::Tabular {
                 .collect();
             node.children.sort_by_key(|a| a.name.to_lowercase());
         } else {
-            // fallback sample
-            let sample = match kind {
-                "table" => vec!["users".to_string(), "orders".to_string()],
-                "view" => vec!["user_summary".to_string()],
-                "procedure" => vec!["[dbo].[sp_sample]".to_string()],
-                "function" => vec!["[dbo].[fn_sample]".to_string()],
-                "trigger" => vec!["[dbo].[Table].[trg_sample]".to_string()],
-                _ => Vec::new(),
-            };
-            node.children = sample
-                .into_iter()
-                .map(|name| {
-                    let mut child = node_mapper(name);
-                    child.connection_id = Some(connection_id);
-                    child.database_name = Some(database_name.clone());
-                    child
-                })
-                .collect();
+            // Jangan pernah mengarang isi: folder dibiarkan kosong; coba lagi
+            // lewat Refresh Connection.
+            node.children.clear();
+            let name = connection_display_name(self, connection_id);
+            self.toasts.error_once(
+                &format!("mssql_tree_fetch_{connection_id}_{database_name}_{kind}"),
+                format!(
+                    "Could not load {kind}s of \"{database_name}\" on \"{name}\". Check the connection, then use Refresh Connection."
+                ),
+            );
         }
     }
     pub fn load_redis_folder_content(
@@ -2981,5 +2746,73 @@ impl super::Tabular {
         let mut items_tree = std::mem::take(&mut self.items_tree);
         Self::refresh_folder_nodes_recursive(&mut items_tree, connection_id, self);
         self.items_tree = items_tree;
+    }
+}
+
+/// Nama koneksi untuk pesan ke pengguna.
+fn connection_display_name(app: &Tabular, connection_id: i64) -> String {
+    app.connections
+        .iter()
+        .find(|c| c.id == Some(connection_id))
+        .map(|c| c.name.clone())
+        .unwrap_or_else(|| format!("connection {connection_id}"))
+}
+
+/// Node tabel/view SQLite dari hasil fetch, terurut tanpa peka huruf besar.
+/// `None` (fetch gagal) menghasilkan daftar kosong: pohon tidak pernah
+/// menampilkan nama yang tidak ada di database.
+fn nodes_from_fetch(
+    items: Option<Vec<String>>,
+    folder_type: &models::enums::NodeType,
+    connection_id: i64,
+) -> Vec<models::structs::TreeNode> {
+    let node_type = match folder_type {
+        models::enums::NodeType::ViewsFolder => models::enums::NodeType::View,
+        _ => models::enums::NodeType::Table,
+    };
+    let mut nodes: Vec<models::structs::TreeNode> = items
+        .unwrap_or_default()
+        .into_iter()
+        .map(|name| {
+            let mut n = models::structs::TreeNode::new(name, node_type.clone());
+            n.connection_id = Some(connection_id);
+            n.database_name = Some("main".to_string());
+            n.is_loaded = false; // Kolom dimuat saat tabel dibuka.
+            n
+        })
+        .collect();
+    nodes.sort_by_key(|a| a.name.to_lowercase());
+    nodes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use models::enums::NodeType;
+
+    #[test]
+    fn failed_fetch_yields_no_children() {
+        assert!(nodes_from_fetch(None, &NodeType::TablesFolder, 1).is_empty());
+        assert!(nodes_from_fetch(None, &NodeType::ViewsFolder, 1).is_empty());
+    }
+
+    #[test]
+    fn fetched_names_become_nodes_sorted_case_insensitively() {
+        let n = nodes_from_fetch(
+            Some(vec!["b".into(), "A".into()]),
+            &NodeType::TablesFolder,
+            7,
+        );
+        assert_eq!(
+            n.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
+            ["A", "b"]
+        );
+        assert!(
+            n.iter().all(|x| x.node_type == NodeType::Table
+                && x.connection_id == Some(7)
+                && !x.is_loaded)
+        );
+        let v = nodes_from_fetch(Some(vec!["v".into()]), &NodeType::ViewsFolder, 7);
+        assert_eq!(v[0].node_type, NodeType::View);
     }
 }

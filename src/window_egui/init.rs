@@ -868,7 +868,7 @@ impl super::Tabular {
         // Beri tahu user jika sesi sebelumnya berakhir karena crash.
         if let Some(report) = crate::app_logging::take_unseen_crash_report() {
             app.toasts.warning(format!(
-                "Tabular closed unexpectedly last time. A crash report was saved to {} — Settings menu → “Copy Diagnostics” helps when reporting the bug.",
+                "Tabular closed unexpectedly last time. A crash report was saved to {}. Tools > Copy Diagnostics helps when reporting the bug.",
                 report.display()
             ));
         }
