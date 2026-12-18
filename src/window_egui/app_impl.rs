@@ -1707,6 +1707,1059 @@ impl Tabular {
         rendered
     }
 
+    /// Isi tab aktif di bawah tab bar (tabel, editor, atau renderer jenis tab).
+    pub(crate) fn render_tab_body(&mut self, ui: &mut egui::Ui) {
+        // Check if this is a table/collection tab for different layout
+        let is_table_tab = self
+            .query_tabs
+            .get(self.active_tab_index)
+            .map(|t| {
+                t.title.starts_with("Table:")
+                    || t.title.starts_with("View:")
+                    || t.title.starts_with("Collection:")
+            })
+            .unwrap_or(false);
+
+        if is_table_tab {
+            // Table tabs: Direct Data/Structure view without query editor
+            ui.vertical(|ui| {
+                // Data/Structure toggle at the top
+                ui.scope(|ui| {
+                    // Provide consistent active styling for the toggle buttons.
+                    let mut style = ui.style().as_ref().clone();
+                    style.visuals.selection.bg_fill = style::theme_accent(ui.ctx());
+                    style.visuals.selection.stroke.color = style::theme_accent(ui.ctx());
+                    ui.set_style(style);
+
+                    ui.horizontal(|ui| {
+                         let metrics = crate::window_egui::device_profile::DeviceUiMetrics::compute(ui.ctx(), self.ui_mode);
+                         let tab_h = if metrics.is_touch { 38.0 } else { 28.0 };
+                         let data_tab_w = if metrics.is_touch { 105.0 } else { 90.0 };
+                         let struct_tab_w = if metrics.is_touch { 125.0 } else { 105.0 };
+                         let query_tab_w = if metrics.is_touch { 110.0 } else { 90.0 };
+
+                         let is_data = self.table_bottom_view
+                             == models::structs::TableBottomView::Data;
+                         if style::render_custom_tab(ui, "📊 Data", is_data, egui::vec2(data_tab_w, tab_h)).clicked() {
+                             self.table_bottom_view =
+                                 models::structs::TableBottomView::Data;
+                             // Ensure DATA view uses persisted cache when available.
+                             if self.current_table_headers.is_empty() {
+                                 if let Some(tab) = self.query_tabs.get(self.active_tab_index)
+                                     && let Some(conn_id) = tab.connection_id {
+                                         let db_name = tab.database_name.clone().unwrap_or_default();
+                                         let table = data_table::infer_current_table_name(self);
+                                         if !db_name.is_empty() && !table.is_empty()
+                                             && let Some((hdrs, rows)) = crate::cache_data::get_table_rows_from_cache(self, conn_id, &db_name, &table)
+                                                 && !hdrs.is_empty() {
+                                                     debug!("📦 Showing cached data (toggle) for {}/{} ({} cols, {} rows)", db_name, table, hdrs.len(), rows.len());
+                                                     self.current_table_headers = hdrs.clone();
+                                                     self.current_table_data = rows.clone();
+                                                     self.all_table_data = rows;
+                                                     self.total_rows = self.all_table_data.len();
+                                                     self.current_page = 0;
+                                                     if let Some(active_tab) = self.query_tabs.get_mut(self.active_tab_index) {
+                                                         active_tab.result_headers = self.current_table_headers.clone();
+                                                         active_tab.result_rows = self.current_table_data.clone();
+                                                         active_tab.result_all_rows = self.all_table_data.clone();
+                                                         active_tab.result_table_name = self.current_table_name.clone();
+                                                         active_tab.is_table_browse_mode = true;
+                                                         active_tab.current_page = self.current_page;
+                                                         active_tab.page_size = self.page_size;
+                                                         active_tab.total_rows = self.total_rows;
+                                                     }
+                                                 }
+                                     }
+                             } else {
+                                 // Data already present in memory; no need to hit persistent cache
+                                 debug!("✅ Using in-memory data for Data tab (no cached reload)");
+                             }
+                         }
+
+                         let is_struct = self.table_bottom_view
+                             == models::structs::TableBottomView::Structure;
+                         if style::render_custom_tab(ui, "⊞ Structure", is_struct, egui::vec2(struct_tab_w, tab_h)).clicked() {
+                             self.table_bottom_view =
+                                 models::structs::TableBottomView::Structure;
+                             // Load structure only if target changed; otherwise keep in-memory (avoid repeated cache hits)
+                             if let Some(conn_id) = self.current_connection_id {
+                                 let db = self
+                                     .query_tabs
+                                     .get(self.active_tab_index)
+                                     .and_then(|t| t.database_name.clone())
+                                     .unwrap_or_default();
+                                 let table = data_table::infer_current_table_name(self);
+                                 let current_target = (conn_id, db.clone(), table.clone());
+                                 if self
+                                     .last_structure_target
+                                     .as_ref()
+                                     .map(|t| t != &current_target)
+                                     .unwrap_or(true)
+                                     || (self.structure_columns.is_empty() && !self.is_refreshing_structure)
+                                 {
+                                     data_table::load_structure_info_for_current_table(self);
+                                 } else {
+                                     debug!("✅ Using in-memory structure for {}/{} (no reload)", db, table);
+                                 }
+                             } else {
+                                 // No active connection, try load to ensure state sane
+                                 data_table::load_structure_info_for_current_table(self);
+                             }
+                         }
+
+                         // Show Query toggle only for View tabs and when we have DDL
+                         let is_view_tab = self
+                             .query_tabs
+                             .get(self.active_tab_index)
+                             .map(|t| t.title.starts_with("View:"))
+                             .unwrap_or(false);
+                         let has_ddl = self.current_object_ddl.is_some()
+                             || self
+                                 .query_tabs
+                                 .get(self.active_tab_index)
+                                 .and_then(|t| t.object_ddl.clone())
+                                 .is_some();
+                         if is_view_tab && has_ddl {
+                             let is_query = self.table_bottom_view
+                                 == models::structs::TableBottomView::Query;
+                             if style::render_custom_tab(ui, "📝 Query", is_query, egui::vec2(query_tab_w, tab_h)).clicked() {
+                                 self.table_bottom_view = models::structs::TableBottomView::Query;
+                             }
+                         }
+                    });
+                });
+
+                ui.separator();
+
+                // Main content area takes remaining space
+                let remaining_height = ui.available_height();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), remaining_height),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        // Render Data / Structure / Query (DDL) based on toggle
+                        match self.table_bottom_view {
+                            models::structs::TableBottomView::Structure => {
+                                if let Some(conn_id) = self.current_connection_id {
+                                    let db = self
+                                        .query_tabs
+                                        .get(self.active_tab_index)
+                                        .and_then(|t| t.database_name.clone())
+                                        .unwrap_or_default();
+                                    let table = data_table::infer_current_table_name(self);
+                                    let current_target = (conn_id, db.clone(), table.clone());
+                                    if self
+                                        .last_structure_target
+                                        .as_ref()
+                                        .map(|t| t != &current_target)
+                                        .unwrap_or(true)
+                                        || (self.structure_columns.is_empty() && !self.is_refreshing_structure)
+                                    {
+                                        data_table::load_structure_info_for_current_table(self);
+                                    } else {
+                                        debug!("✅ Using in-memory structure for {}/{} (no reload)", db, table);
+                                    }
+                                } else {
+                                    // No active connection, try load to ensure state sane
+                                    data_table::load_structure_info_for_current_table(self);
+                                }
+                                data_table::render_structure_view(self, ui);
+                            }
+                            models::structs::TableBottomView::Query => {
+                                // Ensure editor text = DDL for this view
+                                let ddl_text = self
+                                    .query_tabs
+                                    .get(self.active_tab_index)
+                                    .and_then(|tab| tab.object_ddl.clone())
+                                    .or_else(|| self.current_object_ddl.clone())
+                                    .unwrap_or_default();
+                                if self.editor.text != ddl_text {
+                                    self.editor.set_text(ddl_text.clone());
+                                }
+
+                                // Use consolidated query editor rendering
+                                self.render_query_editor_with_split(ui, "view_query");
+
+                                // Keep object_ddl in sync with the active editor content
+                                let current_text = self.editor.text.clone();
+                                self.current_object_ddl = Some(current_text.clone());
+                                if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index) {
+                                    tab.object_ddl = Some(current_text);
+                                }
+                            }
+                            models::structs::TableBottomView::Explain => {
+                                let explain_json = self
+                                    .query_tabs
+                                    .get(self.active_tab_index)
+                                    .and_then(|tab| tab.explain_plan_json.clone())
+                                    .unwrap_or_default();
+                                crate::diagram_view::render_explain_plan_viewer(ui, &explain_json);
+                            }
+                            _ => {
+                                data_table::render_table_data(self, ui);
+                            }
+                        }
+                    },
+                );
+            });
+        } else {
+            // Regular query tabs: Use consolidated rendering
+            let mut rendered_diagram = false;
+            let mut rendered_http = false;
+            let mut rendered_redis_browser = false;
+            let mut rendered_dba_monitor = false;
+            let mut rendered_user_manager = false;
+            let mut rendered_git = false;
+            let mut rendered_compare = false;
+            let mut redis_action = None;
+            let mut redis_connection_id = None;
+            let mut dba_action = None;
+            let mut dba_conn_info = None;
+            let mut user_mgr_action = None;
+            let mut user_mgr_conn_info = None;
+
+            // Check for DBA Monitor tab
+            if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index)
+                && tab.dba_monitor_state.is_some()
+            {
+                let conn_id = tab.connection_id;
+                let conn =
+                    conn_id.and_then(|cid| self.connections.iter().find(|c| c.id == Some(cid)));
+                let db_type = conn
+                    .map(|c| c.connection_type.clone())
+                    .or_else(|| {
+                        conn_id.and_then(|cid| self.cached_connection_types.get(&cid).cloned())
+                    })
+                    .or_else(|| {
+                        conn_id.and_then(|cid| self.connection_pools.get(&cid).map(|p| p.db_type()))
+                    })
+                    .or_else(|| {
+                        conn_id.and_then(|cid| {
+                            crate::connection::pool::lock_or_recover(&self.shared_connection_pools)
+                                .get(&cid)
+                                .map(|pool| pool.db_type())
+                        })
+                    });
+                let conn_name = conn
+                    .map(|c| c.name.clone())
+                    .unwrap_or_else(|| "Database".to_string());
+                dba_conn_info = Some((conn_id, db_type.clone()));
+
+                if let Some(state) = &mut tab.dba_monitor_state {
+                    if state.auto_refresh && !state.is_loading {
+                        let should_refresh = match state.last_refreshed {
+                            Some(last) => {
+                                last.elapsed()
+                                    >= std::time::Duration::from_secs(state.refresh_interval_secs)
+                            }
+                            None => true,
+                        };
+                        if should_refresh {
+                            dba_action = Some(crate::dba_monitor::DbaAction::Refresh);
+                        }
+                    }
+
+                    crate::dba_monitor::render_dba_monitor(
+                        ui,
+                        state,
+                        db_type.as_ref(),
+                        &conn_name,
+                        &mut dba_action,
+                    );
+                }
+                rendered_dba_monitor = true;
+            }
+
+            // Check for User & Role Manager tab
+            if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index)
+                && tab.user_manager_state.is_some()
+            {
+                let conn_id = tab.connection_id;
+                let conn =
+                    conn_id.and_then(|cid| self.connections.iter().find(|c| c.id == Some(cid)));
+                let db_type = conn
+                    .map(|c| c.connection_type.clone())
+                    .or_else(|| {
+                        conn_id.and_then(|cid| self.cached_connection_types.get(&cid).cloned())
+                    })
+                    .or_else(|| {
+                        conn_id.and_then(|cid| self.connection_pools.get(&cid).map(|p| p.db_type()))
+                    })
+                    .or_else(|| {
+                        conn_id.and_then(|cid| {
+                            crate::connection::pool::lock_or_recover(&self.shared_connection_pools)
+                                .get(&cid)
+                                .map(|pool| pool.db_type())
+                        })
+                    });
+                let conn_name = conn
+                    .map(|c| c.name.clone())
+                    .unwrap_or_else(|| "Database".to_string());
+                let db_name = tab.database_name.clone();
+                let schema_name = tab.schema_name.clone();
+                user_mgr_conn_info = Some((conn_id, db_type.clone(), db_name, schema_name));
+
+                if let Some(state) = &mut tab.user_manager_state {
+                    // Auto-fetch initial data if empty and not loading
+                    if state.users.is_empty() && !state.is_loading && state.last_refreshed.is_none()
+                    {
+                        log::debug!(
+                            "[USER-MGR] Triggering auto-fetch on initial tab open: conn_id={:?}, db_type={:?}",
+                            conn_id,
+                            db_type
+                        );
+                        user_mgr_action = Some(crate::user_manager::UserManagerAction::Refresh);
+                    }
+
+                    crate::user_manager::render_user_manager(
+                        ui,
+                        state,
+                        db_type.as_ref(),
+                        &conn_name,
+                        &mut user_mgr_action,
+                    );
+                }
+                rendered_user_manager = true;
+            }
+
+            if self.render_http_tab(ui, self.active_tab_index) {
+                rendered_http = true;
+            }
+
+            if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index)
+                && tab.redis_browser_state.is_some()
+            {
+                redis_connection_id = tab.connection_id;
+                if let Some(state) = &mut tab.redis_browser_state {
+                    redis_action = crate::redis_browser::render_redis_browser(ui, state);
+                }
+                rendered_redis_browser = true;
+            }
+
+            if self.render_diagram_tab(ui, self.active_tab_index) {
+                rendered_diagram = true;
+            }
+
+            if let Some(conn_id) = redis_connection_id
+                && let Some(action) = redis_action
+            {
+                match action {
+                    crate::redis_browser::RedisBrowserAction::Refresh => {
+                        let selected_keyspace = self
+                            .query_tabs
+                            .get(self.active_tab_index)
+                            .and_then(|tab| tab.redis_browser_state.as_ref())
+                            .map(|state| state.keyspace_label.clone());
+                        if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index) {
+                            if let Some(state) = &mut tab.redis_browser_state {
+                                state.status_text =
+                                    "Refreshing Redis browser in background...".to_string();
+                                state.last_error = None;
+                            } else {
+                                let mut state = crate::driver_redis::redis_browser_loading_state(
+                                    "Refreshing Redis browser in background...",
+                                );
+                                state.auto_refresh_interval_seconds =
+                                    self.redis_browser_auto_refresh_default_seconds.max(1);
+                                tab.redis_browser_state = Some(state);
+                            }
+                        }
+                        if self.fetching_redis_browser.insert(conn_id)
+                            && let Some(sender) = &self.background_sender
+                        {
+                            let _ = sender.send(
+                                models::enums::BackgroundTask::FetchRedisBrowserState {
+                                    connection_id: conn_id,
+                                    database_name: selected_keyspace,
+                                },
+                            );
+                        }
+                    }
+                    crate::redis_browser::RedisBrowserAction::SelectKeyspace { database_name } => {
+                        if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index)
+                            && let Some(state) = &mut tab.redis_browser_state
+                        {
+                            state.keyspace_label = database_name.clone();
+                            state.keys.clear();
+                            state.selected_key = None;
+                            state.selected_key_type = None;
+                            state.preview = None;
+                            state.filter_text.clear();
+                            state.last_remote_search = None;
+                            state.remote_search_in_progress = false;
+                            state.status_text =
+                                format!("Loading {} in background...", database_name);
+                            state.last_error = None;
+                        }
+                        if self.fetching_redis_browser.insert(conn_id)
+                            && let Some(sender) = &self.background_sender
+                        {
+                            let _ = sender.send(
+                                models::enums::BackgroundTask::FetchRedisBrowserState {
+                                    connection_id: conn_id,
+                                    database_name: Some(database_name),
+                                },
+                            );
+                        }
+                    }
+                    crate::redis_browser::RedisBrowserAction::SearchServer { search_text } => {
+                        let database_name = self
+                            .query_tabs
+                            .get(self.active_tab_index)
+                            .and_then(|tab| tab.redis_browser_state.as_ref())
+                            .map(|state| state.keyspace_label.clone())
+                            .unwrap_or_else(|| {
+                                crate::driver_redis::REDIS_CLUSTER_KEYSPACE.to_string()
+                            });
+                        if let Some(sender) = &self.background_sender {
+                            let _ = sender.send(
+                                models::enums::BackgroundTask::SearchRedisBrowserKeys {
+                                    connection_id: conn_id,
+                                    database_name,
+                                    search_text,
+                                },
+                            );
+                        }
+                    }
+                    crate::redis_browser::RedisBrowserAction::SelectKey { key_name, key_type } => {
+                        let database_name = self
+                            .query_tabs
+                            .get(self.active_tab_index)
+                            .and_then(|tab| tab.redis_browser_state.as_ref())
+                            .map(|state| state.keyspace_label.clone())
+                            .unwrap_or_else(|| {
+                                crate::driver_redis::REDIS_CLUSTER_KEYSPACE.to_string()
+                            });
+                        let tab_id = self.query_tabs.get(self.active_tab_index).map(|tab| tab.id);
+                        if let Some(tab_id) = tab_id {
+                            self.start_redis_browser_preview(
+                                tab_id,
+                                conn_id,
+                                database_name,
+                                key_name,
+                                key_type,
+                            );
+                        }
+                    }
+                }
+            }
+
+            if let Some((Some(conn_id), Some(db_type))) = dba_conn_info
+                && let Some(action) = dba_action
+            {
+                let active_tab = self.active_tab_index;
+                // Hasil async dialamatkan ke id tab yang stabil, bukan index:
+                // tab bisa ditutup/digeser sebelum hasilnya tiba.
+                let active_tab_id = self
+                    .query_tabs
+                    .get(active_tab)
+                    .map(|t| t.id)
+                    .unwrap_or(usize::MAX);
+                crate::connection::ensure_background_pool_creation(self, conn_id);
+                let direct_pool = self.connection_pools.get(&conn_id).cloned().or_else(|| {
+                    crate::connection::pool::lock_or_recover(&self.shared_connection_pools)
+                        .get(&conn_id)
+                        .cloned()
+                });
+                let shared_pools = self.shared_connection_pools.clone();
+                let rt_opt = self.runtime.clone();
+
+                match action {
+                    crate::dba_monitor::DbaAction::Refresh
+                        if self
+                            .query_tabs
+                            .get(active_tab)
+                            .and_then(|t| t.dba_monitor_state.as_ref())
+                            .is_some_and(|s| {
+                                s.selected_tab == models::enums::DbaMonitorTab::Dashboard
+                            }) =>
+                    {
+                        // Tab Dashboard: baca counter server, dan slow statement bila sudah waktunya.
+                        let mut fetch_slow = false;
+                        if let Some(state) = self
+                            .query_tabs
+                            .get_mut(active_tab)
+                            .and_then(|t| t.dba_monitor_state.as_mut())
+                        {
+                            state.is_loading = true;
+                            fetch_slow = state.dashboard.slow_due(std::time::Instant::now());
+                            state.dashboard.slow_loading |= fetch_slow;
+                        }
+                        if let Some(rt) = rt_opt {
+                            let sender = self.server_metrics_sender.clone();
+                            let ctx = ui.ctx().clone();
+                            rt.spawn(async move {
+                                use crate::server_metrics::{
+                                    MetricsResult, fetch_counters, fetch_slow_statements,
+                                };
+                                match wait_for_connection_pool(direct_pool, shared_pools, conn_id)
+                                    .await
+                                {
+                                    Ok(pool) => {
+                                        let counters = fetch_counters(&pool, &db_type).await;
+                                        let _ = sender.send((
+                                            active_tab_id,
+                                            MetricsResult::Counters(counters),
+                                        ));
+                                        if fetch_slow {
+                                            let slow = fetch_slow_statements(&pool, &db_type).await;
+                                            let _ = sender
+                                                .send((active_tab_id, MetricsResult::Slow(slow)));
+                                        }
+                                    }
+                                    Err(e) => {
+                                        let _ = sender.send((
+                                            active_tab_id,
+                                            MetricsResult::Counters(Err(e.clone())),
+                                        ));
+                                        if fetch_slow {
+                                            let _ = sender
+                                                .send((active_tab_id, MetricsResult::Slow(Err(e))));
+                                        }
+                                    }
+                                }
+                                ctx.request_repaint();
+                            });
+                        }
+                    }
+                    crate::dba_monitor::DbaAction::RefreshSlowStatements => {
+                        if let Some(state) = self
+                            .query_tabs
+                            .get_mut(active_tab)
+                            .and_then(|t| t.dba_monitor_state.as_mut())
+                        {
+                            state.dashboard.slow_loading = true;
+                        }
+                        if let Some(rt) = rt_opt {
+                            let sender = self.server_metrics_sender.clone();
+                            let ctx = ui.ctx().clone();
+                            rt.spawn(async move {
+                                let slow = match wait_for_connection_pool(
+                                    direct_pool,
+                                    shared_pools,
+                                    conn_id,
+                                )
+                                .await
+                                {
+                                    Ok(pool) => {
+                                        crate::server_metrics::fetch_slow_statements(
+                                            &pool, &db_type,
+                                        )
+                                        .await
+                                    }
+                                    Err(e) => Err(e),
+                                };
+                                let _ = sender.send((
+                                    active_tab_id,
+                                    crate::server_metrics::MetricsResult::Slow(slow),
+                                ));
+                                ctx.request_repaint();
+                            });
+                        }
+                    }
+                    crate::dba_monitor::DbaAction::Refresh => {
+                        if let Some(tab) = self.query_tabs.get_mut(active_tab) {
+                            if let Some(state) = &mut tab.dba_monitor_state {
+                                state.is_loading = true;
+                            }
+                        }
+                        if let Some(rt) = rt_opt {
+                            let sender = self.dba_result_sender.clone();
+                            let ctx = ui.ctx().clone();
+                            rt.spawn(async move {
+                                let pool_res =
+                                    wait_for_connection_pool(direct_pool, shared_pools, conn_id)
+                                        .await;
+                                let res = match pool_res {
+                                    Ok(pool) => {
+                                        crate::dba_monitor::fetch_dba_processes(&pool, &db_type)
+                                            .await
+                                    }
+                                    Err(e) => Err(e),
+                                };
+                                let _ = sender.send((active_tab_id, res));
+                                ctx.request_repaint();
+                            });
+                        }
+                    }
+                    crate::dba_monitor::DbaAction::CancelQuery(pid) => {
+                        if let Some(query) = crate::dba_monitor::get_cancel_query(&db_type, pid) {
+                            if let Some(rt) = rt_opt {
+                                let sender = self.dba_result_sender.clone();
+                                let ctx = ui.ctx().clone();
+                                rt.spawn(async move {
+                                    if let Ok(pool) = wait_for_connection_pool(
+                                        direct_pool.clone(),
+                                        shared_pools.clone(),
+                                        conn_id,
+                                    )
+                                    .await
+                                    {
+                                        match crate::dba_monitor::execute_dba_command(&pool, &query)
+                                            .await
+                                        {
+                                            Ok(_) => log::info!("Cancelled query for PID {}", pid),
+                                            Err(e) => log::error!(
+                                                "Failed to cancel query for PID {}: {}",
+                                                pid,
+                                                e
+                                            ),
+                                        }
+                                        let res = crate::dba_monitor::fetch_dba_processes(
+                                            &pool, &db_type,
+                                        )
+                                        .await;
+                                        let _ = sender.send((active_tab_id, res));
+                                        ctx.request_repaint();
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    crate::dba_monitor::DbaAction::KillProcess(pid) => {
+                        if let Some(query) = crate::dba_monitor::get_kill_query(&db_type, pid) {
+                            if let Some(rt) = rt_opt {
+                                let sender = self.dba_result_sender.clone();
+                                let ctx = ui.ctx().clone();
+                                rt.spawn(async move {
+                                    if let Ok(pool) = wait_for_connection_pool(
+                                        direct_pool.clone(),
+                                        shared_pools.clone(),
+                                        conn_id,
+                                    )
+                                    .await
+                                    {
+                                        match crate::dba_monitor::execute_dba_command(&pool, &query)
+                                            .await
+                                        {
+                                            Ok(_) => log::info!("Killed process PID {}", pid),
+                                            Err(e) => log::error!(
+                                                "Failed to kill process PID {}: {}",
+                                                pid,
+                                                e
+                                            ),
+                                        }
+                                        let res = crate::dba_monitor::fetch_dba_processes(
+                                            &pool, &db_type,
+                                        )
+                                        .await;
+                                        let _ = sender.send((active_tab_id, res));
+                                        ctx.request_repaint();
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    crate::dba_monitor::DbaAction::OpenInSqlTab(query) => {
+                        let conn_name = self
+                            .connections
+                            .iter()
+                            .find(|c| c.id == Some(conn_id))
+                            .map(|c| c.name.clone())
+                            .unwrap_or_else(|| "DB".to_string());
+                        crate::editor::create_new_tab_with_connection_and_database(
+                            self,
+                            format!("⚡ DBA: {}", conn_name),
+                            query,
+                            Some(conn_id),
+                            None,
+                        );
+                    }
+                }
+            }
+
+            if let Some((conn_id_opt, db_type_opt, db_name, schema_name)) = user_mgr_conn_info
+                && let Some(action) = user_mgr_action
+            {
+                let active_tab = self.active_tab_index;
+                // Hasil async dialamatkan ke id tab yang stabil, bukan index:
+                // tab bisa ditutup/digeser sebelum hasilnya tiba.
+                let active_tab_id = self
+                    .query_tabs
+                    .get(active_tab)
+                    .map(|t| t.id)
+                    .unwrap_or(usize::MAX);
+                if let (Some(conn_id), Some(db_type)) = (conn_id_opt, db_type_opt.clone()) {
+                    log::debug!(
+                        "[USER-MGR] Processing action={:?} for conn_id={}, db_type={:?}",
+                        action,
+                        conn_id,
+                        db_type
+                    );
+                    crate::connection::ensure_background_pool_creation(self, conn_id);
+                    let sender = self.user_manager_result_sender.clone();
+                    let ctx = ui.ctx().clone();
+                    let direct_pool = self.connection_pools.get(&conn_id).cloned().or_else(|| {
+                        crate::connection::pool::lock_or_recover(&self.shared_connection_pools)
+                            .get(&conn_id)
+                            .cloned()
+                    });
+                    let shared_pools = self.shared_connection_pools.clone();
+                    let rt_opt = self.runtime.clone();
+
+                    match action {
+                        crate::user_manager::UserManagerAction::OpenInSqlTab(query) => {
+                            let conn_name = self
+                                .connections
+                                .iter()
+                                .find(|c| c.id == Some(conn_id))
+                                .map(|c| c.name.clone())
+                                .unwrap_or_else(|| "DB".to_string());
+                            crate::editor::create_new_tab_with_connection_and_database(
+                                self,
+                                format!("Users: {}", conn_name),
+                                query,
+                                Some(conn_id),
+                                db_name,
+                            );
+                        }
+                        crate::user_manager::UserManagerAction::Refresh => {
+                            if let Some(tab) = self.query_tabs.get_mut(active_tab) {
+                                if let Some(state) = &mut tab.user_manager_state {
+                                    state.is_loading = true;
+                                }
+                            }
+                            if let Some(rt) = rt_opt {
+                                rt.spawn(async move {
+                                    let pool_res = wait_for_connection_pool(
+                                        direct_pool,
+                                        shared_pools,
+                                        conn_id,
+                                    )
+                                    .await;
+                                    let res = match pool_res {
+                                        Ok(pool) => {
+                                            crate::user_manager::fetch_user_manager_data(
+                                                &pool,
+                                                &db_type,
+                                                db_name.as_deref(),
+                                                schema_name.as_deref(),
+                                            )
+                                            .await
+                                        }
+                                        Err(e) => Err(e),
+                                    };
+                                    let _ = sender.send((
+                                        active_tab_id,
+                                        crate::user_manager::UserManagerResult::Data(res),
+                                    ));
+                                    ctx.request_repaint();
+                                });
+                            }
+                        }
+                        crate::user_manager::UserManagerAction::CreateUser(form) => {
+                            let sql =
+                                crate::user_manager::generate_create_user_sql(&form, &db_type);
+                            if let Some(rt) = rt_opt {
+                                let sql_clone = sql.clone();
+                                rt.spawn(async move {
+                                let pool_res = wait_for_connection_pool(direct_pool, shared_pools, conn_id).await;
+                                match pool_res {
+                                    Ok(pool) => {
+                                        let exec_res = crate::user_manager::execute_user_manager_command(&pool, &sql_clone).await;
+                                        let cmd_res = exec_res.map(|_| format!("User '{}' created successfully", form.username));
+                                        let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
+                                            action_name: "Create User".to_string(),
+                                            sql: sql_clone,
+                                            result: cmd_res,
+                                        }));
+
+                                        // Re-fetch users
+                                        let fetch_res = crate::user_manager::fetch_user_manager_data(
+                                            &pool,
+                                            &db_type,
+                                            db_name.as_deref(),
+                                            schema_name.as_deref(),
+                                        ).await;
+                                        let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::Data(fetch_res)));
+                                    }
+                                    Err(e) => {
+                                        let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
+                                            action_name: "Create User".to_string(),
+                                            sql: sql_clone,
+                                            result: Err(e),
+                                        }));
+                                    }
+                                }
+                                ctx.request_repaint();
+                            });
+                            }
+                        }
+                        crate::user_manager::UserManagerAction::ChangePassword(form) => {
+                            let sql = crate::user_manager::generate_alter_password_sql(
+                                &form.target_user,
+                                &form.target_host,
+                                &form.new_password,
+                                &db_type,
+                            );
+                            if let Some(rt) = rt_opt {
+                                let sql_clone = sql.clone();
+                                rt.spawn(async move {
+                                let pool_res = wait_for_connection_pool(direct_pool, shared_pools, conn_id).await;
+                                match pool_res {
+                                    Ok(pool) => {
+                                        let exec_res = crate::user_manager::execute_user_manager_command(&pool, &sql_clone).await;
+                                        let cmd_res = exec_res.map(|_| format!("Password updated for user '{}'", form.target_user));
+                                        let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
+                                            action_name: "Change Password".to_string(),
+                                            sql: sql_clone,
+                                            result: cmd_res,
+                                        }));
+                                    }
+                                    Err(e) => {
+                                        let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
+                                            action_name: "Change Password".to_string(),
+                                            sql: sql_clone,
+                                            result: Err(e),
+                                        }));
+                                    }
+                                }
+                                ctx.request_repaint();
+                            });
+                            }
+                        }
+                        crate::user_manager::UserManagerAction::DropUser(user, host) => {
+                            let sql =
+                                crate::user_manager::generate_drop_user_sql(&user, &host, &db_type);
+                            if let Some(rt) = rt_opt {
+                                let sql_clone = sql.clone();
+                                rt.spawn(async move {
+                                let pool_res = wait_for_connection_pool(direct_pool, shared_pools, conn_id).await;
+                                match pool_res {
+                                    Ok(pool) => {
+                                        let exec_res = crate::user_manager::execute_user_manager_command(&pool, &sql_clone).await;
+                                        let cmd_res = exec_res.map(|_| format!("User '{}' dropped successfully", user));
+                                        let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
+                                            action_name: "Drop User".to_string(),
+                                            sql: sql_clone,
+                                            result: cmd_res,
+                                        }));
+
+                                        // Re-fetch users
+                                        let fetch_res = crate::user_manager::fetch_user_manager_data(
+                                            &pool,
+                                            &db_type,
+                                            db_name.as_deref(),
+                                            schema_name.as_deref(),
+                                        ).await;
+                                        let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::Data(fetch_res)));
+                                    }
+                                    Err(e) => {
+                                        let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
+                                            action_name: "Drop User".to_string(),
+                                            sql: sql_clone,
+                                            result: Err(e),
+                                        }));
+                                    }
+                                }
+                                ctx.request_repaint();
+                            });
+                            }
+                        }
+                        crate::user_manager::UserManagerAction::ApplyPrivilegeChanges {
+                            grantee,
+                            grantee_host: _,
+                            sql_statements,
+                        } => {
+                            if let Some(rt) = rt_opt {
+                                let all_sqls = sql_statements.join("\n");
+                                rt.spawn(async move {
+                                let pool_res = wait_for_connection_pool(direct_pool, shared_pools, conn_id).await;
+                                match pool_res {
+                                    Ok(pool) => {
+                                        let mut errors = Vec::new();
+                                        for stmt in &sql_statements {
+                                            if let Err(e) = crate::user_manager::execute_user_manager_command(&pool, stmt).await {
+                                                errors.push(e);
+                                            }
+                                        }
+                                        let cmd_res = if errors.is_empty() {
+                                            Ok(format!("Privileges updated for '{}'", grantee))
+                                        } else {
+                                            Err(errors.join("; "))
+                                        };
+                                        let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
+                                            action_name: "Apply Privileges".to_string(),
+                                            sql: all_sqls,
+                                            result: cmd_res,
+                                        }));
+
+                                        // Re-fetch data
+                                        let fetch_res = crate::user_manager::fetch_user_manager_data(
+                                            &pool,
+                                            &db_type,
+                                            db_name.as_deref(),
+                                            schema_name.as_deref(),
+                                        ).await;
+                                        let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::Data(fetch_res)));
+                                    }
+                                    Err(e) => {
+                                        let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
+                                            action_name: "Apply Privileges".to_string(),
+                                            sql: all_sqls,
+                                            result: Err(e),
+                                        }));
+                                    }
+                                }
+                                ctx.request_repaint();
+                            });
+                            }
+                        }
+                        crate::user_manager::UserManagerAction::OpenChangePasswordModal(u, h) => {
+                            if let Some(tab) = self.query_tabs.get_mut(active_tab) {
+                                if let Some(state) = &mut tab.user_manager_state {
+                                    state.change_password_form =
+                                        Some(crate::user_manager::ChangePasswordForm {
+                                            target_user: u,
+                                            target_host: h,
+                                            new_password: String::new(),
+                                            confirm_password: String::new(),
+                                            show_password: false,
+                                            validation_error: None,
+                                        });
+                                }
+                            }
+                        }
+                        crate::user_manager::UserManagerAction::CloseChangePasswordModal => {
+                            if let Some(tab) = self.query_tabs.get_mut(active_tab) {
+                                if let Some(state) = &mut tab.user_manager_state {
+                                    state.change_password_form = None;
+                                }
+                            }
+                        }
+                        crate::user_manager::UserManagerAction::OpenDropConfirmModal(u, h) => {
+                            if let Some(tab) = self.query_tabs.get_mut(active_tab) {
+                                if let Some(state) = &mut tab.user_manager_state {
+                                    state.drop_confirm_user = Some((u, h));
+                                }
+                            }
+                        }
+                        crate::user_manager::UserManagerAction::CloseDropConfirmModal => {
+                            if let Some(tab) = self.query_tabs.get_mut(active_tab) {
+                                if let Some(state) = &mut tab.user_manager_state {
+                                    state.drop_confirm_user = None;
+                                }
+                            }
+                        }
+                        crate::user_manager::UserManagerAction::SelectUser(u, h) => {
+                            if let Some(tab) = self.query_tabs.get_mut(active_tab) {
+                                if let Some(state) = &mut tab.user_manager_state {
+                                    state.selected_grantee = Some(u);
+                                    state.selected_grantee_host = h;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    log::error!(
+                        "[USER-MGR] Cannot process action: conn_id={:?}, db_type={:?}",
+                        conn_id_opt,
+                        db_type_opt
+                    );
+                    if let Some(tab) = self.query_tabs.get_mut(active_tab) {
+                        if let Some(state) = &mut tab.user_manager_state {
+                            state.is_loading = false;
+                            state.status_message = Some((
+                                "Failed to identify database connection type".to_string(),
+                                true,
+                            ));
+                            state.show_diagnostics_panel = true;
+                        }
+                    }
+                }
+            }
+
+            // Tab Git: diff file, detail commit, atau merge request.
+            if self
+                .query_tabs
+                .get(self.active_tab_index)
+                .is_some_and(|t| t.git_state.is_some())
+            {
+                crate::window_egui::git_view::render_active_git_tab(self, ui);
+                rendered_git = true;
+            }
+
+            // Tab Multi-source Comparison.
+            if self
+                .query_tabs
+                .get(self.active_tab_index)
+                .is_some_and(|t| t.compare_state.is_some())
+            {
+                crate::window_egui::multi_compare_ui::render_active_tab(self, ui);
+                rendered_compare = true;
+            }
+
+            // Tab Integration Testing.
+            if !rendered_compare
+                && self
+                    .query_tabs
+                    .get(self.active_tab_index)
+                    .is_some_and(|t| t.integration_test_state.is_some())
+            {
+                crate::window_egui::integration_test_ui::render_active_tab(self, ui);
+                rendered_compare = true;
+            }
+
+            // Tab Security Audit.
+            if !rendered_compare
+                && self
+                    .query_tabs
+                    .get(self.active_tab_index)
+                    .is_some_and(|t| t.security_audit_state.is_some())
+            {
+                crate::window_egui::security_audit_ui::render_active_tab(self, ui);
+                rendered_compare = true;
+            }
+
+            // Tab Project Home.
+            if !rendered_compare
+                && self
+                    .query_tabs
+                    .get(self.active_tab_index)
+                    .is_some_and(|t| t.project_home_state.is_some())
+            {
+                crate::window_egui::project_home_ui::render_active_tab(self, ui);
+                rendered_compare = true;
+            }
+
+            // Tab Welcome.
+            if !rendered_compare
+                && self
+                    .query_tabs
+                    .get(self.active_tab_index)
+                    .is_some_and(|t| t.welcome_state.is_some())
+            {
+                crate::window_egui::welcome_ui::render_active_tab(self, ui);
+                rendered_compare = true;
+            }
+
+            // Tab File Viewer (gambar, PDF, Markdown, CSV/XLSX, source code).
+            if !rendered_compare
+                && self
+                    .query_tabs
+                    .get(self.active_tab_index)
+                    .is_some_and(|t| t.file_viewer_state.is_some())
+            {
+                crate::window_egui::file_viewer_ui::render_active_tab(self, ui);
+                rendered_compare = true;
+            }
+
+            if !rendered_diagram
+                && !rendered_http
+                && !rendered_redis_browser
+                && !rendered_dba_monitor
+                && !rendered_user_manager
+                && !rendered_git
+                && !rendered_compare
+            {
+                self.render_query_editor_with_split(ui, "regular_query");
+            }
+
+            // Unified bottom-right dock (renders tab buttons and expanded lint details in a single card)
+            self.render_bottom_right_dock(ui.ctx(), rendered_http, rendered_redis_browser);
+        }
+    }
+
     fn render_central_panel(&mut self, root_ui: &mut egui::Ui) {
         let ctx = &root_ui.ctx().clone();
         egui::CentralPanel::default()
@@ -2581,875 +3634,7 @@ impl Tabular {
                         tab.is_modified = true;
                     }
 
-                    // Check if this is a table/collection tab for different layout
-                    let is_table_tab = self
-                        .query_tabs
-                        .get(self.active_tab_index)
-                        .map(|t| {
-                            t.title.starts_with("Table:")
-                                || t.title.starts_with("View:")
-                                || t.title.starts_with("Collection:")
-                        })
-                        .unwrap_or(false);
-
-                    if is_table_tab {
-                        // Table tabs: Direct Data/Structure view without query editor
-                        ui.vertical(|ui| {
-                            // Data/Structure toggle at the top
-                            ui.scope(|ui| {
-                                // Provide consistent active styling for the toggle buttons.
-                                let mut style = ui.style().as_ref().clone();
-                                style.visuals.selection.bg_fill = style::theme_accent(ui.ctx());
-                                style.visuals.selection.stroke.color = style::theme_accent(ui.ctx());
-                                ui.set_style(style);
-
-                                ui.horizontal(|ui| {
-                                     let metrics = crate::window_egui::device_profile::DeviceUiMetrics::compute(ui.ctx(), self.ui_mode);
-                                     let tab_h = if metrics.is_touch { 38.0 } else { 28.0 };
-                                     let data_tab_w = if metrics.is_touch { 105.0 } else { 90.0 };
-                                     let struct_tab_w = if metrics.is_touch { 125.0 } else { 105.0 };
-                                     let query_tab_w = if metrics.is_touch { 110.0 } else { 90.0 };
-
-                                     let is_data = self.table_bottom_view
-                                         == models::structs::TableBottomView::Data;
-                                     if style::render_custom_tab(ui, "📊 Data", is_data, egui::vec2(data_tab_w, tab_h)).clicked() {
-                                         self.table_bottom_view =
-                                             models::structs::TableBottomView::Data;
-                                         // Ensure DATA view uses persisted cache when available.
-                                         if self.current_table_headers.is_empty() {
-                                             if let Some(tab) = self.query_tabs.get(self.active_tab_index)
-                                                 && let Some(conn_id) = tab.connection_id {
-                                                     let db_name = tab.database_name.clone().unwrap_or_default();
-                                                     let table = data_table::infer_current_table_name(self);
-                                                     if !db_name.is_empty() && !table.is_empty()
-                                                         && let Some((hdrs, rows)) = crate::cache_data::get_table_rows_from_cache(self, conn_id, &db_name, &table)
-                                                             && !hdrs.is_empty() {
-                                                                 debug!("📦 Showing cached data (toggle) for {}/{} ({} cols, {} rows)", db_name, table, hdrs.len(), rows.len());
-                                                                 self.current_table_headers = hdrs.clone();
-                                                                 self.current_table_data = rows.clone();
-                                                                 self.all_table_data = rows;
-                                                                 self.total_rows = self.all_table_data.len();
-                                                                 self.current_page = 0;
-                                                                 if let Some(active_tab) = self.query_tabs.get_mut(self.active_tab_index) {
-                                                                     active_tab.result_headers = self.current_table_headers.clone();
-                                                                     active_tab.result_rows = self.current_table_data.clone();
-                                                                     active_tab.result_all_rows = self.all_table_data.clone();
-                                                                     active_tab.result_table_name = self.current_table_name.clone();
-                                                                     active_tab.is_table_browse_mode = true;
-                                                                     active_tab.current_page = self.current_page;
-                                                                     active_tab.page_size = self.page_size;
-                                                                     active_tab.total_rows = self.total_rows;
-                                                                 }
-                                                             }
-                                                 }
-                                         } else {
-                                             // Data already present in memory; no need to hit persistent cache
-                                             debug!("✅ Using in-memory data for Data tab (no cached reload)");
-                                         }
-                                     }
-
-                                     let is_struct = self.table_bottom_view
-                                         == models::structs::TableBottomView::Structure;
-                                     if style::render_custom_tab(ui, "⊞ Structure", is_struct, egui::vec2(struct_tab_w, tab_h)).clicked() {
-                                         self.table_bottom_view =
-                                             models::structs::TableBottomView::Structure;
-                                         // Load structure only if target changed; otherwise keep in-memory (avoid repeated cache hits)
-                                         if let Some(conn_id) = self.current_connection_id {
-                                             let db = self
-                                                 .query_tabs
-                                                 .get(self.active_tab_index)
-                                                 .and_then(|t| t.database_name.clone())
-                                                 .unwrap_or_default();
-                                             let table = data_table::infer_current_table_name(self);
-                                             let current_target = (conn_id, db.clone(), table.clone());
-                                             if self
-                                                 .last_structure_target
-                                                 .as_ref()
-                                                 .map(|t| t != &current_target)
-                                                 .unwrap_or(true)
-                                                 || (self.structure_columns.is_empty() && !self.is_refreshing_structure)
-                                             {
-                                                 data_table::load_structure_info_for_current_table(self);
-                                             } else {
-                                                 debug!("✅ Using in-memory structure for {}/{} (no reload)", db, table);
-                                             }
-                                         } else {
-                                             // No active connection, try load to ensure state sane
-                                             data_table::load_structure_info_for_current_table(self);
-                                         }
-                                     }
-
-                                     // Show Query toggle only for View tabs and when we have DDL
-                                     let is_view_tab = self
-                                         .query_tabs
-                                         .get(self.active_tab_index)
-                                         .map(|t| t.title.starts_with("View:"))
-                                         .unwrap_or(false);
-                                     let has_ddl = self.current_object_ddl.is_some()
-                                         || self
-                                             .query_tabs
-                                             .get(self.active_tab_index)
-                                             .and_then(|t| t.object_ddl.clone())
-                                             .is_some();
-                                     if is_view_tab && has_ddl {
-                                         let is_query = self.table_bottom_view
-                                             == models::structs::TableBottomView::Query;
-                                         if style::render_custom_tab(ui, "📝 Query", is_query, egui::vec2(query_tab_w, tab_h)).clicked() {
-                                             self.table_bottom_view = models::structs::TableBottomView::Query;
-                                         }
-                                     }
-                                });
-                            });
-
-                            ui.separator();
-
-                            // Main content area takes remaining space
-                            let remaining_height = ui.available_height();
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(ui.available_width(), remaining_height),
-                                egui::Layout::top_down(egui::Align::LEFT),
-                                |ui| {
-                                    // Render Data / Structure / Query (DDL) based on toggle
-                                    match self.table_bottom_view {
-                                        models::structs::TableBottomView::Structure => {
-                                            if let Some(conn_id) = self.current_connection_id {
-                                                let db = self
-                                                    .query_tabs
-                                                    .get(self.active_tab_index)
-                                                    .and_then(|t| t.database_name.clone())
-                                                    .unwrap_or_default();
-                                                let table = data_table::infer_current_table_name(self);
-                                                let current_target = (conn_id, db.clone(), table.clone());
-                                                if self
-                                                    .last_structure_target
-                                                    .as_ref()
-                                                    .map(|t| t != &current_target)
-                                                    .unwrap_or(true)
-                                                    || (self.structure_columns.is_empty() && !self.is_refreshing_structure)
-                                                {
-                                                    data_table::load_structure_info_for_current_table(self);
-                                                } else {
-                                                    debug!("✅ Using in-memory structure for {}/{} (no reload)", db, table);
-                                                }
-                                            } else {
-                                                // No active connection, try load to ensure state sane
-                                                data_table::load_structure_info_for_current_table(self);
-                                            }
-                                            data_table::render_structure_view(self, ui);
-                                        }
-                                        models::structs::TableBottomView::Query => {
-                                            // Ensure editor text = DDL for this view
-                                            let ddl_text = self
-                                                .query_tabs
-                                                .get(self.active_tab_index)
-                                                .and_then(|tab| tab.object_ddl.clone())
-                                                .or_else(|| self.current_object_ddl.clone())
-                                                .unwrap_or_default();
-                                            if self.editor.text != ddl_text {
-                                                self.editor.set_text(ddl_text.clone());
-                                            }
-
-                                            // Use consolidated query editor rendering
-                                            self.render_query_editor_with_split(ui, "view_query");
-
-                                            // Keep object_ddl in sync with the active editor content
-                                            let current_text = self.editor.text.clone();
-                                            self.current_object_ddl = Some(current_text.clone());
-                                            if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index) {
-                                                tab.object_ddl = Some(current_text);
-                                            }
-                                        }
-                                        models::structs::TableBottomView::Explain => {
-                                            let explain_json = self
-                                                .query_tabs
-                                                .get(self.active_tab_index)
-                                                .and_then(|tab| tab.explain_plan_json.clone())
-                                                .unwrap_or_default();
-                                            crate::diagram_view::render_explain_plan_viewer(ui, &explain_json);
-                                        }
-                                        _ => {
-                                            data_table::render_table_data(self, ui);
-                                        }
-                                    }
-                                },
-                            );
-                        });
-                    } else {
-                        // Regular query tabs: Use consolidated rendering
-                        let mut rendered_diagram = false;
-                        let mut rendered_http = false;
-                        let mut rendered_redis_browser = false;
-                        let mut rendered_dba_monitor = false;
-                        let mut rendered_user_manager = false;
-                        let mut rendered_git = false;
-                        let mut rendered_compare = false;
-                        let mut redis_action = None;
-                        let mut redis_connection_id = None;
-                        let mut dba_action = None;
-                        let mut dba_conn_info = None;
-                        let mut user_mgr_action = None;
-                        let mut user_mgr_conn_info = None;
-
-                        // Check for DBA Monitor tab
-                        if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index)
-                            && tab.dba_monitor_state.is_some()
-                        {
-                            let conn_id = tab.connection_id;
-                            let conn = conn_id.and_then(|cid| self.connections.iter().find(|c| c.id == Some(cid)));
-                            let db_type = conn.map(|c| c.connection_type.clone())
-                                .or_else(|| conn_id.and_then(|cid| self.cached_connection_types.get(&cid).cloned()))
-                                .or_else(|| conn_id.and_then(|cid| self.connection_pools.get(&cid).map(|p| p.db_type())))
-                                .or_else(|| conn_id.and_then(|cid| crate::connection::pool::lock_or_recover(&self.shared_connection_pools).get(&cid).map(|pool| pool.db_type())));
-                            let conn_name = conn.map(|c| c.name.clone()).unwrap_or_else(|| "Database".to_string());
-                            dba_conn_info = Some((conn_id, db_type.clone()));
-
-                            if let Some(state) = &mut tab.dba_monitor_state {
-                                if state.auto_refresh && !state.is_loading {
-                                    let should_refresh = match state.last_refreshed {
-                                        Some(last) => last.elapsed() >= std::time::Duration::from_secs(state.refresh_interval_secs),
-                                        None => true,
-                                    };
-                                    if should_refresh {
-                                        dba_action = Some(crate::dba_monitor::DbaAction::Refresh);
-                                    }
-                                }
-
-                                crate::dba_monitor::render_dba_monitor(
-                                    ui,
-                                    state,
-                                    db_type.as_ref(),
-                                    &conn_name,
-                                    &mut dba_action,
-                                );
-                            }
-                            rendered_dba_monitor = true;
-                        }
-
-                        // Check for User & Role Manager tab
-                        if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index)
-                            && tab.user_manager_state.is_some()
-                        {
-                            let conn_id = tab.connection_id;
-                            let conn = conn_id.and_then(|cid| self.connections.iter().find(|c| c.id == Some(cid)));
-                            let db_type = conn.map(|c| c.connection_type.clone())
-                                .or_else(|| conn_id.and_then(|cid| self.cached_connection_types.get(&cid).cloned()))
-                                .or_else(|| conn_id.and_then(|cid| self.connection_pools.get(&cid).map(|p| p.db_type())))
-                                .or_else(|| conn_id.and_then(|cid| crate::connection::pool::lock_or_recover(&self.shared_connection_pools).get(&cid).map(|pool| pool.db_type())));
-                            let conn_name = conn.map(|c| c.name.clone()).unwrap_or_else(|| "Database".to_string());
-                            let db_name = tab.database_name.clone();
-                            let schema_name = tab.schema_name.clone();
-                            user_mgr_conn_info = Some((conn_id, db_type.clone(), db_name, schema_name));
-
-                            if let Some(state) = &mut tab.user_manager_state {
-                                // Auto-fetch initial data if empty and not loading
-                                if state.users.is_empty() && !state.is_loading && state.last_refreshed.is_none() {
-                                    log::debug!("[USER-MGR] Triggering auto-fetch on initial tab open: conn_id={:?}, db_type={:?}", conn_id, db_type);
-                                    user_mgr_action = Some(crate::user_manager::UserManagerAction::Refresh);
-                                }
-
-                                crate::user_manager::render_user_manager(
-                                    ui,
-                                    state,
-                                    db_type.as_ref(),
-                                    &conn_name,
-                                    &mut user_mgr_action,
-                                );
-                            }
-                            rendered_user_manager = true;
-                        }
-
-                        if self.render_http_tab(ui, self.active_tab_index) {
-                            rendered_http = true;
-                        }
-
-
-                        if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index)
-                            && tab.redis_browser_state.is_some()
-                        {
-                            redis_connection_id = tab.connection_id;
-                            if let Some(state) = &mut tab.redis_browser_state {
-                                redis_action = crate::redis_browser::render_redis_browser(ui, state);
-                            }
-                            rendered_redis_browser = true;
-                        }
-
-                        if self.render_diagram_tab(ui, self.active_tab_index) {
-                            rendered_diagram = true;
-                        }
-
-                        if let Some(conn_id) = redis_connection_id
-                            && let Some(action) = redis_action
-                        {
-                            match action {
-                                crate::redis_browser::RedisBrowserAction::Refresh => {
-                                    let selected_keyspace = self
-                                        .query_tabs
-                                        .get(self.active_tab_index)
-                                        .and_then(|tab| tab.redis_browser_state.as_ref())
-                                        .map(|state| state.keyspace_label.clone());
-                                    if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index) {
-                                        if let Some(state) = &mut tab.redis_browser_state {
-                                            state.status_text = "Refreshing Redis browser in background...".to_string();
-                                            state.last_error = None;
-                                        } else {
-                                            let mut state = crate::driver_redis::redis_browser_loading_state(
-                                                "Refreshing Redis browser in background...",
-                                            );
-                                            state.auto_refresh_interval_seconds =
-                                                self.redis_browser_auto_refresh_default_seconds.max(1);
-                                            tab.redis_browser_state = Some(state);
-                                        }
-                                    }
-                                    if self.fetching_redis_browser.insert(conn_id)
-                                        && let Some(sender) = &self.background_sender
-                                    {
-                                        let _ = sender.send(models::enums::BackgroundTask::FetchRedisBrowserState {
-                                            connection_id: conn_id,
-                                            database_name: selected_keyspace,
-                                        });
-                                    }
-                                }
-                                crate::redis_browser::RedisBrowserAction::SelectKeyspace { database_name } => {
-                                    if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index)
-                                        && let Some(state) = &mut tab.redis_browser_state {
-                                        state.keyspace_label = database_name.clone();
-                                        state.keys.clear();
-                                        state.selected_key = None;
-                                        state.selected_key_type = None;
-                                        state.preview = None;
-                                        state.filter_text.clear();
-                                        state.last_remote_search = None;
-                                        state.remote_search_in_progress = false;
-                                        state.status_text = format!("Loading {} in background...", database_name);
-                                        state.last_error = None;
-                                    }
-                                    if self.fetching_redis_browser.insert(conn_id)
-                                        && let Some(sender) = &self.background_sender
-                                    {
-                                        let _ = sender.send(models::enums::BackgroundTask::FetchRedisBrowserState {
-                                            connection_id: conn_id,
-                                            database_name: Some(database_name),
-                                        });
-                                    }
-                                }
-                                crate::redis_browser::RedisBrowserAction::SearchServer { search_text } => {
-                                    let database_name = self
-                                        .query_tabs
-                                        .get(self.active_tab_index)
-                                        .and_then(|tab| tab.redis_browser_state.as_ref())
-                                        .map(|state| state.keyspace_label.clone())
-                                        .unwrap_or_else(|| crate::driver_redis::REDIS_CLUSTER_KEYSPACE.to_string());
-                                    if let Some(sender) = &self.background_sender {
-                                        let _ = sender.send(models::enums::BackgroundTask::SearchRedisBrowserKeys {
-                                            connection_id: conn_id,
-                                            database_name,
-                                            search_text,
-                                        });
-                                    }
-                                }
-                                crate::redis_browser::RedisBrowserAction::SelectKey { key_name, key_type } => {
-                                    let database_name = self
-                                        .query_tabs
-                                        .get(self.active_tab_index)
-                                        .and_then(|tab| tab.redis_browser_state.as_ref())
-                                        .map(|state| state.keyspace_label.clone())
-                                        .unwrap_or_else(|| crate::driver_redis::REDIS_CLUSTER_KEYSPACE.to_string());
-                                    let tab_id = self.query_tabs.get(self.active_tab_index).map(|tab| tab.id);
-                                    if let Some(tab_id) = tab_id {
-                                        self.start_redis_browser_preview(
-                                            tab_id,
-                                            conn_id,
-                                            database_name,
-                                            key_name,
-                                            key_type,
-                                        );
-                                    }
-                                }
-                            }
-                        }
-
-                        if let Some((Some(conn_id), Some(db_type))) = dba_conn_info
-                            && let Some(action) = dba_action
-                        {
-                            let active_tab = self.active_tab_index;
-                            // Hasil async dialamatkan ke id tab yang stabil, bukan index:
-                            // tab bisa ditutup/digeser sebelum hasilnya tiba.
-                            let active_tab_id = self.query_tabs.get(active_tab).map(|t| t.id).unwrap_or(usize::MAX);
-                            crate::connection::ensure_background_pool_creation(self, conn_id);
-                            let direct_pool = self.connection_pools.get(&conn_id).cloned()
-                                .or_else(|| crate::connection::pool::lock_or_recover(&self.shared_connection_pools).get(&conn_id).cloned());
-                            let shared_pools = self.shared_connection_pools.clone();
-                            let rt_opt = self.runtime.clone();
-
-                            match action {
-                                crate::dba_monitor::DbaAction::Refresh
-                                    if self
-                                        .query_tabs
-                                        .get(active_tab)
-                                        .and_then(|t| t.dba_monitor_state.as_ref())
-                                        .is_some_and(|s| s.selected_tab == models::enums::DbaMonitorTab::Dashboard) =>
-                                {
-                                    // Tab Dashboard: baca counter server, dan slow statement bila sudah waktunya.
-                                    let mut fetch_slow = false;
-                                    if let Some(state) = self.query_tabs.get_mut(active_tab).and_then(|t| t.dba_monitor_state.as_mut()) {
-                                        state.is_loading = true;
-                                        fetch_slow = state.dashboard.slow_due(std::time::Instant::now());
-                                        state.dashboard.slow_loading |= fetch_slow;
-                                    }
-                                    if let Some(rt) = rt_opt {
-                                        let sender = self.server_metrics_sender.clone();
-                                        let ctx = ui.ctx().clone();
-                                        rt.spawn(async move {
-                                            use crate::server_metrics::{fetch_counters, fetch_slow_statements, MetricsResult};
-                                            match wait_for_connection_pool(direct_pool, shared_pools, conn_id).await {
-                                                Ok(pool) => {
-                                                    let counters = fetch_counters(&pool, &db_type).await;
-                                                    let _ = sender.send((active_tab_id, MetricsResult::Counters(counters)));
-                                                    if fetch_slow {
-                                                        let slow = fetch_slow_statements(&pool, &db_type).await;
-                                                        let _ = sender.send((active_tab_id, MetricsResult::Slow(slow)));
-                                                    }
-                                                }
-                                                Err(e) => {
-                                                    let _ = sender.send((active_tab_id, MetricsResult::Counters(Err(e.clone()))));
-                                                    if fetch_slow {
-                                                        let _ = sender.send((active_tab_id, MetricsResult::Slow(Err(e))));
-                                                    }
-                                                }
-                                            }
-                                            ctx.request_repaint();
-                                        });
-                                    }
-                                }
-                                crate::dba_monitor::DbaAction::RefreshSlowStatements => {
-                                    if let Some(state) = self.query_tabs.get_mut(active_tab).and_then(|t| t.dba_monitor_state.as_mut()) {
-                                        state.dashboard.slow_loading = true;
-                                    }
-                                    if let Some(rt) = rt_opt {
-                                        let sender = self.server_metrics_sender.clone();
-                                        let ctx = ui.ctx().clone();
-                                        rt.spawn(async move {
-                                            let slow = match wait_for_connection_pool(direct_pool, shared_pools, conn_id).await {
-                                                Ok(pool) => crate::server_metrics::fetch_slow_statements(&pool, &db_type).await,
-                                                Err(e) => Err(e),
-                                            };
-                                            let _ = sender.send((active_tab_id, crate::server_metrics::MetricsResult::Slow(slow)));
-                                            ctx.request_repaint();
-                                        });
-                                    }
-                                }
-                                crate::dba_monitor::DbaAction::Refresh => {
-                                    if let Some(tab) = self.query_tabs.get_mut(active_tab) {
-                                        if let Some(state) = &mut tab.dba_monitor_state {
-                                            state.is_loading = true;
-                                        }
-                                    }
-                                    if let Some(rt) = rt_opt {
-                                        let sender = self.dba_result_sender.clone();
-                                        let ctx = ui.ctx().clone();
-                                        rt.spawn(async move {
-                                            let pool_res = wait_for_connection_pool(direct_pool, shared_pools, conn_id).await;
-                                            let res = match pool_res {
-                                                Ok(pool) => crate::dba_monitor::fetch_dba_processes(&pool, &db_type).await,
-                                                Err(e) => Err(e),
-                                            };
-                                            let _ = sender.send((active_tab_id, res));
-                                            ctx.request_repaint();
-                                        });
-                                    }
-                                }
-                                crate::dba_monitor::DbaAction::CancelQuery(pid) => {
-                                    if let Some(query) = crate::dba_monitor::get_cancel_query(&db_type, pid) {
-                                        if let Some(rt) = rt_opt {
-                                            let sender = self.dba_result_sender.clone();
-                                            let ctx = ui.ctx().clone();
-                                            rt.spawn(async move {
-                                                if let Ok(pool) = wait_for_connection_pool(direct_pool.clone(), shared_pools.clone(), conn_id).await {
-                                                    match crate::dba_monitor::execute_dba_command(&pool, &query).await {
-                                                        Ok(_) => log::info!("Cancelled query for PID {}", pid),
-                                                        Err(e) => log::error!("Failed to cancel query for PID {}: {}", pid, e),
-                                                    }
-                                                    let res = crate::dba_monitor::fetch_dba_processes(&pool, &db_type).await;
-                                                    let _ = sender.send((active_tab_id, res));
-                                                    ctx.request_repaint();
-                                                }
-                                            });
-                                        }
-                                    }
-                                }
-                                crate::dba_monitor::DbaAction::KillProcess(pid) => {
-                                    if let Some(query) = crate::dba_monitor::get_kill_query(&db_type, pid) {
-                                        if let Some(rt) = rt_opt {
-                                            let sender = self.dba_result_sender.clone();
-                                            let ctx = ui.ctx().clone();
-                                            rt.spawn(async move {
-                                                if let Ok(pool) = wait_for_connection_pool(direct_pool.clone(), shared_pools.clone(), conn_id).await {
-                                                    match crate::dba_monitor::execute_dba_command(&pool, &query).await {
-                                                        Ok(_) => log::info!("Killed process PID {}", pid),
-                                                        Err(e) => log::error!("Failed to kill process PID {}: {}", pid, e),
-                                                    }
-                                                    let res = crate::dba_monitor::fetch_dba_processes(&pool, &db_type).await;
-                                                    let _ = sender.send((active_tab_id, res));
-                                                    ctx.request_repaint();
-                                                }
-                                            });
-                                        }
-                                    }
-                                }
-                                crate::dba_monitor::DbaAction::OpenInSqlTab(query) => {
-                                    let conn_name = self.connections.iter().find(|c| c.id == Some(conn_id)).map(|c| c.name.clone()).unwrap_or_else(|| "DB".to_string());
-                                    crate::editor::create_new_tab_with_connection_and_database(
-                                        self,
-                                        format!("⚡ DBA: {}", conn_name),
-                                        query,
-                                        Some(conn_id),
-                                        None,
-                                    );
-                                }
-                            }
-                        }
-
-                        if let Some((conn_id_opt, db_type_opt, db_name, schema_name)) = user_mgr_conn_info
-                            && let Some(action) = user_mgr_action
-                        {
-                            let active_tab = self.active_tab_index;
-                            // Hasil async dialamatkan ke id tab yang stabil, bukan index:
-                            // tab bisa ditutup/digeser sebelum hasilnya tiba.
-                            let active_tab_id = self.query_tabs.get(active_tab).map(|t| t.id).unwrap_or(usize::MAX);
-                            if let (Some(conn_id), Some(db_type)) = (conn_id_opt, db_type_opt.clone()) {
-                                log::debug!("[USER-MGR] Processing action={:?} for conn_id={}, db_type={:?}", action, conn_id, db_type);
-                                crate::connection::ensure_background_pool_creation(self, conn_id);
-                                let sender = self.user_manager_result_sender.clone();
-                                let ctx = ui.ctx().clone();
-                                let direct_pool = self.connection_pools.get(&conn_id).cloned()
-                                    .or_else(|| crate::connection::pool::lock_or_recover(&self.shared_connection_pools).get(&conn_id).cloned());
-                                let shared_pools = self.shared_connection_pools.clone();
-                                let rt_opt = self.runtime.clone();
-
-                                match action {
-                                    crate::user_manager::UserManagerAction::OpenInSqlTab(query) => {
-                                        let conn_name = self.connections.iter().find(|c| c.id == Some(conn_id)).map(|c| c.name.clone()).unwrap_or_else(|| "DB".to_string());
-                                        crate::editor::create_new_tab_with_connection_and_database(
-                                            self,
-                                            format!("Users: {}", conn_name),
-                                            query,
-                                            Some(conn_id),
-                                            db_name,
-                                        );
-                                    }
-                                    crate::user_manager::UserManagerAction::Refresh => {
-                                        if let Some(tab) = self.query_tabs.get_mut(active_tab) {
-                                            if let Some(state) = &mut tab.user_manager_state {
-                                                state.is_loading = true;
-                                            }
-                                        }
-                                        if let Some(rt) = rt_opt {
-                                            rt.spawn(async move {
-                                                let pool_res = wait_for_connection_pool(direct_pool, shared_pools, conn_id).await;
-                                                let res = match pool_res {
-                                                    Ok(pool) => crate::user_manager::fetch_user_manager_data(
-                                                        &pool,
-                                                        &db_type,
-                                                        db_name.as_deref(),
-                                                        schema_name.as_deref(),
-                                                    ).await,
-                                                    Err(e) => Err(e),
-                                                };
-                                                let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::Data(res)));
-                                                ctx.request_repaint();
-                                            });
-                                        }
-                                    }
-                                crate::user_manager::UserManagerAction::CreateUser(form) => {
-                                    let sql = crate::user_manager::generate_create_user_sql(&form, &db_type);
-                                    if let Some(rt) = rt_opt {
-                                        let sql_clone = sql.clone();
-                                        rt.spawn(async move {
-                                            let pool_res = wait_for_connection_pool(direct_pool, shared_pools, conn_id).await;
-                                            match pool_res {
-                                                Ok(pool) => {
-                                                    let exec_res = crate::user_manager::execute_user_manager_command(&pool, &sql_clone).await;
-                                                    let cmd_res = exec_res.map(|_| format!("User '{}' created successfully", form.username));
-                                                    let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
-                                                        action_name: "Create User".to_string(),
-                                                        sql: sql_clone,
-                                                        result: cmd_res,
-                                                    }));
-
-                                                    // Re-fetch users
-                                                    let fetch_res = crate::user_manager::fetch_user_manager_data(
-                                                        &pool,
-                                                        &db_type,
-                                                        db_name.as_deref(),
-                                                        schema_name.as_deref(),
-                                                    ).await;
-                                                    let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::Data(fetch_res)));
-                                                }
-                                                Err(e) => {
-                                                    let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
-                                                        action_name: "Create User".to_string(),
-                                                        sql: sql_clone,
-                                                        result: Err(e),
-                                                    }));
-                                                }
-                                            }
-                                            ctx.request_repaint();
-                                        });
-                                    }
-                                }
-                                crate::user_manager::UserManagerAction::ChangePassword(form) => {
-                                    let sql = crate::user_manager::generate_alter_password_sql(
-                                        &form.target_user,
-                                        &form.target_host,
-                                        &form.new_password,
-                                        &db_type,
-                                    );
-                                    if let Some(rt) = rt_opt {
-                                        let sql_clone = sql.clone();
-                                        rt.spawn(async move {
-                                            let pool_res = wait_for_connection_pool(direct_pool, shared_pools, conn_id).await;
-                                            match pool_res {
-                                                Ok(pool) => {
-                                                    let exec_res = crate::user_manager::execute_user_manager_command(&pool, &sql_clone).await;
-                                                    let cmd_res = exec_res.map(|_| format!("Password updated for user '{}'", form.target_user));
-                                                    let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
-                                                        action_name: "Change Password".to_string(),
-                                                        sql: sql_clone,
-                                                        result: cmd_res,
-                                                    }));
-                                                }
-                                                Err(e) => {
-                                                    let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
-                                                        action_name: "Change Password".to_string(),
-                                                        sql: sql_clone,
-                                                        result: Err(e),
-                                                    }));
-                                                }
-                                            }
-                                            ctx.request_repaint();
-                                        });
-                                    }
-                                }
-                                crate::user_manager::UserManagerAction::DropUser(user, host) => {
-                                    let sql = crate::user_manager::generate_drop_user_sql(&user, &host, &db_type);
-                                    if let Some(rt) = rt_opt {
-                                        let sql_clone = sql.clone();
-                                        rt.spawn(async move {
-                                            let pool_res = wait_for_connection_pool(direct_pool, shared_pools, conn_id).await;
-                                            match pool_res {
-                                                Ok(pool) => {
-                                                    let exec_res = crate::user_manager::execute_user_manager_command(&pool, &sql_clone).await;
-                                                    let cmd_res = exec_res.map(|_| format!("User '{}' dropped successfully", user));
-                                                    let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
-                                                        action_name: "Drop User".to_string(),
-                                                        sql: sql_clone,
-                                                        result: cmd_res,
-                                                    }));
-
-                                                    // Re-fetch users
-                                                    let fetch_res = crate::user_manager::fetch_user_manager_data(
-                                                        &pool,
-                                                        &db_type,
-                                                        db_name.as_deref(),
-                                                        schema_name.as_deref(),
-                                                    ).await;
-                                                    let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::Data(fetch_res)));
-                                                }
-                                                Err(e) => {
-                                                    let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
-                                                        action_name: "Drop User".to_string(),
-                                                        sql: sql_clone,
-                                                        result: Err(e),
-                                                    }));
-                                                }
-                                            }
-                                            ctx.request_repaint();
-                                        });
-                                    }
-                                }
-                                crate::user_manager::UserManagerAction::ApplyPrivilegeChanges { grantee, grantee_host: _, sql_statements } => {
-                                    if let Some(rt) = rt_opt {
-                                        let all_sqls = sql_statements.join("\n");
-                                        rt.spawn(async move {
-                                            let pool_res = wait_for_connection_pool(direct_pool, shared_pools, conn_id).await;
-                                            match pool_res {
-                                                Ok(pool) => {
-                                                    let mut errors = Vec::new();
-                                                    for stmt in &sql_statements {
-                                                        if let Err(e) = crate::user_manager::execute_user_manager_command(&pool, stmt).await {
-                                                            errors.push(e);
-                                                        }
-                                                    }
-                                                    let cmd_res = if errors.is_empty() {
-                                                        Ok(format!("Privileges updated for '{}'", grantee))
-                                                    } else {
-                                                        Err(errors.join("; "))
-                                                    };
-                                                    let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
-                                                        action_name: "Apply Privileges".to_string(),
-                                                        sql: all_sqls,
-                                                        result: cmd_res,
-                                                    }));
-
-                                                    // Re-fetch data
-                                                    let fetch_res = crate::user_manager::fetch_user_manager_data(
-                                                        &pool,
-                                                        &db_type,
-                                                        db_name.as_deref(),
-                                                        schema_name.as_deref(),
-                                                    ).await;
-                                                    let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::Data(fetch_res)));
-                                                }
-                                                Err(e) => {
-                                                    let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
-                                                        action_name: "Apply Privileges".to_string(),
-                                                        sql: all_sqls,
-                                                        result: Err(e),
-                                                    }));
-                                                }
-                                            }
-                                            ctx.request_repaint();
-                                        });
-                                    }
-                                }
-                                crate::user_manager::UserManagerAction::OpenChangePasswordModal(u, h) => {
-                                    if let Some(tab) = self.query_tabs.get_mut(active_tab) {
-                                        if let Some(state) = &mut tab.user_manager_state {
-                                            state.change_password_form = Some(crate::user_manager::ChangePasswordForm {
-                                                target_user: u,
-                                                target_host: h,
-                                                new_password: String::new(),
-                                                confirm_password: String::new(),
-                                                show_password: false,
-                                                validation_error: None,
-                                            });
-                                        }
-                                    }
-                                }
-                                crate::user_manager::UserManagerAction::CloseChangePasswordModal => {
-                                    if let Some(tab) = self.query_tabs.get_mut(active_tab) {
-                                        if let Some(state) = &mut tab.user_manager_state {
-                                            state.change_password_form = None;
-                                        }
-                                    }
-                                }
-                                crate::user_manager::UserManagerAction::OpenDropConfirmModal(u, h) => {
-                                    if let Some(tab) = self.query_tabs.get_mut(active_tab) {
-                                        if let Some(state) = &mut tab.user_manager_state {
-                                            state.drop_confirm_user = Some((u, h));
-                                        }
-                                    }
-                                }
-                                crate::user_manager::UserManagerAction::CloseDropConfirmModal => {
-                                    if let Some(tab) = self.query_tabs.get_mut(active_tab) {
-                                        if let Some(state) = &mut tab.user_manager_state {
-                                            state.drop_confirm_user = None;
-                                        }
-                                    }
-                                }
-                                crate::user_manager::UserManagerAction::SelectUser(u, h) => {
-                                    if let Some(tab) = self.query_tabs.get_mut(active_tab) {
-                                        if let Some(state) = &mut tab.user_manager_state {
-                                            state.selected_grantee = Some(u);
-                                            state.selected_grantee_host = h;
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            log::error!("[USER-MGR] Cannot process action: conn_id={:?}, db_type={:?}", conn_id_opt, db_type_opt);
-                            if let Some(tab) = self.query_tabs.get_mut(active_tab) {
-                                if let Some(state) = &mut tab.user_manager_state {
-                                    state.is_loading = false;
-                                    state.status_message = Some(("Failed to identify database connection type".to_string(), true));
-                                    state.show_diagnostics_panel = true;
-                                }
-                            }
-                        }
-                    }
-
-                        // Tab Git: diff file, detail commit, atau merge request.
-                        if self
-                            .query_tabs
-                            .get(self.active_tab_index)
-                            .is_some_and(|t| t.git_state.is_some())
-                        {
-                            crate::window_egui::git_view::render_active_git_tab(self, ui);
-                            rendered_git = true;
-                        }
-
-                        // Tab Multi-source Comparison.
-                        if self
-                            .query_tabs
-                            .get(self.active_tab_index)
-                            .is_some_and(|t| t.compare_state.is_some())
-                        {
-                            crate::window_egui::multi_compare_ui::render_active_tab(self, ui);
-                            rendered_compare = true;
-                        }
-
-                        // Tab Integration Testing.
-                        if !rendered_compare
-                            && self
-                                .query_tabs
-                                .get(self.active_tab_index)
-                                .is_some_and(|t| t.integration_test_state.is_some())
-                        {
-                            crate::window_egui::integration_test_ui::render_active_tab(self, ui);
-                            rendered_compare = true;
-                        }
-
-                        // Tab Security Audit.
-                        if !rendered_compare
-                            && self
-                                .query_tabs
-                                .get(self.active_tab_index)
-                                .is_some_and(|t| t.security_audit_state.is_some())
-                        {
-                            crate::window_egui::security_audit_ui::render_active_tab(self, ui);
-                            rendered_compare = true;
-                        }
-
-                        // Tab Project Home.
-                        if !rendered_compare
-                            && self
-                                .query_tabs
-                                .get(self.active_tab_index)
-                                .is_some_and(|t| t.project_home_state.is_some())
-                        {
-                            crate::window_egui::project_home_ui::render_active_tab(self, ui);
-                            rendered_compare = true;
-                        }
-
-                        // Tab Welcome.
-                        if !rendered_compare
-                            && self
-                                .query_tabs
-                                .get(self.active_tab_index)
-                                .is_some_and(|t| t.welcome_state.is_some())
-                        {
-                            crate::window_egui::welcome_ui::render_active_tab(self, ui);
-                            rendered_compare = true;
-                        }
-
-                        // Tab File Viewer (gambar, PDF, Markdown, CSV/XLSX, source code).
-                        if !rendered_compare
-                            && self
-                                .query_tabs
-                                .get(self.active_tab_index)
-                                .is_some_and(|t| t.file_viewer_state.is_some())
-                        {
-                            crate::window_egui::file_viewer_ui::render_active_tab(self, ui);
-                            rendered_compare = true;
-                        }
-
-                        if !rendered_diagram && !rendered_http && !rendered_redis_browser && !rendered_dba_monitor && !rendered_user_manager && !rendered_git && !rendered_compare {
-                            self.render_query_editor_with_split(ui, "regular_query");
-                        }
-
-                        // Unified bottom-right dock (renders tab buttons and expanded lint details in a single card)
-                        self.render_bottom_right_dock(ui.ctx(), rendered_http, rendered_redis_browser);
-                    }
+                    self.render_tab_body(ui);
 
                     data_table::render_drop_index_confirmation(self, ui.ctx());
                     data_table::render_drop_column_confirmation(self, ui.ctx());
