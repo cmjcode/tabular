@@ -381,7 +381,7 @@ fn database_type(kind: &str) -> Option<DatabaseType> {
 // ── Koneksi ────────────────────────────────────────────────────────────────
 
 /// Cari koneksi menurut id, nama, atau `folder/nama`. Murni supaya mudah diuji.
-fn pick_connection<'a>(
+pub(crate) fn pick_connection<'a>(
     list: &'a [AgentConnection],
     wanted: &str,
 ) -> Result<&'a AgentConnection, String> {
@@ -448,7 +448,7 @@ async fn resolve_connection(
 // ── Sesi, runtime, log ─────────────────────────────────────────────────────
 
 /// Jalankan `fut` di runtime milik proses CLI ini, lalu tutup tunnel SSH.
-fn block_on_cli<T>(fut: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+pub(crate) fn block_on_cli<T>(fut: impl Future<Output = Result<T, String>>) -> Result<T, String> {
     // Titik masuk CLI: proses terpisah dari GUI. Stack worker 8 MB seperti
     // `tabular mcp`, karena rantai future driver + SSH tunnel dalam.
     #[allow(clippy::disallowed_methods)]
@@ -707,7 +707,7 @@ fn table_cell(cell: &str) -> String {
 }
 
 /// Tabel teks dengan garis ASCII, seperti `psql`/`mysql`.
-fn render_table(headers: &[String], rows: &[Vec<String>]) -> String {
+pub(crate) fn render_table(headers: &[String], rows: &[Vec<String>]) -> String {
     let cells: Vec<Vec<String>> = rows
         .iter()
         .map(|r| {

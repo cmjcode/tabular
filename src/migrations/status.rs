@@ -4,7 +4,8 @@
 use super::files::MigrationFile;
 use super::history::AppliedRow;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub enum MigrationState {
     Pending,
     Applied {
@@ -22,7 +23,7 @@ pub enum MigrationState {
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct MigrationStatus {
     pub version: u64,
     pub name: String,
@@ -31,7 +32,7 @@ pub struct MigrationStatus {
     pub note: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct StatusReport {
     pub rows: Vec<MigrationStatus>,
     /// Tabel riwayat ada di database.

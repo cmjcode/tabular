@@ -37,6 +37,7 @@ src/http_collection.rs 2
 src/http_send.rs 1
 src/http_test_cli.rs 1
 src/http_test_db.rs 2
+src/migrate_cli.rs 1
 src/outside_mcp_client.rs 4
 src/quick_open.rs 2
 src/runtime.rs 3

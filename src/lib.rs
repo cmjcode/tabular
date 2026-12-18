@@ -33,7 +33,6 @@ pub mod connection_import;
 pub mod connection_safety;
 pub mod curl_import;
 pub mod data_check_cli;
-pub mod migrations;
 pub mod data_checks;
 pub mod data_table;
 pub mod data_transfer;
@@ -123,6 +122,9 @@ pub mod in_app_docs;
 pub mod index_check;
 pub mod keymap;
 pub mod managed_policy;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod migrate_cli;
+pub mod migrations;
 pub mod models;
 pub mod modules;
 pub mod obsidian;

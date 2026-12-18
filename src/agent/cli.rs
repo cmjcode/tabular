@@ -39,6 +39,9 @@ USAGE:
   tabular test run <suite>     run a suite (add --group, --junit, --report; see `tabular test --help`)
   tabular check run --project <p> [--env <e>]
                                run the project's read-only data checks (see `tabular check --help`)
+  tabular migrate status|up|down --connection <c> [--project <p>]
+                               show or apply the project's numbered SQL migrations
+                               (see `tabular migrate --help`)
   tabular audit <project> [--scope db,api,code] [--report audit.pdf]
                                security audit of a project's databases, REST API and source code
                                (see `tabular audit --help`)
@@ -65,6 +68,10 @@ pub fn try_run_from_args() -> Option<Result<(), String>> {
         Some("check") => {
             init_headless_data_dir();
             Some(crate::data_check_cli::run(&args[1..]))
+        }
+        Some("migrate") => {
+            init_headless_data_dir();
+            Some(crate::migrate_cli::run(&args[1..]))
         }
         Some("audit") => {
             init_headless_data_dir();
