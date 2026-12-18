@@ -42,6 +42,46 @@ pub fn run_with_codes(
     timeout: Duration,
     ok_codes: &[i32],
 ) -> Result<(Vec<u8>, i32), GitError> {
+    let opts = RunOpts {
+        ok_codes,
+        ..Default::default()
+    };
+    run_opts(cwd, args, cancel, timeout, &opts)
+}
+
+/// Opsi tambahan untuk [`run_opts`].
+#[derive(Debug, Clone, Copy)]
+pub struct RunOpts<'a> {
+    /// Isi stdin git (mis. patch untuk `git apply -`); `None` = stdin kosong.
+    pub stdin: Option<&'a [u8]>,
+    /// Variabel lingkungan tambahan; dipasang setelah nilai tetap sehingga
+    /// bisa menimpa `GIT_TERMINAL_PROMPT` dan kawan-kawan.
+    pub env: &'a [(&'a str, &'a str)],
+    /// Exit code yang dianggap sukses.
+    pub ok_codes: &'a [i32],
+}
+
+impl Default for RunOpts<'_> {
+    fn default() -> Self {
+        Self {
+            stdin: None,
+            env: &[],
+            ok_codes: &[0],
+        }
+    }
+}
+
+/// Jalankan git dengan stdin, env tambahan dan exit code sukses pilihan.
+/// Stdin ditulis dari thread sendiri lalu ditutup, supaya patch besar tidak
+/// macet melawan pipe stdout yang penuh.
+pub fn run_opts(
+    cwd: Option<&Path>,
+    args: &[&str],
+    cancel: &AtomicBool,
+    timeout: Duration,
+    opts: &RunOpts,
+) -> Result<(Vec<u8>, i32), GitError> {
+    let ok_codes = opts.ok_codes;
     let action = args
         .iter()
         .find(|a| !a.starts_with('-'))
@@ -57,7 +97,12 @@ pub fn run_with_codes(
         .env("GCM_INTERACTIVE", "never")
         // `git status` tidak perlu mengunci index; aman saat editor lain aktif.
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
+        .envs(opts.env.iter().copied())
+        .stdin(if opts.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(dir) = cwd {
@@ -73,6 +118,18 @@ pub fn run_with_codes(
             }
         }
     })?;
+    // Tulis stdin di thread sendiri; pipe ditutup saat `input` di-drop.
+    let stdin_writer = match (opts.stdin, child.stdin.take()) {
+        (Some(data), Some(mut input)) => {
+            let data = data.to_vec();
+            Some(std::thread::spawn(move || {
+                // Git boleh menutup stdin lebih awal (mis. gagal parse); error
+                // tulis diabaikan, exit code git yang menentukan hasil.
+                let _ = std::io::Write::write_all(&mut input, &data);
+            }))
+        }
+        _ => None,
+    };
     // Baca stdout/stderr di thread lain supaya pipe penuh tidak membuat git macet.
     let stdout_reader = child.stdout.take().map(|mut out| {
         std::thread::spawn(move || {
@@ -116,6 +173,9 @@ pub fn run_with_codes(
             }
         }
     };
+    if let Some(h) = stdin_writer {
+        let _ = h.join();
+    }
     let stderr = stderr_reader
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
@@ -212,6 +272,78 @@ Please commit your changes or stash them before you merge.\nAborting\n";
         assert_eq!(
             clean_stderr("Pseudo-terminal will not be allocated\nsomething odd\n"),
             "something odd"
+        );
+    }
+
+    #[test]
+    fn stdin_reaches_git() {
+        if harness::resolve_binary("git").is_none() {
+            return;
+        }
+        let opts = RunOpts {
+            stdin: Some(b"hello\n"),
+            ..Default::default()
+        };
+        let (out, code) = run_opts(
+            None,
+            &["hash-object", "--stdin"],
+            &NEVER,
+            DEFAULT_TIMEOUT,
+            &opts,
+        )
+        .expect("hash-object");
+        assert_eq!(code, 0);
+        assert_eq!(
+            String::from_utf8_lossy(&out).trim(),
+            "ce013625030ba8dba906f756967f9e9ca394464a"
+        );
+    }
+
+    #[test]
+    fn large_stdin_does_not_deadlock() {
+        if harness::resolve_binary("git").is_none() {
+            return;
+        }
+        let big = b"x\n".repeat(2 * 1024 * 1024);
+        let opts = RunOpts {
+            stdin: Some(&big),
+            ..Default::default()
+        };
+        let (out, _) = run_opts(
+            None,
+            &["hash-object", "--stdin"],
+            &NEVER,
+            DEFAULT_TIMEOUT,
+            &opts,
+        )
+        .expect("hash-object besar");
+        assert_eq!(String::from_utf8_lossy(&out).trim().len(), 40);
+    }
+
+    #[test]
+    fn env_overrides_are_applied() {
+        if harness::resolve_binary("git").is_none() {
+            return;
+        }
+        let opts = RunOpts {
+            env: &[
+                ("GIT_AUTHOR_NAME", "Zed Tester"),
+                ("GIT_AUTHOR_EMAIL", "z@example.com"),
+            ],
+            ..Default::default()
+        };
+        let (out, _) = run_opts(
+            None,
+            &["var", "GIT_AUTHOR_IDENT"],
+            &NEVER,
+            DEFAULT_TIMEOUT,
+            &opts,
+        )
+        .expect("git var");
+        assert!(
+            String::from_utf8_lossy(&out).starts_with("Zed Tester <z@example.com>"),
+            "{}",
+            String::from_utf8_lossy(&out)
         );
     }
 

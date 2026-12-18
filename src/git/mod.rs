@@ -19,6 +19,8 @@ pub mod repos;
 pub mod review;
 pub mod stash;
 pub mod status;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 /// Error domain git client.
 #[derive(Debug, thiserror::Error)]
