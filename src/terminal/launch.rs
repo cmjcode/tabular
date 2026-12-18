@@ -166,6 +166,7 @@ mod tests {
         let spec = launch_spec(&inputs(&repos, Some(dir.clone())));
         assert_eq!(spec.cwd, repo);
         assert_eq!(spec.title, "Shop · shop-api");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -179,6 +180,7 @@ mod tests {
         let spec = launch_spec(&inputs(&[], Some(gone)));
         assert!(spec.cwd.is_dir(), "{}", spec.cwd.display());
         assert_ne!(spec.title, "~");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

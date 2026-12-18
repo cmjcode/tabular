@@ -590,10 +590,12 @@ impl Tabular {
                 });
         } else {
             let hover_pos = ctx.input(|i| i.pointer.hover_pos());
-            let alt_pressed = ctx.input(|i| {
-                i.key_pressed(egui::Key::F10)
-                    || (i.modifiers.alt && !i.modifiers.command && !i.modifiers.shift)
-            });
+            // Alt/F10 milik shell saat terminal tersemat fokus.
+            let alt_pressed = !self.terminal_focused()
+                && ctx.input(|i| {
+                    i.key_pressed(egui::Key::F10)
+                        || (i.modifiers.alt && !i.modifiers.command && !i.modifiers.shift)
+                });
             if alt_pressed {
                 self.menu_bar_revealed = !self.menu_bar_revealed;
             }

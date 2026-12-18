@@ -7796,6 +7796,7 @@ dependencies = [
  "image",
  "jiff 0.2.37",
  "keyring",
+ "libc",
  "libsqlite3-sys",
  "log",
  "md-5",

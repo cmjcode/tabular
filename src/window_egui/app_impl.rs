@@ -4459,6 +4459,14 @@ impl App for Tabular {
         if self.egui_ctx.is_none() {
             self.egui_ctx = Some(ctx.clone());
         }
+        // Terminal tersemat: konteks untuk repaint dari thread pembaca, dan
+        // event keyboard milik terminal yang fokus diambil sebelum handler
+        // global mana pun (Esc, Alt, grid, editor) melihatnya.
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        {
+            self.terminal.set_ctx(ctx);
+            super::terminal_ui::capture_input(self, ctx);
+        }
         self.window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
 
         // Track user interaction for idle detection (> 3 min)
@@ -5034,14 +5042,12 @@ impl App for Tabular {
             // Shortcut global dari registry keymap. Setiap shortcut dikonsumsi
             // agar tidak diproses dua kali oleh widget atau handler lain.
             // Saat terminal fokus (status frame sebelumnya), Ctrl+huruf milik
-            // shell: hanya Quick Open dan Toggle Terminal yang tetap global (D4).
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
-            let term_focus = self.terminal.visible && self.terminal.has_focus;
-            #[cfg(any(target_os = "ios", target_os = "android"))]
-            let term_focus = false;
+            // shell di Windows/Linux: hanya Quick Open dan Toggle Terminal yang
+            // tetap global. Di macOS shortcut Cmd tetap jalan (D4).
+            let term_focus = self.terminal_focused();
+            let is_mac = cfg!(target_os = "macos");
             let consume = |ctx: &egui::Context, keymap: &crate::keymap::Keymap, a: Action| {
-                (!term_focus || crate::keymap::allowed_while_terminal_focused(a))
-                    && consume(ctx, keymap, a)
+                crate::keymap::gate_allows(a, term_focus, is_mac) && consume(ctx, keymap, a)
             };
             if !is_diagram_active && consume(ctx, &self.keymap, Action::SaveTab) {
                 save_shortcut = true;
@@ -5974,6 +5980,21 @@ impl Tabular {
             }
         }
         self.platform_on_exit();
+    }
+}
+
+impl Tabular {
+    /// Terminal tersemat terlihat dan memegang fokus keyboard (status frame
+    /// sebelumnya). Selalu `false` di mobile.
+    pub(crate) fn terminal_focused(&self) -> bool {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        {
+            self.terminal.visible && self.terminal.has_focus
+        }
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        {
+            false
+        }
     }
 }
 

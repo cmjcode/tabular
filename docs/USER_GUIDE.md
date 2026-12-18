@@ -153,11 +153,13 @@ Terminal opens another session.
 - The shell sees `TABULAR_DATA_DIR` and has the app's folder first in `PATH`,
   so `tabular test`, `tabular query` and `tabular migrate` use the same data as
   the app.
-- While the terminal has focus, Ctrl+C, Ctrl+W, Ctrl+R and other Ctrl keys go
-  to the shell. Only Quick Open (Cmd+P) and Toggle Terminal stay global. On
-  macOS, Cmd shortcuts keep working.
+  If your shell profile sets `TABULAR_DATA_DIR` itself, that value wins.
+- While the terminal has focus, every key goes to the shell, including Esc,
+  Ctrl+C, Ctrl+W and Ctrl+R. On Windows and Linux only Quick Open (Ctrl+P) and
+  Toggle Terminal stay global; on macOS, Cmd shortcuts keep working.
 - Drag to select text, double-click to select a word, and copy with Cmd+C
-  (Ctrl+C with a selection on Windows and Linux) or the right-click menu,
+  (Ctrl+C with a selection on Windows and Linux; the selection is then cleared,
+  so the next Ctrl+C interrupts) or the right-click menu,
   which also has Paste and Clear. Multi-line pastes are sent as one paste, not
   run line by line, when the shell supports bracketed paste.
 - Scroll with the mouse wheel to read the last 5000 lines; typing jumps back to

@@ -364,6 +364,8 @@ collab = ["dep:yrs", "dep:tokio-tungstenite"]
 # `cargo tree --target x86_64-unknown-linux-gnu -i openssl-sys -e features`
 # sebelum menghapusnya. (Di macOS native-tls memakai Security.framework.)
 [target.'cfg(unix)'.dependencies]
+# SIGHUP ke grup foreground PTY saat terminal tersemat ditutup.
+libc = "0.2"
 openssl = { version = "0.10", features = ["vendored"] }
 
 [package.metadata.deb]

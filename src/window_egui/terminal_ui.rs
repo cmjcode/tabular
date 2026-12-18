@@ -5,6 +5,9 @@
 //! layar `vt100` baris per baris, meneruskan input keyboard selama fokus,
 //! dan meminta repaint saat thread pembaca menerima output.
 
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
 use eframe::egui;
 use egui_icons::icons;
 
@@ -22,6 +25,10 @@ const MIN_HEIGHT: f32 = 120.0;
 const INITIAL_SIZE: (u16, u16) = (24, 80);
 /// Baris yang digulir per "notch" roda mouse di layar alternatif.
 const WHEEL_LINES: usize = 3;
+/// Selang pemeriksaan status sesi saat panel tersembunyi.
+const HIDDEN_POLL: Duration = Duration::from_secs(1);
+/// Panjang judul tab di header sebelum dipotong.
+const TAB_TITLE_CHARS: usize = 32;
 
 /// Satu sesi di panel.
 pub struct TermTab {
@@ -36,6 +43,32 @@ pub struct TermTab {
     pub error: Option<String>,
     drag_anchor: Option<(u16, u16)>,
     wheel_acc: f32,
+    /// `output_seq` sesi saat pilihan dibuat; output baru membuang pilihan
+    /// karena koordinatnya relatif terhadap layar.
+    sel_seq: u64,
+}
+
+impl TermTab {
+    fn new(
+        id: u64,
+        project_id: Option<String>,
+        session: Option<TerminalSession>,
+        title: String,
+        error: Option<String>,
+    ) -> Self {
+        TermTab {
+            id,
+            project_id,
+            session,
+            title,
+            scroll: 0,
+            selection: None,
+            error,
+            drag_anchor: None,
+            wheel_acc: 0.0,
+            sel_seq: 0,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -47,8 +80,17 @@ pub struct TerminalUi {
     pub has_focus: bool,
     pub(crate) last_size: (u16, u16),
     next_id: u64,
-    /// Konteks egui untuk repaint dari thread pembaca.
-    ctx: Option<egui::Context>,
+    /// Konteks egui untuk repaint dari thread pembaca; dibaca saat output
+    /// tiba, jadi sesi yang dibuat sebelum frame pertama tetap ter-repaint.
+    ctx: Arc<OnceLock<egui::Context>>,
+    /// Event keyboard yang diambil di awal frame selama terminal fokus.
+    captured: Vec<egui::Event>,
+    captured_mods: egui::Modifiers,
+    /// Panel baru dibuka / sesi baru: fokus keyboard pindah ke terminal.
+    pub(crate) focus_requested: bool,
+    /// Id widget terminal terakhir, untuk melepas fokus saat disembunyikan.
+    widget_id: Option<egui::Id>,
+    last_hidden_poll: Option<Instant>,
     /// Tes: ganti shell (program, argumen) supaya tidak menjalankan login shell user.
     pub(crate) shell_override: Option<(String, Vec<String>)>,
 }
@@ -60,6 +102,103 @@ impl TerminalUi {
             ..Default::default()
         }
     }
+
+    /// Simpan konteks egui (dipanggil di awal setiap frame; hanya yang
+    /// pertama tersimpan).
+    pub fn set_ctx(&self, ctx: &egui::Context) {
+        let _ = self.ctx.set(ctx.clone());
+    }
+
+    fn hide(&mut self) {
+        self.visible = false;
+        self.has_focus = false;
+        self.focus_requested = false;
+    }
+}
+
+/// Callback output sesi: konteks dibaca saat dipanggil, bukan saat sesi dibuat.
+fn repaint_hook(slot: Arc<OnceLock<egui::Context>>) -> Box<dyn Fn() + Send> {
+    Box::new(move || {
+        if let Some(ctx) = slot.get() {
+            ctx.request_repaint();
+        }
+    })
+}
+
+/// Apakah `ev` milik terminal yang sedang fokus. Tombol Cmd di macOS tetap
+/// milik aplikasi; `global` = event terikat ke Quick Open / Toggle Terminal.
+pub(crate) fn takes_event(ev: &egui::Event, is_mac: bool, global: bool) -> bool {
+    match ev {
+        egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Copy | egui::Event::Cut => true,
+        egui::Event::Key { modifiers, .. } => !(global || (is_mac && modifiers.mac_cmd)),
+        _ => false,
+    }
+}
+
+/// Ambil event keyboard milik terminal di awal frame, sebelum handler
+/// global mana pun (Esc, Alt menu bar, grid, editor) membacanya (C2).
+/// Dipakai `body()` saat terminal dilukis di frame yang sama.
+pub fn capture_input(t: &mut Tabular, ctx: &egui::Context) {
+    t.terminal.captured.clear();
+    if !(t.terminal.visible && t.terminal.has_focus) {
+        return;
+    }
+    let is_mac = cfg!(target_os = "macos");
+    let keymap = &t.keymap;
+    let mut taken = Vec::new();
+    let mods = ctx.input_mut(|i| {
+        i.events.retain(|ev| {
+            let global = [
+                crate::keymap::Action::QuickOpen,
+                crate::keymap::Action::ToggleTerminal,
+            ]
+            .into_iter()
+            .any(|a| crate::keymap::event_is_bound(keymap, a, ev));
+            if takes_event(ev, is_mac, global) {
+                taken.push(ev.clone());
+                false
+            } else {
+                true
+            }
+        });
+        i.modifiers
+    });
+    t.terminal.captured = taken;
+    t.terminal.captured_mods = mods;
+}
+
+/// Hasil Copy (Cmd+C, atau Ctrl+C di Windows/Linux).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopyAction {
+    Copy(Selection),
+    Interrupt,
+    Nothing,
+}
+
+/// Di Windows/Linux pilihan dilepas setelah disalin, jadi Ctrl+C berikutnya
+/// kembali menginterupsi shell.
+pub(crate) fn copy_action(selection: &mut Option<Selection>, is_mac: bool) -> CopyAction {
+    let sel = if is_mac { *selection } else { selection.take() };
+    match sel {
+        Some(sel) => CopyAction::Copy(sel),
+        None if !is_mac => CopyAction::Interrupt,
+        None => CopyAction::Nothing,
+    }
+}
+
+/// Potong judul panjang dengan "..." (ASCII; aman untuk semua font).
+pub(crate) fn elide_title(title: &str, max_chars: usize) -> String {
+    if title.chars().count() <= max_chars {
+        return title.to_string();
+    }
+    let mut out: String = title.chars().take(max_chars.saturating_sub(3)).collect();
+    out.push_str("...");
+    out
+}
+
+/// Status sesi diperiksa paling sering sekali per detik saat panel tersembunyi.
+pub(crate) fn should_poll_hidden(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.duration_since(t) >= HIDDEN_POLL)
 }
 
 /// Input terminal dari satu event egui.
@@ -191,11 +330,11 @@ fn visible_ids(t: &Tabular) -> Vec<u64> {
 /// Buka/tutup panel; saat dibuka dan project aktif belum punya sesi, buat satu.
 pub fn toggle(t: &mut Tabular) {
     if t.terminal.visible {
-        t.terminal.visible = false;
-        t.terminal.has_focus = false;
+        t.terminal.hide();
         return;
     }
     t.terminal.visible = true;
+    t.terminal.focus_requested = true;
     let ids = visible_ids(t);
     if ids.is_empty() {
         new_session(t);
@@ -251,12 +390,7 @@ fn spawn_for(t: &Tabular, spec: &crate::terminal::LaunchSpec) -> Result<Terminal
     } else {
         t.terminal.last_size
     };
-    let ctx = t.terminal.ctx.clone();
-    let on_output: Box<dyn Fn() + Send> = Box::new(move || {
-        if let Some(ctx) = &ctx {
-            ctx.request_repaint();
-        }
-    });
+    let on_output = repaint_hook(Arc::clone(&t.terminal.ctx));
     TerminalSession::spawn(spec, rows, cols, on_output).map_err(|e| e.to_string())
 }
 
@@ -273,19 +407,12 @@ pub fn new_session(t: &mut Tabular) {
     };
     t.terminal.next_id += 1;
     let id = t.terminal.next_id;
-    t.terminal.tabs.push(TermTab {
-        id,
-        project_id,
-        session,
-        title: spec.title,
-        scroll: 0,
-        selection: None,
-        error,
-        drag_anchor: None,
-        wheel_acc: 0.0,
-    });
+    t.terminal
+        .tabs
+        .push(TermTab::new(id, project_id, session, spec.title, error));
     t.terminal.active = Some(id);
     t.terminal.visible = true;
+    t.terminal.focus_requested = true;
 }
 
 /// Mulai ulang shell sesi `id` (setelah keluar atau gagal mulai).
@@ -302,6 +429,7 @@ fn restart(t: &mut Tabular, id: u64) {
             tab.title = spec.title;
             tab.scroll = 0;
             tab.selection = None;
+            t.terminal.focus_requested = true;
         }
         Err(e) => {
             tab.error = Some(e.clone());
@@ -332,13 +460,32 @@ enum PanelAction {
 }
 
 pub fn render_panel(t: &mut Tabular, root_ui: &mut egui::Ui) {
+    let ctx = root_ui.ctx().clone();
+    t.terminal.set_ctx(&ctx);
     if !t.terminal.visible {
         t.terminal.has_focus = false;
+        t.terminal.captured.clear();
+        // Fokus keyboard dikembalikan ke aplikasi saat panel disembunyikan.
+        if let Some(id) = t.terminal.widget_id
+            && ctx.memory(|m| m.has_focus(id))
+        {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        // Sesi tersembunyi tidak meminta repaint; statusnya tetap dipanen.
+        let now = Instant::now();
+        let poll = should_poll_hidden(t.terminal.last_hidden_poll, now);
+        if poll {
+            t.terminal.last_hidden_poll = Some(now);
+        }
+        for tab in t.terminal.tabs.iter_mut() {
+            if let Some(s) = tab.session.as_mut() {
+                s.set_watched(false);
+                if poll {
+                    s.poll_status();
+                }
+            }
+        }
         return;
-    }
-    let ctx = root_ui.ctx().clone();
-    if t.terminal.ctx.is_none() {
-        t.terminal.ctx = Some(ctx.clone());
     }
     if t.terminal.height < MIN_HEIGHT {
         t.terminal.height = DEFAULT_HEIGHT;
@@ -347,10 +494,13 @@ pub fn render_panel(t: &mut Tabular, root_ui: &mut egui::Ui) {
     if !t.terminal.active.is_some_and(|a| ids.contains(&a)) {
         t.terminal.active = ids.last().copied();
     }
-    // Status proses diperbarui sebelum dilukis (try_wait, tidak memblok).
+    // Status proses diperbarui sebelum dilukis (try_wait, tidak memblok);
+    // hanya sesi yang terlihat meminta repaint saat ada output.
+    let active = t.terminal.active;
     for tab in t.terminal.tabs.iter_mut() {
         if let Some(s) = tab.session.as_mut() {
             s.poll_status();
+            s.set_watched(Some(tab.id) == active);
         }
     }
     let mut actions = Vec::new();
@@ -369,7 +519,6 @@ pub fn render_panel(t: &mut Tabular, root_ui: &mut egui::Ui) {
         .max_size(max_height)
         .show(root_ui, |ui| {
             header(t, ui, &ids, &mut actions);
-            let active = t.terminal.active;
             let term = &mut t.terminal;
             let Some(tab) = active.and_then(|a| term.tabs.iter_mut().find(|tab| tab.id == a))
             else {
@@ -387,9 +536,16 @@ pub fn render_panel(t: &mut Tabular, root_ui: &mut egui::Ui) {
                 });
                 return;
             };
-            let (f, c, size) = body(ui, tab, &palette, &mut actions);
+            let mut ctl = BodyCtl {
+                events: std::mem::take(&mut term.captured),
+                mods: term.captured_mods,
+                focus_requested: std::mem::take(&mut term.focus_requested),
+                widget_id: None,
+            };
+            let (f, c, size) = body(ui, tab, &palette, &mut actions, &mut ctl);
             focus = f;
             copied = c;
+            term.widget_id = ctl.widget_id;
             if let Some(size) = size {
                 term.last_size = size;
             }
@@ -411,52 +567,67 @@ pub fn render_panel(t: &mut Tabular, root_ui: &mut egui::Ui) {
             PanelAction::Select(id) => t.terminal.active = Some(id),
             PanelAction::New => new_session(t),
             PanelAction::Kill(id) => close_session(t, id),
-            PanelAction::Hide => {
-                t.terminal.visible = false;
-                t.terminal.has_focus = false;
-            }
+            PanelAction::Hide => t.terminal.hide(),
             PanelAction::Restart(id) => restart(t, id),
         }
     }
 }
 
 fn header(t: &Tabular, ui: &mut egui::Ui, ids: &[u64], actions: &mut Vec<PanelAction>) {
-    ui.horizontal(|ui| {
+    // Tombol dulu (kanan), lalu tab di sisa ruang dengan gulir horizontal,
+    // supaya judul panjang tidak pernah mendorong tombol keluar panel.
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = tokens::SPACE_XS;
-        for id in ids {
-            let Some(tab) = t.terminal.tabs.iter().find(|tab| tab.id == *id) else {
-                continue;
-            };
-            let program_title = tab.session.as_ref().map(|s| s.title()).unwrap_or_default();
-            let title = if program_title.trim().is_empty() {
-                tab.title.as_str()
-            } else {
-                program_title.as_str()
-            };
-            let text = egui::RichText::new(format!("{} {}", icons::ICON_TERMINAL.codepoint, title))
-                .size(tokens::TEXT_SMALL);
-            if ui
-                .selectable_label(t.terminal.active == Some(*id), text)
-                .clicked()
-            {
-                actions.push(PanelAction::Select(*id));
-            }
+        if style::ai_icon_button(ui, icons::ICON_CLOSE.codepoint, "Hide panel").clicked() {
+            actions.push(PanelAction::Hide);
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if style::ai_icon_button(ui, icons::ICON_CLOSE.codepoint, "Hide panel").clicked() {
-                actions.push(PanelAction::Hide);
-            }
-            if let Some(active) = t.terminal.active
-                && style::ai_icon_button(ui, icons::ICON_DELETE.codepoint, "Kill terminal")
-                    .clicked()
-            {
-                actions.push(PanelAction::Kill(active));
-            }
-            if style::ai_icon_button(ui, icons::ICON_ADD.codepoint, "New terminal").clicked() {
-                actions.push(PanelAction::New);
-            }
+        if let Some(active) = t.terminal.active
+            && style::ai_icon_button(ui, icons::ICON_DELETE.codepoint, "Kill terminal").clicked()
+        {
+            actions.push(PanelAction::Kill(active));
+        }
+        if style::ai_icon_button(ui, icons::ICON_ADD.codepoint, "New terminal").clicked() {
+            actions.push(PanelAction::New);
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            egui::ScrollArea::horizontal()
+                .id_salt("terminal_tabs")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for id in ids {
+                            let Some(tab) = t.terminal.tabs.iter().find(|tab| tab.id == *id) else {
+                                continue;
+                            };
+                            let program_title =
+                                tab.session.as_ref().map(|s| s.title()).unwrap_or_default();
+                            let title = if program_title.trim().is_empty() {
+                                tab.title.as_str()
+                            } else {
+                                program_title.as_str()
+                            };
+                            let text = egui::RichText::new(format!(
+                                "{} {}",
+                                icons::ICON_TERMINAL.codepoint,
+                                elide_title(title, TAB_TITLE_CHARS)
+                            ))
+                            .size(tokens::TEXT_SMALL);
+                            let resp = ui.selectable_label(t.terminal.active == Some(*id), text);
+                            if resp.clicked() {
+                                actions.push(PanelAction::Select(*id));
+                            }
+                        }
+                    });
+                });
         });
     });
+}
+
+/// Input dan status fokus yang diteruskan `render_panel` ke `body`.
+struct BodyCtl {
+    events: Vec<egui::Event>,
+    mods: egui::Modifiers,
+    focus_requested: bool,
+    widget_id: Option<egui::Id>,
 }
 
 /// Lukis satu sesi dan proses inputnya. Mengembalikan (fokus, disalin, ukuran grid).
@@ -465,6 +636,7 @@ fn body(
     tab: &mut TermTab,
     palette: &Palette,
     actions: &mut Vec<PanelAction>,
+    ctl: &mut BodyCtl,
 ) -> (bool, bool, Option<(u16, u16)>) {
     let font_id = egui::FontId::new(tokens::TEXT_BODY, egui::FontFamily::Monospace);
     let (cell_w, cell_h) = ui.fonts_mut(|f| (f.glyph_width(&font_id, 'M'), f.row_height(&font_id)));
@@ -484,11 +656,18 @@ fn body(
         exited_overlay(ui, rect, &msg, tab.id, actions);
         return (false, false, Some(size));
     };
+    // Output yang tiba setelah ini meminta repaint baru (lihat notify_output).
+    session.begin_paint();
     session.resize(size.0, size.1);
     let status = *session.poll_status();
     let id = response.id;
-    if response.clicked() || response.drag_started() {
+    ctl.widget_id = Some(id);
+    if response.clicked() || response.drag_started() || ctl.focus_requested {
         response.request_focus();
+    }
+    let seq = session.output_seq();
+    if tab.selection.is_some() && tab.drag_anchor.is_none() && seq != tab.sel_seq {
+        tab.selection = None;
     }
     let focused = response.has_focus() && status == SessionStatus::Running;
     if focused {
@@ -520,12 +699,17 @@ fn body(
         && let (Some(anchor), Some(pos)) = (tab.drag_anchor, response.interact_pointer_pos())
     {
         tab.selection = Some(Selection::new(anchor, to_cell(pos)));
+        tab.sel_seq = seq;
+    }
+    if response.drag_stopped() {
+        tab.drag_anchor = None;
     }
     if response.double_clicked()
         && let Some(pos) = response.interact_pointer_pos()
     {
         let (r, c) = to_cell(pos);
         tab.selection = session.with_screen(|s| word_at(s, r, c));
+        tab.sel_seq = seq;
     } else if response.clicked() {
         tab.selection = None;
     }
@@ -551,6 +735,8 @@ fn body(
                         session.write(bytes.repeat(n.min(WHEEL_LINES * 4)));
                     }
                 } else {
+                    // Pilihan memakai koordinat layar; layar bergeser.
+                    tab.selection = None;
                     tab.scroll = if lines > 0.0 {
                         tab.scroll.saturating_add(n)
                     } else {
@@ -563,49 +749,39 @@ fn body(
         }
     }
 
-    // Keyboard: event yang ditangani dibuang agar editor di bawah tidak menerimanya.
-    if focused {
+    // Keyboard: event sudah diambil dari antrean di awal frame
+    // (`capture_input`), jadi tidak ada handler lain yang melihatnya.
+    let events = std::mem::take(&mut ctl.events);
+    if focused && !events.is_empty() {
         let (app_cursor, bracketed) =
             session.with_screen(|s| (s.application_cursor(), s.bracketed_paste()));
         let mut out: Vec<u8> = Vec::new();
         let mut copy = false;
-        ui.input_mut(|i| {
-            // Text yang ikut Ctrl (atau Alt di Windows/Linux) dibuang karena Key
-            // membawanya; AltGr (Ctrl+Alt) tetap lewat Text.
-            let m = i.modifiers;
-            let ctrl_held = !m.mac_cmd
-                && ((m.ctrl && !m.alt) || (m.alt && !m.ctrl && !cfg!(target_os = "macos")));
-            i.events.retain(|ev| {
-                if ctrl_held && matches!(ev, egui::Event::Text(_)) {
-                    return false;
-                }
-                match egui_to_term(ev, app_cursor) {
-                    Some(TermInput::Bytes(b)) => {
-                        out.extend(b);
-                        false
-                    }
-                    Some(TermInput::Paste(text)) => {
-                        out.extend(keys::encode_paste(&text, bracketed));
-                        false
-                    }
-                    Some(TermInput::Copy) => {
-                        copy = true;
-                        false
-                    }
-                    None => true,
-                }
-            });
-        });
+        // Text yang ikut Ctrl (atau Alt di Windows/Linux) dibuang karena Key
+        // membawanya; AltGr (Ctrl+Alt) tetap lewat Text.
+        let m = ctl.mods;
+        let ctrl_held =
+            !m.mac_cmd && ((m.ctrl && !m.alt) || (m.alt && !m.ctrl && !cfg!(target_os = "macos")));
+        for ev in &events {
+            if ctrl_held && matches!(ev, egui::Event::Text(_)) {
+                continue;
+            }
+            match egui_to_term(ev, app_cursor) {
+                Some(TermInput::Bytes(b)) => out.extend(b),
+                Some(TermInput::Paste(text)) => out.extend(keys::encode_paste(&text, bracketed)),
+                Some(TermInput::Copy) => copy = true,
+                None => {}
+            }
+        }
         if copy {
-            match &tab.selection {
-                Some(sel) => {
-                    let text = session.with_screen(|s| screen::selected_text(s, sel));
+            match copy_action(&mut tab.selection, cfg!(target_os = "macos")) {
+                CopyAction::Copy(sel) => {
+                    let text = session.with_screen(|s| screen::selected_text(s, &sel));
                     ui.ctx().copy_text(text);
                     copied = true;
                 }
-                // Tanpa pilihan, Ctrl+C di Windows/Linux = interupsi.
-                None if !cfg!(target_os = "macos") => out.push(0x03),
-                None => {}
+                CopyAction::Interrupt => out.push(0x03),
+                CopyAction::Nothing => {}
             }
         }
         if !out.is_empty() {
@@ -620,6 +796,21 @@ fn body(
 
     // Lukis layar.
     let view = session.with_screen(|s| screen::view(s, palette));
+    // Latar per run dulu, lalu teks; tiap run ditaruh di kolom selnya
+    // (glyph non-ASCII bisa lebih lebar/sempit dari sel).
+    for (r, row) in view.rows.iter().enumerate() {
+        let y = rect.min.y + r as f32 * cell.y;
+        for run in &row.runs {
+            let x = rect.min.x + f32::from(run.col) * cell.x;
+            if let Some(bg) = run.bg {
+                let bg_rect = egui::Rect::from_min_size(
+                    egui::pos2(x, y),
+                    egui::vec2(f32::from(run.width) * cell.x, cell.y),
+                );
+                painter.rect_filled(bg_rect, 0.0, color(bg));
+            }
+        }
+    }
     if let Some(sel) = &tab.selection {
         let hl = style::tone_color(ui.ctx(), Tone::Info).gamma_multiply(60.0 / 255.0);
         for r in sel.start.0..=sel.end.0.min(size.0.saturating_sub(1)) {
@@ -635,31 +826,32 @@ fn body(
         }
     }
     for (r, row) in view.rows.iter().enumerate() {
-        if row.runs.is_empty() {
-            continue;
-        }
-        let mut job = egui::text::LayoutJob::default();
+        let y = rect.min.y + r as f32 * cell.y;
         for run in &row.runs {
+            if run.text.trim().is_empty() {
+                continue;
+            }
+            let fg = color(run.fg);
+            let mut job = egui::text::LayoutJob::default();
             job.append(
                 &run.text,
                 0.0,
                 egui::TextFormat {
                     font_id: font_id.clone(),
-                    color: color(run.fg),
-                    background: run.bg.map(color).unwrap_or(egui::Color32::TRANSPARENT),
+                    color: fg,
                     italics: run.italic,
                     underline: if run.underline {
-                        egui::Stroke::new(1.0, color(run.fg))
+                        egui::Stroke::new(1.0, fg)
                     } else {
                         egui::Stroke::NONE
                     },
                     ..Default::default()
                 },
             );
+            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            let x = rect.min.x + f32::from(run.col) * cell.x;
+            painter.galley(egui::pos2(x, y), galley, fg);
         }
-        let galley = ui.fonts_mut(|f| f.layout_job(job));
-        let pos = rect.min + egui::vec2(0.0, r as f32 * cell.y);
-        painter.galley(pos, galley, color(palette.fg));
     }
     if tab.scroll == 0
         && let Some((cr, cc)) = view.cursor
@@ -678,7 +870,6 @@ fn body(
             );
         }
     }
-    session.take_dirty();
 
     response.context_menu(|ui| {
         if ui
@@ -873,6 +1064,145 @@ mod tests {
         assert_eq!(egui_to_term(&altgr, false), None);
     }
 
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn repaint_hook_reads_context_set_later() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let ui = TerminalUi::new();
+        // Sesi dibuat sebelum frame pertama: konteks belum ada.
+        let hook = repaint_hook(Arc::clone(&ui.ctx));
+        hook();
+        let ctx = egui::Context::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = Arc::clone(&calls);
+        ctx.set_request_repaint_callback(move |_| {
+            c.fetch_add(1, Ordering::SeqCst);
+        });
+        ui.set_ctx(&ctx);
+        hook();
+        assert!(calls.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn escape_in_focused_terminal_never_reaches_app_handlers() {
+        let mut t = Tabular::new();
+        // Keymap bawaan, bukan keybindings.json milik user di mesin ini.
+        t.keymap = crate::keymap::Keymap::default();
+        t.terminal.visible = true;
+        t.terminal.has_focus = true;
+        let ops_before = t.spreadsheet_state.pending_operations.len();
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            events: vec![
+                key(egui::Key::Escape, egui::Modifiers::NONE),
+                egui::Event::Text("ls".into()),
+                key(egui::Key::P, egui::Modifiers::COMMAND),
+            ],
+            ..Default::default()
+        };
+        // run_ui bisa menjalankan lebih dari satu pass; hasil dikumpulkan.
+        // Event hanya ada di pass pertama, jadi yang diambil dikumpulkan.
+        let mut esc_seen = false;
+        let mut quick_open_seen = false;
+        let mut captured = Vec::new();
+        let mut out = ctx.run_ui(input, |ui| {
+            capture_input(&mut t, ui.ctx());
+            captured.extend(t.terminal.captured.iter().cloned());
+            esc_seen |= ui.input(|i| i.key_pressed(egui::Key::Escape));
+            quick_open_seen |= ui.input(|i| i.key_pressed(egui::Key::P));
+        });
+        out.textures_delta.clear();
+        assert!(!esc_seen, "Esc reached the app's handlers");
+        // Quick Open (Cmd/Ctrl+P) tetap global.
+        assert!(quick_open_seen);
+        assert!(captured.iter().any(|e| matches!(
+            e,
+            egui::Event::Key {
+                key: egui::Key::Escape,
+                ..
+            }
+        )));
+        assert!(captured.contains(&egui::Event::Text("ls".into())));
+        assert_eq!(t.spreadsheet_state.pending_operations.len(), ops_before);
+        // Tanpa fokus terminal tidak ada yang diambil.
+        t.terminal.has_focus = false;
+        let input = egui::RawInput {
+            events: vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+            ..Default::default()
+        };
+        let mut esc_seen = false;
+        let mut out = ctx.run_ui(input, |ui| {
+            capture_input(&mut t, ui.ctx());
+            esc_seen |= ui.input(|i| i.key_pressed(egui::Key::Escape));
+        });
+        out.textures_delta.clear();
+        assert!(esc_seen);
+        assert!(t.terminal.captured.is_empty());
+    }
+
+    #[test]
+    fn mac_cmd_keys_stay_with_the_app() {
+        let cmd_w = key(
+            egui::Key::W,
+            egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND,
+        );
+        assert!(!takes_event(&cmd_w, true, false));
+        // Ctrl fisik di macOS, dan Ctrl di Windows/Linux, milik shell.
+        let ctrl_w = key(egui::Key::W, egui::Modifiers::CTRL);
+        assert!(takes_event(&ctrl_w, true, false));
+        assert!(takes_event(&ctrl_w, false, false));
+        // Shortcut global tidak diambil.
+        assert!(!takes_event(&ctrl_w, false, true));
+        assert!(takes_event(&egui::Event::Paste("x".into()), true, false));
+        assert!(!takes_event(&egui::Event::PointerGone, false, false));
+    }
+
+    #[test]
+    fn copy_clears_selection_so_next_ctrl_c_interrupts() {
+        let sel = Selection::new((0, 0), (0, 3));
+        let mut current = Some(sel);
+        assert_eq!(copy_action(&mut current, false), CopyAction::Copy(sel));
+        assert_eq!(current, None);
+        assert_eq!(copy_action(&mut current, false), CopyAction::Interrupt);
+        // macOS: Cmd+C tidak pernah menginterupsi.
+        let mut current = Some(sel);
+        assert_eq!(copy_action(&mut current, true), CopyAction::Copy(sel));
+        let mut none = None;
+        assert_eq!(copy_action(&mut none, true), CopyAction::Nothing);
+    }
+
+    #[test]
+    fn long_titles_are_elided_in_the_header() {
+        assert_eq!(elide_title("zsh", 32), "zsh");
+        let long = "x".repeat(100);
+        let e = elide_title(&long, 32);
+        assert_eq!(e.chars().count(), 32);
+        assert!(e.ends_with("..."));
+    }
+
+    #[test]
+    fn hidden_sessions_are_polled_once_per_second() {
+        let now = Instant::now();
+        assert!(should_poll_hidden(None, now));
+        assert!(!should_poll_hidden(
+            Some(now),
+            now + Duration::from_millis(500)
+        ));
+        assert!(should_poll_hidden(
+            Some(now),
+            now + Duration::from_millis(1000)
+        ));
+    }
+
     #[cfg(unix)]
     fn app_with_projects(names: &[&str]) -> (Tabular, Vec<String>) {
         let mut t = Tabular::new();
@@ -902,9 +1232,12 @@ mod tests {
         assert_eq!(t.terminal.tabs.len(), 1);
         toggle(&mut t);
         assert!(!t.terminal.visible);
+        assert!(!t.terminal.focus_requested);
         toggle(&mut t);
         assert!(t.terminal.visible);
         assert_eq!(t.terminal.tabs.len(), 1);
+        // Membuka panel memindahkan fokus keyboard ke terminal.
+        assert!(t.terminal.focus_requested);
         let tab = &t.terminal.tabs[0];
         assert_eq!(tab.project_id.as_deref(), Some(ids[0].as_str()));
         assert!(tab.session.is_some(), "error: {:?}", tab.error);

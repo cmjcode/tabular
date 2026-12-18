@@ -365,6 +365,29 @@ pub fn allowed_while_terminal_focused(action: Action) -> bool {
     matches!(action, Action::QuickOpen | Action::ToggleTerminal)
 }
 
+/// Boleh tidaknya shortcut global `action` diproses saat terminal tersemat
+/// fokus. Di macOS shell tidak pernah menerima Cmd, jadi semua shortcut Cmd
+/// tetap jalan (D4); di Windows/Linux hanya [`allowed_while_terminal_focused`].
+pub fn gate_allows(action: Action, terminal_focused: bool, is_mac: bool) -> bool {
+    !terminal_focused || is_mac || allowed_while_terminal_focused(action)
+}
+
+/// `true` bila `event` adalah tekanan tombol yang terikat ke `action`.
+pub fn event_is_bound(keymap: &Keymap, action: Action, event: &egui::Event) -> bool {
+    match event {
+        egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } => keymap
+            .shortcuts(action)
+            .iter()
+            .any(|s| s.matches(modifiers, *key)),
+        _ => false,
+    }
+}
+
 /// True (dan event dikonsumsi) jika salah satu binding `action` ditekan di
 /// frame ini. Event dikonsumsi agar widget lain (mis. TextEdit) atau handler
 /// kedua tidak ikut memprosesnya.
@@ -751,6 +774,37 @@ pub fn render_shortcuts_window(tabular: &mut crate::window_egui::Tabular, ctx: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_keeps_cmd_shortcuts_while_terminal_focused() {
+        // macOS: Cmd+W dan lainnya tetap milik aplikasi.
+        assert!(gate_allows(Action::CloseTab, true, true));
+        assert!(gate_allows(Action::SaveTab, true, true));
+        // Windows/Linux: Ctrl+W milik shell, kecuali dua aksi global.
+        assert!(!gate_allows(Action::CloseTab, true, false));
+        assert!(gate_allows(Action::QuickOpen, true, false));
+        assert!(gate_allows(Action::ToggleTerminal, true, false));
+        // Tanpa fokus terminal semua jalan.
+        assert!(gate_allows(Action::CloseTab, false, false));
+        let km = Keymap::default();
+        let ev = |modifiers| egui::Event::Key {
+            key: egui::Key::P,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        assert!(event_is_bound(
+            &km,
+            Action::QuickOpen,
+            &ev(egui::Modifiers::COMMAND)
+        ));
+        assert!(!event_is_bound(
+            &km,
+            Action::QuickOpen,
+            &ev(egui::Modifiers::NONE)
+        ));
+    }
 
     #[test]
     fn every_default_parses() {

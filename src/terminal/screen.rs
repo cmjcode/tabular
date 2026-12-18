@@ -64,9 +64,16 @@ impl Palette {
     }
 }
 
-/// Potongan teks satu baris dengan gaya yang sama.
+/// Potongan teks satu baris dengan gaya yang sama. Run ASCII bisa memuat
+/// banyak sel; karakter non-ASCII (CJK, garis kotak, emoji) selalu satu run
+/// sendiri supaya UI bisa menaruhnya tepat di kolomnya walau lebar glyph
+/// font berbeda dari lebar sel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
+    /// Kolom sel pertama.
+    pub col: u16,
+    /// Lebar dalam sel (karakter lebar = 2).
+    pub width: u16,
     pub text: String,
     pub fg: Rgb,
     pub bg: Option<Rgb>,
@@ -174,17 +181,25 @@ pub fn view(screen: &vt100::Screen, palette: &Palette) -> ScreenView {
             } else {
                 " "
             };
+            let width: u16 = if cell.is_wide() { 2 } else { 1 };
+            let ascii = text.is_ascii() && width == 1;
             match row.runs.last_mut() {
                 Some(run)
-                    if run.fg == fg
+                    if ascii
+                        && run.text.is_ascii()
+                        && run.col + run.width == c
+                        && run.fg == fg
                         && run.bg == bg
                         && run.bold == bold
                         && run.italic == italic
                         && run.underline == underline =>
                 {
                     run.text.push_str(text);
+                    run.width += 1;
                 }
                 _ => row.runs.push(Run {
+                    col: c,
+                    width,
                     text: text.to_string(),
                     fg,
                     bg,
@@ -269,6 +284,29 @@ mod tests {
         let mut p = vt100::Parser::new(rows, cols, SCROLLBACK_LINES);
         p.process(bytes.as_bytes());
         p
+    }
+
+    #[test]
+    fn run_columns_follow_cells_for_wide_and_box_drawing() {
+        let pal = Palette::dark();
+        let mut p = vt100::Parser::new(2, 20, 0);
+        p.process("ab─c中d│".as_bytes());
+        let runs = &view(p.screen(), &pal).rows[0].runs;
+        let cols: Vec<(u16, u16, &str)> = runs
+            .iter()
+            .map(|r| (r.col, r.width, r.text.as_str()))
+            .collect();
+        assert_eq!(
+            cols,
+            vec![
+                (0, 2, "ab"),
+                (2, 1, "─"),
+                (3, 1, "c"),
+                (4, 2, "中"),
+                (6, 1, "d"),
+                (7, 1, "│"),
+            ]
+        );
     }
 
     #[test]

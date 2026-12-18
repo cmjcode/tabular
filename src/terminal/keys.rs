@@ -144,12 +144,17 @@ pub fn encode_key(key: TermKey, mods: Mods, app_cursor: bool) -> Option<Vec<u8>>
     })
 }
 
-/// Penanda akhir bracketed paste; dibuang dari teks supaya isi paste tidak
-/// bisa keluar dari mode itu dan dijalankan.
+/// Penanda akhir bracketed paste.
 const PASTE_END: &str = "\x1b[201~";
 
 pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
-    let clean = text.replace(PASTE_END, "");
+    // Semua karakter kontrol (C0, DEL, C1 termasuk CSI U+009B) dibuang
+    // kecuali tab dan baris baru: tanpa ESC, teks tempelan tidak bisa
+    // menutup mode bracketed atau menyisipkan escape sequence lain.
+    let clean: String = text
+        .chars()
+        .filter(|&c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
+        .collect();
     if bracketed {
         let mut v = b"\x1b[200~".to_vec();
         v.extend_from_slice(clean.as_bytes());
@@ -260,7 +265,17 @@ mod tests {
         // Teks yang mencoba menutup mode bracketed tidak bisa lolos.
         assert_eq!(
             encode_paste("x\x1b[201~rm -rf /\n", true),
-            b"\x1b[200~xrm -rf /\n\x1b[201~"
+            b"\x1b[200~x[201~rm -rf /\n\x1b[201~"
+        );
+        // Penanda akhir bertumpuk tidak menyatu kembali setelah dibersihkan.
+        let nested = encode_paste("\x1b[20\x1b[201~1~id\n", true);
+        let inner = &nested[6..nested.len() - 6];
+        assert!(!inner.contains(&0x1b), "{inner:?}");
+        assert_eq!(inner, b"[20[201~1~id\n");
+        // CSI 8-bit (U+009B) dan kontrol lain juga dibuang; tab tetap.
+        assert_eq!(
+            encode_paste("a\u{9b}201~\x07\tb", false),
+            "a201~\tb".as_bytes()
         );
     }
 }
