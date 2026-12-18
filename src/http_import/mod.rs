@@ -118,25 +118,50 @@ pub fn detect(doc: &Value) -> ImportFormat {
 /// Import apa pun yang dikenali; Postman diteruskan ke
 /// `http_collection::import_postman_json`.
 pub fn import_any(text: &str, source_name: &str) -> Result<ImportResult, String> {
-    let doc = parse_document(text)?;
-    import_document(&doc, text, source_name)
+    import_any_detected(text, source_name).map(|(_, r)| r)
 }
 
-/// Import dokumen yang sudah di-parse. `text` hanya dipakai jalur Postman.
-fn import_document(doc: &Value, text: &str, _source_name: &str) -> Result<ImportResult, String> {
-    match detect(doc) {
+/// Seperti [`import_any`], ditambah format yang dikenali (untuk pesan UI dan
+/// untuk menandai sumber OpenAPI).
+pub fn import_any_detected(
+    text: &str,
+    source_name: &str,
+) -> Result<(ImportFormat, ImportResult), String> {
+    let doc = parse_document(text)?;
+    let format = detect(&doc);
+    let result = match format {
+        ImportFormat::OpenApi3 => openapi::import_openapi3(&doc, source_name)?,
+        ImportFormat::Swagger2 => openapi::import_swagger2(&doc, source_name)?,
         ImportFormat::Postman => {
-            let r = crate::http_collection::import_postman_json(text)?;
-            Ok(ImportResult {
+            // Lewat teks JSON dari dokumen agar Postman berformat YAML juga terbaca.
+            let r = crate::http_collection::import_postman_json(&doc.to_string())?;
+            ImportResult {
                 workspaces: r.workspaces,
                 total_requests: r.total_requests,
                 warnings: r.warnings,
-            })
+            }
         }
         ImportFormat::Unknown => {
-            Err("This file was not recognized as OpenAPI, Swagger, Insomnia, HAR or Postman".into())
+            return Err(
+                "This file was not recognized as OpenAPI, Swagger, Insomnia, HAR or Postman".into(),
+            );
         }
-        other => Err(format!("{other:?} import is not available yet")),
+        other => return Err(format!("{} import is not available yet", other.label())),
+    };
+    Ok((format, result))
+}
+
+impl ImportFormat {
+    /// Nama format untuk pesan UI.
+    pub fn label(self) -> &'static str {
+        match self {
+            ImportFormat::OpenApi3 => "OpenAPI 3",
+            ImportFormat::Swagger2 => "Swagger 2",
+            ImportFormat::InsomniaV4 | ImportFormat::InsomniaV5 => "Insomnia",
+            ImportFormat::Har => "HAR",
+            ImportFormat::Postman => "Postman",
+            ImportFormat::Unknown => "Unknown",
+        }
     }
 }
 

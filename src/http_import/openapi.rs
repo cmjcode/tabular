@@ -941,4 +941,111 @@ pub(crate) mod tests {
             None
         );
     }
+
+    const SWAGGER: &str = r##"{
+      "swagger": "2.0",
+      "info": {"title": "Legacy", "version": "1"},
+      "host": "legacy.test",
+      "basePath": "/api/",
+      "schemes": ["http", "https"],
+      "consumes": ["application/json"],
+      "securityDefinitions": {
+        "basic": {"type": "basic"},
+        "key": {"type": "apiKey", "name": "X-Key", "in": "header"},
+        "cc": {"type": "oauth2", "flow": "application", "tokenUrl": "https://auth.test/token"},
+        "pw": {"type": "oauth2", "flow": "password", "tokenUrl": "https://auth.test/token"},
+        "code": {"type": "oauth2", "flow": "accessCode", "tokenUrl": "https://auth.test/token"}
+      },
+      "security": [{"basic": []}],
+      "definitions": {
+        "User": {"type": "object", "properties": {"email": {"type": "string", "format": "email"}}}
+      },
+      "paths": {
+        "/users": {
+          "post": {"summary": "Create user",
+            "parameters": [{"name": "body", "in": "body", "schema": {"$ref": "#/definitions/User"}}]}
+        },
+        "/upload": {
+          "post": {"summary": "Upload", "consumes": ["multipart/form-data"],
+            "parameters": [
+              {"name": "note", "in": "formData", "type": "string"},
+              {"name": "file", "in": "formData", "type": "file"}
+            ], "security": [{"key": []}]}
+        },
+        "/login": {
+          "post": {"summary": "Login", "consumes": ["application/x-www-form-urlencoded"],
+            "parameters": [{"name": "user", "in": "formData", "type": "string"}],
+            "security": [{"cc": []}]}
+        },
+        "/pw": {"get": {"summary": "Pw", "security": [{"pw": []}]}},
+        "/code": {"get": {"summary": "Code", "security": [{"code": []}]}}
+      }
+    }"##;
+
+    fn import_v2(text: &str) -> ImportResult {
+        let doc: Value = serde_json::from_str(text).unwrap();
+        import_swagger2(&doc, "legacy.json").expect("import")
+    }
+
+    #[test]
+    fn swagger2_base_url_from_host_and_base_path() {
+        let r = import_v2(SWAGGER);
+        let users = find(&r.workspaces[0], HttpMethod::POST, "/users");
+        assert_eq!(users.url, "http://legacy.test/api/users");
+        let nohost =
+            import_v2(r#"{"swagger": "2.0", "basePath": "/v1", "paths": {"/a": {"get": {}}}}"#);
+        assert_eq!(nohost.workspaces[0].requests[0].url, "{{base_url}}/v1/a");
+    }
+
+    #[test]
+    fn swagger2_body_param_becomes_json_body() {
+        let r = import_v2(SWAGGER);
+        let users = find(&r.workspaces[0], HttpMethod::POST, "/users");
+        assert_eq!(users.body_type, HttpBodyType::Json);
+        let body: Value = serde_json::from_str(&users.body_text).unwrap();
+        assert_eq!(body["email"], "user@example.com");
+    }
+
+    #[test]
+    fn swagger2_formdata_file_becomes_multipart_file_row() {
+        let r = import_v2(SWAGGER);
+        let up = find(&r.workspaces[0], HttpMethod::POST, "/upload");
+        assert_eq!(up.body_type, HttpBodyType::MultiPart);
+        assert!(up.form_data.iter().any(|(k, _, _)| k == "note"));
+        assert_eq!(up.form_files.len(), 1);
+        assert_eq!(up.form_files[0].0, "file");
+        assert!(!up.form_files[0].2);
+        let login = find(&r.workspaces[0], HttpMethod::POST, "/login");
+        assert_eq!(login.body_type, HttpBodyType::UrlEncoded);
+    }
+
+    #[test]
+    fn swagger2_security_definitions() {
+        use crate::http_auth::OAuth2Grant;
+        let r = import_v2(SWAGGER);
+        let ws = &r.workspaces[0];
+        assert_eq!(ws.auth.as_ref().unwrap().auth_type, HttpAuthType::BasicAuth);
+        let up = find(ws, HttpMethod::POST, "/upload");
+        assert_eq!(up.auth_type, HttpAuthType::ApiKey);
+        assert_eq!(up.api_key_name, "X-Key");
+        assert!(up.api_key_in_header);
+        let login = find(ws, HttpMethod::POST, "/login");
+        assert_eq!(login.auth_type, HttpAuthType::OAuth2);
+        assert_eq!(login.auth.oauth2_grant, OAuth2Grant::ClientCredentials);
+        assert_eq!(login.auth.oauth2_token_url, "https://auth.test/token");
+        assert_eq!(
+            find(ws, HttpMethod::GET, "/pw").auth.oauth2_grant,
+            OAuth2Grant::Password
+        );
+        assert_eq!(
+            find(ws, HttpMethod::GET, "/code").auth.oauth2_grant,
+            OAuth2Grant::Manual
+        );
+        assert!(r.warnings.iter().any(|w| w.contains("Authorization code")));
+        // import_any meneruskan Swagger 2 dan OpenAPI 3.
+        let any = crate::http_import::import_any(SWAGGER, "legacy.json").expect("any");
+        assert_eq!(any.total_requests, 5);
+        let any3 = crate::http_import::import_any(PETSTORE, "p.json").expect("any3");
+        assert_eq!(any3.total_requests, 6);
+    }
 }
