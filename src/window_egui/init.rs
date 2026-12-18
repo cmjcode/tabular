@@ -345,6 +345,7 @@ impl super::Tabular {
             next_tab_id: 1,
             closed_tabs: Vec::new(),
             previous_tab_id: None,
+            split: None,
             scroll_to_active_tab: true,
             last_active_tab_index: None,
             dragged_tab_index: None,

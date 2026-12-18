@@ -86,6 +86,7 @@ pub mod settings;
 pub(crate) mod settings_index;
 pub(crate) mod shell_command_ui;
 pub mod sidebar_tree;
+mod split_view;
 mod status_bar;
 pub mod style;
 pub mod sync_tick;
@@ -335,6 +336,8 @@ pub struct Tabular {
     pub closed_tabs: Vec<crate::editor::ClosedTab>,
     /// Id tab yang aktif sebelum tab sekarang, untuk Ctrl+Tab.
     pub previous_tab_id: Option<usize>,
+    /// Split view (tab kedua di panel kanan), lihat `split_view`.
+    pub(crate) split: Option<split_view::SplitView>,
     pub scroll_to_active_tab: bool,
     pub last_active_tab_index: Option<usize>,
     pub dragged_tab_index: Option<usize>,
