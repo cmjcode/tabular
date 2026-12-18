@@ -523,6 +523,9 @@ pub fn merge_schema(
         if let Some(cols) = snapshot.columns.as_ref().and_then(|c| c.get(&node.id)) {
             node.columns = cols.iter().map(|c| c.name.clone()).collect();
             node.column_meta = cols.clone();
+            // Pilihan sembunyikan kolom tetap; kolom yang sudah hilang dibuang.
+            let columns = &node.columns;
+            node.hidden_columns.retain(|c| columns.contains(c));
         }
         if snapshot.foreign_keys.is_some() {
             node.foreign_keys = fks
@@ -624,6 +627,33 @@ mod tests {
             shared: None,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn schema_merge_keeps_column_visibility() {
+        let mut state = DiagramState::default();
+        let mut t = node("orders");
+        t.columns = vec!["id".into(), "note".into(), "gone".into()];
+        t.hidden_columns = vec!["note".into(), "gone".into()];
+        t.keys_only = true;
+        state.nodes.push(t);
+        let col = |n: &str| crate::models::structs::DiagramColumn {
+            name: n.into(),
+            type_name: "int".into(),
+            is_pk: n == "id",
+            nullable: false,
+        };
+        let mut columns = HashMap::new();
+        columns.insert("orders".to_string(), vec![col("id"), col("note")]);
+        let snap = SchemaSnapshot {
+            columns: Some(columns),
+            ..snapshot(&["orders"], vec![])
+        };
+        merge_schema(&mut state, &snap, 1, "shop", None);
+        let t = &state.nodes[0];
+        assert_eq!(t.columns, vec!["id".to_string(), "note".to_string()]);
+        assert_eq!(t.hidden_columns, vec!["note".to_string()]);
+        assert!(t.keys_only);
     }
 
     #[test]

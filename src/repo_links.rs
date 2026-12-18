@@ -404,6 +404,8 @@ mod tests {
             database_name: db.map(str::to_string),
             connection_id: Some(1),
             connection_name: None,
+            hidden_columns: Vec::new(),
+            keys_only: false,
         }
     }
 

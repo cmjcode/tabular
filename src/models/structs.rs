@@ -853,6 +853,13 @@ pub struct DiagramNode {
     /// Nama label koneksi asal (misal "Production Postgres").
     #[serde(default)]
     pub connection_name: Option<String>,
+    /// Kolom yang disembunyikan di tampilan diagram (hanya tampilan; search,
+    /// relasi, ekspor teks dan DDL tetap melihat semua kolom).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_columns: Vec<String>,
+    /// Tampilkan hanya kolom PK dan FK.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keys_only: bool,
 }
 
 impl Default for DiagramNode {
@@ -871,11 +878,69 @@ impl Default for DiagramNode {
             database_name: None,
             connection_id: None,
             connection_name: None,
+            hidden_columns: Vec::new(),
+            keys_only: false,
         }
     }
 }
 
 impl DiagramNode {
+    /// Ada kolom yang mungkin disembunyikan (jalur cepat untuk tabel biasa).
+    pub fn hides_columns(&self) -> bool {
+        self.keys_only || !self.hidden_columns.is_empty()
+    }
+
+    /// Kolom ini disembunyikan di tampilan: ada di `hidden_columns`, atau
+    /// mode `keys_only` dan kolomnya bukan PK maupun FK.
+    pub fn is_column_hidden(&self, name: &str) -> bool {
+        self.hidden_columns.iter().any(|c| c == name)
+            || (self.keys_only
+                && !self.column_info(name).is_some_and(|c| c.is_pk)
+                && !self.is_fk_column(name))
+    }
+
+    /// Kolom yang tampil, berurutan: (indeks asli, nama).
+    pub fn visible_columns(&self) -> Vec<(usize, &str)> {
+        let hides = self.hides_columns();
+        self.columns
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !hides || !self.is_column_hidden(c))
+            .map(|(i, c)| (i, c.as_str()))
+            .collect()
+    }
+
+    /// Jumlah kolom yang disembunyikan.
+    pub fn hidden_count(&self) -> usize {
+        if !self.hides_columns() {
+            return 0;
+        }
+        self.columns
+            .iter()
+            .filter(|c| self.is_column_hidden(c))
+            .count()
+    }
+
+    /// Urutan baris tampil kolom ke-`index` (kolom tersembunyi sebelumnya
+    /// tidak dihitung).
+    pub fn visible_row_of(&self, index: usize) -> usize {
+        if !self.hides_columns() {
+            return index;
+        }
+        index
+            - self.columns[..index.min(self.columns.len())]
+                .iter()
+                .filter(|c| self.is_column_hidden(c))
+                .count()
+    }
+
+    /// Jumlah baris isi tabel di tampilan: kolom tampil plus satu baris
+    /// footer "+n hidden columns" bila ada yang disembunyikan.
+    pub fn visible_row_count(&self) -> usize {
+        let hidden = self.hidden_count();
+        self.columns.len() - hidden + usize::from(hidden > 0)
+    }
+
     /// Metadata kolom berdasarkan nama, bila tersedia.
     pub fn column_info(&self, name: &str) -> Option<&DiagramColumn> {
         self.column_meta.iter().find(|c| c.name == name)
@@ -3170,6 +3235,65 @@ pub struct VisualFilterState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn visibility_node() -> DiagramNode {
+        let meta = |n: &str, pk: bool| DiagramColumn {
+            name: n.into(),
+            type_name: "int".into(),
+            is_pk: pk,
+            nullable: !pk,
+        };
+        DiagramNode {
+            id: "orders".into(),
+            columns: vec!["id".into(), "note".into(), "user_id".into(), "total".into()],
+            column_meta: vec![
+                meta("id", true),
+                meta("note", false),
+                meta("user_id", false),
+                meta("total", false),
+            ],
+            foreign_keys: vec![ForeignKey {
+                constraint_name: "fk".into(),
+                table_name: "orders".into(),
+                column_name: "user_id".into(),
+                referenced_table_name: "users".into(),
+                referenced_column_name: "id".into(),
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn visible_columns_respects_hidden_and_keys_only() {
+        let mut n = visibility_node();
+        assert_eq!(n.visible_columns().len(), 4);
+        assert_eq!(n.hidden_count(), 0);
+        n.hidden_columns = vec!["note".into()];
+        assert_eq!(
+            n.visible_columns(),
+            vec![(0, "id"), (2, "user_id"), (3, "total")]
+        );
+        assert_eq!(n.hidden_count(), 1);
+        n.hidden_columns.clear();
+        n.keys_only = true;
+        assert_eq!(n.visible_columns(), vec![(0, "id"), (2, "user_id")]);
+        assert_eq!(n.hidden_count(), 2);
+        // Semua tersembunyi: tidak ada kolom tampil.
+        n.hidden_columns = vec!["id".into(), "user_id".into()];
+        assert!(n.visible_columns().is_empty());
+        assert_eq!(n.hidden_count(), 4);
+    }
+
+    #[test]
+    fn old_file_without_fields_parses() {
+        let json = r#"{"id":"t","title":"t","pos":[1.0,2.0],"size":[10.0,20.0],"columns":["a"],"foreign_keys":[]}"#;
+        let n: DiagramNode = serde_json::from_str(json).expect("old node parses");
+        assert!(n.hidden_columns.is_empty());
+        assert!(!n.keys_only);
+        // Field kosong tidak ditulis, jadi file lama tidak berubah.
+        let out = serde_json::to_string(&n).unwrap();
+        assert!(!out.contains("hidden_columns") && !out.contains("keys_only"));
+    }
 
     #[test]
     fn test_connection_display_name_with_folder() {

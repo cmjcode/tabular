@@ -2424,7 +2424,7 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
         // Estimate height based on columns
         let header_height_unscaled = node_header_height(node);
         let item_height_unscaled = 16.0;
-        let content_height_unscaled = node.columns.len() as f32 * item_height_unscaled;
+        let content_height_unscaled = node.visible_row_count() as f32 * item_height_unscaled;
         let node_height_unscaled = header_height_unscaled + content_height_unscaled + 8.0; // padding
         let node_width = node_content_width(node, name_advance, small_advance);
         node.size = egui::vec2(node_width, node_height_unscaled);
@@ -2855,7 +2855,10 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
         // layout teks dan tanpa widget per kolom.
         let tiny_rows = 12.0 * scale < 5.0;
 
-        for (col_idx, col) in node.columns.iter().enumerate() {
+        // Kolom tersembunyi dilewati; `col_idx` tetap indeks asli untuk `column_meta`.
+        let visible_idx: Vec<usize> = node.visible_columns().into_iter().map(|(i, _)| i).collect();
+        for col_idx in visible_idx {
+            let col = &node.columns[col_idx];
             // `column_meta` biasanya sejajar dengan `columns`; cari linear hanya bila tidak.
             let info = node
                 .column_meta
@@ -3135,6 +3138,23 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                 );
             }
             y_offset += item_height;
+        }
+        // Baris footer: jumlah kolom yang disembunyikan.
+        let hidden_n = node.hidden_count();
+        if hidden_n > 0 && !tiny_rows {
+            let footer_rect = egui::Rect::from_min_size(
+                node_pos_screen + egui::vec2(0.0, y_offset),
+                egui::vec2(node_rect.width(), item_height),
+            );
+            if clip.intersects(footer_rect) {
+                ui.painter().text(
+                    footer_rect.left_top() + egui::vec2(8.0 * scale, 0.0),
+                    egui::Align2::LEFT_TOP,
+                    format!("+{hidden_n} hidden columns"),
+                    egui::FontId::proportional(quantize_font(11.0 * scale)),
+                    ui.visuals().weak_text_color(),
+                );
+            }
         }
 
         if is_dimmed {
@@ -5326,7 +5346,7 @@ fn node_content_width(node: &DiagramNode, name_adv: f32, small_adv: f32) -> f32 
     };
 
     let mut widest: f32 = 0.0;
-    for (i, col) in node.columns.iter().enumerate() {
+    for (i, col) in node.visible_columns() {
         let info = node
             .column_meta
             .get(i)
@@ -5384,9 +5404,16 @@ fn node_header_height(node: &DiagramNode) -> f32 {
 
 /// Titik tengah vertikal baris kolom (koordinat diagram), mengikuti layout
 /// node di `render_diagram`: header 24/30, padding 4, tinggi baris 16.
+/// Kolom tersembunyi berlabuh di tengah header, bukan baris acak.
 pub(crate) fn column_anchor_y(node: &DiagramNode, column: &str) -> f32 {
     match node.columns.iter().position(|c| c == column) {
-        Some(i) => node.pos.y + node_header_height(node) + 4.0 + i as f32 * 16.0 + 8.0,
+        Some(_) if node.hides_columns() && node.is_column_hidden(column) => {
+            node.pos.y + node_header_height(node) / 2.0
+        }
+        Some(i) => {
+            let row = node.visible_row_of(i);
+            node.pos.y + node_header_height(node) + 4.0 + row as f32 * 16.0 + 8.0
+        }
         None => node.pos.y + node.size.y / 2.0,
     }
 }
@@ -8818,6 +8845,8 @@ mod tests {
             database_name: None,
             connection_id: None,
             connection_name: None,
+            hidden_columns: Vec::new(),
+            keys_only: false,
         });
 
         // Bounding box: min (100, 100), max (300, 200), center (200, 150)
@@ -8843,6 +8872,8 @@ mod tests {
             database_name: None,
             connection_id: None,
             connection_name: None,
+            hidden_columns: Vec::new(),
+            keys_only: false,
         };
 
         // Node B bertumpukan langsung dengan Node A
@@ -8884,6 +8915,8 @@ mod tests {
             database_name: None,
             connection_id: None,
             connection_name: None,
+            hidden_columns: Vec::new(),
+            keys_only: false,
         };
 
         let mut node_b = node_a.clone();
@@ -8916,6 +8949,8 @@ mod tests {
             database_name: None,
             connection_id: None,
             connection_name: None,
+            hidden_columns: Vec::new(),
+            keys_only: false,
         };
 
         // Node B di-drop tepat menimpa Node A
@@ -8951,6 +8986,8 @@ mod tests {
             database_name: None,
             connection_id: None,
             connection_name: None,
+            hidden_columns: Vec::new(),
+            keys_only: false,
         }
     }
 
@@ -10497,6 +10534,34 @@ mod tests {
         let p = d.screen(&state, egui::pos2(760.0, 600.0));
         d.click(&mut state, p, egui::Modifiers::NONE);
         assert!(state.selected_nodes.is_empty());
+    }
+
+    fn anchor_node() -> DiagramNode {
+        DiagramNode {
+            id: "t".into(),
+            pos: egui::pos2(0.0, 100.0),
+            columns: vec!["a".into(), "b".into(), "c".into()],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn anchor_of_hidden_column_is_header_middle() {
+        let mut n = anchor_node();
+        n.hidden_columns = vec!["b".into()];
+        assert_eq!(
+            column_anchor_y(&n, "b"),
+            100.0 + node_header_height(&n) / 2.0
+        );
+    }
+
+    #[test]
+    fn anchor_skips_hidden_rows() {
+        let mut n = anchor_node();
+        let before = column_anchor_y(&n, "c");
+        n.hidden_columns = vec!["b".into()];
+        assert_eq!(column_anchor_y(&n, "c"), before - 16.0);
+        assert_eq!(column_anchor_y(&n, "a"), 100.0 + 24.0 + 4.0 + 8.0);
     }
 
     /// Crow's foot aktif: frame dengan relasi FK (child nullable dan tidak)

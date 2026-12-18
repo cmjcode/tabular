@@ -99,11 +99,11 @@ fn get_node_dimensions(node: &DiagramNode) -> (f32, f32) {
         24.0
     };
     let item_h = 16.0;
-    let min_h = header_h + node.columns.len() as f32 * item_h + 8.0;
+    let min_h = header_h + node.visible_row_count() as f32 * item_h + 8.0;
 
     let char_w = 7.5;
     let mut max_col_w: f32 = 0.0;
-    for col in &node.columns {
+    for (_, col) in node.visible_columns() {
         let meta = node.column_info(col);
         let type_chars = meta.map_or(0, |c| c.type_name.len().min(15));
         let badge_chars = if meta.is_some_and(|c| c.is_pk) && node.is_fk_column(col) {
@@ -405,7 +405,9 @@ fn calc_column_anchor_y(node: &DiagramNode, column: &str) -> f32 {
         24.0
     };
     match node.columns.iter().position(|c| c == column) {
-        Some(i) => node.pos.y + hh + 4.0 + i as f32 * 16.0 + 8.0,
+        // Kolom tersembunyi: tengah header, sama dengan kanvas.
+        Some(_) if node.hides_columns() && node.is_column_hidden(column) => node.pos.y + hh / 2.0,
+        Some(i) => node.pos.y + hh + 4.0 + node.visible_row_of(i) as f32 * 16.0 + 8.0,
         None => {
             let (_, h) = get_node_dimensions(node);
             node.pos.y + h / 2.0
@@ -629,8 +631,10 @@ fn render_tables(svg: &mut String, state: &DiagramState, options: &SvgOptions) {
         }
 
         // Daftar baris kolom
-        for (idx, col) in node.columns.iter().enumerate() {
-            let row_y = y + hh + 4.0 + idx as f32 * 16.0;
+        let visible = node.visible_columns();
+        let visible_len = visible.len();
+        for (row, (idx, col)) in visible.into_iter().enumerate() {
+            let row_y = y + hh + 4.0 + row as f32 * 16.0;
             let info = node
                 .column_meta
                 .get(idx)
@@ -703,6 +707,16 @@ fn render_tables(svg: &mut String, state: &DiagramState, options: &SvgOptions) {
                     ));
                 }
             }
+        }
+
+        // Footer jumlah kolom tersembunyi, sama dengan kanvas.
+        let hidden_n = node.hidden_count();
+        if hidden_n > 0 {
+            svg.push_str(&format!(
+                "      <text x=\"{tx:.1}\" y=\"{ty:.1}\" class=\"diag-text\" font-size=\"10\" fill=\"#8a8a96\">+{hidden_n} hidden columns</text>\n",
+                tx = x + 10.0,
+                ty = y + hh + 4.0 + visible_len as f32 * 16.0 + 12.0,
+            ));
         }
 
         svg.push_str("    </g>\n");
@@ -1059,6 +1073,40 @@ mod tests {
         let start = svg.find("<g id=\"relations\">").expect("relations group");
         let end = start + svg[start..].find("</g>").expect("end of group");
         &svg[start..end]
+    }
+
+    #[test]
+    fn svg_respects_hidden_columns() {
+        let mut node = make_test_node(
+            "t",
+            "t",
+            egui::pos2(0.0, 0.0),
+            &[
+                ("id", "int", true, false),
+                ("secret_note", "text", false, false),
+                ("other_note", "text", false, false),
+                ("total", "int", false, false),
+            ],
+        );
+        node.size = egui::vec2(0.0, 0.0);
+        let (_, full_h) = get_node_dimensions(&node);
+        node.hidden_columns = vec!["secret_note".into(), "other_note".into()];
+        let (_, h) = get_node_dimensions(&node);
+        // Dua baris hilang, satu baris footer "+2 hidden columns".
+        assert_eq!(h, full_h - 16.0);
+        // Anchor kolom tersembunyi: tengah header; kolom setelahnya naik dua baris.
+        assert_eq!(calc_column_anchor_y(&node, "secret_note"), 12.0);
+        assert_eq!(
+            calc_column_anchor_y(&node, "total"),
+            24.0 + 4.0 + 16.0 + 8.0
+        );
+        let state = DiagramState {
+            nodes: vec![node],
+            ..Default::default()
+        };
+        let svg = diagram_to_svg(&state, &SvgOptions::default());
+        assert!(!svg.contains(">secret_note<"));
+        assert!(svg.contains("+2 hidden columns"));
     }
 
     #[test]

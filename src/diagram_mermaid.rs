@@ -816,6 +816,8 @@ pub fn merge_into_state(state: &mut DiagramState, model: &ErModel) -> MergeStats
                     database_name: None,
                     connection_id: None,
                     connection_name: None,
+                    hidden_columns: Vec::new(),
+                    keys_only: false,
                 });
                 stats.added_tables += 1;
             }
@@ -1416,6 +1418,8 @@ mod tests {
             database_name: None,
             connection_id: None,
             connection_name: None,
+            hidden_columns: Vec::new(),
+            keys_only: false,
         };
 
         // ensure_groups_migrated migrates legacy group_id
@@ -1451,6 +1455,8 @@ mod tests {
             database_name: None,
             connection_id: None,
             connection_name: None,
+            hidden_columns: Vec::new(),
+            keys_only: false,
         }
     }
 

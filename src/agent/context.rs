@@ -1356,6 +1356,8 @@ mod tests {
             database_name: None,
             connection_id: None,
             connection_name: None,
+            hidden_columns: Vec::new(),
+            keys_only: false,
         }
     }
 

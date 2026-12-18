@@ -83,7 +83,15 @@ const COLLECTIONS: &[Collection] = &[
         kind: "Table",
         key: key_id,
         // Kolom dan FK berasal dari skema live, bukan hasil edit user.
-        compare: &["pos", "size", "group_ids", "group_id", "detached"],
+        compare: &[
+            "pos",
+            "size",
+            "group_ids",
+            "group_id",
+            "detached",
+            "hidden_columns",
+            "keys_only",
+        ],
     },
     Collection {
         field: "groups",
@@ -549,6 +557,17 @@ pub fn write_base(path: &std::path::Path, base: &SyncBase) {
 mod tests {
 
     #[test]
+    fn column_visibility_change_is_a_node_change() {
+        let b = base();
+        let mut local = b.clone();
+        local.nodes[0].hidden_columns = vec!["id".into()];
+        assert_eq!(classify(&local, Some(&b), &b), SyncPlan::PushLocal);
+        let mut local = b.clone();
+        local.nodes[0].keys_only = true;
+        assert_eq!(classify(&local, Some(&b), &b), SyncPlan::PushLocal);
+    }
+
+    #[test]
     fn notation_is_local_only() {
         let a = DiagramState::default();
         let mut b = DiagramState::default();
@@ -575,6 +594,8 @@ mod tests {
             database_name: None,
             connection_id: None,
             connection_name: None,
+            hidden_columns: Vec::new(),
+            keys_only: false,
         }
     }
 
