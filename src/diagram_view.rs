@@ -1310,10 +1310,40 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
             }
             state.save_requested = true;
         }
-        if ui.button("⚡ Auto Arrange").clicked() {
+        if ui
+            .button(format!(
+                "{} Auto Arrange",
+                egui_icons::icons::ICON_AUTO_AWESOME.codepoint
+            ))
+            .clicked()
+        {
             ui.close();
             auto_arrange(state);
             state.save_requested = true;
+        }
+        for (label, dir) in [
+            (
+                "Arrange by Relations (Top to Bottom)",
+                crate::diagram_layout::LayoutDirection::TopDown,
+            ),
+            (
+                "Arrange by Relations (Left to Right)",
+                crate::diagram_layout::LayoutDirection::LeftRight,
+            ),
+        ] {
+            if ui
+                .button(format!(
+                    "{} {label}",
+                    egui_icons::icons::ICON_ACCOUNT_TREE.codepoint
+                ))
+                .clicked()
+            {
+                ui.close();
+                state.pending_commands.push(
+                    crate::diagram_commands::DiagramCommand::ArrangeByRelations(dir),
+                );
+                ui.ctx().request_repaint();
+            }
         }
         if state.focus_table.is_some() || state.focus_group.is_some() || state.focus_flow.is_some()
         {
@@ -3506,13 +3536,48 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                         }
                         ui.separator();
                         if ui
-                            .button("⚡ Auto Arrange")
+                            .button(format!(
+                                "{} Auto Arrange",
+                                egui_icons::icons::ICON_AUTO_AWESOME.codepoint
+                            ))
                             .on_hover_text("Arrange all tables, then compact groups and resolve overlaps")
                             .clicked()
                         {
                             ui.close();
                             auto_arrange(state);
                             state.save_requested = true;
+                        }
+                        if ui
+                            .button(format!(
+                                "{} Arrange by Relations (Top to Bottom)",
+                                egui_icons::icons::ICON_ACCOUNT_TREE.codepoint
+                            ))
+                            .on_hover_text("Lay out the selected tables (or all) in layers that follow foreign keys, parents above children")
+                            .clicked()
+                        {
+                            ui.close();
+                            state.pending_commands.push(
+                                crate::diagram_commands::DiagramCommand::ArrangeByRelations(
+                                    crate::diagram_layout::LayoutDirection::TopDown,
+                                ),
+                            );
+                            ui.ctx().request_repaint();
+                        }
+                        if ui
+                            .button(format!(
+                                "{} Arrange by Relations (Left to Right)",
+                                egui_icons::icons::ICON_ACCOUNT_TREE.codepoint
+                            ))
+                            .on_hover_text("Lay out the selected tables (or all) in layers that follow foreign keys, parents left of children")
+                            .clicked()
+                        {
+                            ui.close();
+                            state.pending_commands.push(
+                                crate::diagram_commands::DiagramCommand::ArrangeByRelations(
+                                    crate::diagram_layout::LayoutDirection::LeftRight,
+                                ),
+                            );
+                            ui.ctx().request_repaint();
                         }
                     },
                 );

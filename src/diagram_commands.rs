@@ -7,6 +7,7 @@
 //! Modul ini headless: tidak mengimpor `window_egui` dan tidak menyentuh
 //! `Tabular`.
 
+use crate::diagram_layout::LayoutDirection;
 use crate::diagram_selection::{Align, Axis};
 use crate::diagram_view::DiagramAction;
 use crate::models::structs::DiagramState;
@@ -25,6 +26,10 @@ pub enum DiagramCommand {
     Align(Align),
     /// Ratakan jarak tabel terpilih.
     Distribute(Axis),
+    /// Tata berlapis mengikuti relasi: seleksi (>= 2 tabel) atau seluruh diagram.
+    ArrangeByRelations(LayoutDirection),
+    /// Auto Arrange lama (smart layout) untuk seluruh diagram.
+    AutoArrange,
 }
 
 /// Jarak minimum antar tabel saat align memisahkan yang bertumpuk (sama dengan
@@ -43,7 +48,7 @@ pub enum Applied {
 }
 
 /// Terapkan perintah murni ke state; perintah yang butuh app dikembalikan sebagai aksi.
-pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, _view_size: egui::Vec2) -> Applied {
+pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, view_size: egui::Vec2) -> Applied {
     let mut history = std::mem::take(&mut state.history);
     let result = match cmd {
         DiagramCommand::Undo => {
@@ -94,9 +99,54 @@ pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, _view_size: egui::Ve
                 Applied::NotApplicable("Select at least three tables")
             }
         }
+        DiagramCommand::ArrangeByRelations(dir) => arrange_by_relations(state, dir, view_size),
+        DiagramCommand::AutoArrange => {
+            if state.nodes.is_empty() {
+                Applied::NotApplicable("No tables to arrange")
+            } else {
+                crate::diagram_view::auto_arrange(state);
+                state.save_requested = true;
+                Applied::Done
+            }
+        }
     };
     state.history = history;
     result
+}
+
+/// Tata tabel berlapis mengikuti FK dan relasi virtual. Seleksi >= 2 tabel:
+/// hanya tabel itu, viewport tetap. Selain itu semua tabel host; kontainer
+/// link database dijajarkan ulang di kanan, lalu viewport menampilkan semuanya.
+fn arrange_by_relations(
+    state: &mut DiagramState,
+    dir: LayoutDirection,
+    view_size: egui::Vec2,
+) -> Applied {
+    let pairs = crate::diagram_layout::relation_pairs(state);
+    let chosen: std::collections::BTreeSet<String> = state
+        .selected_nodes
+        .iter()
+        .filter(|id| !crate::diagram_links::is_linked_id(id))
+        .cloned()
+        .collect();
+    if chosen.len() >= 2 {
+        crate::diagram_layout::hierarchical_layout(&mut state.nodes, &pairs, Some(&chosen), dir);
+    } else {
+        if !state
+            .nodes
+            .iter()
+            .any(|n| !crate::diagram_links::is_linked_id(&n.id))
+        {
+            return Applied::NotApplicable("No tables to arrange");
+        }
+        crate::diagram_layout::hierarchical_layout(&mut state.nodes, &pairs, None, dir);
+        if !state.linked_databases.is_empty() {
+            crate::diagram_links::restack_links(state);
+        }
+        crate::diagram_view::fit_diagram(state, view_size);
+    }
+    state.save_requested = true;
+    Applied::Done
 }
 
 /// Terapkan perintah dan ubah hasilnya menjadi aksi untuk aplikasi:
@@ -127,6 +177,13 @@ pub fn from_palette_key(key: &str) -> Option<DiagramCommand> {
         "Diagram: Align Bottom" => Some(DiagramCommand::Align(Align::Bottom)),
         "Diagram: Distribute Horizontally" => Some(DiagramCommand::Distribute(Axis::Horizontal)),
         "Diagram: Distribute Vertically" => Some(DiagramCommand::Distribute(Axis::Vertical)),
+        "Diagram: Arrange by Relations (Top to Bottom)" => {
+            Some(DiagramCommand::ArrangeByRelations(LayoutDirection::TopDown))
+        }
+        "Diagram: Arrange by Relations (Left to Right)" => Some(
+            DiagramCommand::ArrangeByRelations(LayoutDirection::LeftRight),
+        ),
+        "Diagram: Auto Arrange" => Some(DiagramCommand::AutoArrange),
         _ => None,
     }
 }
@@ -226,6 +283,163 @@ mod tests {
         assert_eq!(
             from_palette_key("Diagram: Distribute Vertically"),
             Some(DiagramCommand::Distribute(Axis::Vertical))
+        );
+    }
+
+    /// `orders -> users`, `items -> orders`, plus satu tabel tanpa relasi.
+    fn arrange_fixture() -> DiagramState {
+        let mut state = DiagramState::default();
+        for (id, x, y) in [
+            ("items", 0.0, 0.0),
+            ("orders", 600.0, 0.0),
+            ("users", 300.0, 900.0),
+            ("misc", 2000.0, 2000.0),
+        ] {
+            state.nodes.push(DiagramNode {
+                id: id.into(),
+                pos: egui::pos2(x, y),
+                ..Default::default()
+            });
+        }
+        let fk = |child: &str, parent: &str| crate::models::structs::ForeignKey {
+            constraint_name: format!("fk_{child}"),
+            table_name: child.into(),
+            column_name: format!("{parent}_id"),
+            referenced_table_name: parent.into(),
+            referenced_column_name: "id".into(),
+        };
+        state.nodes[0].foreign_keys.push(fk("items", "orders"));
+        state.nodes[1].foreign_keys.push(fk("orders", "users"));
+        state
+    }
+
+    fn pos(state: &DiagramState, id: &str) -> egui::Pos2 {
+        state.nodes.iter().find(|n| n.id == id).expect("node").pos
+    }
+
+    #[test]
+    fn arrange_command_lays_out_selection_only() {
+        let mut state = arrange_fixture();
+        state.selected_nodes = ["orders", "users"].iter().map(|s| s.to_string()).collect();
+        let (items, misc) = (pos(&state, "items"), pos(&state, "misc"));
+        let (pan, zoom) = (state.pan, state.zoom);
+        let size = egui::vec2(800.0, 600.0);
+        assert_eq!(
+            apply(
+                &mut state,
+                DiagramCommand::ArrangeByRelations(LayoutDirection::TopDown),
+                size
+            ),
+            Applied::Done
+        );
+        assert!(state.save_requested);
+        assert_eq!(pos(&state, "items"), items);
+        assert_eq!(pos(&state, "misc"), misc);
+        assert!(pos(&state, "users").y < pos(&state, "orders").y);
+        // Viewport tidak berubah saat hanya seleksi yang ditata.
+        assert_eq!((state.pan, state.zoom), (pan, zoom));
+    }
+
+    #[test]
+    fn arrange_command_without_selection_lays_out_all_and_requests_save() {
+        let mut state = arrange_fixture();
+        let size = egui::vec2(800.0, 600.0);
+        assert_eq!(
+            apply(
+                &mut state,
+                DiagramCommand::ArrangeByRelations(LayoutDirection::LeftRight),
+                size
+            ),
+            Applied::Done
+        );
+        assert!(state.save_requested);
+        let (u, o, i) = (
+            pos(&state, "users"),
+            pos(&state, "orders"),
+            pos(&state, "items"),
+        );
+        assert!(u.x < o.x && o.x < i.x, "{u:?} {o:?} {i:?}");
+        assert!(!crate::diagram_view::check_nodes_overlap(&state.nodes, 0.0));
+    }
+
+    #[test]
+    fn arrange_with_no_tables_is_not_applicable() {
+        let mut state = DiagramState::default();
+        let size = egui::vec2(800.0, 600.0);
+        assert_eq!(
+            apply(
+                &mut state,
+                DiagramCommand::ArrangeByRelations(LayoutDirection::TopDown),
+                size
+            ),
+            Applied::NotApplicable("No tables to arrange")
+        );
+        assert!(!state.save_requested);
+    }
+
+    #[test]
+    fn arrange_keeps_linked_container_to_the_right() {
+        let mut state = crate::diagram_links::tests::host_with_link();
+        state.nodes.push(DiagramNode {
+            id: "customers".into(),
+            pos: egui::pos2(5000.0, 0.0),
+            ..Default::default()
+        });
+        let linked_before: Vec<egui::Vec2> = state
+            .nodes
+            .iter()
+            .filter(|n| crate::diagram_links::is_linked_id(&n.id))
+            .map(|n| n.pos - state.linked_databases[0].offset)
+            .collect();
+        let size = egui::vec2(800.0, 600.0);
+        assert_eq!(
+            apply(
+                &mut state,
+                DiagramCommand::ArrangeByRelations(LayoutDirection::TopDown),
+                size
+            ),
+            Applied::Done
+        );
+        let host = crate::diagram_links::host_rect(&state).expect("host");
+        let link = &state.linked_databases[0];
+        let container = crate::diagram_links::container_rect(&state, link);
+        assert!(container.min.x > host.max.x, "{container:?} {host:?}");
+        // Tata letak di dalam kontainer tidak berubah (ikut offset saja).
+        let linked_after: Vec<egui::Vec2> = state
+            .nodes
+            .iter()
+            .filter(|n| crate::diagram_links::is_linked_id(&n.id))
+            .map(|n| n.pos - link.offset)
+            .collect();
+        assert_eq!(linked_before, linked_after);
+    }
+
+    #[test]
+    fn auto_arrange_command_requests_save() {
+        let mut state = arrange_fixture();
+        let size = egui::vec2(800.0, 600.0);
+        assert_eq!(
+            apply(&mut state, DiagramCommand::AutoArrange, size),
+            Applied::Done
+        );
+        assert!(state.save_requested);
+    }
+
+    #[test]
+    fn palette_keys_map_arrange_commands() {
+        assert_eq!(
+            from_palette_key("Diagram: Arrange by Relations (Top to Bottom)"),
+            Some(DiagramCommand::ArrangeByRelations(LayoutDirection::TopDown))
+        );
+        assert_eq!(
+            from_palette_key("Diagram: Arrange by Relations (Left to Right)"),
+            Some(DiagramCommand::ArrangeByRelations(
+                LayoutDirection::LeftRight
+            ))
+        );
+        assert_eq!(
+            from_palette_key("Diagram: Auto Arrange"),
+            Some(DiagramCommand::AutoArrange)
         );
     }
 

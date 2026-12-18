@@ -148,6 +148,18 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Align Bottom", "Diagram: Align Bottom", None),
         Item("Distribute Horizontally", "Diagram: Distribute Horizontally", None),
         Item("Distribute Vertically", "Diagram: Distribute Vertically", None),
+        Separator,
+        Item(
+            "Arrange by Relations (Top to Bottom)",
+            "Diagram: Arrange by Relations (Top to Bottom)",
+            None,
+        ),
+        Item(
+            "Arrange by Relations (Left to Right)",
+            "Diagram: Arrange by Relations (Left to Right)",
+            None,
+        ),
+        Item("Auto Arrange", "Diagram: Auto Arrange", None),
     ]),
     ("Tools", &[
         Item("Plugins…", "Plugins: Open Plugins Manager", None),
@@ -323,6 +335,18 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Diagram: Distribute Vertically",
         "Space the selected tables evenly from top to bottom",
+    ),
+    (
+        "Diagram: Arrange by Relations (Top to Bottom)",
+        "Lay out tables in layers that follow foreign keys, parents above children",
+    ),
+    (
+        "Diagram: Arrange by Relations (Left to Right)",
+        "Lay out tables in layers that follow foreign keys, parents left of children",
+    ),
+    (
+        "Diagram: Auto Arrange",
+        "Arrange all tables, then compact groups and resolve overlaps",
     ),
     (
         "Tools: Agent Access",
@@ -1274,6 +1298,9 @@ mod tests {
         "Diagram: Align Bottom",
         "Diagram: Distribute Horizontally",
         "Diagram: Distribute Vertically",
+        "Diagram: Arrange by Relations (Top to Bottom)",
+        "Diagram: Arrange by Relations (Left to Right)",
+        "Diagram: Auto Arrange",
     ];
 
     #[test]

@@ -438,7 +438,7 @@ pub fn migrate_legacy_foreign_nodes(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::models::structs::{ForeignKey, RelationOrigin};
 
@@ -504,7 +504,7 @@ mod tests {
         }
     }
 
-    fn host_with_link() -> DiagramState {
+    pub(crate) fn host_with_link() -> DiagramState {
         let mut host = DiagramState {
             nodes: vec![node("orders", 0.0, 0.0)],
             linked_databases: vec![link("lnk_aaaa")],
