@@ -3,6 +3,7 @@
 //! shell/cwd/env per project (`launch`). Tidak mengimpor `egui`.
 
 pub mod keys;
+pub mod screen;
 pub mod session;
 
 /// Jumlah baris scrollback yang disimpan parser per sesi.
