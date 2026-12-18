@@ -5,6 +5,7 @@
 //! importer menghasilkan [`HttpWorkspace`] dari model yang sudah ada.
 
 pub mod openapi;
+pub mod resync;
 
 use serde_json::Value;
 

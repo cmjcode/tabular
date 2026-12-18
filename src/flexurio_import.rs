@@ -538,6 +538,7 @@ pub fn import_from_flexurio(path: &Path) -> Result<FlexurioImportResult, String>
 
         let total_routes = folders.len();
         let workspace = HttpWorkspace {
+            openapi_source: None,
             auth: None,
             id: ws_id,
             name: format!("Flexurio - {project_name}"),
@@ -599,6 +600,7 @@ pub fn import_from_flexurio(path: &Path) -> Result<FlexurioImportResult, String>
         folders.sort_by(|a, b| a.name.cmp(&b.name));
         let total_routes = folders.len();
         let workspace = HttpWorkspace {
+            openapi_source: None,
             auth: None,
             id: ws_id,
             name: format!("Flexurio - {project_name}"),
@@ -646,6 +648,7 @@ pub fn import_from_flexurio(path: &Path) -> Result<FlexurioImportResult, String>
         );
 
         let workspace = HttpWorkspace {
+            openapi_source: None,
             auth: None,
             id: ws_id,
             name: format!("Flexurio - {route_name}"),

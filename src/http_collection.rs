@@ -344,6 +344,20 @@ pub struct HttpWorkspace {
     /// Auth tingkat collection; induk terakhir untuk "Inherit from Parent".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<ParentAuth>,
+    /// Spec OpenAPI asal collection ini (untuk "Re-sync from OpenAPI").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openapi_source: Option<OpenApiSource>,
+}
+
+/// Asal spec OpenAPI sebuah collection hasil import.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OpenApiSource {
+    /// Path file atau URL spec.
+    pub location: String,
+    /// SHA-256 (hex) teks spec saat terakhir di-import/sinkron.
+    pub spec_hash: String,
+    /// Waktu sinkron terakhir (detik Unix).
+    pub synced_at: i64,
 }
 
 /// Konfigurasi auth milik folder atau collection, diwarisi request yang
@@ -610,6 +624,7 @@ pub(crate) fn unique_id(prefix: &str) -> String {
 pub fn create_workspace(workspaces: &mut Vec<HttpWorkspace>, ws_name: &str) -> HttpWorkspace {
     let ws_id = unique_id("ws");
     let new_ws = HttpWorkspace {
+        openapi_source: None,
         auth: None,
         id: ws_id,
         name: ws_name.trim().to_string(),
@@ -1121,6 +1136,7 @@ fn import_yaak_sqlite(db_path: &std::path::Path) -> Result<YaakImportResult, Str
         "SELECT id, name FROM workspaces WHERE deleted_at IS NULL ORDER BY name",
         |row, _| {
             workspaces.push(HttpWorkspace {
+                openapi_source: None,
                 auth: None,
                 id: row.col_text(0),
                 name: row.col_text(1),
@@ -1620,6 +1636,7 @@ fn parse_postman_collection(
     }
 
     let workspace = HttpWorkspace {
+        openapi_source: None,
         auth: None,
         id: ws_id,
         name,
@@ -2231,6 +2248,7 @@ fn parse_postman_environment(
     };
 
     let workspace = HttpWorkspace {
+        openapi_source: None,
         auth: None,
         id: ws_id,
         name: format!("{} (Environment)", name),
@@ -2739,6 +2757,7 @@ mod tests {
     #[test]
     fn test_create_and_rename_folder_and_subfolder() {
         let mut workspaces = vec![HttpWorkspace {
+            openapi_source: None,
             auth: None,
             id: "ws-test".to_string(),
             name: "Test Workspace".to_string(),
@@ -2793,6 +2812,7 @@ mod tests {
     #[test]
     fn test_rename_workspace() {
         let mut workspaces = vec![HttpWorkspace {
+            openapi_source: None,
             auth: None,
             id: "ws-test".to_string(),
             name: "Initial Name".to_string(),
@@ -2823,6 +2843,7 @@ mod tests {
     #[test]
     fn test_move_request() {
         let mut workspaces = vec![HttpWorkspace {
+            openapi_source: None,
             auth: None,
             id: "ws-test".to_string(),
             name: "Test Workspace".to_string(),
@@ -2867,6 +2888,7 @@ mod tests {
     #[test]
     fn test_move_folder_and_prevent_cycles() {
         let mut workspaces = vec![HttpWorkspace {
+            openapi_source: None,
             auth: None,
             id: "ws-test".to_string(),
             name: "Test Workspace".to_string(),

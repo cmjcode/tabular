@@ -604,6 +604,7 @@ fn merge_remote_request(
             rand_suffix()
         );
         workspaces.push(HttpWorkspace {
+            openapi_source: None,
             auth: None,
             id: ws_id,
             name: ws_name.clone(),

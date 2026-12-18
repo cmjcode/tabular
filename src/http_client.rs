@@ -1868,6 +1868,7 @@ fn render_save_dialog(
             ws.requests.push(new_req.clone());
         } else {
             let new_ws = crate::http_collection::HttpWorkspace {
+                openapi_source: None,
                 auth: None,
                 id: ws_id.clone(),
                 name: "Collection".to_string(),
