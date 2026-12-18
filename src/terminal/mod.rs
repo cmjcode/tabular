@@ -3,6 +3,7 @@
 //! shell/cwd/env per project (`launch`). Tidak mengimpor `egui`.
 
 pub mod keys;
+pub mod launch;
 pub mod screen;
 pub mod session;
 
