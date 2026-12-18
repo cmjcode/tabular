@@ -3062,7 +3062,12 @@ fn render_response_panel(
                 &w::format_duration(ms),
                 muted,
             )
-            .on_hover_text("Total time");
+            .on_hover_ui(|ui| match &state.response_timing {
+                Some(timing) => render_timing_breakdown(ui, timing),
+                None => {
+                    ui.label("Total time");
+                }
+            });
         }
         if let Some(bytes) = state.response_size_bytes {
             crate::window_egui::style::pill(
@@ -3634,6 +3639,70 @@ fn execute_request(state: &mut HttpClientState, net: &crate::http_send::HttpNet)
     });
 }
 
+/// Durasi satu bagian rincian waktu; di bawah 1 ms tetap tampil pecahan.
+fn format_timing_part(d: std::time::Duration) -> String {
+    if d < std::time::Duration::from_millis(1) {
+        format!("{:.2} ms", d.as_secs_f64() * 1000.0)
+    } else {
+        crate::http_client_widgets::format_duration(d.as_millis())
+    }
+}
+
+/// Isi tooltip pill waktu: empat baris dengan batang proporsional.
+fn render_timing_breakdown(ui: &mut egui::Ui, timing: &crate::http_timing::RequestTiming) {
+    use crate::window_egui::style::{self, Tone, tokens};
+    let ctx = ui.ctx().clone();
+    let bar_color = style::tone_color(&ctx, Tone::Info);
+    let muted = style::tone_color(&ctx, Tone::Muted);
+    let rows = [
+        ("DNS lookup", timing.dns),
+        ("Connect + TLS", timing.connect_tls),
+        ("Waiting (TTFB)", Some(timing.wait)),
+        ("Download", Some(timing.download)),
+    ];
+    let total = timing.total.as_secs_f32().max(f32::EPSILON);
+    let bar_width = 120.0;
+    egui::Grid::new("http_timing_breakdown")
+        .num_columns(3)
+        .spacing([tokens::SPACE_MD, tokens::SPACE_XS])
+        .show(ui, |ui| {
+            for (label, part) in rows {
+                ui.label(egui::RichText::new(label).size(tokens::TEXT_SMALL));
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(bar_width, tokens::TEXT_SMALL),
+                    egui::Sense::hover(),
+                );
+                if let Some(d) = part {
+                    let frac = (d.as_secs_f32() / total).clamp(0.0, 1.0);
+                    let mut bar = rect;
+                    bar.set_width((bar_width * frac).max(1.0));
+                    ui.painter().rect_filled(bar, tokens::RADIUS_SM, bar_color);
+                }
+                let text = part.map(format_timing_part).unwrap_or_else(|| "-".into());
+                ui.label(egui::RichText::new(text).size(tokens::TEXT_SMALL));
+                ui.end_row();
+            }
+            ui.label(
+                egui::RichText::new("Total")
+                    .size(tokens::TEXT_SMALL)
+                    .strong(),
+            );
+            ui.label("");
+            ui.label(
+                egui::RichText::new(format_timing_part(timing.total))
+                    .size(tokens::TEXT_SMALL)
+                    .strong(),
+            );
+            ui.end_row();
+        });
+    ui.add_space(tokens::SPACE_XS);
+    ui.label(
+        egui::RichText::new("Connect and TLS handshake are measured together")
+            .size(tokens::TEXT_CAPTION)
+            .color(muted),
+    );
+}
+
 fn apply_response(state: &mut HttpClientState, resp: HttpClientResponse) {
     state.is_loading = false;
     state.response_receiver = None;
@@ -3653,6 +3722,7 @@ fn apply_response(state: &mut HttpClientState, resp: HttpClientResponse) {
     state.response_size_bytes = Some(resp.size_bytes);
     state.response_bytes = resp.body_bytes;
     state.response_truncated = resp.truncated;
+    state.response_timing = resp.timing;
 }
 
 fn maybe_beautify_json_response(headers: &[(String, String)], body: &str) -> Option<String> {

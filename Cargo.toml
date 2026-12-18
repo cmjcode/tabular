@@ -41,7 +41,7 @@ image = "0.25"
 resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 # File viewer: render PDF pure-Rust (tanpa toolchain C), di balik fitur `pdf`.
 hayro = { version = "0.8", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
 sqlx = { version = "0.9", default-features = false, features = [
        "runtime-tokio",
        "tls-native-tls",
@@ -137,6 +137,9 @@ reqwest = { version = "0.13", features = [
 ], default-features = false }
 # Jar cookie per koleksi HTTP (versi sama dengan yang dipakai reqwest).
 cookie_store = "0.22"
+# Layer konektor reqwest untuk mengukur waktu connect + TLS.
+tower-layer = "0.3"
+tower-service = "0.3"
 semver = "1.0"
 flate2 = "1.1"
 tar = "0.4"

@@ -142,6 +142,8 @@ pub struct HttpClientResponse {
     pub body_bytes: Option<Arc<[u8]>>,
     /// Body dipotong di `http_send::MAX_BODY_BYTES`.
     pub truncated: bool,
+    /// Rincian waktu (DNS, connect + TLS, menunggu, unduh) bila terukur.
+    pub timing: Option<crate::http_timing::RequestTiming>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -238,6 +240,9 @@ pub struct HttpClientState {
     /// Respons terakhir dipotong di batas ukuran body.
     #[serde(skip)]
     pub response_truncated: bool,
+    /// Rincian waktu respons terakhir.
+    #[serde(skip)]
+    pub response_timing: Option<crate::http_timing::RequestTiming>,
 
     // ── Collection / Saved-request sidebar ───────────────────────────────────
     /// All imported/saved workspaces. Skipped from JSON (loaded separately).
@@ -340,6 +345,7 @@ impl Default for HttpClientState {
             response_receiver: None,
             response_bytes: None,
             response_truncated: false,
+            response_timing: None,
             workspaces: Vec::new(),
             collection_panel: crate::http_collection::CollectionPanelState::default(),
             saved_request_id: None,

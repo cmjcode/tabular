@@ -382,6 +382,7 @@ pub async fn send(client: &reqwest::Client, spec: RequestSpec) -> HttpClientResp
         client,
         spec,
         &crate::http_client_config::ClientSettings::default(),
+        None,
     )
     .await
 }
@@ -390,10 +391,12 @@ async fn send_inner(
     client: &reqwest::Client,
     spec: RequestSpec,
     settings: &crate::http_client_config::ClientSettings,
+    probe: Option<&crate::http_timing::TimingProbe>,
 ) -> HttpClientResponse {
     let start = std::time::Instant::now();
     match crate::http_auth::execute(client, &spec, settings).await {
         Ok(response) => {
+            let headers_at = std::time::Instant::now();
             let status = response.status().as_u16();
             let status_text = response
                 .status()
@@ -419,6 +422,9 @@ async fn send_inner(
                     );
                 }
             };
+            let timing = probe.map(|p| {
+                crate::http_timing::finish(p, start, headers_at, std::time::Instant::now())
+            });
             let body_bytes = keep_raw_bytes(&content_type, &bytes)
                 .then(|| std::sync::Arc::<[u8]>::from(bytes.as_slice()));
             HttpClientResponse {
@@ -431,6 +437,7 @@ async fn send_inner(
                 error: None,
                 body_bytes,
                 truncated,
+                timing,
             }
         }
         Err(e) => failed(e, start.elapsed().as_millis()),
@@ -472,11 +479,15 @@ pub async fn send_with(ctx: &SendContext, spec: RequestSpec) -> HttpClientRespon
     if let Some(jar) = &ctx.jar {
         builder = builder.cookie_provider(jar.clone());
     }
+    let probe = crate::http_timing::TimingProbe::default();
+    builder = builder
+        .dns_resolver(probe.resolver())
+        .connector_layer(probe.layer());
     let client = match builder.build() {
         Ok(c) => c,
         Err(e) => return failed(format!("Could not build the HTTP client: {e}"), 0),
     };
-    send_inner(&client, spec, &ctx.settings).await
+    send_inner(&client, spec, &ctx.settings, Some(&probe)).await
 }
 
 /// [`send_with`] dari thread biasa, di runtime bersama proses.
