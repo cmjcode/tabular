@@ -18,7 +18,8 @@ tool and L shows or hides relationship lines.
 ## Guides
 
 - **Projects**: group connections, repositories, HTTP folders and tests into a
-  project, and switch between environments.
+  project, switch between environments, and apply the project's numbered SQL
+  migrations.
 - **Project Home and the trail**: the overview tab for a project, and the trail
   from a table or endpoint to its tests and code.
 - **Error checking in the query editor**: live diagnostics, the Problems list,
@@ -40,5 +41,5 @@ tool and L shows or hides relationship lines.
 - **DBA Process Monitoring, User Management & Enterprise Security**: process
   lists, users and roles.
 - **Platform integration**: the `tabular` command line (query, schema, export,
-  test, audit).
+  test, audit, migrate).
 - **Tabular as an MCP server**: let AI agents use your saved connections safely.

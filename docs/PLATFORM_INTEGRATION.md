@@ -82,6 +82,29 @@ tabular export --conn "SuperHub" --file report.sql --out - --format ndjson | jq 
 
 On macOS, when you run `open` from the binary inside the `.app`, it launches the bundle through LaunchServices instead of tying the GUI to the terminal.
 
+### Migrations
+
+`tabular migrate` shows and applies a project's numbered SQL migrations (see
+[Projects: Migrations](PROJECTS.md#migrations)) on a saved connection:
+
+```bash
+tabular migrate status --connection "Shop dev" --project Shop
+tabular migrate status --connection "Shop dev" --project Shop --check   # exit 1 when pending (CI)
+tabular migrate status --connection 12 --project Shop --json
+tabular migrate up --connection "Shop dev" --project Shop --to 7 --yes
+tabular migrate down --connection "Shop dev" --project Shop --steps 1 --yes
+```
+
+- `--project` picks the migrations folder; without it the command uses
+  `<query folder>/Migrations`. `--database` picks another database on the server.
+- `up` and `down` run DDL, so they need the **Agent** access level for
+  `tabular-cli` on that connection. The connection's Safety mode still applies:
+  Read-only refuses, and a run the Safety mode asks about needs `--yes`.
+- A migration that was edited after it was applied, or that failed halfway on
+  MySQL, stops `up` and `down` until you resolve it in the Migrations tab.
+- The exit code is 1 when a migration fails, the run is refused, or
+  `status --check` finds pending migrations.
+
 ### ddev
 
 Copy `integrations/ddev/commands/host/tabular` into `.ddev/commands/host/`, or install it with `ddev add-on get`. Then run `ddev tabular` to open the project database. See `integrations/ddev/README.md`.

@@ -29,6 +29,20 @@
 - Responses over 50 MB are cut at 50 MB and say so; images and PDFs keep their
   raw bytes.
 
+### Project migrations
+
+- **Project > Migrations** shows the project's numbered SQL migrations
+  (`000001_name.up.sql` and `.down.sql`) on each connection of the project:
+  pending, applied, failed halfway, changed after apply, or missing.
+- **Apply Pending** and **Roll Back Last** follow the connection's Safety mode,
+  and Production asks you to type the database name. Applied versions are kept
+  in the table `tabular_schema_migrations` in the target database.
+- Schema Compare can save its forward and rollback scripts with **Save as
+  Migration…**. Project Home shows pending migrations on connected
+  connections.
+- `tabular migrate status|up|down` runs them from a terminal or CI
+  (`status --check` fails when something is pending).
+
 ### Schema Compare
 
 - **Database > Schema Compare…** compares two databases on tables, columns,

@@ -98,6 +98,39 @@ endpoints, its active environment for variables, and its database connections
 to verify that test data was cleaned up. See
 [HTTP API repository: Integration tests](HTTP_API_REPOSITORY.md#integration-tests).
 
+## Migrations
+
+**Project > Migrations** opens the project's numbered SQL migrations: schema
+changes stored as files, applied in order on each connection of the project.
+
+- Files live in `<query folder>/<project folder>/Migrations`, named like
+  `000001_add_orders.up.sql` and `000001_add_orders.down.sql` (the down file
+  undoes the up file). A single `000001_add_orders.sql` is an up file without a
+  rollback.
+- **New Migration…** creates an empty pair with the next version and opens the
+  up file. In Schema Compare, **Save as Migration…** saves the forward and
+  rollback scripts as a new pair.
+- Pick a connection of the project. Each row shows **Pending**, **Applied**,
+  **Failed (partially applied)**, **Changed after apply** or **Missing file**.
+- **Apply Pending** (or **Apply up to here** on a row) runs the pending files in
+  version order. **Roll Back Last** runs the down file of the last applied
+  migration. Both follow the connection's Safety mode: a Read-only connection
+  refuses, every run asks first, and a Production connection asks you to type
+  the database name.
+- Applied versions are stored in the table `tabular_schema_migrations` in the
+  target database, so teammates and CI see the same status. Showing the status
+  never creates that table; the first Apply does.
+- When an applied file was edited later, the status shows **Changed after
+  apply** and nothing runs until you choose **Accept new checksum** (the edit is
+  not run on the database; write a new migration for that).
+- MySQL cannot roll back DDL. When a migration fails halfway there, the status
+  shows **Failed (partially applied)** and nothing runs until you fix the
+  database and choose **Mark resolved** (as applied or as not applied).
+- `DELIMITER` is not supported in migration files. Put each routine or trigger
+  in its own statement.
+- From a terminal or CI: `tabular migrate status|up|down`, see
+  [Platform integration](PLATFORM_INTEGRATION.md#migrations).
+
 ## Where it is stored
 
 | What | Where |
@@ -107,4 +140,6 @@ to verify that test data was cleaned up. See
 | Active project and filter | `<data dir>/projects/ui_state.json` |
 | Secret values | OS keychain or Tabular's encrypted secrets file |
 | Integration test suites and runs | `<data dir>/http_tests/`; each suite records its project id |
+| Migration files | `<query folder>/<project folder>/Migrations/` |
+| Applied migrations | Table `tabular_schema_migrations` in each target database |
 | On the sync server | One encrypted row per project; the server cannot read it |
