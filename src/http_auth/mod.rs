@@ -266,12 +266,14 @@ pub fn static_headers(spec: &RequestSpec) -> Result<Vec<(String, String)>, Strin
 /// Kirim request dengan auth yang dipilih. Jenis yang butuh handshake
 /// (Digest, NTLM) atau token dari server (OAuth 2.0) ditangani di sini;
 /// yang lain cukup header statis atau tanda tangan atas request final.
+/// Galat reqwest dipetakan lewat `settings` (timeout, batas redirect).
 pub async fn execute(
     client: &reqwest::Client,
     spec: &RequestSpec,
+    settings: &crate::http_client_config::ClientSettings,
 ) -> Result<reqwest::Response, String> {
     use crate::http_send::build_request;
-    let map_err = |e: reqwest::Error| e.to_string();
+    let map_err = |e: reqwest::Error| crate::http_client_config::describe_send_error(&e, settings);
     match spec.auth_type {
         HttpAuthType::OAuth2 if spec.auth.oauth2_access_token.trim().is_empty() => {
             let token = oauth2::access_token(client, &spec.auth).await?;
@@ -322,8 +324,10 @@ pub async fn execute(
             }
             client.execute(req).await.map_err(map_err)
         }
-        HttpAuthType::DigestAuth => digest::execute(client, spec).await,
-        HttpAuthType::NtlmAuth => ntlm::execute(spec).await,
+        HttpAuthType::DigestAuth => digest::execute(client, spec, &map_err).await,
+        HttpAuthType::NtlmAuth => {
+            ntlm::execute(settings.builder_for(&spec.full_url())?, spec, &map_err).await
+        }
         _ => {
             let req = build_request(client, spec, &[])?;
             client.execute(req).await.map_err(map_err)

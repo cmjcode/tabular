@@ -150,12 +150,14 @@ pub fn authorization(
     Ok(out)
 }
 
+/// `map_err` memetakan galat reqwest (timeout, redirect) sesuai pengaturan klien.
 pub async fn execute(
     client: &reqwest::Client,
     spec: &RequestSpec,
+    map_err: &(dyn Fn(reqwest::Error) -> String + Sync),
 ) -> Result<reqwest::Response, String> {
     let first = build_request(client, spec, &[])?;
-    let resp = client.execute(first).await.map_err(|e| e.to_string())?;
+    let resp = client.execute(first).await.map_err(map_err)?;
     if resp.status() != reqwest::StatusCode::UNAUTHORIZED {
         return Ok(resp);
     }
@@ -188,7 +190,7 @@ pub async fn execute(
         1,
     )?;
     super::insert_header(&mut req, "Authorization", &header)?;
-    client.execute(req).await.map_err(|e| e.to_string())
+    client.execute(req).await.map_err(map_err)
 }
 
 #[cfg(test)]

@@ -379,7 +379,13 @@ pub(crate) fn build_request(
 /// `HttpClientResponse::error`.
 pub async fn send(client: &reqwest::Client, spec: RequestSpec) -> HttpClientResponse {
     let start = std::time::Instant::now();
-    match crate::http_auth::execute(client, &spec).await {
+    match crate::http_auth::execute(
+        client,
+        &spec,
+        &crate::http_client_config::ClientSettings::default(),
+    )
+    .await
+    {
         Ok(response) => {
             let status = response.status().as_u16();
             let status_text = response

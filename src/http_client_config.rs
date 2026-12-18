@@ -206,6 +206,116 @@ impl ClientSettings {
     }
 }
 
+/// Keputusan TLS untuk satu host.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TlsChoice {
+    pub verify: bool,
+    /// (sertifikat PEM, kunci PEM) bila host punya sertifikat klien.
+    pub identity: Option<(PathBuf, PathBuf)>,
+}
+
+impl ClientSettings {
+    /// TLS untuk `host` menurut aturan pertama yang cocok; tanpa aturan,
+    /// sertifikat selalu diverifikasi.
+    pub fn tls_choice(&self, host: &str) -> TlsChoice {
+        match self.rule_for(host) {
+            Some(rule) => TlsChoice {
+                verify: rule.verify_tls,
+                identity: match (&rule.client_cert, &rule.client_key) {
+                    (Some(c), Some(k)) => Some((c.clone(), k.clone())),
+                    _ => None,
+                },
+            },
+            None => TlsChoice {
+                verify: true,
+                identity: None,
+            },
+        }
+    }
+
+    /// Builder dengan timeout, redirect, proxy, TLS per host untuk URL ini.
+    /// Galat bila URL proxy tidak valid atau file sertifikat klien tidak
+    /// terbaca; request belum terkirim sama sekali.
+    pub fn builder_for(&self, url: &str) -> Result<reqwest::ClientBuilder, String> {
+        let mut b = reqwest::Client::builder();
+        if self.timeout_secs > 0 {
+            b = b.timeout(std::time::Duration::from_secs(self.timeout_secs.into()));
+        }
+        if self.connect_timeout_secs > 0 {
+            b = b.connect_timeout(std::time::Duration::from_secs(
+                self.connect_timeout_secs.into(),
+            ));
+        }
+        b = b.redirect(if self.follow_redirects {
+            reqwest::redirect::Policy::limited(self.max_redirects.into())
+        } else {
+            reqwest::redirect::Policy::none()
+        });
+
+        if self.proxy.enabled && !self.proxy.url.trim().is_empty() {
+            let mut proxy = reqwest::Proxy::all(self.proxy.url.trim())
+                .map_err(|e| format!("Invalid proxy URL: {e}"))?;
+            if !self.proxy.username.is_empty() {
+                proxy = proxy.basic_auth(&self.proxy.username, &self.proxy.password);
+            }
+            proxy = proxy.no_proxy(reqwest::NoProxy::from_string(&self.proxy.no_proxy));
+            b = b.proxy(proxy);
+        }
+
+        let host = reqwest::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_default();
+        if let Some(rule) = self.rule_for(&host)
+            && rule.client_cert.is_some() != rule.client_key.is_some()
+        {
+            return Err(format!(
+                "Client certificate for {} needs both a certificate and a key file",
+                rule.pattern
+            ));
+        }
+        let tls = self.tls_choice(&host);
+        b = b.tls_danger_accept_invalid_certs(!tls.verify);
+        if let Some((cert, key)) = tls.identity {
+            let mut pem = std::fs::read(&cert)
+                .map_err(|e| format!("Cannot read client certificate {}: {e}", cert.display()))?;
+            let key_bytes = std::fs::read(&key)
+                .map_err(|e| format!("Cannot read client key {}: {e}", key.display()))?;
+            pem.push(b'\n');
+            pem.extend_from_slice(&key_bytes);
+            let identity = reqwest::Identity::from_pem(&pem).map_err(|e| {
+                format!(
+                    "Client certificate {} is not a PEM certificate with an unencrypted key: {e}",
+                    cert.display()
+                )
+            })?;
+            b = b.identity(identity);
+        }
+        Ok(b)
+    }
+}
+
+/// Pesan galat kirim yang menyebut pengaturan yang relevan.
+pub fn describe_send_error(e: &reqwest::Error, settings: &ClientSettings) -> String {
+    if e.is_timeout() {
+        if e.is_connect() && settings.connect_timeout_secs > 0 {
+            format!(
+                "Connection timed out after {} s (Preferences > HTTP Client)",
+                settings.connect_timeout_secs
+            )
+        } else {
+            format!(
+                "Request timed out after {} s (Preferences > HTTP Client)",
+                settings.timeout_secs
+            )
+        }
+    } else if e.is_redirect() {
+        format!("Too many redirects (limit {})", settings.max_redirects)
+    } else {
+        e.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,6 +416,200 @@ mod tests {
         });
         assert!(warn.is_none());
         assert_eq!(back, s);
+    }
+
+    /// Server lokal yang melayani `conns` koneksi: tiap header request
+    /// dikirim ke channel, lalu dibalas `reply(head)`.
+    fn server(
+        conns: usize,
+        reply: impl Fn(&str) -> Vec<u8> + Send + 'static,
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..conns {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut writer = stream.try_clone().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                let out = reply(&head);
+                let _ = tx.send(head);
+                let _ = writer.write_all(&out);
+            }
+        });
+        (addr, rx)
+    }
+
+    fn ok_reply(_: &str) -> Vec<u8> {
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec()
+    }
+
+    fn redirect_reply(_: &str) -> Vec<u8> {
+        b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_vec()
+    }
+
+    /// Kirim GET lewat klien dari `settings` dan jalur auth yang sama dengan
+    /// UI; hasilnya status atau pesan galat.
+    fn get(settings: &ClientSettings, url: &str) -> Result<u16, String> {
+        let spec = crate::http_send::RequestSpec {
+            url: url.to_string(),
+            ..Default::default()
+        };
+        let client = settings
+            .builder_for(url)?
+            .build()
+            .map_err(|e| e.to_string())?;
+        let settings = settings.clone();
+        crate::runtime::block_on(async move {
+            crate::http_auth::execute(&client, &spec, &settings)
+                .await
+                .map(|r| r.status().as_u16())
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn timeout_reports_after_configured_seconds() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let held = listener.accept();
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            drop(held);
+        });
+        let settings = ClientSettings {
+            timeout_secs: 1,
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let err = get(&settings, &url).unwrap_err();
+        assert!(err.contains("timed out after 1 s"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_millis(2500));
+    }
+
+    #[test]
+    fn redirects_not_followed_when_disabled() {
+        let (addr, _rx) = server(1, redirect_reply);
+        let settings = ClientSettings {
+            follow_redirects: false,
+            ..Default::default()
+        };
+        assert_eq!(get(&settings, &format!("http://{addr}/")), Ok(302));
+    }
+
+    #[test]
+    fn redirect_limit_is_enforced() {
+        let (addr, _rx) = server(10, redirect_reply);
+        let settings = ClientSettings {
+            max_redirects: 2,
+            ..Default::default()
+        };
+        let err = get(&settings, &format!("http://{addr}/")).unwrap_err();
+        assert!(err.contains("Too many redirects"), "{err}");
+    }
+
+    #[test]
+    fn proxy_receives_absolute_form_request() {
+        let (proxy, rx) = server(1, ok_reply);
+        let mut settings = ClientSettings::default();
+        settings.proxy.enabled = true;
+        settings.proxy.url = format!("http://{proxy}");
+        assert_eq!(get(&settings, "http://example.invalid/x"), Ok(200));
+        let head = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(
+            head.starts_with("GET http://example.invalid/x HTTP/1.1"),
+            "{head}"
+        );
+    }
+
+    #[test]
+    fn no_proxy_host_bypasses_proxy() {
+        let (proxy, proxy_rx) = server(1, ok_reply);
+        let (target, target_rx) = server(1, ok_reply);
+        let mut settings = ClientSettings::default();
+        settings.proxy.enabled = true;
+        settings.proxy.url = format!("http://{proxy}");
+        settings.proxy.no_proxy = "127.0.0.1".into();
+        assert_eq!(get(&settings, &format!("http://{target}/direct")), Ok(200));
+        let head = target_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(head.starts_with("GET /direct HTTP/1.1"), "{head}");
+        assert!(proxy_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn invalid_proxy_url_is_error() {
+        let mut settings = ClientSettings::default();
+        settings.proxy.enabled = true;
+        settings.proxy.url = "::not a url::".into();
+        let err = settings.builder_for("http://a.test/").unwrap_err();
+        assert!(err.starts_with("Invalid proxy URL"), "{err}");
+    }
+
+    #[test]
+    fn tls_choice_follows_first_matching_rule() {
+        let s = ClientSettings {
+            hosts: vec![
+                HostRule {
+                    pattern: "*.a.test".into(),
+                    verify_tls: false,
+                    ..Default::default()
+                },
+                HostRule {
+                    pattern: "x.a.test".into(),
+                    verify_tls: true,
+                    client_cert: Some("/c.pem".into()),
+                    client_key: Some("/k.pem".into()),
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            s.tls_choice("x.a.test"),
+            TlsChoice {
+                verify: false,
+                identity: None
+            }
+        );
+        assert_eq!(
+            s.tls_choice("other.test"),
+            TlsChoice {
+                verify: true,
+                identity: None
+            }
+        );
+    }
+
+    #[test]
+    fn missing_client_cert_names_path() {
+        let missing = temp_dir().join("nope-cert.pem");
+        let s = ClientSettings {
+            hosts: vec![HostRule {
+                pattern: "secure.test".into(),
+                client_cert: Some(missing.clone()),
+                client_key: Some(missing.with_file_name("nope-key.pem")),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let err = s.builder_for("https://secure.test/").unwrap_err();
+        assert!(err.starts_with("Cannot read client certificate"), "{err}");
+        assert!(err.contains(&missing.display().to_string()), "{err}");
+        // Host lain tidak tersentuh aturan ini.
+        assert!(s.builder_for("https://other.test/").is_ok());
     }
 
     #[test]

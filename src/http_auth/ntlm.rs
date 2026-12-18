@@ -306,10 +306,16 @@ fn challenge_token<'a>(values: impl IntoIterator<Item = &'a str>, scheme: &str) 
     })
 }
 
-pub async fn execute(spec: &RequestSpec) -> Result<reqwest::Response, String> {
+/// `builder` berasal dari pengaturan klien (timeout, proxy, TLS); `map_err`
+/// memetakan galat reqwest sesuai pengaturan itu.
+pub async fn execute(
+    builder: reqwest::ClientBuilder,
+    spec: &RequestSpec,
+    map_err: &(dyn Fn(reqwest::Error) -> String + Sync),
+) -> Result<reqwest::Response, String> {
     // Klien khusus: HTTP/1.1 dan satu koneksi per host agar handshake
     // berlangsung di koneksi yang sama.
-    let client = reqwest::Client::builder()
+    let client = builder
         .http1_only()
         .pool_max_idle_per_host(1)
         .build()
@@ -325,7 +331,7 @@ pub async fn execute(spec: &RequestSpec) -> Result<reqwest::Response, String> {
             format!("{scheme} {}", b64.encode(type1())),
         );
         let req = build_request(&client, spec, &[header])?;
-        let resp = client.execute(req).await.map_err(|e| e.to_string())?;
+        let resp = client.execute(req).await.map_err(map_err)?;
         if resp.status() != reqwest::StatusCode::UNAUTHORIZED {
             return Ok(resp);
         }
@@ -363,7 +369,7 @@ pub async fn execute(spec: &RequestSpec) -> Result<reqwest::Response, String> {
             format!("{scheme} {}", b64.encode(msg)),
         );
         let req = build_request(&client, spec, &[header])?;
-        return client.execute(req).await.map_err(|e| e.to_string());
+        return client.execute(req).await.map_err(map_err);
     }
     last.ok_or_else(|| "NTLM handshake failed".to_string())
 }
