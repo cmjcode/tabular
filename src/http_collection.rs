@@ -1637,7 +1637,7 @@ fn parse_postman_collection(
 
     let workspace = HttpWorkspace {
         openapi_source: None,
-        auth: None,
+        auth: parse_postman_parent_auth(val.get("auth")),
         id: ws_id,
         name,
         requests,
@@ -1686,7 +1686,7 @@ fn parse_postman_item(
         }
 
         parent_folders.push(HttpFolder {
-            auth: None,
+            auth: parse_postman_parent_auth(item.get("auth")),
             id: folder_id,
             name,
             parent_folder_id,
@@ -1735,7 +1735,8 @@ fn parse_postman_request(
             body_type: HttpBodyType::NoBody,
             body_text: String::new(),
             form_data: default_form_data(),
-            auth_type: HttpAuthType::NoAuth,
+            // Postman: request tanpa `auth` mewarisi auth folder/collection.
+            auth_type: HttpAuthType::InheritParent,
             bearer_token: String::new(),
             basic_user: String::new(),
             basic_pass: String::new(),
@@ -1780,6 +1781,11 @@ fn parse_postman_request(
             }
         }
     }
+    // Postman: tanpa `auth` (atau `type: inherit`) berarti mewarisi parent;
+    // hanya `type: noauth` yang benar-benar tanpa auth.
+    if postman_auth_inherits(req_val.get("auth")) {
+        auth_type = HttpAuthType::InheritParent;
+    }
 
     let description = req_val
         .get("description")
@@ -1795,8 +1801,8 @@ fn parse_postman_request(
         .unwrap_or_default();
 
     SavedRequest {
-        body_file: None,
-        form_files: Vec::new(),
+        body_file: postman_body_file(req_val.get("body")),
+        form_files: postman_form_files(req_val.get("body")),
         id,
         workspace_id: workspace_id.to_string(),
         folder_id,
@@ -1835,13 +1841,20 @@ fn parse_postman_url(url_val: Option<&serde_json::Value>) -> (String, Vec<(Strin
         return (s.to_string(), vec![("".to_string(), "".to_string(), true)]);
     }
 
-    let url_raw = val
+    let mut url_raw = val
         .get("raw")
         .and_then(|r| r.as_str())
         .unwrap_or("")
         .to_string();
 
     if let Some(query_arr) = val.get("query").and_then(|q| q.as_array()) {
+        // Query sudah ada di `raw` dan di `query`; simpan sekali (sebagai
+        // params) agar tidak terkirim dua kali.
+        if !query_arr.is_empty() {
+            if let Some(pos) = url_raw.find('?') {
+                url_raw.truncate(pos);
+            }
+        }
         for q in query_arr {
             let key = q
                 .get("key")
@@ -1964,6 +1977,9 @@ fn parse_postman_body(
             let mut form = Vec::new();
             if let Some(arr) = val.get("formdata").and_then(|f| f.as_array()) {
                 for item in arr {
+                    if item.get("type").and_then(|t| t.as_str()) == Some("file") {
+                        continue;
+                    }
                     let k = item
                         .get("key")
                         .and_then(|x| x.as_str())
@@ -1994,8 +2010,95 @@ fn parse_postman_body(
                 .to_string();
             (HttpBodyType::GraphQL, query, default_form_data())
         }
+        "file" => (HttpBodyType::BinaryFile, String::new(), default_form_data()),
         _ => (HttpBodyType::NoBody, String::new(), default_form_data()),
     }
+}
+
+/// `src` file Postman: string atau array (ambil yang pertama).
+fn postman_src(v: Option<&serde_json::Value>) -> Option<String> {
+    let v = v?;
+    let s = v.as_str().or_else(|| {
+        v.as_array()
+            .and_then(|a| a.first())
+            .and_then(|x| x.as_str())
+    })?;
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+/// Baris file dari body `formdata` (`type: file`).
+fn postman_form_files(body: Option<&serde_json::Value>) -> Vec<(String, std::path::PathBuf, bool)> {
+    let Some(arr) = body
+        .filter(|b| b.get("mode").and_then(|m| m.as_str()) == Some("formdata"))
+        .and_then(|b| b.get("formdata"))
+        .and_then(|f| f.as_array())
+    else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter(|i| i.get("type").and_then(|t| t.as_str()) == Some("file"))
+        .map(|i| {
+            let key = i
+                .get("key")
+                .and_then(|k| k.as_str())
+                .unwrap_or("")
+                .to_string();
+            let src = postman_src(i.get("src")).unwrap_or_default();
+            let on = !i.get("disabled").and_then(|d| d.as_bool()).unwrap_or(false);
+            (key, std::path::PathBuf::from(src), on)
+        })
+        .collect()
+}
+
+/// File body `mode: file`.
+fn postman_body_file(body: Option<&serde_json::Value>) -> Option<std::path::PathBuf> {
+    let b = body.filter(|b| b.get("mode").and_then(|m| m.as_str()) == Some("file"))?;
+    postman_src(b.get("file").and_then(|f| f.get("src"))).map(std::path::PathBuf::from)
+}
+
+/// `true` bila auth Postman berarti "warisi parent" (tidak ada / `inherit`).
+fn postman_auth_inherits(auth: Option<&serde_json::Value>) -> bool {
+    match auth {
+        None | Some(serde_json::Value::Null) => true,
+        Some(a) => a.get("type").and_then(|t| t.as_str()) == Some("inherit"),
+    }
+}
+
+/// Auth collection/folder Postman → [`ParentAuth`]; `None` bila mewarisi.
+pub(crate) fn parse_postman_parent_auth(auth: Option<&serde_json::Value>) -> Option<ParentAuth> {
+    if postman_auth_inherits(auth) {
+        return None;
+    }
+    let (
+        mut auth_type,
+        bearer_token,
+        mut basic_user,
+        mut basic_pass,
+        api_key_name,
+        api_key_value,
+        api_key_in_header,
+    ) = parse_postman_auth(auth);
+    let mut extra_auth = crate::http_auth::HttpAuthExtra::default();
+    if auth_type == HttpAuthType::NoAuth {
+        if let Some(extra) = parse_postman_auth_extra(auth) {
+            auth_type = extra.auth_type;
+            extra_auth = extra.auth;
+            if !extra.user.is_empty() || !extra.pass.is_empty() {
+                basic_user = extra.user;
+                basic_pass = extra.pass;
+            }
+        }
+    }
+    Some(ParentAuth {
+        auth_type,
+        bearer_token,
+        basic_user,
+        basic_pass,
+        api_key_name,
+        api_key_value,
+        api_key_in_header,
+        auth: extra_auth,
+    })
 }
 
 fn parse_postman_auth(
@@ -2658,7 +2761,15 @@ mod tests {
         let get_req = &folder.requests[0];
         assert_eq!(get_req.name, "Get Users");
         assert_eq!(get_req.method, HttpMethod::GET);
-        assert_eq!(get_req.url, "https://api.example.com/users?page=1");
+        // Query ada di `raw` dan di `query`: disimpan sekali, sebagai params.
+        assert_eq!(get_req.url, "https://api.example.com/users");
+        assert!(
+            get_req
+                .params
+                .iter()
+                .any(|(k, v, on)| k == "page" && v == "1" && *on)
+        );
+        assert_eq!(get_req.auth_type, HttpAuthType::InheritParent);
     }
 
     #[test]
