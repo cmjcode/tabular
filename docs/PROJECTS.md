@@ -21,6 +21,10 @@ HTTP collection and choose **Convert to Project…**.
 To build a project straight from a git repository, with its connections, API folders
 and diagram, see [REPO_SETUP.md](REPO_SETUP.md).
 
+For the one-page overview of a project (connections, repositories, tests, audit, data
+health) and the trail between tables, endpoints, tests and code, see
+[PROJECT_HOME.md](PROJECT_HOME.md).
+
 The project owns everything inside its folders, including subfolders. Moving a
 connection into the project folder adds it to the project.
 
