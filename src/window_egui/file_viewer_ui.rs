@@ -682,7 +682,7 @@ fn render_header(t: &mut Tabular, st: &mut FileViewerTabState, ui: &mut egui::Ui
 
 fn render_error(ui: &mut egui::Ui, st: &FileViewerTabState, err: &str) {
     ui.add_space(40.0);
-    widgets::empty_state(
+    super::style::empty_state(
         ui,
         icons::ICON_WARNING.codepoint,
         &format!("Cannot display {}", st.file_name()),
@@ -760,7 +760,7 @@ fn text_toolbar(ui: &mut egui::Ui, view: &mut TextView) {
                     .color(egui::Color32::from_rgb(220, 150, 40)),
             );
         }
-        if widgets::icon_toggle(
+        if super::style::icon_toggle(
             ui,
             icons::ICON_WRAP_TEXT.codepoint,
             "Wrap long lines",
@@ -884,12 +884,12 @@ fn render_text(ui: &mut egui::Ui, view: &mut TextView, salt: &str) {
 
 fn render_markdown(ui: &mut egui::Ui, md: &mut MarkdownView, path: &Path, salt: &str) {
     ui.horizontal(|ui| {
-        if widgets::icon_toggle(ui, icons::ICON_VISIBILITY.codepoint, "Preview", md.preview)
+        if super::style::icon_toggle(ui, icons::ICON_VISIBILITY.codepoint, "Preview", md.preview)
             .clicked()
         {
             md.preview = true;
         }
-        if widgets::icon_toggle(ui, icons::ICON_EDIT.codepoint, "Edit source", !md.preview)
+        if super::style::icon_toggle(ui, icons::ICON_EDIT.codepoint, "Edit source", !md.preview)
             .clicked()
         {
             md.preview = false;
@@ -941,7 +941,9 @@ fn zoom_toolbar(ui: &mut egui::Ui, zoom: &mut f32, fit: &mut bool) -> bool {
         *fit = false;
         changed = true;
     }
-    if widgets::icon_toggle(ui, icons::ICON_FIT_SCREEN.codepoint, "Fit to window", *fit).clicked() {
+    if super::style::icon_toggle(ui, icons::ICON_FIT_SCREEN.codepoint, "Fit to window", *fit)
+        .clicked()
+    {
         *fit = !*fit;
         changed = true;
     }

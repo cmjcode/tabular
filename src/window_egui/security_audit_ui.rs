@@ -669,7 +669,13 @@ fn page(
                                     ui.add_space(12.0);
                                     lower_sections(ui, st, &run, actions);
                                 } else {
-                                    empty_state(ui);
+                                    ui.add_space(60.0);
+                                    style::empty_state(
+                                        ui,
+                                        ic::ICON_SHIELD.codepoint,
+                                        "No audit yet",
+                                        "Choose what to check on the left, then press Run audit.",
+                                    );
                                 }
                             });
                     },
@@ -917,26 +923,6 @@ fn setup_panel(
                 "Nothing is written. Secrets, row values and response bodies never reach the AI or the report.",
             );
         });
-    });
-}
-
-/// Tampilan sebelum audit pertama.
-fn empty_state(ui: &mut egui::Ui) {
-    let muted = style::theme_muted_text(ui.ctx());
-    ui.add_space(60.0);
-    ui.vertical_centered(|ui| {
-        ui.label(
-            egui::RichText::new(ic::ICON_SHIELD.codepoint)
-                .size(48.0)
-                .color(muted),
-        );
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new("No audit yet").strong().size(17.0));
-        ui.add_space(2.0);
-        ui.label(
-            egui::RichText::new("Choose what to check on the left, then press Run audit.")
-                .color(muted),
-        );
     });
 }
 

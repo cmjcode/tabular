@@ -2150,7 +2150,7 @@ fn render_body_panel(
     match state.body_type {
         HttpBodyType::NoBody => {
             ui.add_space(36.0);
-            w::empty_state(
+            crate::window_egui::style::empty_state(
                 ui,
                 egui_icons::icons::ICON_DATA_OBJECT.codepoint,
                 "This request has no body",
@@ -2355,12 +2355,11 @@ fn upload_file_summary(path: &std::path::Path) -> (String, Option<String>) {
 
 /// Body "Binary": satu file yang dikirim apa adanya.
 fn render_binary_file(ui: &mut egui::Ui, body_file: &mut Option<std::path::PathBuf>) {
-    use crate::http_client_widgets as w;
     use crate::window_egui::style;
     let ctx = ui.ctx().clone();
     let Some(path) = body_file.clone() else {
         ui.add_space(36.0);
-        w::empty_state(
+        crate::window_egui::style::empty_state(
             ui,
             egui_icons::icons::ICON_UPLOAD_FILE.codepoint,
             "No file chosen",
@@ -3043,9 +3042,14 @@ fn render_response_panel(
         ui.spacing_mut().item_spacing.x = 6.0;
         let status = state.response_status.unwrap_or(0);
         let status_text = format!("{} {}", status, state.response_status_text);
-        w::pill(ui, None, status_text.trim(), w::status_color(&ctx, status));
+        crate::window_egui::style::pill(
+            ui,
+            None,
+            status_text.trim(),
+            w::status_color(&ctx, status),
+        );
         if let Some(ms) = state.response_time_ms {
-            w::pill(
+            crate::window_egui::style::pill(
                 ui,
                 Some(egui_icons::icons::ICON_TIMER.codepoint),
                 &w::format_duration(ms),
@@ -3054,7 +3058,7 @@ fn render_response_panel(
             .on_hover_text("Total time");
         }
         if let Some(bytes) = state.response_size_bytes {
-            w::pill(
+            crate::window_egui::style::pill(
                 ui,
                 Some(egui_icons::icons::ICON_DATA_OBJECT.codepoint),
                 &w::format_bytes(bytes),
@@ -3148,7 +3152,7 @@ fn render_response_panel(
         if !show_body_tools {
             return;
         }
-        if w::icon_toggle(
+        if crate::window_egui::style::icon_toggle(
             ui,
             egui_icons::icons::ICON_WRAP_TEXT.codepoint,
             "Wrap long lines",
@@ -3184,7 +3188,7 @@ fn render_response_panel(
         HttpResponseTab::Body => {
             if state.response_body.is_empty() {
                 ui.add_space(24.0);
-                w::empty_state(
+                crate::window_egui::style::empty_state(
                     ui,
                     egui_icons::icons::ICON_NOTES.codepoint,
                     "Empty response body",
@@ -3236,7 +3240,7 @@ fn render_ai_explanation(ui: &mut egui::Ui, state: &mut HttpClientState, ai: &Ai
         Ok(b) => b,
         Err(msg) => {
             ui.add_space(24.0);
-            crate::http_client_widgets::empty_state(
+            crate::window_egui::style::empty_state(
                 ui,
                 egui_icons::icons::ICON_AUTO_AWESOME.codepoint,
                 "AI is not configured",
@@ -3313,7 +3317,7 @@ fn render_ai_explanation(ui: &mut egui::Ui, state: &mut HttpClientState, ai: &Ai
         }
         None => {
             ui.add_space(24.0);
-            crate::http_client_widgets::empty_state(
+            crate::window_egui::style::empty_state(
                 ui,
                 egui_icons::icons::ICON_AUTO_AWESOME.codepoint,
                 "Get a plain-English explanation",
@@ -3351,7 +3355,7 @@ fn render_response_headers(
     let ctx = ui.ctx().clone();
     if state.response_headers.is_empty() {
         ui.add_space(24.0);
-        crate::http_client_widgets::empty_state(
+        crate::window_egui::style::empty_state(
             ui,
             egui_icons::icons::ICON_LIST.codepoint,
             "No headers received",
@@ -3497,7 +3501,7 @@ fn render_response_empty(ui: &mut egui::Ui) {
     use crate::window_egui::style;
     let ctx = ui.ctx().clone();
     ui.add_space((ui.available_height() * 0.22).clamp(24.0, 140.0));
-    crate::http_client_widgets::empty_state(
+    crate::window_egui::style::empty_state(
         ui,
         egui_icons::icons::ICON_SEND.codepoint,
         "Send a request to see the response",

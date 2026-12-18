@@ -1211,30 +1211,6 @@ fn group_label(g: &str) -> &str {
     if g.trim().is_empty() { "No group" } else { g }
 }
 
-/// Judul bagian: ikon + judul, keterangan singkat opsional, lalu garis tipis.
-fn section_header(ui: &mut egui::Ui, icon: &str, title: &str, hint: Option<&str>) {
-    ui.add_space(12.0);
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(icon)
-                .size(15.0)
-                .color(style::theme_muted_text(ui.ctx())),
-        );
-        ui.label(egui::RichText::new(title).strong().size(13.5));
-    });
-    if let Some(h) = hint {
-        weak(ui, h);
-    }
-    ui.add_space(3.0);
-    let y = ui.cursor().top();
-    ui.painter().hline(
-        ui.max_rect().x_range(),
-        y,
-        egui::Stroke::new(1.0, style::nav_border(ui.ctx())),
-    );
-    ui.add_space(6.0);
-}
-
 /// Ikon bantuan kecil dengan penjelasan saat di-hover.
 fn help_icon(ui: &mut egui::Ui, text: &str) {
     ui.label(
@@ -3340,7 +3316,7 @@ fn settings_section(
     creators: &[(String, String)],
 ) -> bool {
     let mut changed = false;
-    section_header(ui, ic::ICON_TUNE.codepoint, "Settings", None);
+    style::section_header(ui, ic::ICON_TUNE.codepoint, "Settings", None);
     egui::Grid::new("it_step_meta")
         .num_columns(2)
         .spacing([12.0, 8.0])
@@ -3577,7 +3553,7 @@ fn db_query_section(ui: &mut egui::Ui, step: &mut HttpTestStep, live: &Live) -> 
 /// Burst serentak untuk langkah HTTP (double submit, race condition).
 fn concurrency_section(ui: &mut egui::Ui, step: &mut HttpTestStep) -> bool {
     let mut changed = false;
-    section_header(
+    style::section_header(
         ui,
         ic::ICON_BOLT.codepoint,
         "Concurrent requests",
@@ -3737,7 +3713,7 @@ fn data_flow_section(
     pos: &HashMap<usize, usize>,
     i: usize,
 ) {
-    section_header(
+    style::section_header(
         ui,
         ic::ICON_LINK.codepoint,
         "Data flow",
@@ -3813,7 +3789,7 @@ fn data_flow_section(
 
 fn extract_section(ui: &mut egui::Ui, step: &mut HttpTestStep) -> bool {
     let mut changed = false;
-    section_header(
+    style::section_header(
         ui,
         ic::ICON_OUTPUT.codepoint,
         "Save values for later steps",
@@ -3890,7 +3866,7 @@ fn assertions_section(
     result: Option<&StepResult>,
 ) -> bool {
     let mut changed = false;
-    section_header(
+    style::section_header(
         ui,
         ic::ICON_RULE.codepoint,
         "Expected result",
@@ -4020,7 +3996,7 @@ fn assertions_section(
 
 /// `true` = user meminta perbaikan kode untuk langkah ini.
 fn last_result_section(ui: &mut egui::Ui, r: &StepResult, live: &Live) -> bool {
-    section_header(ui, ic::ICON_ASSESSMENT.codepoint, "Last run", None);
+    style::section_header(ui, ic::ICON_ASSESSMENT.codepoint, "Last run", None);
     let o = r.outcome();
     let failed = matches!(o, StepOutcome::Failed | StepOutcome::Error);
     let mut fix = false;
@@ -4544,7 +4520,7 @@ fn report_view(
                     }
                     if !catalog.is_empty() {
                         let cov = report::coverage(&st.suite, &catalog);
-                        section_header(
+                        style::section_header(
                             ui,
                             ic::ICON_INSIGHTS.codepoint,
                             "Endpoint coverage",
@@ -4575,7 +4551,7 @@ fn report_view(
                     }
                     let flaky = report::flakiness(&st.history);
                     if !flaky.is_empty() {
-                        section_header(
+                        style::section_header(
                             ui,
                             ic::ICON_BOLT.codepoint,
                             "Unstable steps",
@@ -4721,7 +4697,7 @@ fn owner_color(ctx: &egui::Context, owner: Owner) -> egui::Color32 {
 
 /// Kartu "Flows": hasil tiap alur bisnis terpilih pada run terakhir.
 fn flow_results(ui: &mut egui::Ui, st: &IntegrationTestTabState, live: &Live) {
-    section_header(
+    style::section_header(
         ui,
         ic::ICON_ACCOUNT_TREE.codepoint,
         "Flows",
@@ -4785,7 +4761,7 @@ fn findings_section(
         });
         return;
     }
-    section_header(
+    style::section_header(
         ui,
         ic::ICON_BUILD.codepoint,
         &format!("What to fix ({})", found.len()),
@@ -4877,7 +4853,7 @@ fn findings_section(
 
 /// Deskripsi dan jumlah langkah suite (dulu di panel kanan).
 fn about_suite(ui: &mut egui::Ui, st: &mut IntegrationTestTabState) {
-    section_header(ui, ic::ICON_DESCRIPTION.codepoint, "About this suite", None);
+    style::section_header(ui, ic::ICON_DESCRIPTION.codepoint, "About this suite", None);
     if ui
         .add(
             egui::TextEdit::multiline(&mut st.suite.description)
@@ -4909,7 +4885,7 @@ fn report_steps(ui: &mut egui::Ui, st: &mut IntegrationTestTabState, run: &TestR
     if run.results.is_empty() {
         return;
     }
-    section_header(
+    style::section_header(
         ui,
         ic::ICON_LIST.codepoint,
         "All steps",
@@ -4984,7 +4960,7 @@ fn report_groups(ui: &mut egui::Ui, s: &report::RunStats) {
     if s.groups.is_empty() {
         return;
     }
-    section_header(ui, ic::ICON_FOLDER.codepoint, "By group", None);
+    style::section_header(ui, ic::ICON_FOLDER.codepoint, "By group", None);
     egui::Grid::new("it_rep_groups")
         .striped(true)
         .num_columns(7)
@@ -5030,7 +5006,7 @@ fn report_groups(ui: &mut egui::Ui, s: &report::RunStats) {
 }
 
 fn report_cleanup(ui: &mut egui::Ui, run: &TestRun, s: &report::RunStats) {
-    section_header(
+    style::section_header(
         ui,
         ic::ICON_CLEANING_SERVICES.codepoint,
         "Test data cleanup",

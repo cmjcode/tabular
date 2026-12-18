@@ -1077,6 +1077,112 @@ pub fn render_badge(
         });
 }
 
+// ─── Widget kit bersama: pill, tombol ikon toggle, empty state, header section ───
+
+/// Pill informasi berwarna tipis (status HTTP, waktu, ukuran).
+pub fn pill(
+    ui: &mut egui::Ui,
+    icon: Option<&str>,
+    text: &str,
+    color: egui::Color32,
+) -> egui::Response {
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.14))
+        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.45)))
+        .corner_radius(tokens::RADIUS_PILL)
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(tokens::SPACE_XS, 0.0);
+                if let Some(icon) = icon {
+                    ui.label(egui::RichText::new(icon).size(12.5).color(color));
+                }
+                ui.label(egui::RichText::new(text).size(11.5).strong().color(color));
+            });
+        })
+        .response
+}
+
+/// Tombol ikon kecil dengan status aktif (toggle), ukuran sama dengan
+/// `ai_icon_button` supaya bisa dicampur dalam satu toolbar.
+pub fn icon_toggle(ui: &mut egui::Ui, icon: &str, tooltip: &str, active: bool) -> egui::Response {
+    let ctx = ui.ctx().clone();
+    let color = if active {
+        nav_text_strong(&ctx)
+    } else {
+        theme_muted_text(&ctx)
+    };
+    let mut btn = egui::Button::new(
+        egui::RichText::new(icon)
+            .size(tokens::ICON_INLINE)
+            .color(color),
+    )
+    .frame_when_inactive(active)
+    .corner_radius(5.0)
+    .min_size(egui::vec2(26.0, 24.0));
+    if active {
+        btn = btn
+            .fill(nav_raised(&ctx))
+            .stroke(egui::Stroke::new(1.0, nav_border(&ctx)));
+    }
+    ui.add(btn).on_hover_text(tooltip)
+}
+
+/// Empty state terpusat: ikon besar redup, judul, dan keterangan.
+pub fn empty_state(ui: &mut egui::Ui, icon: &str, title: &str, subtitle: &str) {
+    let ctx = ui.ctx().clone();
+    ui.vertical_centered(|ui| {
+        ui.label(
+            egui::RichText::new(icon)
+                .size(tokens::ICON_EMPTY_STATE)
+                .color(nav_text_muted(&ctx).gamma_multiply(0.6)),
+        );
+        ui.add_space(tokens::SPACE_MD);
+        ui.label(
+            egui::RichText::new(title)
+                .size(tokens::TEXT_TITLE)
+                .strong()
+                .color(nav_text_strong(&ctx)),
+        );
+        if !subtitle.is_empty() {
+            ui.add_space(tokens::SPACE_XS);
+            ui.label(
+                egui::RichText::new(subtitle)
+                    .size(tokens::TEXT_SMALL)
+                    .color(nav_text_muted(&ctx)),
+            );
+        }
+    });
+}
+
+/// Judul section dengan ikon, keterangan opsional, dan garis pemisah.
+pub fn section_header(ui: &mut egui::Ui, icon: &str, title: &str, hint: Option<&str>) {
+    ui.add_space(tokens::SPACE_LG);
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(icon)
+                .size(tokens::ICON_INLINE)
+                .color(theme_muted_text(ui.ctx())),
+        );
+        ui.label(egui::RichText::new(title).strong().size(13.5));
+    });
+    if let Some(h) = hint {
+        ui.label(
+            egui::RichText::new(h)
+                .small()
+                .color(ui.visuals().weak_text_color()),
+        );
+    }
+    ui.add_space(3.0);
+    let y = ui.cursor().top();
+    ui.painter().hline(
+        ui.max_rect().x_range(),
+        y,
+        egui::Stroke::new(1.0, nav_border(ui.ctx())),
+    );
+    ui.add_space(tokens::SPACE_SM);
+}
+
 pub fn render_close_icon_button(ui: &mut egui::Ui) -> egui::Response {
     let size = egui::vec2(20.0, 20.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());

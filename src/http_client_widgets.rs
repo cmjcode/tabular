@@ -145,80 +145,6 @@ pub fn render_tab_strip(
     clicked
 }
 
-// ─── Pill, tombol ikon, empty state ─────────────────────────────────────────
-
-/// Pill informasi berwarna tipis (status HTTP, waktu, ukuran).
-pub fn pill(
-    ui: &mut egui::Ui,
-    icon: Option<&str>,
-    text: &str,
-    color: egui::Color32,
-) -> egui::Response {
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.14))
-        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.45)))
-        .corner_radius(10.0)
-        .inner_margin(egui::Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
-                if let Some(icon) = icon {
-                    ui.label(egui::RichText::new(icon).size(12.5).color(color));
-                }
-                ui.label(egui::RichText::new(text).size(11.5).strong().color(color));
-            });
-        })
-        .response
-}
-
-/// Tombol ikon kecil dengan status aktif (toggle), ukuran sama dengan
-/// `style::ai_icon_button` supaya bisa dicampur dalam satu toolbar.
-pub fn icon_toggle(ui: &mut egui::Ui, icon: &str, tooltip: &str, active: bool) -> egui::Response {
-    let ctx = ui.ctx().clone();
-    let color = if active {
-        style::nav_text_strong(&ctx)
-    } else {
-        style::theme_muted_text(&ctx)
-    };
-    let mut btn = egui::Button::new(egui::RichText::new(icon).size(15.0).color(color))
-        .frame_when_inactive(active)
-        .corner_radius(5.0)
-        .min_size(egui::vec2(26.0, 24.0));
-    if active {
-        btn = btn
-            .fill(style::nav_raised(&ctx))
-            .stroke(egui::Stroke::new(1.0, style::nav_border(&ctx)));
-    }
-    ui.add(btn).on_hover_text(tooltip)
-}
-
-/// Empty state terpusat: ikon besar redup, judul, dan keterangan.
-pub fn empty_state(ui: &mut egui::Ui, icon: &str, title: &str, subtitle: &str) {
-    let ctx = ui.ctx().clone();
-    ui.vertical_centered(|ui| {
-        ui.label(
-            egui::RichText::new(icon)
-                .size(36.0)
-                .color(style::nav_text_muted(&ctx).gamma_multiply(0.6)),
-        );
-        ui.add_space(8.0);
-        ui.label(
-            egui::RichText::new(title)
-                .size(14.0)
-                .strong()
-                .color(style::nav_text_strong(&ctx)),
-        );
-        if !subtitle.is_empty() {
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(subtitle)
-                    .size(12.0)
-                    .color(style::nav_text_muted(&ctx)),
-            );
-        }
-    });
-}
-
 // ─── Editor kode (nomor baris + highlight + pencarian) ──────────────────────
 
 /// Bahasa untuk syntax highlighting editor body/response.
@@ -597,7 +523,7 @@ pub fn render_kv_table(
             .color(muted),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if icon_toggle(
+            if style::icon_toggle(
                 ui,
                 egui_icons::icons::ICON_EDIT_NOTE.codepoint,
                 "Bulk edit: one `key: value` per line, prefix `//` to disable",
