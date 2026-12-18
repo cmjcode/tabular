@@ -131,6 +131,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Security Audit", "Project: Security Audit", None),
         Item("Migrations", "Project: Migrations", None),
         Item("Run Test Suite", "Tests: Run Suite", None),
+        Item("Test Data Set…", "Tests: Data Set", None),
         Item("Set Up from Git Folder…", "Project: Set Up from Git Folder", None),
     ]),
     ("Diagram", &[
@@ -409,6 +410,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Tests: Run Suite",
         "Run the suite in the active integration test tab",
+    ),
+    (
+        "Tests: Data Set",
+        "Run the active integration test suite once per row of a CSV or JSON file",
     ),
     (
         "View: Notifications",
@@ -1000,6 +1005,11 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                 t.toasts.error(e);
             }
         }
+        "Tests: Data Set" => {
+            if let Err(e) = super::integration_test_ui::open_data_window(t) {
+                t.toasts.error(e);
+            }
+        }
         "View: Toggle Auto-Hide Menu Bar" => {
             t.auto_hide_menu_bar = !t.auto_hide_menu_bar;
             t.prefs_dirty = true;
@@ -1207,6 +1217,7 @@ mod tests {
         "Diagram: Undo",
         "Diagram: Redo",
         "Project: Migrations",
+        "Tests: Data Set",
     ];
 
     #[test]

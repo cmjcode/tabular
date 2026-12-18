@@ -61,6 +61,7 @@ pub(crate) mod http_client_prefs;
 pub(crate) mod http_cookies_ui;
 pub(crate) mod http_rules_ui;
 pub mod init;
+pub mod integration_test_extras;
 pub mod integration_test_jobs;
 pub mod integration_test_quick;
 pub mod integration_test_ui;

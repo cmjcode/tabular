@@ -658,6 +658,127 @@ step passes only when every round passes:
 also sets `{{var#n}}`. A cleanup step linked to a concurrent step runs once for
 every record the burst created. The report lists each response per round.
 
+### Data-driven runs
+
+A suite can run once per row of a data set. Open **Settings > Data set…** in
+the suite toolbar (or Project > Test Data Set…), choose a `.csv` or `.json`
+file and check the preview. In the suite file:
+
+```json
+"data": { "file": "/Users/me/tests/users.csv", "stop_on_failure": true }
+```
+
+- Every column becomes a variable (`{{email}}`, `{{password}}`), plus
+  `{{iteration}}` (1, 2, …). `{{run_id}}` stays the same for all rows. Row
+  values override suite and environment variables of the same name; the
+  checks warn about that.
+- Each row is a full run: Setup, Test, then Cleanup. Cleanup runs after every
+  row, so a failure in row 3 never leaves row 1's data behind.
+- **Stop after a failed iteration** (`stop_on_failure`) skips the remaining
+  rows once a row has a failed test step. Stop ends the run after the current
+  row's cleanup; Abort stops at once and lists the data left behind with the
+  row number.
+- CSV needs a header row; a UTF-8 BOM is ignored and quoted fields may contain
+  commas. A row with a different number of fields fails with its line number.
+  JSON must be an array of objects; numbers and booleans become their text,
+  `null` becomes an empty value, nested objects become compact JSON.
+- Column names use letters, digits, `_`, `.` and `-` and do not start with a
+  digit. `run_id` and `iteration` are reserved.
+- Limits: 1000 rows and 10 MB. In the app the file path must be absolute.
+- Results, reports and saved runs carry the row number (the JUnit test name
+  gets ` [#2]`, the Markdown and HTML step tables an Iteration column), never
+  the row values. Values of columns with secret-looking names (`password`,
+  `token`, `secret`, …) are replaced by `{{column}}` wherever a response echoes
+  them. AI prompts list the column names only.
+
+### Skipping a step
+
+`skip_if` skips a step when a condition holds. The step is not sent, counts as
+Skipped and never stops the run; steps that need its extracted values become
+Blocked. In the step panel: **Conditions and retry > Skip this step when**.
+
+```json
+"skip_if": { "target": "var:env", "op": "equals", "value": "staging" }
+```
+
+| Target | Value |
+|---|---|
+| `var:<name>` | the current value of a variable |
+| `step:<id>.outcome` | `passed`, `failed`, `error`, `blocked` or `skipped` of an earlier step |
+| `step:<id>.status` | the HTTP status of an earlier step (missing when it got no response) |
+
+All assertion operators work (`equals`, `exists`, `matches`, …). The checks
+report a target that is not one of these forms, an unknown step id, and a step
+that does not run before this one. A skipped cleanup step whose data was
+created is listed as data left behind.
+
+### Retrying a step
+
+`retry` repeats a plain HTTP step:
+
+```json
+"retry": { "attempts": 3, "delay_ms": 500, "backoff": 2.0, "on": ["error", "status_5xx"] }
+```
+
+- `attempts`: extra attempts, 1 to 10.
+- `delay_ms`: wait before the first retry, up to 60 000 ms; `backoff`
+  (1.0 to 4.0) multiplies it for every next retry. No delay is longer than
+  60 s, and Stop ends the wait at once.
+- `on`: `error` (no response: connection error, timeout; the default),
+  `status_5xx`, `status_429`, `assertion_failed`.
+- The result and the report show how many retries were used.
+- Concurrent steps cannot retry, and database steps poll with
+  `wait_until_ms` instead. Retrying a `POST`, `PUT`, `PATCH` or `DELETE` after
+  a server answer can create duplicate data; the checks warn about it.
+- A cleanup step without `retry` keeps its single retry after 300 ms on a
+  connection error.
+
+### JSONPath
+
+`json:` targets and extracts accept JSONPath (RFC 9535, without functions).
+A path that selects one value (`$.data.id`, `items[0].name`, `a.b.0.c`)
+returns that value as before. Any other path returns all matches as a compact
+JSON array, for example `[1,2]`; no match means the value is missing.
+
+| Syntax | Meaning |
+|---|---|
+| `$` | the whole body |
+| `.name`, `['name']` | a member |
+| `[0]`, `[-1]` | an array element (negative counts from the end) |
+| `.*`, `[*]` | every member or element |
+| `..name`, `..*` | search at any depth |
+| `[1:3]`, `[::2]` | slice (start:end:step) |
+| `[0,2]`, `['a','b']` | union |
+| `[?@.price < 10]` | filter: `== != < <= > >=`, `&&`, `\|\|`, `!`, parentheses, `@.x` alone tests that `x` exists |
+
+Examples: `json:$.items[*].id` equals `[1,2,3]`;
+`json:$.items[?@.status == 'failed']` not exists; `json:$..error` not exists.
+Search with `..` stops after 10 000 matches and 128 levels.
+
+### Schema assertions
+
+The operator **matches JSON schema** (`"op": "matches_schema"`) checks a value
+against a JSON Schema written in the value field:
+
+```json
+{ "target": "json:$", "op": "matches_schema",
+  "value": "{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"integer\"}}}" }
+```
+
+- Supported keywords (Draft 2020-12): `type`, `enum`, `const`, `properties`,
+  `required`, `additionalProperties`, `patternProperties`, `items`,
+  `prefixItems`, `minItems`, `maxItems`, `uniqueItems`, `minLength`,
+  `maxLength`, `pattern`, `minimum`, `maximum`, `exclusiveMinimum`,
+  `exclusiveMaximum`, `multipleOf`, `minProperties`, `maxProperties`, `allOf`,
+  `anyOf`, `oneOf`, `not`, local `$ref` (`#/...`), and `format` for
+  `date-time`, `date`, `email` and `uuid`. Other keywords are ignored.
+- The schema is used as written; `{{variables}}` are not replaced.
+- A failed check shows up to 20 errors as `path: problem`, for example
+  `$.id: expected integer, got string`. Messages never contain values from the
+  response.
+- A remote `$ref` (a URL) is reported as an error; nesting deeper than 64
+  levels stops with "schema nesting too deep".
+
 ### Data checks (Data Health)
 
 A data check is a query that should return **no rows**; every row is

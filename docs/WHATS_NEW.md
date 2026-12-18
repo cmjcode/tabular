@@ -24,6 +24,20 @@
 - Everything runs on your machine. The tab remembers which tool was open, never
   what you pasted into it.
 
+### Integration tests without scripting
+
+- **Data-driven runs**: run a suite once per row of a CSV or JSON file
+  (Settings > Data set…). Every column becomes a variable, cleanup runs after
+  every row, and results show the row number.
+- **Skip a step** when a variable or an earlier step's result matches a
+  condition (`skip_if`).
+- **Retry a step** a set number of times with a delay, backoff and the
+  triggers you choose (no response, 5xx, 429, failed checks).
+- **JSONPath** in checks and extracts: `[*]`, `..`, slices, unions and filters
+  such as `$.items[?@.price < 10].id`.
+- **matches JSON schema**: check a response, or part of it, against a JSON
+  Schema; failures list the path and the problem, never the values.
+
 ### HTTP client settings, cookies and timing
 
 - **Preferences > HTTP Client** (also Tools > HTTP Client Settings…): request

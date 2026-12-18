@@ -15,6 +15,7 @@ use eframe::egui;
 use egui_icons::icons as ic;
 
 use super::http_rules_ui as rules;
+use super::integration_test_extras as extras;
 use super::integration_test_jobs as jobs;
 use super::integration_test_quick::{self as quick_ui, QuickAct, QuickStage};
 use super::{Tabular, style};
@@ -57,7 +58,7 @@ enum GroupFilter {
 /// State tab (disimpan di `QueryTab::integration_test_state`).
 #[derive(Debug, Clone, Default)]
 pub struct IntegrationTestTabState {
-    suite: HttpTestSuite,
+    pub(crate) suite: HttpTestSuite,
     /// `http_tests::suites_revision()` saat suite terakhir dimuat/disimpan.
     rev: u64,
     dirty: bool,
@@ -101,6 +102,11 @@ pub struct IntegrationTestTabState {
     vars_window: Option<Option<String>>,
     /// Temuan run terakhir: (run id, versi suite, temuan).
     findings_cache: Option<(String, String, Vec<Finding>)>,
+    /// Jendela data set terbuka.
+    pub(crate) data_window: bool,
+    /// Pratinjau data set terakhir (dibaca di job latar).
+    pub(crate) data_preview: Option<extras::DataPreview>,
+    pub(crate) data_loading: bool,
 }
 
 impl IntegrationTestTabState {
@@ -123,6 +129,10 @@ impl IntegrationTestTabState {
     fn mark(&mut self) {
         self.dirty = true;
         self.suite.touch();
+    }
+
+    pub(crate) fn mark_dirty(&mut self) {
+        self.mark();
     }
 
     fn selected_index(&self) -> Option<usize> {
@@ -202,6 +212,18 @@ pub fn open_suite(t: &mut Tabular, suite_id: &str) {
 /// Minta run suite di tab Integration Test yang aktif (perintah "Tests: Run
 /// Suite"). Run sebenarnya dimulai oleh render tab lewat `ask_run`, sama
 /// dengan tombol Run: simpan dulu, konfirmasi bila Production atau lint.
+/// Perintah "Tests: Data Set": buka jendela data set suite di panel fokus.
+pub(crate) fn open_data_window(t: &mut Tabular) -> Result<(), String> {
+    let idx = super::split_view::focused_tab_index(t);
+    let st = t
+        .query_tabs
+        .get_mut(idx)
+        .and_then(|tab| tab.integration_test_state.as_mut())
+        .ok_or_else(|| "Open an integration test suite first".to_string())?;
+    st.data_window = true;
+    Ok(())
+}
+
 pub(crate) fn run_active_suite(t: &mut Tabular) -> Result<(), String> {
     let idx = super::split_view::focused_tab_index(t);
     let st = t
@@ -500,6 +522,8 @@ enum Act {
     /// Pakai kartu usulan; `true` = langsung jalankan.
     QuickAcceptPlan(bool),
     QuickFindEndpoints,
+    /// Aksi jendela data set (dialog file, pratinjau, hapus).
+    Data(extras::DataAction),
 }
 
 // ─── Render ─────────────────────────────────────────────────────────────────
@@ -570,6 +594,9 @@ pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     }
     confirm_run_modal(ui.ctx(), &mut st, &live, &mut acts);
     variables_window(ui.ctx(), &mut st, &live);
+    if let Some(a) = extras::data_set_window(ui.ctx(), &mut st) {
+        acts.push(Act::Data(a));
+    }
     confirm_delete_modal(ui.ctx(), &mut st, &mut acts);
     picker_window(ui.ctx(), &mut st, &live);
     codefix_dialog(ui.ctx(), &mut st, &mut acts);
@@ -1828,6 +1855,14 @@ fn more_menu(ui: &mut egui::Ui, st: &mut IntegrationTestTabState, acts: &mut Vec
             .changed()
         {
             st.mark();
+        }
+        if ui
+            .button(format!("{} Data set…", ic::ICON_TABLE_ROWS.codepoint))
+            .on_hover_text("Run the suite once per row of a CSV or JSON file")
+            .clicked()
+        {
+            st.data_window = true;
+            ui.close();
         }
         ui.horizontal(|ui| {
             ui.label("Pass criterion");
@@ -3305,6 +3340,15 @@ fn right_panel(
     if st.suite.steps[i].kind.is_http() {
         changed |= concurrency_section(ui, &mut st.suite.steps[i]);
     }
+    let other_ids: Vec<String> = st
+        .suite
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(j, s)| *j != i && !s.id.is_empty())
+        .map(|(_, s)| s.id.clone())
+        .collect();
+    changed |= extras::skip_retry_section(ui, &other_ids, &mut st.suite.steps[i]);
     data_flow_section(ui, st, live, &deps, &pos, i);
     changed |= settings_section(ui, &mut st.suite.steps[i], &groups, &creators);
     ui.add_space(12.0);
@@ -4778,12 +4822,19 @@ fn report_steps(ui: &mut egui::Ui, st: &mut IntegrationTestTabState, run: &TestR
         "All steps",
         Some("Every step of this run in execution order. Click a name to open the step."),
     );
+    // Kolom Iteration hanya untuk run data set.
+    let iterated = run.results.iter().any(|r| r.iteration.is_some());
+    let headers: &[&str] = if iterated {
+        &["#", "Iteration", "Step", "Method", "Result", "HTTP", "Time"]
+    } else {
+        &["#", "Step", "Method", "Result", "HTTP", "Time"]
+    };
     egui::Grid::new("it_rep_steps")
         .striped(true)
-        .num_columns(6)
+        .num_columns(headers.len())
         .spacing([16.0, 6.0])
         .show(ui, |ui| {
-            for h in ["#", "Step", "Method", "Result", "HTTP", "Time"] {
+            for &h in headers {
                 ui.label(
                     egui::RichText::new(h)
                         .small()
@@ -4803,13 +4854,16 @@ fn report_steps(ui: &mut egui::Ui, st: &mut IntegrationTestTabState, run: &TestR
                             .strong()
                             .color(phase_color(ui.ctx(), r.phase)),
                     );
-                    for _ in 0..4 {
+                    for _ in 0..headers.len() - 2 {
                         ui.label("");
                     }
                     ui.end_row();
                     last = Some(key);
                 }
                 weak(ui, (n + 1).to_string());
+                if iterated {
+                    weak(ui, r.iteration.map(|k| k.to_string()).unwrap_or_default());
+                }
                 if ui.link(&r.name).clicked() {
                     st.selected = Some(r.step_id.clone());
                     st.view = View::Steps;
@@ -5398,6 +5452,70 @@ fn picker_window(ctx: &egui::Context, st: &mut IntegrationTestTabState, live: &L
 
 // ─── Aksi ───────────────────────────────────────────────────────────────────
 
+/// Jalankan aksi jendela data set pada tab `idx`.
+fn data_action(t: &mut Tabular, idx: usize, a: extras::DataAction) {
+    let Some(st) = t
+        .query_tabs
+        .get_mut(idx)
+        .and_then(|tab| tab.integration_test_state.as_mut())
+    else {
+        return;
+    };
+    match a {
+        extras::DataAction::ClearData => {
+            st.suite.data = None;
+            st.data_preview = None;
+            st.mark();
+        }
+        extras::DataAction::PickFile => {
+            #[cfg(not(target_os = "ios"))]
+            {
+                let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Data set", &["csv", "json"])
+                    .pick_file()
+                else {
+                    return;
+                };
+                let data = st.suite.data.get_or_insert_with(Default::default);
+                data.file = path.display().to_string();
+                data.rows.clear();
+                st.mark();
+                start_data_preview(t, idx);
+            }
+        }
+        extras::DataAction::Preview => start_data_preview(t, idx),
+    }
+}
+
+/// Baca data set di job latar; hanya pratinjau tersamar yang kembali ke UI.
+fn start_data_preview(t: &mut Tabular, idx: usize) {
+    let Some(tab) = t.query_tabs.get_mut(idx) else {
+        return;
+    };
+    let tab_id = tab.id;
+    let Some(st) = tab.integration_test_state.as_mut() else {
+        return;
+    };
+    let Some(set) = st.suite.data.clone() else {
+        return;
+    };
+    st.data_loading = true;
+    t.spawn_then(
+        async move { extras::build_preview(crate::http_test_data::load_rows(&set, None)) },
+        move |t, preview| {
+            if let Some(st) = t
+                .query_tabs
+                .iter_mut()
+                .find(|q| q.id == tab_id)
+                .and_then(|q| q.integration_test_state.as_mut())
+            {
+                st.data_loading = false;
+                st.data_preview = Some(preview);
+            }
+        },
+    );
+}
+
 fn apply(
     t: &mut Tabular,
     ctx: &egui::Context,
@@ -5407,6 +5525,7 @@ fn apply(
     act: Act,
 ) {
     match act {
+        Act::Data(a) => data_action(t, idx, a),
         Act::Run(groups, allow_production) => {
             // Simpan dulu agar run memakai definisi terbaru.
             if let Err(e) = http_tests::save_suite(suite) {

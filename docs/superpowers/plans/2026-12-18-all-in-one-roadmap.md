@@ -241,7 +241,7 @@ Gelombang 2 sampai 6 saling bebas dan bisa dikerjakan paralel di worktree terpis
 
 ### 3.6 Gelombang 6: test dan security
 
-1. Suite: iterasi data CSV/JSON, `skip_if`, retry terkonfigurasi, JSONPath penuh, assertion JSON Schema.
+1. Suite: iterasi data CSV/JSON, `skip_if`, retry terkonfigurasi, JSONPath penuh, assertion JSON Schema. *Selesai (Wave 6A, `2026-12-18-wave-6a-suite-engine.md`): `http_test_jsonpath.rs`, `json_schema_check.rs` (dipakai juga contract test 6B), `http_test_control.rs` (skip_if, retry), `http_test_data.rs` (data set, iterasi, cleanup per iterasi), `integration_test_extras.rs` (UI); menu Project > Test Data Set…. Fungsi JSONPath (`length()`, `match()`) dan eksekusi paralel beberapa suite belum.*
 2. Contract test: response dicek terhadap skema OpenAPI (butuh Gelombang 2 butir 2).
 3. Load test: profil durasi/ramp-up/RPS, persentil p50/p95/p99, grafik throughput dan error.
 4. Suite portabel: `tabular test run --file suite.json --env-file .env` tanpa data dir aplikasi.
