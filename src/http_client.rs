@@ -1645,6 +1645,8 @@ fn render_save_dialog(
 
         let new_req_id = format!("sr_{}", chrono::Utc::now().timestamp_millis());
         let new_req = crate::http_collection::SavedRequest {
+            body_file: state.body_file.clone(),
+            form_files: state.form_files.clone(),
             id: new_req_id,
             workspace_id: ws_id.clone(),
             folder_id: None,
@@ -2199,17 +2201,13 @@ fn render_body_panel(
                             value_hint: "value",
                         },
                     );
+                    if state.body_type == HttpBodyType::MultiPart {
+                        ui.add_space(10.0);
+                        render_multipart_files(ui, &mut state.form_files);
+                    }
                 });
         }
-        HttpBodyType::BinaryFile => {
-            ui.add_space(36.0);
-            w::empty_state(
-                ui,
-                egui_icons::icons::ICON_UPLOAD_FILE.codepoint,
-                "Binary upload is not supported yet",
-                "Use Multipart or Raw to send file contents for now.",
-            );
-        }
+        HttpBodyType::BinaryFile => render_binary_file(ui, &mut state.body_file),
         HttpBodyType::Json
         | HttpBodyType::GraphQL
         | HttpBodyType::Xml
@@ -2325,6 +2323,169 @@ fn beautify_request_body(
             }
         }
         _ => {}
+    }
+}
+
+// ─── File upload ─────────────────────────────────────────────────────────────
+
+/// Pilih satu file lewat dialog sistem.
+fn pick_upload_file() -> Option<std::path::PathBuf> {
+    crate::rfd::FileDialog::new()
+        .set_title("Choose a file to upload")
+        .pick_file()
+}
+
+/// "12.3 KB" dari ukuran byte.
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut size = bytes as f64;
+    let mut unit = 0;
+    while size >= 1024.0 && unit < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{size:.1} {}", UNITS[unit])
+    }
+}
+
+/// Nama file dan ukurannya, atau keterangan bila file tidak terbaca.
+fn upload_file_summary(path: &std::path::Path) -> (String, Option<String>) {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    match std::fs::metadata(path) {
+        Ok(m) => (name, Some(human_size(m.len()))),
+        Err(_) => (name, None),
+    }
+}
+
+/// Body "Binary": satu file yang dikirim apa adanya.
+fn render_binary_file(ui: &mut egui::Ui, body_file: &mut Option<std::path::PathBuf>) {
+    use crate::http_client_widgets as w;
+    use crate::window_egui::style;
+    let ctx = ui.ctx().clone();
+    let Some(path) = body_file.clone() else {
+        ui.add_space(36.0);
+        w::empty_state(
+            ui,
+            egui_icons::icons::ICON_UPLOAD_FILE.codepoint,
+            "No file chosen",
+            "The file is sent as the request body, unchanged. Content-Type defaults to application/octet-stream unless you set it under Headers.",
+        );
+        ui.add_space(8.0);
+        ui.vertical_centered(|ui| {
+            if ui.button("Choose File…").clicked()
+                && let Some(p) = pick_upload_file()
+            {
+                *body_file = Some(p);
+            }
+        });
+        return;
+    };
+    ui.add_space(12.0);
+    let (name, size) = upload_file_summary(&path);
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(egui_icons::icons::ICON_UPLOAD_FILE.codepoint)
+                .size(18.0)
+                .color(style::nav_text_muted(&ctx)),
+        );
+        ui.label(egui::RichText::new(&name).strong());
+        match &size {
+            Some(size) => {
+                ui.label(egui::RichText::new(size).color(style::nav_text_muted(&ctx)));
+            }
+            None => {
+                ui.colored_label(ui.visuals().error_fg_color, "File not found or unreadable");
+            }
+        }
+    });
+    ui.label(
+        egui::RichText::new(path.display().to_string())
+            .size(11.0)
+            .color(style::nav_text_muted(&ctx)),
+    );
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui.button("Choose Another File…").clicked()
+            && let Some(p) = pick_upload_file()
+        {
+            *body_file = Some(p);
+        }
+        if ui.button("Clear").clicked() {
+            *body_file = None;
+        }
+    });
+}
+
+/// Bagian file multipart: (nama field, path, aktif).
+fn render_multipart_files(ui: &mut egui::Ui, files: &mut Vec<(String, std::path::PathBuf, bool)>) {
+    use crate::window_egui::style;
+    let ctx = ui.ctx().clone();
+    ui.label(
+        egui::RichText::new("Files")
+            .size(12.0)
+            .color(style::nav_text_muted(&ctx)),
+    );
+    ui.add_space(4.0);
+    let mut remove = None;
+    for (i, (field, path, on)) in files.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.checkbox(on, "");
+            style::render_text_field(
+                ui,
+                egui::TextEdit::singleline(field)
+                    .id_salt(("http_form_file_field", i))
+                    .hint_text("field"),
+                160.0,
+                None,
+            );
+            let (name, size) = upload_file_summary(path);
+            match size {
+                Some(size) => {
+                    ui.label(format!("{name} ({size})"));
+                }
+                None => {
+                    ui.colored_label(ui.visuals().error_fg_color, format!("{name} (not found)"));
+                }
+            }
+            if ui
+                .small_button("Change…")
+                .on_hover_text(path.display().to_string())
+                .clicked()
+                && let Some(p) = pick_upload_file()
+            {
+                *path = p;
+            }
+            if ui
+                .small_button(egui_icons::icons::ICON_DELETE.codepoint)
+                .on_hover_text("Remove file")
+                .clicked()
+            {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        files.remove(i);
+    }
+    if ui
+        .button(format!(
+            "{} Add File…",
+            egui_icons::icons::ICON_UPLOAD_FILE.codepoint
+        ))
+        .clicked()
+        && let Some(p) = pick_upload_file()
+    {
+        let field = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".to_string());
+        files.push((field, p, true));
     }
 }
 

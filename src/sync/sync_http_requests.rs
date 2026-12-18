@@ -467,6 +467,8 @@ fn unpack_remote_request_with(
     decode: impl Fn(&str) -> Option<serde_json::Value>,
 ) -> SavedRequest {
     let mut req = SavedRequest {
+        body_file: None,
+        form_files: Vec::new(),
         id: remote.id.clone(),
         workspace_id: String::new(),
         folder_id: None,

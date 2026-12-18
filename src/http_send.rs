@@ -15,6 +15,10 @@ pub struct RequestSpec {
     pub body_text: String,
     /// Field form yang aktif dan bernama.
     pub form_data: Vec<(String, String)>,
+    /// File body "Binary".
+    pub body_file: Option<std::path::PathBuf>,
+    /// Bagian file multipart yang aktif dan bernama: (nama field, path).
+    pub form_files: Vec<(String, std::path::PathBuf)>,
     /// Query param yang aktif dan bernama.
     pub params: Vec<(String, String)>,
     /// Header yang aktif dan bernama.
@@ -35,6 +39,24 @@ fn enabled(rows: &[(String, String, bool)]) -> Vec<(String, String)> {
         .filter(|(k, _, en)| *en && !k.is_empty())
         .map(|(k, v, _)| (k.clone(), v.clone()))
         .collect()
+}
+
+fn enabled_files(rows: &[(String, std::path::PathBuf, bool)]) -> Vec<(String, std::path::PathBuf)> {
+    rows.iter()
+        .filter(|(k, _, on)| *on && !k.trim().is_empty())
+        .map(|(k, p, _)| (k.clone(), p.clone()))
+        .collect()
+}
+
+/// Buka file upload untuk dikirim sebagai stream; pesan error menyebut path.
+fn open_upload(path: &std::path::Path) -> Result<(reqwest::Body, u64), String> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| format!("Cannot read upload file {}: {e}", path.display()))?;
+    let len = file
+        .metadata()
+        .map_err(|e| format!("Cannot read upload file {}: {e}", path.display()))?
+        .len();
+    Ok((reqwest::Body::from(tokio::fs::File::from_std(file)), len))
 }
 
 impl RequestSpec {
@@ -80,6 +102,8 @@ impl RequestSpec {
             body_type: state.body_type.clone(),
             body_text: state.body_text.clone(),
             form_data: enabled(&state.form_data),
+            body_file: state.body_file.clone(),
+            form_files: enabled_files(&state.form_files),
             params: enabled(&state.params),
             headers: enabled(&state.headers),
             auth_type: state.auth_type.clone(),
@@ -100,6 +124,8 @@ impl RequestSpec {
             body_type: req.body_type.clone(),
             body_text: req.body_text.clone(),
             form_data: enabled(&req.form_data),
+            body_file: req.body_file.clone(),
+            form_files: enabled_files(&req.form_files),
             params: enabled(&req.params),
             headers: enabled(&req.headers),
             auth_type: req.auth_type.clone(),
@@ -225,9 +251,38 @@ pub(crate) fn build_request(
             for (k, v) in spec.form_data.iter().cloned() {
                 form = form.text(k, v);
             }
+            for (k, path) in &spec.form_files {
+                let (body, len) = open_upload(path)?;
+                let file_name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "file".to_string());
+                let part = reqwest::multipart::Part::stream_with_length(body, len)
+                    .file_name(file_name)
+                    .mime_str("application/octet-stream")
+                    .map_err(|e| e.to_string())?;
+                form = form.part(k.clone(), part);
+            }
             req_builder.multipart(form)
         }
-        HttpBodyType::NoBody | HttpBodyType::BinaryFile => req_builder,
+        HttpBodyType::BinaryFile => {
+            let path = spec
+                .body_file
+                .as_deref()
+                .ok_or("Choose a file to send as the binary body")?;
+            let (body, len) = open_upload(path)?;
+            let has_type = spec
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+            if !has_type {
+                req_builder = req_builder.header("Content-Type", "application/octet-stream");
+            }
+            req_builder
+                .header("Content-Length", len.to_string())
+                .body(body)
+        }
+        HttpBodyType::NoBody => req_builder,
     };
     req_builder.build().map_err(|e| e.to_string())
 }
@@ -386,6 +441,160 @@ mod tests {
             RequestSpec::from_saved(&req).headers,
             vec![("A".into(), "1".into())]
         );
+    }
+
+    /// Server satu-koneksi yang mengembalikan (header, body) request pertama.
+    /// Body dibaca lewat Content-Length atau chunked.
+    fn capture_one() -> (String, std::sync::mpsc::Receiver<(String, Vec<u8>)>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/up", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut head = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                head.push_str(&line);
+            }
+            let lower = head.to_ascii_lowercase();
+            let mut body = Vec::new();
+            if let Some(len) = lower
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+            {
+                body.resize(len, 0);
+                reader.read_exact(&mut body).unwrap();
+            } else if lower.contains("transfer-encoding: chunked") {
+                loop {
+                    let mut size = String::new();
+                    reader.read_line(&mut size).unwrap();
+                    let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+                    let mut chunk = vec![0u8; n + 2];
+                    reader.read_exact(&mut chunk).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&chunk[..n]);
+                }
+            }
+            let _ = writer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            let _ = tx.send((head, body));
+        });
+        (url, rx)
+    }
+
+    fn temp_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(crate::http_collection::unique_id("tabular-upload"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn header_values<'a>(head: &'a str, name: &str) -> Vec<&'a str> {
+        head.lines()
+            .filter_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.eq_ignore_ascii_case(name).then(|| v.trim())
+            })
+            .collect()
+    }
+
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    #[test]
+    fn binary_body_sends_file_bytes_with_content_length() {
+        let (url, rx) = capture_one();
+        let resp = send_blocking(RequestSpec {
+            url,
+            method: HttpMethod::POST,
+            body_type: HttpBodyType::BinaryFile,
+            body_file: Some(temp_file("blob.bin", &[0x00, 0xFF, 0x10])),
+            ..Default::default()
+        });
+        assert_eq!(resp.error, None);
+        let (head, body) = rx.recv_timeout(WAIT).unwrap();
+        assert_eq!(body, vec![0x00, 0xFF, 0x10]);
+        assert_eq!(header_values(&head, "content-length"), vec!["3"]);
+        assert_eq!(
+            header_values(&head, "content-type"),
+            vec!["application/octet-stream"]
+        );
+    }
+
+    #[test]
+    fn binary_body_keeps_user_content_type() {
+        let (url, rx) = capture_one();
+        let resp = send_blocking(RequestSpec {
+            url,
+            method: HttpMethod::PUT,
+            body_type: HttpBodyType::BinaryFile,
+            body_file: Some(temp_file("a.png", b"png")),
+            headers: vec![("Content-Type".into(), "image/png".into())],
+            ..Default::default()
+        });
+        assert_eq!(resp.error, None);
+        let (head, _) = rx.recv_timeout(WAIT).unwrap();
+        assert_eq!(header_values(&head, "content-type"), vec!["image/png"]);
+    }
+
+    #[test]
+    fn multipart_sends_text_and_file_parts() {
+        let (url, rx) = capture_one();
+        let resp = send_blocking(RequestSpec {
+            url,
+            method: HttpMethod::POST,
+            body_type: HttpBodyType::MultiPart,
+            form_data: vec![("name".into(), "a".into())],
+            form_files: vec![("doc".into(), temp_file("hello.txt", b"hi"))],
+            ..Default::default()
+        });
+        assert_eq!(resp.error, None);
+        let (_, body) = rx.recv_timeout(WAIT).unwrap();
+        let body = String::from_utf8_lossy(&body);
+        assert!(
+            body.contains(r#"name="doc"; filename="hello.txt""#),
+            "{body}"
+        );
+        assert!(body.contains("\r\n\r\nhi\r\n"), "{body}");
+        assert!(body.contains(r#"name="name""#), "{body}");
+        assert!(body.contains("\r\n\r\na\r\n"), "{body}");
+    }
+
+    #[test]
+    fn missing_upload_file_fails_before_sending() {
+        let (url, rx) = capture_one();
+        let missing = std::env::temp_dir().join("tabular-no-such-dir/x.bin");
+        let resp = send_blocking(RequestSpec {
+            url,
+            method: HttpMethod::POST,
+            body_type: HttpBodyType::BinaryFile,
+            body_file: Some(missing.clone()),
+            ..Default::default()
+        });
+        let err = resp.error.expect("must fail");
+        assert!(err.contains(&missing.display().to_string()), "{err}");
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(300))
+                .is_err()
+        );
+
+        let no_file = send_blocking(RequestSpec {
+            url: "http://127.0.0.1:9/".into(),
+            method: HttpMethod::POST,
+            body_type: HttpBodyType::BinaryFile,
+            ..Default::default()
+        });
+        assert!(no_file.error.unwrap().contains("Choose a file"));
     }
 
     #[test]

@@ -9,15 +9,30 @@ use crate::models::structs::{CodeLang, HttpAuthType, HttpBodyType, HttpClientSta
 /// Generate source code for `state` in the given target `lang`.
 pub fn generate(lang: &CodeLang, state: &HttpClientState) -> String {
     let export = build_export(state);
-    match lang {
-        CodeLang::Curl => to_curl(&export),
+    let has_files = export.binary_file.is_some() || !export.files.is_empty();
+    let mut code = match lang {
+        CodeLang::Curl => return to_curl(&export),
         CodeLang::Python => to_python(&export),
         CodeLang::JavaScript => to_javascript(&export),
         CodeLang::NodeJs => to_nodejs(&export),
         CodeLang::Go => to_go(&export),
         CodeLang::Php => to_php(&export),
         CodeLang::Rust => to_rust(&export),
+    };
+    if has_files {
+        let prefix = if matches!(lang, CodeLang::Python) {
+            "#"
+        } else {
+            "//"
+        };
+        if !code.ends_with('\n') {
+            code.push('\n');
+        }
+        code.push_str(&format!(
+            "{prefix} NOTE: file uploads are exported for cURL only; add the file parts by hand\n"
+        ));
     }
+    code
 }
 
 // ─── Intermediate representation ─────────────────────────────────────────────
@@ -35,6 +50,10 @@ struct ReqExport {
     basic_auth: Option<(String, String)>,
     body: BodyExport,
     unsupported_auth_note: Option<&'static str>,
+    /// Path file body "Binary" (hanya dirender untuk cURL).
+    binary_file: Option<String>,
+    /// Bagian file multipart (nama field, path); hanya dirender untuk cURL.
+    files: Vec<(String, String)>,
 }
 
 enum BodyExport {
@@ -147,9 +166,10 @@ fn build_export(state: &HttpClientState) -> ReqExport {
 
     let body = match &state.body_type {
         HttpBodyType::NoBody => BodyExport::None,
-        HttpBodyType::BinaryFile => {
-            BodyExport::Unsupported("Binary file upload is not yet supported by this app")
+        HttpBodyType::BinaryFile if state.body_file.is_none() => {
+            BodyExport::Unsupported("Binary body has no file chosen")
         }
+        HttpBodyType::BinaryFile => BodyExport::None,
         HttpBodyType::UrlEncoded => BodyExport::Form(enabled_pairs(&state.form_data)),
         HttpBodyType::MultiPart => BodyExport::Multipart(enabled_pairs(&state.form_data)),
         HttpBodyType::Json => BodyExport::Raw {
@@ -177,6 +197,19 @@ fn build_export(state: &HttpClientState) -> ReqExport {
         basic_auth,
         body,
         unsupported_auth_note,
+        binary_file: (state.body_type == HttpBodyType::BinaryFile)
+            .then(|| state.body_file.as_ref().map(|p| p.display().to_string()))
+            .flatten(),
+        files: if state.body_type == HttpBodyType::MultiPart {
+            state
+                .form_files
+                .iter()
+                .filter(|(k, _, on)| *on && !k.trim().is_empty())
+                .map(|(k, p, _)| (k.clone(), p.display().to_string()))
+                .collect()
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -286,6 +319,15 @@ fn to_curl(export: &ReqExport) -> String {
         BodyExport::Unsupported(msg) => {
             out.push_str(&format!("\n# NOTE: {msg}"));
         }
+    }
+    for (k, path) in &export.files {
+        out.push_str(&format!(" \\\n  -F {}", sh_quoted(&format!("{k}=@{path}"))));
+    }
+    if let Some(path) = &export.binary_file {
+        out.push_str(&format!(
+            " \\\n  --data-binary {}",
+            sh_quoted(&format!("@{path}"))
+        ));
     }
 
     if let Some(note) = auth_comment(export, "\n#") {
@@ -856,6 +898,34 @@ mod tests {
     }
 
     #[test]
+    fn file_uploads_export_to_curl_and_note_elsewhere() {
+        let mut s = fresh();
+        s.url = "https://api.example.com/up".to_string();
+        s.method = HttpMethod::POST;
+        s.body_type = HttpBodyType::BinaryFile;
+        s.body_file = Some("/tmp/a b.bin".into());
+        let curl = generate(&CodeLang::Curl, &s);
+        assert!(curl.contains("--data-binary '@/tmp/a b.bin'"), "{curl}");
+        let py = generate(&CodeLang::Python, &s);
+        assert!(
+            py.contains("file uploads are exported for cURL only"),
+            "{py}"
+        );
+
+        s.body_type = HttpBodyType::MultiPart;
+        s.form_data = vec![("name".into(), "a".into(), true)];
+        s.form_files = vec![("doc".into(), "/tmp/b.txt".into(), true)];
+        let curl = generate(&CodeLang::Curl, &s);
+        assert!(curl.contains("-F 'name=a'"), "{curl}");
+        assert!(curl.contains("-F 'doc=@/tmp/b.txt'"), "{curl}");
+        let go = generate(&CodeLang::Go, &s);
+        assert!(
+            go.contains("file uploads are exported for cURL only"),
+            "{go}"
+        );
+    }
+
+    #[test]
     fn inherited_auth_is_exported() {
         let mut s = fresh();
         s.url = "https://api.example.com/x".to_string();
@@ -942,7 +1012,7 @@ mod tests {
     }
 
     #[test]
-    fn binary_file_body_emits_not_supported_note() {
+    fn binary_body_without_file_emits_note() {
         let mut s = fresh();
         s.url = "https://api.example.com/x".to_string();
         s.method = HttpMethod::POST;
@@ -950,8 +1020,8 @@ mod tests {
         for lang in CodeLang::all() {
             let code = generate(&lang, &s);
             assert!(
-                code.contains("not yet supported"),
-                "{lang:?} missing unsupported-body note"
+                code.contains("no file chosen"),
+                "{lang:?} missing no-file note"
             );
         }
     }

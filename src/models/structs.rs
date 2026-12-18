@@ -151,6 +151,12 @@ pub struct HttpClientState {
     pub body_type: HttpBodyType,
     pub body_text: String,
     pub form_data: Vec<(String, String, bool)>, // (key, value, enabled)
+    /// File yang dikirim sebagai body "Binary".
+    #[serde(default)]
+    pub body_file: Option<std::path::PathBuf>,
+    /// Bagian file multipart: (nama field, path, aktif).
+    #[serde(default)]
+    pub form_files: Vec<(String, std::path::PathBuf, bool)>,
 
     // Params
     pub params: Vec<(String, String, bool)>,
@@ -278,6 +284,8 @@ impl Default for HttpClientState {
             body_type: HttpBodyType::NoBody,
             body_text: String::new(),
             form_data: vec![("".to_string(), "".to_string(), true)],
+            body_file: None,
+            form_files: Vec::new(),
             params: vec![("".to_string(), "".to_string(), true)],
             headers: vec![("Accept".to_string(), "*/*".to_string(), true)],
             auth_type: HttpAuthType::NoAuth,

@@ -40,6 +40,12 @@ pub struct SavedRequest {
     pub body_text: String,
     #[serde(default)]
     pub form_data: Vec<(String, String, bool)>,
+    /// File body "Binary" (path lokal di komputer ini).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_file: Option<std::path::PathBuf>,
+    /// Bagian file multipart: (nama field, path lokal, aktif).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub form_files: Vec<(String, std::path::PathBuf, bool)>,
     #[serde(default)]
     pub auth_type: HttpAuthType,
     #[serde(default)]
@@ -913,6 +919,8 @@ pub fn apply_saved_request(saved: &SavedRequest, state: &mut HttpClientState) {
     state.body_type = saved.body_type.clone();
     state.body_text = saved.body_text.clone();
     state.form_data = saved.form_data.clone();
+    state.body_file = saved.body_file.clone();
+    state.form_files = saved.form_files.clone();
     state.auth_type = saved.auth_type.clone();
     state.bearer_token = saved.bearer_token.clone();
     state.basic_user = saved.basic_user.clone();
@@ -954,6 +962,8 @@ pub fn snapshot_from_state(state: &HttpClientState, name: &str) -> SavedRequest 
         body_type: state.body_type.clone(),
         body_text: state.body_text.clone(),
         form_data: state.form_data.clone(),
+        body_file: state.body_file.clone(),
+        form_files: state.form_files.clone(),
         auth_type: state.auth_type.clone(),
         bearer_token: state.bearer_token.clone(),
         basic_user: state.basic_user.clone(),
@@ -1284,6 +1294,8 @@ fn parse_yaak_request(row: &sqlite_raw::Stmt, _warnings: &mut Vec<String>) -> Sa
     ) = parse_auth(&auth_type_str, &auth_json);
 
     SavedRequest {
+        body_file: None,
+        form_files: Vec::new(),
         id,
         workspace_id,
         folder_id,
@@ -1676,6 +1688,8 @@ fn parse_postman_request(
 ) -> SavedRequest {
     if let Some(url_str) = req_val.as_str() {
         return SavedRequest {
+            body_file: None,
+            form_files: Vec::new(),
             id,
             workspace_id: workspace_id.to_string(),
             folder_id,
@@ -1746,6 +1760,8 @@ fn parse_postman_request(
         .unwrap_or_default();
 
     SavedRequest {
+        body_file: None,
+        form_files: Vec::new(),
         id,
         workspace_id: workspace_id.to_string(),
         folder_id,
@@ -2347,6 +2363,25 @@ mod tests {
             with_inherited_auth(&own, std::slice::from_ref(&ws)).auth_type,
             HttpAuthType::ApiKey
         );
+    }
+
+    #[test]
+    fn upload_files_survive_save_and_load_into_a_tab() {
+        let state = HttpClientState {
+            body_type: HttpBodyType::BinaryFile,
+            body_file: Some("/tmp/a.bin".into()),
+            form_files: vec![("doc".into(), "/tmp/b.txt".into(), true)],
+            ..Default::default()
+        };
+        let saved = snapshot_from_state(&state, "r");
+        assert_eq!(saved.body_file, state.body_file);
+        assert_eq!(saved.form_files, state.form_files);
+        let json = serde_json::to_string(&saved).unwrap();
+        let back: SavedRequest = serde_json::from_str(&json).unwrap();
+        let mut tab = HttpClientState::default();
+        apply_saved_request(&back, &mut tab);
+        assert_eq!(tab.body_file, state.body_file);
+        assert_eq!(tab.form_files, state.form_files);
     }
 
     #[test]
