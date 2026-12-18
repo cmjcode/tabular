@@ -24,6 +24,12 @@ pub enum QuickOpenKind {
     HttpRequest,
     /// Diagram ER satu database.
     Diagram,
+    /// Repository Git (membuka Git Graph).
+    GitRepo,
+    /// Suite integration test.
+    TestSuite,
+    /// Multi-source comparison tersimpan.
+    Comparison,
 }
 
 impl QuickOpenKind {
@@ -39,6 +45,9 @@ impl QuickOpenKind {
             Self::Command => "Command",
             Self::HttpRequest => "HTTP API",
             Self::Diagram => "Diagram",
+            Self::GitRepo => "Git Repository",
+            Self::TestSuite => "Test Suite",
+            Self::Comparison => "Comparison",
         }
     }
 
@@ -54,6 +63,9 @@ impl QuickOpenKind {
             Self::Command => egui_icons::icons::ICON_TERMINAL.codepoint,
             Self::HttpRequest => egui_icons::icons::ICON_API.codepoint,
             Self::Diagram => egui_icons::icons::ICON_SCHEMA.codepoint,
+            Self::GitRepo => egui_icons::icons::ICON_SOURCE_BRANCH.codepoint,
+            Self::TestSuite => egui_icons::icons::ICON_TEST_TUBE.codepoint,
+            Self::Comparison => egui_icons::icons::ICON_DIFFERENCE.codepoint,
         }
     }
 
@@ -97,7 +109,7 @@ impl QuickOpenKind {
                     egui::Color32::from_rgb(20, 55, 55),
                     egui::Color32::from_rgb(45, 212, 191),
                 ),
-                Self::Diagram => (
+                Self::Diagram | Self::GitRepo | Self::TestSuite | Self::Comparison => (
                     egui::Color32::from_rgb(35, 50, 75),
                     egui::Color32::from_rgb(147, 197, 253),
                 ),
@@ -140,7 +152,7 @@ impl QuickOpenKind {
                     egui::Color32::from_rgb(204, 251, 241),
                     egui::Color32::from_rgb(17, 94, 89),
                 ),
-                Self::Diagram => (
+                Self::Diagram | Self::GitRepo | Self::TestSuite | Self::Comparison => (
                     egui::Color32::from_rgb(219, 234, 254),
                     egui::Color32::from_rgb(30, 64, 175),
                 ),
@@ -373,6 +385,9 @@ impl QuickOpenState {
                     QuickOpenKind::SavedQuery => 500,
                     QuickOpenKind::History => 400,
                     QuickOpenKind::Diagram => 550,
+                    QuickOpenKind::GitRepo
+                    | QuickOpenKind::TestSuite
+                    | QuickOpenKind::Comparison => 420,
                     QuickOpenKind::HttpRequest => 450,
                     QuickOpenKind::Command => 300,
                 };
@@ -516,6 +531,15 @@ fn parse_query_prefix(query: &str) -> (Option<QuickOpenKind>, &str) {
             Some(QuickOpenKind::Diagram),
             query[query.len() - rest.len()..].trim(),
         );
+    }
+    for (prefixes, kind) in [
+        (["git:", "@git "], QuickOpenKind::GitRepo),
+        (["test:", "@test "], QuickOpenKind::TestSuite),
+        (["cmp:", "@cmp "], QuickOpenKind::Comparison),
+    ] {
+        if let Some(rest) = prefixes.iter().find_map(|p| lower_str.strip_prefix(p)) {
+            return (Some(kind), query[query.len() - rest.len()..].trim());
+        }
     }
     if let Some(rest) = lower_str.strip_prefix(">").or_else(|| {
         lower_str
@@ -981,6 +1005,23 @@ pub fn load_all_quick_open_items(tabular: &mut Tabular) -> Vec<QuickOpenItem> {
         }
     }
 
+    // 5b. Repository Git, suite integration test, comparison tersimpan
+    if !tabular.git.repos_loaded {
+        crate::window_egui::git_jobs::reload_repos(tabular);
+    }
+    if !tabular.multi_compare.saved_loaded {
+        crate::window_egui::multi_compare_jobs::reload_saved(tabular);
+    }
+    let extra = git_repo_items(&tabular.git.repos)
+        .into_iter()
+        .chain(suite_items(&crate::http_tests::load_suites()))
+        .chain(comparison_items(&tabular.multi_compare.saved));
+    for item in extra {
+        if seen_ids.insert(item.id.clone()) {
+            items.push(item);
+        }
+    }
+
     // 6. ACTIONS & COMMANDS
     let commands = [
         (
@@ -1234,6 +1275,73 @@ fn supports_diagram(db_type: &models::enums::DatabaseType) -> bool {
             | models::enums::DatabaseType::SQLite
             | models::enums::DatabaseType::MsSQL
     )
+}
+
+fn simple_item(id: String, title: String, subtitle: String, kind: QuickOpenKind) -> QuickOpenItem {
+    QuickOpenItem::new(
+        id,
+        title,
+        subtitle,
+        kind,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("↵ Open".to_string()),
+    )
+}
+
+/// Repository Git yang punya folder lokal (dibuka sebagai Git Graph).
+fn git_repo_items(repos: &[crate::git::repos::RepoEntry]) -> Vec<QuickOpenItem> {
+    repos
+        .iter()
+        .filter(|r| r.path.is_some())
+        .map(|r| {
+            let path = r
+                .path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            simple_item(
+                format!("git:{}", r.key),
+                r.name.clone(),
+                format!("Git Repository • {path}"),
+                QuickOpenKind::GitRepo,
+            )
+        })
+        .collect()
+}
+
+fn suite_items(suites: &[crate::http_tests::HttpTestSuite]) -> Vec<QuickOpenItem> {
+    suites
+        .iter()
+        .map(|s| {
+            simple_item(
+                format!("suite:{}", s.id),
+                s.name.clone(),
+                format!("Test Suite • {} step(s)", s.steps.len()),
+                QuickOpenKind::TestSuite,
+            )
+        })
+        .collect()
+}
+
+fn comparison_items(
+    saved: &[crate::data_transfer::multi_compare_saved::SavedMultiCompare],
+) -> Vec<QuickOpenItem> {
+    saved
+        .iter()
+        .map(|c| {
+            simple_item(
+                format!("compare:{}", c.id),
+                c.spec.name.clone(),
+                format!("Comparison • {} source(s)", c.spec.entries.len()),
+                QuickOpenKind::Comparison,
+            )
+        })
+        .collect()
 }
 
 /// Item Quick Open untuk membuka diagram penuh satu database.
@@ -1560,6 +1668,25 @@ pub fn execute_quick_open_item(tabular: &mut Tabular, item: &QuickOpenItem) {
             if let (Some(conn_id), Some(db_name)) = (item.connection_id, item.database_name.clone())
             {
                 tabular.show_database_diagram(conn_id, db_name);
+            }
+        }
+        QuickOpenKind::GitRepo => {
+            if let Some(key) = item.id.strip_prefix("git:") {
+                crate::window_egui::git_graph_jobs::open_graph(tabular, key);
+            }
+        }
+        QuickOpenKind::TestSuite => {
+            if let Some(id) = item.id.strip_prefix("suite:") {
+                crate::window_egui::integration_test_ui::open_suite(tabular, id);
+            }
+        }
+        QuickOpenKind::Comparison => {
+            if let Some(id) = item
+                .id
+                .strip_prefix("compare:")
+                .and_then(|i| i.parse().ok())
+            {
+                crate::window_egui::multi_compare_ui::open_saved(tabular, id);
             }
         }
     }
@@ -2008,6 +2135,9 @@ pub fn render_quick_open(tabular: &mut Tabular, ctx: &egui::Context) {
                                         (Some(QuickOpenKind::Connection), "Connections", egui_icons::icons::MDI_DATABASE.codepoint),
                                         (Some(QuickOpenKind::HttpRequest), "HTTP API", egui_icons::icons::ICON_API.codepoint),
                                         (Some(QuickOpenKind::Diagram), "Diagram", egui_icons::icons::ICON_SCHEMA.codepoint),
+                                        (Some(QuickOpenKind::GitRepo), "Git", egui_icons::icons::ICON_SOURCE_BRANCH.codepoint),
+                                        (Some(QuickOpenKind::TestSuite), "Tests", egui_icons::icons::ICON_TEST_TUBE.codepoint),
+                                        (Some(QuickOpenKind::Comparison), "Comparisons", egui_icons::icons::ICON_DIFFERENCE.codepoint),
                                         (Some(QuickOpenKind::Command), "Commands", egui_icons::icons::ICON_TERMINAL.codepoint),
                                     ];
 
@@ -2375,6 +2505,18 @@ mod tests {
             (Some(QuickOpenKind::Diagram), "orders")
         );
         assert_eq!(
+            parse_query_prefix("test: login"),
+            (Some(QuickOpenKind::TestSuite), "login")
+        );
+        assert_eq!(
+            parse_query_prefix("git:shop"),
+            (Some(QuickOpenKind::GitRepo), "shop")
+        );
+        assert_eq!(
+            parse_query_prefix("cmp:orders"),
+            (Some(QuickOpenKind::Comparison), "orders")
+        );
+        assert_eq!(
             parse_query_prefix("@diagram shop"),
             (Some(QuickOpenKind::Diagram), "shop")
         );
@@ -2675,5 +2817,26 @@ mod tests {
         let seq = state.semantic.seq;
         state.close();
         assert_ne!(state.semantic.seq, seq);
+    }
+
+    #[test]
+    fn suite_items_are_searchable_by_name() {
+        let suites = vec![
+            crate::http_tests::HttpTestSuite {
+                id: "s1".into(),
+                name: "Checkout Flow".into(),
+                ..Default::default()
+            },
+            crate::http_tests::HttpTestSuite {
+                id: "s2".into(),
+                name: "Login".into(),
+                ..Default::default()
+            },
+        ];
+        let items = suite_items(&suites);
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|i| i.kind == QuickOpenKind::TestSuite));
+        assert_eq!(items[0].id, "suite:s1");
+        assert!(items[0].title_lower.contains("checkout flow"));
     }
 }
