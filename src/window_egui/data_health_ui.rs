@@ -200,7 +200,7 @@ fn open_in_grid(
     };
     // Variabel lain diganti teks hanya untuk ditampilkan di editor; query
     // dijalankan lewat jalur editor biasa (Safety mode koneksi berlaku).
-    let sql = crate::http_tests::substitute(&check.sql, &vars);
+    let sql = crate::http_tests::substitute_known(&check.sql, &vars);
     crate::editor::create_new_tab_with_connection_and_database(
         t,
         format!("Check: {}", check.name),

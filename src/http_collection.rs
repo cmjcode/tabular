@@ -2266,6 +2266,7 @@ mod tests {
                 op: crate::http_tests::AssertOp::Equals,
                 value: "200".into(),
             }],
+            unsupported: None,
         }
     }
 

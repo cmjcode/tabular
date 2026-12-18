@@ -1079,7 +1079,7 @@ fn render_vars_popover(ui: &mut egui::Ui, state: &mut HttpClientState) {
     };
     let value_label = |ui: &mut egui::Ui, name: &str, value: &str| {
         let shown = crate::http_tests::display_var_value(name, value);
-        let shown = crate::repo_scan::truncate_chars(&shown, 60);
+        let shown = crate::repo_scan::truncate_chars(&shown, 32);
         ui.label(
             egui::RichText::new(shown)
                 .size(tokens::TEXT_SMALL)
@@ -3459,7 +3459,6 @@ fn render_response_panel(
 /// Tab request "Scripts": before send, simpan dari respons, checks. Di tab
 /// langkah suite hanya catatan, karena editor langkah memegang aturannya.
 fn render_scripts_panel(ui: &mut egui::Ui, state: &mut HttpClientState) {
-    use crate::window_egui::http_rules_ui::{self as rules, RowHints};
     use crate::window_egui::style::{self, tokens};
     use egui_icons::icons as ic;
 
@@ -3473,12 +3472,43 @@ fn render_scripts_panel(ui: &mut egui::Ui, state: &mut HttpClientState) {
         );
         return;
     }
+    if state.script.unsupported.is_some() {
+        ui.add_space(tokens::SPACE_XL);
+        style::empty_state(
+            ui,
+            ic::ICON_RULE.codepoint,
+            "Script from a newer version",
+            "This script was made by a newer version of Tabular. It is kept unchanged and does not run here.",
+        );
+        return;
+    }
     let results = state
         .last_script
         .as_ref()
         .map(|o| o.assertions.clone())
         .unwrap_or_default();
-    let script = &mut state.script;
+    let before = state.script.clone();
+    render_script_editors(ui, &mut state.script, &results);
+    forget_stale_results(state, &before);
+}
+
+/// Hasil check terakhir tidak lagi sejajar dengan baris setelah script
+/// diubah (baris dihapus, ditambah, diedit), jadi dibuang.
+fn forget_stale_results(state: &mut HttpClientState, before: &crate::http_script::RequestScript) {
+    if state.script != *before {
+        state.last_script = None;
+    }
+}
+
+/// Tiga editor tab Scripts: before send, simpan dari respons, checks.
+fn render_script_editors(
+    ui: &mut egui::Ui,
+    script: &mut crate::http_script::RequestScript,
+    results: &[crate::http_tests::AssertResult],
+) {
+    use crate::window_egui::http_rules_ui::{self as rules, RowHints};
+    use crate::window_egui::style::{self, tokens};
+    use egui_icons::icons as ic;
 
     style::section_header(
         ui,
@@ -3576,6 +3606,30 @@ fn render_scripts_panel(ui: &mut egui::Ui, state: &mut HttpClientState) {
     }
 }
 
+/// Batas panjang teks di tab Checks; body respons utuh tidak digambar tiap frame.
+const CHECK_TEXT_MAX: usize = 200;
+
+/// Teks satu baris tab Checks: (assertion, nilai aktual tersamar), dipotong.
+fn check_row_texts(r: &crate::http_tests::AssertResult) -> (String, String) {
+    let text = crate::repo_scan::truncate_chars(&r.assertion.describe(), CHECK_TEXT_MAX);
+    let actual = match &r.actual {
+        Some(v) => crate::repo_scan::truncate_chars(
+            &crate::http_tests::display_var_value(&r.assertion.target, v),
+            CHECK_TEXT_MAX,
+        ),
+        None => "(missing)".into(),
+    };
+    (text, actual)
+}
+
+/// Nilai variabel tersimpan untuk tab Checks: tersamar dan dipotong.
+fn saved_var_text(name: &str, value: &str) -> String {
+    crate::repo_scan::truncate_chars(
+        &crate::http_tests::display_var_value(name, value),
+        CHECK_TEXT_MAX,
+    )
+}
+
 /// Tab respons "Checks": hasil checks dan variabel yang disimpan dari
 /// script request untuk respons terakhir.
 fn render_response_checks(ui: &mut egui::Ui, state: &HttpClientState) {
@@ -3623,15 +3677,12 @@ fn render_response_checks(ui: &mut egui::Ui, state: &HttpClientState) {
                             .size(tokens::TEXT_BODY)
                             .color(style::tone_color(&ctx, tone)),
                     );
+                    let (text, actual) = check_row_texts(r);
                     ui.label(
-                        egui::RichText::new(r.assertion.describe())
+                        egui::RichText::new(text)
                             .family(egui::FontFamily::Monospace)
                             .size(tokens::TEXT_SMALL),
                     );
-                    let actual = match &r.actual {
-                        Some(v) => crate::http_tests::display_var_value(&r.assertion.target, v),
-                        None => "(missing)".into(),
-                    };
                     ui.label(
                         egui::RichText::new(format!("actual: {actual}"))
                             .size(tokens::TEXT_SMALL)
@@ -3665,10 +3716,8 @@ fn render_response_checks(ui: &mut egui::Ui, state: &HttpClientState) {
                                     .size(tokens::TEXT_SMALL),
                             );
                             ui.label(
-                                egui::RichText::new(crate::http_tests::display_var_value(
-                                    name, value,
-                                ))
-                                .size(tokens::TEXT_SMALL),
+                                egui::RichText::new(saved_var_text(name, value))
+                                    .size(tokens::TEXT_SMALL),
                             );
                             ui.end_row();
                         }
@@ -5099,6 +5148,50 @@ mod tests {
         );
         assert_eq!(state.env_vars.get("tok").map(String::as_str), Some("x"));
         assert_eq!(state.last_script.as_ref().map(|o| o.failed()), Some(0));
+    }
+
+    #[test]
+    fn checks_tab_text_is_truncated_and_masked() {
+        let long = "x".repeat(5_000);
+        let r = crate::http_tests::AssertResult {
+            assertion: crate::http_tests::Assertion {
+                target: "body".into(),
+                op: crate::http_tests::AssertOp::Contains,
+                value: long.clone(),
+            },
+            passed: false,
+            actual: Some(long.clone()),
+        };
+        let (text, actual) = check_row_texts(&r);
+        assert!(text.chars().count() <= CHECK_TEXT_MAX + 1, "{}", text.len());
+        assert!(
+            actual.chars().count() <= CHECK_TEXT_MAX + 1,
+            "{}",
+            actual.len()
+        );
+        assert!(saved_var_text("body", &long).chars().count() <= CHECK_TEXT_MAX + 1);
+        assert_eq!(saved_var_text("token", "abc"), crate::http_ai::REDACTED);
+        let missing = crate::http_tests::AssertResult { actual: None, ..r };
+        assert_eq!(check_row_texts(&missing).1, "(missing)");
+    }
+
+    #[test]
+    fn editing_checks_forgets_last_results() {
+        let mut state = HttpClientState::default();
+        state.script.assertions.push(crate::http_tests::Assertion {
+            target: "status".into(),
+            ..Default::default()
+        });
+        state.last_script = Some(Default::default());
+        let before = state.script.clone();
+        forget_stale_results(&mut state, &before);
+        assert!(
+            state.last_script.is_some(),
+            "unchanged script keeps results"
+        );
+        state.script.assertions.clear();
+        forget_stale_results(&mut state, &before);
+        assert!(state.last_script.is_none());
     }
 
     #[test]

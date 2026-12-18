@@ -188,9 +188,12 @@ pub struct BoundSql {
     pub display: String,
 }
 
+/// Nilai variabel untuk SQL; variabel dinamis (`$uuid`, `$timestamp`, ...)
+/// diisi nilai baru dan tetap diikat sebagai parameter.
 fn read_var(name: &str, vars: &HashMap<String, String>) -> Result<String, String> {
     vars.get(name)
         .cloned()
+        .or_else(|| crate::http_vars::dynamic_value(name))
         .ok_or_else(|| format!("Missing variable {{{{{name}}}}}"))
 }
 
@@ -743,6 +746,21 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn dynamic_vars_in_db_sql_stay_bound() {
+        let b = bind_vars(
+            "SELECT * FROM t WHERE id = {{$uuid}} AND ts > {{$timestamp}} AND n = 'x-{{$uuid}}'",
+            &HashMap::new(),
+            Placeholder::Question,
+        )
+        .expect("bind");
+        assert_eq!(b.sql, "SELECT * FROM t WHERE id = ? AND ts > ? AND n = ?");
+        assert_eq!(b.params.len(), 3);
+        assert!(matches!(&b.params[0], SqlParam::Text(s) if s.len() == 36));
+        assert!(matches!(b.params[1], SqlParam::Int(_)));
+        assert!(matches!(&b.params[2], SqlParam::Text(s) if s.starts_with("x-") && s.len() == 38));
     }
 
     #[test]

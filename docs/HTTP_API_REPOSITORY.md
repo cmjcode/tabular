@@ -774,7 +774,10 @@ Save response body writes the raw bytes.
 
 Any field of a request (URL, params, headers, body, auth) can use these
 placeholders. Each occurrence gets a fresh value when the request is sent; a
-variable of your own with the same name wins.
+variable of your own with the same name wins. In a concurrent suite step the
+request is filled in once, so every request of one burst shares the same
+value. Database steps bind a dynamic value as a parameter, like any other
+variable. The SQL editor does not expand them.
 
 | Placeholder | Value |
 |---|---|
@@ -803,12 +806,18 @@ request and synced with it.
   failed check and keeps the old value of the variable.
 
 Nothing runs when the request fails (no response). There is no JavaScript
-engine; see ADR 0016.
+engine; see ADR 0016. A script saved by a newer version of Tabular that this
+version cannot read is kept unchanged (also through sync), does not run, and
+cannot be edited here.
 
 ### Session variables
 
 Values from "Before send" and "Save from response" become **session variables**
-of the request's collection (requests outside a collection share one more set).
+of the request's collection and the active environment (requests outside a
+collection share one more set per project). Switching the project environment
+or the API environment (for example from Development to Production) switches to
+another set, so a token saved against Development is never sent to Production;
+switching back brings the Development values back.
 Every request in that collection can use them, for example a login request that
 saves `token` from `json:$.token`, then `Bearer {{token}}` in the other requests.
 A session variable overrides a project environment variable with the same name.

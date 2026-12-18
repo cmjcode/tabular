@@ -456,7 +456,8 @@ pub fn substitute(text: &str, vars: &HashMap<String, String>) -> String {
     if vars.is_empty() {
         return text.to_string();
     }
-    crate::http_tests::substitute(text, vars)
+    // Variabel dinamis REST client (`{{$uuid}}`) tidak berlaku di SQL editor.
+    crate::http_tests::substitute_known(text, vars)
 }
 
 /// Validasi dan normalisasi nama project. `exclude_id` untuk mode edit.
@@ -778,6 +779,11 @@ mod tests {
             "SELECT '{{x}}' FROM sales.orders"
         );
         assert_eq!(substitute("{{SCHEMA}}", &HashMap::new()), "{{SCHEMA}}");
+        // Variabel dinamis REST client tidak diganti di teks SQL editor.
+        assert_eq!(
+            substitute("SELECT '{{$uuid}}' FROM {{SCHEMA}}.t", &vars),
+            "SELECT '{{$uuid}}' FROM sales.t"
+        );
     }
 
     #[test]

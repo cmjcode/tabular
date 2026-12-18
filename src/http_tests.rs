@@ -5464,6 +5464,17 @@ mod tests {
     }
 
     #[test]
+    fn lint_accepts_dynamic_vars_in_db_sql() {
+        let step = db_step(
+            "SELECT * FROM t WHERE id = {{$uuid}} AND n = '{{$randomInt}}'",
+            None,
+            vec![assertion("row_count", AssertOp::Equals, "0")],
+        );
+        let issues = step_kind_issues(&step);
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    #[test]
     fn lint_flags_db_and_aggregate_mistakes() {
         let bad_sql = db_step(
             "DELETE FROM t WHERE id = {{id}}",

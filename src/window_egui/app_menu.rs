@@ -838,7 +838,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                 .query_tabs
                 .get(idx)
                 .and_then(|tab| tab.http_client_state.as_ref())
-                .map(|s| crate::http_script::scope_key(s.saved_workspace_id.as_deref()));
+                .map(|s| s.vars_scope.clone());
             match scope {
                 Some(scope) => {
                     t.http_runtime_vars.clear(&scope);
@@ -1131,20 +1131,23 @@ mod tests {
 
     #[test]
     fn clear_session_variables_command_clears_scope() {
-        use crate::http_script::{LOOSE_SCOPE, scope_key};
+        use crate::http_script::scope_key;
         use crate::window_egui::split_view::tests::{Kind, add, fresh};
         let mut t = fresh();
         let idx = add(&mut t, Kind::Http);
         crate::editor::switch_to_tab(&mut t, idx);
+        let dev = scope_key(Some("ws1"), None, "Development");
+        let prod = scope_key(Some("ws1"), None, "Production");
         if let Some(s) = t.query_tabs[idx].http_client_state.as_mut() {
             s.saved_workspace_id = Some("ws1".into());
+            s.vars_scope = dev.clone();
         }
         let kv = [("tok".to_string(), "x".to_string())];
-        t.http_runtime_vars.apply("ws1", &kv);
-        t.http_runtime_vars.apply(LOOSE_SCOPE, &kv);
+        t.http_runtime_vars.apply(&dev, &kv);
+        t.http_runtime_vars.apply(&prod, &kv);
         assert!(run_extra_command(&mut t, "HTTP: Clear Session Variables"));
-        assert!(t.http_runtime_vars.vars(&scope_key(Some("ws1"))).is_empty());
-        assert_eq!(t.http_runtime_vars.vars(LOOSE_SCOPE).len(), 1);
+        assert!(t.http_runtime_vars.vars(&dev).is_empty());
+        assert_eq!(t.http_runtime_vars.vars(&prod).len(), 1);
     }
 
     const NEW_COMMANDS: &[&str] = &[

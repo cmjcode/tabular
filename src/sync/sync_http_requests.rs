@@ -425,7 +425,7 @@ fn pack_request_details(
         "body_type": req.body_type,
         "body_text": req.body_text,
         "form_data": req.form_data,
-        "script": req.script,
+        "script": req.script.to_sync_value(),
     });
     let auth_data = serde_json::json!({
         "auth_type": req.auth_type,
@@ -530,9 +530,11 @@ fn unpack_remote_request_with(
                 req.form_data = f;
             }
         }
-        // Blob lama tanpa "script" menghasilkan script kosong.
+        // Blob lama tanpa "script" menghasilkan script kosong; script dari
+        // versi lebih baru yang tak terbaca disimpan utuh (lihat
+        // `RequestScript::from_sync_value`).
         if let Some(sc) = val.get("script") {
-            req.script = serde_json::from_value(sc.clone()).unwrap_or_default();
+            req.script = crate::http_script::RequestScript::from_sync_value(sc);
         }
     }
 
@@ -746,6 +748,7 @@ mod tests {
                     op: crate::http_tests::AssertOp::Equals,
                     value: "200".into(),
                 }],
+                unsupported: None,
             },
             ..Default::default()
         };
@@ -769,5 +772,47 @@ mod tests {
         let back = unpack_remote_request(&key, &remote).unwrap();
         assert_eq!(back.script, req.script);
         assert_eq!(back.body_text, "{}");
+    }
+
+    #[test]
+    fn unknown_script_from_newer_client_round_trips() {
+        let key = SymKey::generate();
+        let script = serde_json::json!({
+            "before": [{"var": "a", "value": "1", "enabled": true}],
+            "assertions": [{"target": "status", "op": "future_op", "value": "1"}],
+        });
+        let body = serde_json::json!({"body_type": "NoBody", "body_text": "", "script": script});
+        let remote = RemoteHttpRequest {
+            id: "r1".into(),
+            user_id: "u".into(),
+            workspace_name: "W".into(),
+            folder_path: String::new(),
+            name: "R".into(),
+            method: "GET".into(),
+            url: "http://h".into(),
+            headers_json: None,
+            body_json: Some(vault_crypto::encrypt_str(&key, &body.to_string()).unwrap()),
+            auth_json: None,
+            client_checksum: None,
+            updated_at: String::new(),
+            access: String::new(),
+            crypto_version: 1,
+        };
+        let back = unpack_remote_request(&key, &remote).unwrap();
+        assert!(
+            !back.script.is_empty(),
+            "unknown script must not become empty"
+        );
+        let (_, b, _) = pack_request_details(&key, &back).unwrap();
+        let sent: serde_json::Value =
+            serde_json::from_str(&vault_crypto::decrypt_str(&key, &b).unwrap()).unwrap();
+        assert_eq!(sent["script"], script);
+        // Juga selamat lewat file collection lokal.
+        let local: SavedRequest =
+            serde_json::from_str(&serde_json::to_string(&back).unwrap()).unwrap();
+        let (_, b2, _) = pack_request_details(&key, &local).unwrap();
+        let sent2: serde_json::Value =
+            serde_json::from_str(&vault_crypto::decrypt_str(&key, &b2).unwrap()).unwrap();
+        assert_eq!(sent2["script"], script);
     }
 }

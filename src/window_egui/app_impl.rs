@@ -1576,7 +1576,7 @@ impl Tabular {
         };
 
         // Variabel environment project dan scope host environment untuk tab HTTP aktif.
-        let (http_env_vars, http_env_scope, http_vars_scope, http_env_only) = {
+        let (http_env_vars, http_env_scope, http_vars_scope) = {
             let (ws_id, folder_id) = self
                 .query_tabs
                 .get(idx)
@@ -1585,12 +1585,6 @@ impl Tabular {
                 .unwrap_or((None, None));
             let vars =
                 crate::window_egui::project_ui::http_vars_for_workspace(self, ws_id.as_deref());
-            // Variabel sesi collection ini menimpa environment project.
-            let vars_scope = crate::http_script::scope_key(ws_id.as_deref());
-            let mut env_only: Vec<(String, String)> =
-                vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            env_only.sort();
-            let vars = self.http_runtime_vars.merged(&vars_scope, &vars);
             let ws = ws_id
                 .as_deref()
                 .and_then(|id| self.yaak_workspaces.iter().find(|w| w.id == id));
@@ -1599,11 +1593,21 @@ impl Tabular {
                 _ => Vec::new(),
             };
             let scope = crate::http_env::HttpEnvScopeInfo {
-                workspace_id: ws_id,
+                workspace_id: ws_id.clone(),
                 workspace_name: ws.map(|w| w.name.clone()),
                 folder_chain,
             };
-            (vars, scope, vars_scope, env_only)
+            // Variabel sesi per collection (request lepas: per project) dan
+            // per environment aktif (environment project + host API).
+            let (project_id, project_env) =
+                crate::window_egui::project_ui::http_vars_context(self, ws_id.as_deref());
+            let api_env = self.http_env_store.resolve(&scope).map(|r| r.env.name);
+            let vars_scope = crate::http_script::scope_key(
+                ws_id.as_deref(),
+                project_id.as_deref(),
+                &crate::http_script::env_label(project_env.as_deref(), api_env.as_deref()),
+            );
+            (vars, scope, vars_scope)
         };
 
         // Check for HTTP client tab
@@ -1617,9 +1621,12 @@ impl Tabular {
             let mut workspaces_saved = false;
             let mut open_jar = None;
             if let Some(state) = &mut tab.http_client_state {
-                state.env_vars = http_env_vars;
-                state.environment_vars = http_env_only;
-                state.session_vars = self.http_runtime_vars.vars(&http_vars_scope);
+                crate::http_script::prepare_state_vars(
+                    &self.http_runtime_vars,
+                    &http_vars_scope,
+                    state,
+                    http_env_vars,
+                );
                 workspaces_saved = crate::http_client::render_http_client(
                     ui,
                     state,
@@ -1631,14 +1638,11 @@ impl Tabular {
                     &self.yaak_workspaces,
                     &self.http_net,
                 );
-                if std::mem::take(&mut state.pending_vars_clear) {
-                    self.http_runtime_vars.clear(&http_vars_scope);
-                }
-                for name in std::mem::take(&mut state.pending_vars_remove) {
-                    self.http_runtime_vars.remove(&http_vars_scope, &name);
-                }
-                let new_vars = std::mem::take(&mut state.pending_vars);
-                self.http_runtime_vars.apply(&http_vars_scope, &new_vars);
+                crate::http_script::drain_state_vars(
+                    &mut self.http_runtime_vars,
+                    &http_vars_scope,
+                    state,
+                );
                 if std::mem::take(&mut state.open_cookie_jar) {
                     open_jar = Some(crate::http_cookies::jar_key(
                         state.saved_workspace_id.as_deref(),

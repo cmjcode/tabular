@@ -34,13 +34,18 @@ Di repo belum ada engine skrip. `wasmi` menjalankan plugin, bukan skrip pengguna
    per kemunculan; variabel pengguna dengan nama sama tetap menang. Tanpa crate baru (UUID v4
    dari `rand`).
 3. **Nilai hasil script hanya untuk sesi.** `RuntimeVars` di `Tabular` menyimpan variabel per
-   collection (`scope_key`: id workspace, atau `loose` untuk request lepas). Nilai sesi
-   menimpa environment project. Nilai tidak pernah ditulis ke disk, ke file sesi, atau ke
+   collection dan per environment aktif (`scope_key`: id workspace atau `loose:<project>` untuk
+   request lepas, ditambah environment project dan environment host API). Mengganti
+   environment berarti memakai set lain, sehingga token Development tidak terkirim ke
+   Production; kembali ke Development memulihkan nilainya. Nilai sesi menimpa environment
+   project, kecuali di tab langkah suite. Nilai tidak pernah ditulis ke disk, ke file sesi, atau ke
    sync, dan tidak dikirim ke AI. Tampilan memakai `display_var_value` sehingga nama yang
    tampak rahasia tersamar.
 4. **Script tersimpan bersama request.** `SavedRequest::script` ikut file collection dan
    blob body terenkripsi di sync; script kosong tidak diserialisasi, sehingga file lama tidak
-   berubah dan checksum sync lama tetap sama.
+   berubah dan checksum sync lama tetap sama. Script dari versi lebih baru yang gagal dibaca
+   disimpan utuh di `RequestScript::unsupported` dan dikirim balik apa adanya, jadi tidak
+   terhapus oleh push berikutnya.
 5. **Runner suite mengabaikan script request.** Langkah suite sudah punya extract dan
    assertion sendiri; menjalankan keduanya akan mengekstrak dua kali. Tab langkah suite
    menampilkan catatan, bukan editor script.

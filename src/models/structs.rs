@@ -281,6 +281,10 @@ pub struct HttpClientState {
     /// Salinan variabel environment project (tanpa nilai sesi); diisi tiap frame.
     #[serde(skip)]
     pub environment_vars: Vec<(String, String)>,
+    /// Kunci scope variabel sesi tab ini (collection + environment); diisi
+    /// tiap frame, dipakai perintah Clear HTTP Session Variables.
+    #[serde(skip)]
+    pub vars_scope: String,
 
     // ── Collection / Saved-request sidebar ───────────────────────────────────
     /// All imported/saved workspaces. Skipped from JSON (loaded separately).
@@ -394,6 +398,7 @@ impl Default for HttpClientState {
             open_vars_popover: false,
             session_vars: Vec::new(),
             environment_vars: Vec::new(),
+            vars_scope: String::new(),
             workspaces: Vec::new(),
             collection_panel: crate::http_collection::CollectionPanelState::default(),
             saved_request_id: None,

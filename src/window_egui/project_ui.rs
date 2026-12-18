@@ -219,6 +219,21 @@ pub fn http_vars_for_workspace(t: &mut Tabular, ws_id: Option<&str>) -> HashMap<
     vars
 }
 
+/// Project dan nama environment aktif untuk request HTTP di workspace
+/// `ws_id` (atau project aktif), sebagai bagian kunci variabel sesi.
+pub fn http_vars_context(t: &Tabular, ws_id: Option<&str>) -> (Option<String>, Option<String>) {
+    let p = ws_id
+        .and_then(|id| project_of_workspace(t, id))
+        .or_else(|| active(t));
+    match p {
+        Some(p) => (
+            Some(p.id.clone()),
+            p.active_environment().map(|e| e.name.clone()),
+        ),
+        None => (None, None),
+    }
+}
+
 /// Seksi system prompt AI untuk project saat ini (kosong bila tidak ada).
 pub fn prompt_section(t: &Tabular, mcp_available: bool) -> String {
     let Some(p) = current_project(t) else {

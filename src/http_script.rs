@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::http_tests::{AssertOp, AssertResult, Assertion, evaluate, read_target, substitute};
-use crate::models::structs::HttpClientResponse;
+use crate::models::structs::{HttpClientResponse, HttpClientState};
 
 /// Satu baris "Before send": variabel `var` diisi dari template `value`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -28,12 +28,46 @@ pub struct RequestScript {
     pub before: Vec<SetVar>,
     pub extract: Vec<crate::http_tests::Extract>,
     pub assertions: Vec<crate::http_tests::Assertion>,
+    /// JSON script dari versi Tabular yang lebih baru yang tidak bisa dibaca
+    /// versi ini. Disimpan dan dikirim balik apa adanya supaya tidak hilang;
+    /// script seperti ini tidak dijalankan dan tidak bisa diedit di sini.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported: Option<serde_json::Value>,
 }
 
 impl RequestScript {
-    /// Benar bila ketiga daftar kosong.
+    /// Benar bila ketiga daftar kosong dan tidak ada script yang tak terbaca.
     pub fn is_empty(&self) -> bool {
-        self.before.is_empty() && self.extract.is_empty() && self.assertions.is_empty()
+        self.before.is_empty()
+            && self.extract.is_empty()
+            && self.assertions.is_empty()
+            && self.unsupported.is_none()
+    }
+
+    /// Baca script dari JSON sync. Bila gagal (versi lebih baru), JSON asli
+    /// disimpan di `unsupported` alih-alih dibuang.
+    pub fn from_sync_value(value: &serde_json::Value) -> Self {
+        if value.is_null() {
+            return Self::default();
+        }
+        match serde_json::from_value::<Self>(value.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                log::warn!("[SYNC] Request script from a newer version kept unchanged: {e}");
+                Self {
+                    unsupported: Some(value.clone()),
+                    ..Default::default()
+                }
+            }
+        }
+    }
+
+    /// JSON untuk sync: script tak terbaca dikirim balik apa adanya.
+    pub fn to_sync_value(&self) -> serde_json::Value {
+        match &self.unsupported {
+            Some(raw) => raw.clone(),
+            None => serde_json::to_value(self).unwrap_or(serde_json::Value::Null),
+        }
     }
 }
 
@@ -128,15 +162,63 @@ pub fn run_after(
     out
 }
 
-/// Scope variabel sesi untuk request di luar collection.
+/// Awalan scope variabel sesi untuk request di luar collection.
 pub const LOOSE_SCOPE: &str = "loose";
 
-/// Kunci scope variabel sesi: id collection, atau [`LOOSE_SCOPE`].
-pub fn scope_key(workspace_id: Option<&str>) -> String {
-    match workspace_id.map(str::trim) {
+/// Kunci scope variabel sesi: collection (atau request lepas per project)
+/// ditambah environment aktif, supaya token dari Development tidak terkirim
+/// ke Production setelah environment diganti.
+pub fn scope_key(
+    workspace_id: Option<&str>,
+    project_id: Option<&str>,
+    environment: &str,
+) -> String {
+    let collection = match workspace_id.map(str::trim) {
         Some(id) if !id.is_empty() => id.to_string(),
-        _ => LOOSE_SCOPE.to_string(),
+        _ => format!("{LOOSE_SCOPE}:{}", project_id.unwrap_or("").trim()),
+    };
+    format!("{collection}\u{1f}{environment}")
+}
+
+/// Label environment untuk [`scope_key`]: environment project dan
+/// environment host API yang aktif.
+pub fn env_label(project_env: Option<&str>, api_env: Option<&str>) -> String {
+    format!("{}/{}", project_env.unwrap_or(""), api_env.unwrap_or(""))
+}
+
+/// Siapkan variabel tab sebelum render: environment project ditimpa nilai
+/// sesi scope ini, kecuali di tab langkah suite (langkah memakai variabel
+/// suite, bukan variabel sesi REST client).
+pub fn prepare_state_vars(
+    rv: &RuntimeVars,
+    scope: &str,
+    state: &mut HttpClientState,
+    env: HashMap<String, String>,
+) {
+    let mut env_only: Vec<(String, String)> =
+        env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    env_only.sort();
+    state.environment_vars = env_only;
+    state.session_vars = rv.vars(scope);
+    state.vars_scope = scope.to_string();
+    state.env_vars = if state.test_step.is_some() {
+        env
+    } else {
+        rv.merged(scope, &env)
+    };
+}
+
+/// Pindahkan permintaan dari tab ke variabel sesi, berurutan: hapus semua,
+/// hapus per nama, lalu nilai baru dari script.
+pub fn drain_state_vars(rv: &mut RuntimeVars, scope: &str, state: &mut HttpClientState) {
+    if std::mem::take(&mut state.pending_vars_clear) {
+        rv.clear(scope);
     }
+    for name in std::mem::take(&mut state.pending_vars_remove) {
+        rv.remove(scope, &name);
+    }
+    let new_vars = std::mem::take(&mut state.pending_vars);
+    rv.apply(scope, &new_vars);
 }
 
 /// Variabel sesi per collection, hasil script request. Hanya di memori:
@@ -243,9 +325,86 @@ mod tests {
             rv.merged("A", &env()).get("sess").map(String::as_str),
             Some("1")
         );
-        assert_eq!(scope_key(None), LOOSE_SCOPE);
-        assert_eq!(scope_key(Some(" ")), LOOSE_SCOPE);
-        assert_eq!(scope_key(Some("A")), "A");
+    }
+
+    #[test]
+    fn scope_key_separates_environment_and_project() {
+        let dev = scope_key(Some("ws"), Some("p1"), "Development");
+        let prod = scope_key(Some("ws"), Some("p1"), "Production");
+        assert_ne!(dev, prod);
+        // Token yang disimpan di Development tidak terkirim ke Production.
+        let mut rv = RuntimeVars::default();
+        rv.apply(&dev, &[("token".to_string(), "dev-t".to_string())]);
+        assert!(!rv.merged(&prod, &HashMap::new()).contains_key("token"));
+        assert!(rv.merged(&dev, &HashMap::new()).contains_key("token"));
+        // Request lepas tidak berbagi variabel antar project.
+        assert_ne!(
+            scope_key(None, Some("p1"), "Development"),
+            scope_key(Some(" "), Some("p2"), "Development")
+        );
+        assert!(scope_key(None, None, "").starts_with(LOOSE_SCOPE));
+        assert_eq!(env_label(Some("Dev"), None), env_label(Some("Dev"), None));
+        assert_ne!(
+            env_label(Some("Dev"), Some("DEV")),
+            env_label(Some("Dev"), Some("PROD"))
+        );
+    }
+
+    #[test]
+    fn drain_clears_before_applying_new_values() {
+        let mut rv = RuntimeVars::default();
+        rv.apply(
+            "A",
+            &[
+                ("old".to_string(), "1".to_string()),
+                ("x".to_string(), "2".to_string()),
+            ],
+        );
+        rv.apply("B", &[("keep".to_string(), "3".to_string())]);
+        let mut state = HttpClientState {
+            pending_vars_clear: true,
+            pending_vars: vec![("tok".to_string(), "new".to_string())],
+            ..Default::default()
+        };
+        drain_state_vars(&mut rv, "A", &mut state);
+        assert_eq!(rv.vars("A"), vec![("tok".to_string(), "new".to_string())]);
+        assert_eq!(rv.vars("B").len(), 1);
+        assert!(!state.pending_vars_clear && state.pending_vars.is_empty());
+        // Hapus satu nama, lalu nilai baru untuk nama yang sama tetap masuk.
+        state.pending_vars_remove = vec!["tok".to_string()];
+        state.pending_vars = vec![("tok".to_string(), "newer".to_string())];
+        drain_state_vars(&mut rv, "A", &mut state);
+        assert_eq!(rv.vars("A"), vec![("tok".to_string(), "newer".to_string())]);
+        assert!(state.pending_vars_remove.is_empty());
+    }
+
+    #[test]
+    fn prepare_merges_session_over_env_except_test_steps() {
+        let mut rv = RuntimeVars::default();
+        rv.apply("A", &[("tok".to_string(), "session".to_string())]);
+        let mut state = HttpClientState::default();
+        prepare_state_vars(&rv, "A", &mut state, env());
+        assert_eq!(
+            state.env_vars.get("tok").map(String::as_str),
+            Some("session")
+        );
+        assert_eq!(state.vars_scope, "A");
+        assert_eq!(
+            state.session_vars,
+            vec![("tok".to_string(), "session".to_string())]
+        );
+        assert!(
+            state
+                .environment_vars
+                .contains(&("tok".to_string(), "env".to_string()))
+        );
+        // Tab langkah suite: hanya environment, tanpa nilai sesi.
+        let mut step = HttpClientState {
+            test_step: Some(Default::default()),
+            ..Default::default()
+        };
+        prepare_state_vars(&rv, "A", &mut step, env());
+        assert_eq!(step.env_vars.get("tok").map(String::as_str), Some("env"));
     }
 
     #[test]
