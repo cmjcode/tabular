@@ -40,6 +40,11 @@ pub(crate) const ACTIVITY_ITEMS: &[(ActivityItem, &str, &str)] = &[
     ),
     (ActivityItem::Separator, "", ""),
     (
+        ActivityItem::Command("Project: Home"),
+        "Project Home",
+        icons::ICON_HOME_OUTLINE.codepoint,
+    ),
+    (
         ActivityItem::Command("Project: Database Diagram"),
         "Database Diagram",
         icons::ICON_SITEMAP.codepoint,
@@ -180,6 +185,15 @@ pub(crate) fn render_activity_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_items_include_project_home() {
+        assert!(
+            ACTIVITY_ITEMS
+                .iter()
+                .any(|(item, _, _)| matches!(item, ActivityItem::Command("Project: Home")))
+        );
+    }
 
     #[test]
     fn activity_click_toggles_and_switches() {

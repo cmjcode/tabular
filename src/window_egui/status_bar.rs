@@ -52,6 +52,7 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
 
     let mut toggle_tasks = false;
     let mut toggle_notes = false;
+    let mut open_home = false;
     egui::Panel::bottom("status_bar")
         .resizable(false)
         .exact_size(22.0)
@@ -59,8 +60,23 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 ui.small(format!("{} {}", icons::ICON_DATABASE.codepoint, context));
-                if let Some(project) = &project {
-                    ui.small(format!("{} {}", icons::ICON_FOLDER.codepoint, project));
+                if let Some(project) = &project
+                    && ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(format!(
+                                    "{} {}",
+                                    icons::ICON_FOLDER.codepoint,
+                                    project
+                                ))
+                                .small(),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text("Open Project Home")
+                        .clicked()
+                {
+                    open_home = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let bell = if unread > 0 {
@@ -101,6 +117,9 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
     }
     if toggle_notes {
         toggle_notification_center(t);
+    }
+    if open_home {
+        crate::editor::execute_command(t, "Project: Home");
     }
     render_popups(t, root_ui.ctx());
 }

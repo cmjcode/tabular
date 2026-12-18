@@ -105,6 +105,8 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Lock Tree", "DBA: Deadlock & Lock Tree", None),
     ]),
     ("Project", &[
+        Item("Project Home", "Project: Home", None),
+        Separator,
         Item("Database Diagram", "Project: Database Diagram", None),
         Item("Integration Tests", "Project: Integration Tests", None),
         Item(
@@ -282,6 +284,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Git: Open Graph",
         "Open the Git Graph of the current repository",
+    ),
+    (
+        "Project: Home",
+        "Overview of the active project: connections, repositories, tests, audit and data health",
     ),
     ("HTTP: New Request", "Open a new HTTP request tab"),
     (
@@ -782,6 +788,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                 None => t.toasts.error("Open an HTTP request tab first"),
             }
         }
+        "Project: Home" => super::project_home_ui::open_for_active_project(t),
         "Tests: Run Suite" => {
             if let Err(e) = super::integration_test_ui::run_active_suite(t) {
                 t.toasts.error(e);
@@ -873,6 +880,16 @@ mod tests {
         "HTTP: Send Request",
         "Tests: Run Suite",
     ];
+
+    #[test]
+    fn project_home_command_is_handled() {
+        let mut t = Tabular::new();
+        t.projects.loaded = true;
+        t.projects.list.clear();
+        t.projects.ui.active_id = None;
+        assert!(run_extra_command(&mut t, "Project: Home"));
+        assert!(command_keys().any(|k| k == "Project: Home"));
+    }
 
     #[test]
     fn new_palette_commands_are_handled() {

@@ -91,6 +91,9 @@ pub enum SessionTabKind {
     SecurityAudit {
         project_id: String,
     },
+    ProjectHome {
+        project_id: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -292,6 +295,11 @@ fn tab_kind(tab: &crate::models::structs::QueryTab) -> Result<Option<SessionTabK
     if let Some(audit) = &tab.security_audit_state {
         return Ok(Some(SessionTabKind::SecurityAudit {
             project_id: audit.project_id.clone(),
+        }));
+    }
+    if let Some(home) = &tab.project_home_state {
+        return Ok(Some(SessionTabKind::ProjectHome {
+            project_id: home.project_id.clone(),
         }));
     }
     if tab.is_table_browse_mode {
@@ -826,6 +834,10 @@ fn restore_tab(
         SessionTabKind::SecurityAudit { project_id } => {
             security_audit_ui::open_for_project(t, ctx, project_id) && opened_as(t, before, kind)
         }
+        SessionTabKind::ProjectHome { project_id } => {
+            crate::window_egui::project_home_ui::open_for_project(t, project_id)
+                && opened_as(t, before, kind)
+        }
     };
     if !opened {
         skipped.push(saved.title.clone());
@@ -1235,6 +1247,9 @@ mod tests {
             SessionTabKind::SecurityAudit {
                 project_id: "p-1".into(),
             },
+            SessionTabKind::ProjectHome {
+                project_id: "p-1".into(),
+            },
         ];
         for kind in kinds {
             let tab = SessionTab {
@@ -1295,6 +1310,12 @@ mod tests {
                         tab: crate::models::enums::DbaMonitorTab::Processlist,
                     },
                 ),
+                special(
+                    "Home: gone",
+                    SessionTabKind::ProjectHome {
+                        project_id: "no-such-project".into(),
+                    },
+                ),
                 draft("SELECT 1"),
             ],
             ..Default::default()
@@ -1302,11 +1323,14 @@ mod tests {
         restore_tabs(&mut t, &ctx, &snap);
         assert_eq!(t.query_tabs.len(), 1);
         assert!(t.query_tabs[0].dba_monitor_state.is_none());
+        assert!(t.query_tabs[0].project_home_state.is_none());
         assert!(
             t.toasts
                 .messages()
                 .iter()
-                .any(|m| m.contains("Could not reopen 1 tab(s)") && m.contains("Monitor: gone")),
+                .any(|m| m.contains("Could not reopen 2 tab(s)")
+                    && m.contains("Monitor: gone")
+                    && m.contains("Home: gone")),
             "{:?}",
             t.toasts.messages()
         );
