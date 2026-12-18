@@ -107,6 +107,28 @@ Git never prompts inside Tabular. Fetch, pull, push and clone use your credentia
 helper or SSH key; if they need a password, the error tells you to set one up in a
 terminal first.
 
+### Resolving conflicts
+
+Click a file under **Merge Conflicts** to open it in the conflict editor (right-click >
+**Open in diff view** shows the raw diff instead). Each conflict block shows both sides
+next to each other, plus the common base when your `merge.conflictStyle` is `diff3` or
+`zdiff3`. For each block choose **Accept current**, **Accept incoming**, **Accept both**,
+**Both, incoming first** or **Edit** to write the result yourself. The arrows in the header
+jump between blocks. When every block is resolved, **Save and mark resolved** writes the
+file and stages it, then the next conflicted file opens.
+
+The column titles say who is who: during a rebase "current" is the branch you are
+rebasing onto and "incoming" is your own commit. **More > Accept all current…** or
+**Accept all incoming…** takes one side for the whole file. Binary files offer **Use
+current** and **Use incoming**; a file deleted on one side offers **Keep file** and
+**Delete file…**. If the file changed on disk after it was opened (for example you edited
+it in another editor), saving is refused until you reload it. Closing a conflict tab with
+unsaved choices asks first.
+
+When no conflicts are left, the sidebar and the conflict tab show **Continue merge** (or
+rebase, cherry-pick, revert). The command **Git: Open Next Conflict** opens the first
+conflicted file of the current repository.
+
 ## Git Graph
 
 **Git Graph** opens a repository's history in the editor area, modeled on the Git Graph
@@ -230,7 +252,8 @@ Preferences > Git.
 
 ## Not included yet
 
-Blame, interactive rebase, a conflict editor (conflicted files are listed; resolve them
-in your editor, stage them, then choose **Continue**), syntax highlighting in diffs,
+Blame, interactive rebase, syntax highlighting in diffs and inside conflict blocks,
+conflict markers longer than seven characters (`conflict-marker-size`),
+resolving the conflicts of a merge request in Merge Review,
 picking lines of an untracked file before it is staged, and editing a hunk by hand before
 staging it.

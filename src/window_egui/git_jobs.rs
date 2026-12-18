@@ -1861,6 +1861,22 @@ pub(crate) fn run_whole_action_in(
     save_conflict_in(t, tab_id, st);
 }
 
+/// Perintah palette "Git: Open Next Conflict": konflik pertama (abjad) di
+/// repository perintah.
+pub(crate) fn open_next_conflict_command(t: &mut Tabular) -> Result<(), String> {
+    let key = command_target(t, true)?;
+    let first = t
+        .git
+        .ui(&key)
+        .and_then(|u| u.status.as_ref())
+        .and_then(|s| s.conflicted.iter().map(|f| f.path.clone()).min());
+    let Some(path) = first else {
+        return Err("No conflicted files in this repository".to_string());
+    };
+    open_conflict(t, &key, &path);
+    Ok(())
+}
+
 /// Konflik berikutnya setelah `current` (urut abjad, kembali ke awal);
 /// tidak pernah `current` sendiri.
 pub fn next_conflict_path(st: &RepoStatus, current: &str) -> Option<String> {

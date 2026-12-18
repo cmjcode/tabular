@@ -89,6 +89,12 @@
   select lines (click, Shift-click, Cmd-click) and stage, unstage or discard
   just those.
 
+### Git: resolve merge conflicts in Tabular
+
+- A conflicted file opens in a conflict editor: accept the current side, the
+  incoming side, both, or edit the result, block by block. Then save, mark it
+  resolved and continue the merge, rebase, cherry-pick or revert.
+
 ### Project Home and the trail
 
 - **Project > Project Home** shows a project's connections, repositories, test

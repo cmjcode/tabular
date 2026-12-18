@@ -649,15 +649,30 @@ fn render_status_lines(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
             }
         });
     }
+    let no_conflicts = t
+        .git
+        .ui(key)
+        .and_then(|u| u.status.as_ref())
+        .is_some_and(|s| s.conflicted.is_empty());
     if state != RepoState::Clean {
         style::theme_alert_frame(ui.ctx(), false).show(ui, |ui| {
             ui.label(egui::RichText::new(state.label()).strong());
-            ui.label(
-                egui::RichText::new("Resolve the conflicts, stage the files, then continue.")
-                    .size(11.5),
-            );
+            let verb = super::git_conflict_view::continue_verb(state).unwrap_or("operation");
+            if no_conflicts {
+                ui.label(egui::RichText::new("All conflicts resolved.").size(11.5));
+            } else {
+                ui.label(
+                    egui::RichText::new("Open each conflicted file to resolve it, then continue.")
+                        .size(11.5),
+                );
+            }
             ui.horizontal(|ui| {
-                if ui.button("Continue").clicked() {
+                let continue_btn = if no_conflicts {
+                    style::btn_primary_ctx(ui.ctx(), format!("Continue {verb}"))
+                } else {
+                    egui::Button::new("Continue")
+                };
+                if ui.add(continue_btn).clicked() {
                     git_jobs::continue_operation(t, key);
                 }
                 if ui.button("Abort…").clicked() {

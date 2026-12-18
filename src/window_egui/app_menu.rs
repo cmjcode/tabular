@@ -151,6 +151,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Git: Stage Selected Lines", "Git: Stage Selected Lines", None),
         Item("Git: Unstage Selected Lines", "Git: Unstage Selected Lines", None),
         Item("Git: Discard Selected Lines…", "Git: Discard Selected Lines", None),
+        Item("Git: Open Next Conflict", "Git: Open Next Conflict", None),
         Separator,
         Item("New HTTP Request", "HTTP: New Request", None),
         Item("Send HTTP Request", "HTTP: Send Request", None),
@@ -339,6 +340,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Git: Unstage Selected Lines",
         "Unstage the lines selected in the open staged diff",
+    ),
+    (
+        "Git: Open Next Conflict",
+        "Open the next conflicted file in the conflict editor",
     ),
     (
         "Git: Discard Selected Lines",
@@ -904,6 +909,11 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                 Err(e) => t.toasts.error(e),
             }
         }
+        "Git: Open Next Conflict" => {
+            if let Err(e) = super::git_jobs::open_next_conflict_command(t) {
+                t.toasts.error(e);
+            }
+        }
         "Git: Stage Selected Lines"
         | "Git: Unstage Selected Lines"
         | "Git: Discard Selected Lines" => {
@@ -1169,6 +1179,7 @@ mod tests {
         "Git: Stage Selected Lines",
         "Git: Unstage Selected Lines",
         "Git: Discard Selected Lines",
+        "Git: Open Next Conflict",
         "HTTP: New Request",
         "HTTP: Send Request",
         "Tests: Run Suite",
