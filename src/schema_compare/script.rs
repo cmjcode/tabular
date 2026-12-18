@@ -56,11 +56,7 @@ pub(crate) fn is_body_statement(sql: &str) -> bool {
     if !(upper.starts_with("CREATE") || upper.starts_with("ALTER")) {
         return false;
     }
-    let head: String = upper
-        .split(|c: char| c == '(' || c == '\n')
-        .next()
-        .unwrap_or("")
-        .to_string();
+    let head: String = upper.split(['(', '\n']).next().unwrap_or("").to_string();
     head.split_whitespace()
         .take_while(|w| *w != "AS")
         .any(|w| matches!(w, "PROCEDURE" | "FUNCTION" | "TRIGGER" | "VIEW"))

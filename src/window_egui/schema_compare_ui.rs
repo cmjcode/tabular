@@ -347,7 +347,8 @@ struct Actions {
     open_editor: bool,
     save: bool,
     apply: bool,
-    confirm_apply: Option<bool>,
+    /// Jawaban dialog konfirmasi: `(jalankan, skrip Down)`.
+    confirm_apply: Option<(bool, bool)>,
 }
 
 /// Gambar tab Schema Compare yang aktif.
@@ -386,7 +387,7 @@ pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
         .show(ui, |ui| render_body(t, ui, tab_id, &mut st, &mut a));
 
     if let Some(confirm) = st.confirm.clone() {
-        a.confirm_apply = render_confirm(&ctx, tab_id, &confirm);
+        a.confirm_apply = render_confirm(&ctx, tab_id, &confirm).map(|ok| (ok, confirm.down));
     }
     if st.is_running() {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -914,6 +915,24 @@ fn apply_actions(t: &mut Tabular, ctx: &egui::Context, tab_id: usize, a: Actions
     {
         st.recompute_scripts();
     }
+    match a.confirm_apply {
+        Some((true, down)) => {
+            if let Some(st) = state_mut(t, tab_id) {
+                st.confirm = None;
+            }
+            // Arah skrip dari dialog, bukan pilihan Up/Down saat ini.
+            start_apply(t, tab_id, down, true);
+        }
+        Some((false, _)) => {
+            if let Some(st) = state_mut(t, tab_id) {
+                st.confirm = None;
+            }
+        }
+        None => {}
+    }
+    if !(a.copy || a.open_editor || a.save || a.apply) {
+        return;
+    }
     let script = state_mut(t, tab_id).and_then(|st| {
         let (_, pair) = st.result.as_ref()?;
         let s = if st.show_down { &pair.down } else { &pair.up };
@@ -953,20 +972,6 @@ fn apply_actions(t: &mut Tabular, ctx: &egui::Context, tab_id: usize, a: Actions
     }
     if a.apply {
         request_apply(t, tab_id, &script, down, &target);
-    }
-    match a.confirm_apply {
-        Some(true) => {
-            if let Some(st) = state_mut(t, tab_id) {
-                st.confirm = None;
-            }
-            start_apply(t, tab_id, down, true);
-        }
-        Some(false) => {
-            if let Some(st) = state_mut(t, tab_id) {
-                st.confirm = None;
-            }
-        }
-        None => {}
     }
 }
 

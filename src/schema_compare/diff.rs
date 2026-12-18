@@ -860,8 +860,7 @@ pub fn normalize_definition(db: &DatabaseType, text: &str, ignore_whitespace: bo
     if let Some(rest) = s.strip_prefix("create or replace ") {
         s = format!("create {rest}");
     }
-    let trimmed = s.trim_end().trim_end_matches(';').trim_end().to_string();
-    trimmed
+    s.trim_end().trim_end_matches(';').trim_end().to_string()
 }
 
 /// Buang `definer=<user>@<host> ` (dengan atau tanpa kutip).
