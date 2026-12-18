@@ -1,0 +1,56 @@
+# Jumlah emoji yang dipakai sebagai ikon di string UI, per file.
+# Dicek oleh tests/ui_glyph_coverage.rs (emoji_icons_do_not_grow): angka tidak
+# boleh naik, dan harus diturunkan bila emoji diganti. Pakai
+# egui_icons::icons::ICON_* (lihat tabel pemetaan di
+# docs/superpowers/plans/2026-12-18-wave-1e-design-system.md).
+# Buat ulang: cargo test --test ui_glyph_coverage -- --ignored --nocapture
+# total 563 in 49 files
+src/backup_restore.rs 2
+src/connection/sql.rs 1
+src/data_table/filter_sort.rs 2
+src/data_table/grid_ui.rs 2
+src/data_table/inspector.rs 35
+src/data_table/pagination.rs 6
+src/data_table/render_data.rs 47
+src/dba_monitor.rs 9
+src/diagram_repo.rs 2
+src/diagram_view.rs 12
+src/dialog.rs 13
+src/dialog_backup_restore.rs 26
+src/dialog_copy_database.rs 10
+src/dialog_export_import_all.rs 24
+src/editor.rs 5
+src/editor_autocomplete_new.rs 9
+src/http_client.rs 2
+src/http_repo.rs 1
+src/index_check.rs 12
+src/models/enums.rs 6
+src/plugin_runtime/ui.rs 1
+src/query_diagram/render.rs 2
+src/query_profiler/compare_view.rs 1
+src/query_profiler/graph.rs 25
+src/query_profiler/warnings.rs 3
+src/sidebar_collection.rs 12
+src/sidebar_database.rs 3
+src/sidebar_query.rs 2
+src/sync/ui_collab.rs 14
+src/sync/ui_login.rs 2
+src/sync/ui_teams.rs 26
+src/sync/ui_vault_setup.rs 5
+src/syntax_ts.rs 1
+src/user_manager.rs 71
+src/window_egui/ai_cli_settings.rs 1
+src/window_egui/ai_history_ui.rs 1
+src/window_egui/app_impl.rs 32
+src/window_egui/git_review_view.rs 3
+src/window_egui/notifications.rs 4
+src/window_egui/preferences.rs 3
+src/window_egui/query_stats_ui.rs 2
+src/window_egui/render_dialogs.rs 16
+src/window_egui/schema_menus.rs 17
+src/window_egui/search.rs 5
+src/window_egui/sidebar_tree.rs 77
+src/window_egui/style.rs 1
+src/window_egui/sync_tick.rs 2
+src/window_egui/table_group_dialog.rs 1
+src/window_egui/update.rs 4
