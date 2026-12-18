@@ -1262,6 +1262,10 @@ pub struct DiagramState {
     /// Riwayat undo/redo dokumen diagram (runtime saja, tidak disimpan).
     #[serde(skip)]
     pub history: crate::diagram_history::DiagramHistory,
+    /// Perintah dari menu bar / command palette yang menunggu dijalankan
+    /// `render_diagram` pada frame berikutnya.
+    #[serde(skip)]
+    pub pending_commands: Vec<crate::diagram_commands::DiagramCommand>,
 }
 
 /// Endpoint HTTP API yang membaca/menulis sebuah tabel diagram.
@@ -1832,6 +1836,7 @@ impl Default for DiagramState {
             flow_play: None,
             flow_gen: None,
             history: Default::default(),
+            pending_commands: Vec::new(),
         }
     }
 }

@@ -40,6 +40,7 @@ pub mod dba_monitor;
 pub mod deeplink;
 pub mod diagram_api_rail;
 pub mod diagram_api_rail_view;
+pub mod diagram_commands;
 pub mod diagram_endpoints_view;
 pub mod diagram_flow;
 pub mod diagram_flow_gen;
