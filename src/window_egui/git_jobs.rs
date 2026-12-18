@@ -25,6 +25,7 @@ use super::git_graph_jobs::{self, GraphJob, GraphState};
 use crate::agent::harness::{AgentEvent, CancelHandle};
 use crate::config::ChatTarget;
 use crate::git::branch::BranchInfo;
+use crate::git::conflict::{self, ConflictContent, Resolution};
 use crate::git::diff::DiffRow;
 use crate::git::graph::GraphRow;
 use crate::git::history::DiffRange;
@@ -37,7 +38,7 @@ use crate::git::review::insights::{InsightsInput, ReviewConnection, ReviewInsigh
 use crate::git::review::{
     self, ChangedFile, MergeMethod, MergeRequest, Provider, ProviderAccess, Recommendation,
 };
-use crate::git::status::{FileChange, RepoStatus};
+use crate::git::status::{ConflictKind, FileChange, RepoStatus};
 use crate::git::{GitError, diff, history, log as gitlog, ops, status};
 use crate::window_egui::Tabular;
 
@@ -80,6 +81,12 @@ pub enum GitView {
         key: String,
         repo: PathBuf,
     },
+    /// Editor konflik satu file (merge/rebase/cherry-pick/revert berhenti).
+    Conflict {
+        key: String,
+        repo: PathBuf,
+        path: String,
+    },
     /// Diff satu file pada rentang revisi (dibuka dari Git Graph).
     RangeDiff {
         repo: PathBuf,
@@ -97,6 +104,70 @@ pub enum MrConfirm {
     Approve,
     /// Request changes; komentar (wajib) jadi alasannya.
     RequestChanges,
+}
+
+/// Aksi seluruh file di editor konflik (tanpa resolusi per blok).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WholeAction {
+    Take(conflict::Side),
+    Keep,
+    Delete,
+}
+
+/// State editor konflik satu file.
+#[derive(Debug, Clone)]
+pub struct ConflictEditor {
+    pub content: ConflictContent,
+    pub kind: Option<ConflictKind>,
+    /// Pilihan per blok (urutan sama dengan `ConflictDoc::blocks`).
+    pub choices: Vec<Resolution>,
+    /// Blok yang sedang diedit manual.
+    pub editing: Option<usize>,
+    /// Teks `Custom` per blok.
+    pub drafts: Vec<String>,
+    /// Blok yang sedang difokuskan (tombol Prev/Next).
+    pub current: usize,
+    pub saving: bool,
+    /// Aksi seluruh file yang akan dijalankan `save_conflict` (bukan per blok).
+    pub whole: Option<WholeAction>,
+    /// Permintaan gulir ke blok `current` pada frame berikutnya.
+    pub scroll_to_current: bool,
+}
+
+impl ConflictEditor {
+    pub fn new(content: ConflictContent, kind: Option<ConflictKind>) -> Self {
+        let n = match &content {
+            ConflictContent::Text { doc, .. } => doc.block_count(),
+            _ => 0,
+        };
+        Self {
+            content,
+            kind,
+            choices: vec![Resolution::Unresolved; n],
+            editing: None,
+            drafts: vec![String::new(); n],
+            current: 0,
+            saving: false,
+            whole: None,
+            scroll_to_current: false,
+        }
+    }
+
+    pub fn resolved_count(&self) -> usize {
+        self.choices
+            .iter()
+            .filter(|c| **c != Resolution::Unresolved)
+            .count()
+    }
+
+    /// Ada pilihan yang belum disimpan.
+    pub fn is_dirty(&self) -> bool {
+        self.resolved_count() > 0
+    }
+
+    pub fn block_count(&self) -> usize {
+        self.choices.len()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -142,6 +213,8 @@ pub struct GitTabState {
     pub sel_anchor: Option<LineSel>,
     /// Alasan diff ini tidak bisa di-stage per baris.
     pub partial_block: Option<PartialBlock>,
+    /// Editor konflik (hanya untuk [`GitView::Conflict`]).
+    pub conflict: Option<ConflictEditor>,
 }
 
 impl GitTabState {
@@ -176,6 +249,7 @@ impl GitTabState {
             selection: BTreeSet::new(),
             sel_anchor: None,
             partial_block: None,
+            conflict: None,
         }
     }
 
@@ -275,6 +349,22 @@ pub enum SidebarConfirm {
     },
     RemoveRepo,
     AbortOperation(RepoState),
+    /// Editor konflik: ambil seluruh isi satu sisi (menimpa pilihan per blok).
+    ConflictTakeSide {
+        tab_id: usize,
+        path: String,
+        side: conflict::Side,
+    },
+    /// Editor konflik: hapus file (konflik modify/delete).
+    ConflictDelete {
+        tab_id: usize,
+        path: String,
+    },
+    /// Tutup tab konflik yang punya pilihan belum disimpan.
+    CloseConflict {
+        tab_id: usize,
+        path: String,
+    },
     /// Buang hunk atau baris terpilih dari working tree.
     DiscardLines {
         path: String,
@@ -358,6 +448,9 @@ pub struct RepoUi {
     pub files_filter: String,
     /// Folder yang sedang dibuka di pohon (path relatif).
     pub files_open: std::collections::HashSet<String>,
+    /// Setelah konflik ini disimpan: buka konflik berikutnya saat status
+    /// baru tiba.
+    pub open_next_conflict_after: Option<String>,
 }
 
 impl RepoUi {
@@ -394,6 +487,7 @@ impl RepoUi {
             files_error: None,
             files_filter: String::new(),
             files_open: std::collections::HashSet::new(),
+            open_next_conflict_after: None,
         }
     }
 
@@ -471,6 +565,15 @@ pub enum JobResult {
         tab_id: usize,
         res: Result<String, GitError>,
     },
+    ConflictLoaded {
+        tab_id: usize,
+        res: Result<ConflictContent, GitError>,
+    },
+    ConflictSaved {
+        tab_id: usize,
+        key: String,
+        res: Result<(), GitError>,
+    },
     CommitDetail {
         tab_id: usize,
         res: Result<(String, Vec<FileChange>), GitError>,
@@ -516,6 +619,8 @@ pub struct GitUiState {
     rx: mpsc::Receiver<JobResult>,
     pending: usize,
     was_focused: bool,
+    /// Tab konflik yang penutupannya sudah dikonfirmasi.
+    pub confirmed_close_conflict: Option<usize>,
 }
 
 impl Default for GitUiState {
@@ -557,6 +662,7 @@ impl GitUiState {
             rx,
             pending: 0,
             was_focused: true,
+            confirmed_close_conflict: None,
         }
     }
 
@@ -758,7 +864,9 @@ pub(crate) fn command_repo_key(t: &Tabular) -> Result<String, String> {
         .map(|s| &s.view)
     {
         let key = match view {
-            GitView::FileDiff { key, .. } | GitView::Graph { key, .. } => Some(key.clone()),
+            GitView::FileDiff { key, .. }
+            | GitView::Graph { key, .. }
+            | GitView::Conflict { key, .. } => Some(key.clone()),
             GitView::Commit { repo, .. } | GitView::RangeDiff { repo, .. } => local
                 .iter()
                 .find(|r| r.path.as_ref() == Some(repo))
@@ -1474,6 +1582,18 @@ pub fn confirm_sidebar(t: &mut Tabular, key: &str, c: SidebarConfirm) {
         SidebarConfirm::DiscardLines {
             path, shown, pick, ..
         } => partial(t, key, path, PartialOp::Discard, shown, pick),
+        SidebarConfirm::ConflictTakeSide { tab_id, side, .. } => {
+            run_whole_action(t, tab_id, WholeAction::Take(side))
+        }
+        SidebarConfirm::ConflictDelete { tab_id, .. } => {
+            run_whole_action(t, tab_id, WholeAction::Delete)
+        }
+        SidebarConfirm::CloseConflict { tab_id, .. } => {
+            t.git.confirmed_close_conflict = Some(tab_id);
+            if let Some(idx) = t.query_tabs.iter().position(|q| q.id == tab_id) {
+                crate::editor::close_tab(t, idx);
+            }
+        }
     }
 }
 
@@ -1634,6 +1754,157 @@ pub fn open_file_diff(t: &mut Tabular, key: &str, change: &FileChange, source: D
         tab_id,
         res: load_file_patch(&repo, &path, orig.as_deref(), source),
     });
+}
+
+/// Buka editor konflik untuk `path`. Tab konflik yang sudah terbuka untuk
+/// file yang sama dipakai lagi (pilihan yang belum disimpan tetap ada).
+pub fn open_conflict(t: &mut Tabular, key: &str, path: &str) {
+    let Some(repo) = t.git.path_of(key) else {
+        return;
+    };
+    let same = |s: &GitTabState| matches!(&s.view, GitView::Conflict { key: k, path: p, .. } if k == key && p == path);
+    if let Some(idx) = find_tab(t, same) {
+        crate::editor::switch_to_tab(t, idx);
+        return;
+    }
+    let title = format!(
+        "{} {} (Conflict)",
+        egui_icons::icons::ICON_CALL_MERGE.codepoint,
+        file_name(path)
+    );
+    let view = GitView::Conflict {
+        key: key.to_string(),
+        repo,
+        path: path.to_string(),
+    };
+    let tab_id = open_tab(t, None, title, GitTabState::new(view));
+    load_conflict(t, tab_id);
+}
+
+/// Muat (ulang) isi file konflik untuk tab `tab_id` di thread latar.
+pub fn load_conflict(t: &mut Tabular, tab_id: usize) {
+    with_tab_state(t, tab_id, |t, st| load_conflict_in(t, tab_id, st));
+}
+
+/// Seperti [`load_conflict`] untuk state yang sedang dirender.
+pub(crate) fn load_conflict_in(t: &mut Tabular, tab_id: usize, st: &mut GitTabState) {
+    let GitView::Conflict { repo, path, .. } = st.view.clone() else {
+        return;
+    };
+    st.loading = true;
+    st.error = None;
+    st.conflict = None;
+    t.git.spawn(move || JobResult::ConflictLoaded {
+        tab_id,
+        res: conflict::load(&repo, &path),
+    });
+}
+
+/// Simpan resolusi editor konflik tab `tab_id`: aksi seluruh file
+/// (`whole`) atau hasil render pilihan per blok.
+pub fn save_conflict(t: &mut Tabular, tab_id: usize) {
+    with_tab_state(t, tab_id, |t, st| save_conflict_in(t, tab_id, st));
+}
+
+/// Seperti [`save_conflict`] untuk state yang sedang dirender.
+pub(crate) fn save_conflict_in(t: &mut Tabular, tab_id: usize, st: &mut GitTabState) {
+    let GitView::Conflict { key, repo, path } = st.view.clone() else {
+        return;
+    };
+    let Some(ed) = st.conflict.as_mut() else {
+        return;
+    };
+    if ed.saving {
+        return;
+    }
+    let job: Box<dyn FnOnce() -> Result<(), GitError> + Send> = match (ed.whole, &ed.content) {
+        (Some(action), _) => Box::new(move || match action {
+            WholeAction::Take(side) => conflict::take_side(&repo, &path, side),
+            WholeAction::Keep => conflict::keep_file(&repo, &path),
+            WholeAction::Delete => conflict::delete_file(&repo, &path),
+        }),
+        (None, ConflictContent::Text { doc, hash }) => {
+            let Some(text) = doc.render(&ed.choices) else {
+                t.toasts.error("Resolve every conflict block before saving");
+                return;
+            };
+            let hash = *hash;
+            Box::new(move || conflict::save_resolved(&repo, &path, &text, hash))
+        }
+        (None, _) => return,
+    };
+    ed.saving = true;
+    t.git.spawn(move || JobResult::ConflictSaved {
+        tab_id,
+        key,
+        res: job(),
+    });
+}
+
+/// Jalankan aksi seluruh file (dipanggil setelah konfirmasi).
+pub fn run_whole_action(t: &mut Tabular, tab_id: usize, action: WholeAction) {
+    with_tab_state(t, tab_id, |t, st| {
+        run_whole_action_in(t, tab_id, st, action)
+    });
+}
+
+/// Seperti [`run_whole_action`] untuk state yang sedang dirender.
+pub(crate) fn run_whole_action_in(
+    t: &mut Tabular,
+    tab_id: usize,
+    st: &mut GitTabState,
+    action: WholeAction,
+) {
+    if let Some(ed) = st.conflict.as_mut() {
+        ed.whole = Some(action);
+    }
+    save_conflict_in(t, tab_id, st);
+}
+
+/// Konflik berikutnya setelah `current` (urut abjad, kembali ke awal);
+/// tidak pernah `current` sendiri.
+pub fn next_conflict_path(st: &RepoStatus, current: &str) -> Option<String> {
+    let mut paths: Vec<&str> = st
+        .conflicted
+        .iter()
+        .map(|f| f.path.as_str())
+        .filter(|p| *p != current)
+        .collect();
+    paths.sort_unstable();
+    paths
+        .iter()
+        .find(|p| **p > current)
+        .or_else(|| paths.first())
+        .map(|p| p.to_string())
+}
+
+/// Penutupan tab konflik dengan pilihan yang belum disimpan perlu
+/// konfirmasi. `true` = tahan penutupan (dialog sudah dipasang).
+pub fn conflict_close_blocked(t: &mut Tabular, tab_id: usize) -> bool {
+    if t.git.confirmed_close_conflict == Some(tab_id) {
+        t.git.confirmed_close_conflict = None;
+        return false;
+    }
+    let Some(st) = t
+        .query_tabs
+        .iter()
+        .find(|q| q.id == tab_id)
+        .and_then(|q| q.git_state.as_ref())
+    else {
+        return false;
+    };
+    let (GitView::Conflict { key, path, .. }, Some(ed)) = (&st.view, &st.conflict) else {
+        return false;
+    };
+    if !ed.is_dirty() || ed.saving {
+        return false;
+    }
+    let confirm = SidebarConfirm::CloseConflict {
+        tab_id,
+        path: path.clone(),
+    };
+    t.git.confirm = Some((key.clone(), confirm));
+    true
 }
 
 /// Buka diff satu file pada rentang revisi (tab preview dipakai ulang).
@@ -2427,6 +2698,15 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                     ui.status_error = Some(describe(&e));
                 }
             }
+            // Konflik baru saja disimpan: lanjut ke konflik berikutnya.
+            if let Some(done) = ui.open_next_conflict_after.take()
+                && let Some(next) = ui
+                    .status
+                    .as_ref()
+                    .and_then(|s| next_conflict_path(s, &done))
+            {
+                open_conflict(t, &key, &next);
+            }
         }
         JobResult::Branches { key, res } => match res {
             Ok(b) => t.git.ui_mut(&key).branches = b,
@@ -2689,6 +2969,64 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                 Err(e) => st.error = Some(e.to_string()),
             }
         }
+        JobResult::ConflictLoaded { tab_id, res } => {
+            let kind = tab_by_id(t, tab_id).and_then(|st| match &st.view {
+                GitView::Conflict { key, path, .. } => Some((key.clone(), path.clone())),
+                _ => None,
+            });
+            let kind = kind.and_then(|(key, path)| {
+                t.git
+                    .ui(&key)
+                    .and_then(|u| u.status.as_ref())
+                    .and_then(|s| s.conflict_kinds.get(&path).copied())
+            });
+            let Some(st) = tab_by_id(t, tab_id) else {
+                return;
+            };
+            st.loading = false;
+            match res {
+                Ok(content) => {
+                    st.error = None;
+                    st.conflict = Some(ConflictEditor::new(content, kind));
+                }
+                Err(e) => st.error = Some(describe(&e)),
+            }
+        }
+        JobResult::ConflictSaved { tab_id, key, res } => {
+            let path = tab_by_id(t, tab_id).and_then(|st| {
+                if let Some(ed) = st.conflict.as_mut() {
+                    ed.saving = false;
+                    ed.whole = None;
+                }
+                match &st.view {
+                    GitView::Conflict { path, .. } => Some(path.clone()),
+                    _ => None,
+                }
+            });
+            match res {
+                Ok(()) => {
+                    let path = path.unwrap_or_default();
+                    t.toasts.success(format!("{} resolved", file_name(&path)));
+                    t.git.ui_mut(&key).open_next_conflict_after = Some(path);
+                    t.git.confirmed_close_conflict = Some(tab_id);
+                    if let Some(idx) = t.query_tabs.iter().position(|q| q.id == tab_id) {
+                        crate::editor::close_tab(t, idx);
+                    }
+                    t.git.confirmed_close_conflict = None;
+                    refresh_all(t, &key);
+                    reload_file_diffs(t, &key);
+                }
+                Err(e) => {
+                    let msg = describe(&e);
+                    log::warn!("[GIT] resolve conflict failed: {msg}");
+                    if msg.contains(conflict::FILE_CHANGED) {
+                        t.toasts.warning(conflict::FILE_CHANGED);
+                    } else {
+                        t.toasts.error(format!("Resolve failed: {msg}"));
+                    }
+                }
+            }
+        }
         JobResult::CommitDetail { tab_id, res } => {
             let mut first = false;
             if let Some(st) = tab_by_id(t, tab_id) {
@@ -2793,6 +3131,49 @@ mod tests {
             ratio: 0.5,
         });
         assert_eq!(command_repo_key(&t), Ok("b".to_string()));
+    }
+
+    #[test]
+    fn conflict_editor_counts_and_dirty() {
+        use crate::git::conflict::{ConflictContent, ConflictDoc, Resolution};
+        let doc = ConflictDoc::parse(
+            "<<<<<<< a\nx\n=======\ny\n>>>>>>> b\nm\n<<<<<<< a\np\n=======\nq\n>>>>>>> b\n",
+        )
+        .expect("parse");
+        let mut ed = ConflictEditor::new(
+            ConflictContent::Text { doc, hash: 1 },
+            Some(crate::git::status::ConflictKind::BothModified),
+        );
+        assert_eq!(ed.choices.len(), 2);
+        assert_eq!(ed.drafts.len(), 2);
+        assert_eq!(ed.resolved_count(), 0);
+        assert!(!ed.is_dirty());
+        ed.choices[0] = Resolution::Ours;
+        assert_eq!(ed.resolved_count(), 1);
+        assert!(ed.is_dirty());
+    }
+
+    #[test]
+    fn next_conflict_path_skips_current() {
+        let fc = |p: &str| FileChange {
+            path: p.into(),
+            orig_path: None,
+            kind: crate::git::status::ChangeKind::Conflicted,
+        };
+        let st = RepoStatus {
+            conflicted: vec![fc("b"), fc("a"), fc("c")],
+            ..Default::default()
+        };
+        assert_eq!(next_conflict_path(&st, "b").as_deref(), Some("c"));
+        assert_eq!(next_conflict_path(&st, "c").as_deref(), Some("a"));
+        // Path yang sudah selesai (tidak ada lagi di status).
+        assert_eq!(next_conflict_path(&st, "bb").as_deref(), Some("c"));
+        let only = RepoStatus {
+            conflicted: vec![fc("b")],
+            ..Default::default()
+        };
+        assert_eq!(next_conflict_path(&only, "b"), None);
+        assert_eq!(next_conflict_path(&RepoStatus::default(), "b"), None);
     }
 
     #[test]

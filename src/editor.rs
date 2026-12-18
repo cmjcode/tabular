@@ -448,6 +448,12 @@ pub(crate) fn close_tab(tabular: &mut window_egui::Tabular, tab_index: usize) {
         return;
     }
     tabular.confirmed_close_tx_tab = None;
+    // Tab konflik dengan pilihan yang belum disimpan: minta konfirmasi dulu.
+    if let Some(tab_id) = tabular.query_tabs.get(tab_index).map(|t| t.id)
+        && window_egui::git_jobs::conflict_close_blocked(tabular, tab_id)
+    {
+        return;
+    }
     tabular.dragged_tab_index = None;
     remember_closed_tab(tabular, tab_index);
     // Catat tab asal job yang baru dimulai sebelum daftar tab berubah.

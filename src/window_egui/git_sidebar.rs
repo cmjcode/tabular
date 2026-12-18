@@ -675,6 +675,8 @@ fn render_status_lines(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
 
 enum RowAction {
     Open(FileChange, DiffSource),
+    /// Diff biasa untuk file konflik (bukan editor konflik).
+    OpenDiff(FileChange),
     Stage(Vec<String>),
     Unstage(Vec<String>),
     Confirm(SidebarConfirm),
@@ -751,6 +753,12 @@ fn change_section(
                             } else {
                                 "Stage"
                             };
+                            if source == DiffSource::Conflict
+                                && ui.button("Open in diff view").clicked()
+                            {
+                                actions.push(RowAction::OpenDiff(f.clone()));
+                                ui.close();
+                            }
                             if ui.button(label).clicked() {
                                 actions.push(RowAction::Stage(vec![f.path.clone()]));
                                 ui.close();
@@ -913,7 +921,9 @@ fn render_changes(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
         });
     for a in actions {
         match a {
+            RowAction::Open(f, DiffSource::Conflict) => git_jobs::open_conflict(t, key, &f.path),
             RowAction::Open(f, src) => git_jobs::open_file_diff(t, key, &f, src),
+            RowAction::OpenDiff(f) => git_jobs::open_file_diff(t, key, &f, DiffSource::Conflict),
             RowAction::Stage(p) => git_jobs::stage(t, key, p),
             RowAction::Unstage(p) => git_jobs::unstage(t, key, p),
             RowAction::Confirm(c) => t.git.confirm = Some((key.to_string(), c)),
@@ -1487,6 +1497,30 @@ pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
                 ),
                 "Abort",
             ),
+            SidebarConfirm::ConflictTakeSide { path, side, .. } => (
+                match side {
+                    crate::git::conflict::Side::Ours => "Accept all current",
+                    crate::git::conflict::Side::Theirs => "Accept all incoming",
+                },
+                format!(
+                    "Replace \"{path}\" ({repo}) with the {} version as a whole and mark it resolved? Your choices for single blocks are dropped.",
+                    match side {
+                        crate::git::conflict::Side::Ours => "current",
+                        crate::git::conflict::Side::Theirs => "incoming",
+                    }
+                ),
+                "Accept",
+            ),
+            SidebarConfirm::ConflictDelete { path, .. } => (
+                "Delete file",
+                format!("Delete \"{path}\" ({repo}) and mark the conflict resolved?"),
+                "Delete",
+            ),
+            SidebarConfirm::CloseConflict { path, .. } => (
+                "Discard conflict choices",
+                format!("Discard your conflict choices for {path}?"),
+                "Discard",
+            ),
             SidebarConfirm::DiscardLines { path, count, .. } => (
                 "Discard selected lines",
                 format!(
@@ -1495,7 +1529,10 @@ pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
                 "Discard",
             ),
         };
-        let danger = !matches!(c, SidebarConfirm::Checkout { .. });
+        let danger = !matches!(
+            c,
+            SidebarConfirm::Checkout { .. } | SidebarConfirm::ConflictTakeSide { .. }
+        );
         match style::confirm_dialog_with(
             ctx,
             "git_sidebar_confirm",

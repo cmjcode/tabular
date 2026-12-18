@@ -40,6 +40,7 @@ pub mod file_viewer_jobs;
 pub mod file_viewer_ui;
 mod folder_fetch_jobs;
 pub mod git_avatar;
+pub mod git_conflict_view;
 pub mod git_diff_view;
 pub(crate) mod git_graph_dialogs;
 pub mod git_graph_jobs;
