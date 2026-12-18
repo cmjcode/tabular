@@ -77,9 +77,26 @@ impl Toast {
     }
 }
 
+/// Batas riwayat notifikasi yang disimpan selama sesi.
+const HISTORY_CAP: usize = 200;
+/// Pesan identik dalam jeda ini hanya dicatat sekali di riwayat (loop polling).
+const HISTORY_DEDUP: Duration = Duration::from_secs(2);
+
+/// Satu notifikasi di riwayat (Notifications di status bar).
+#[derive(Clone, Debug)]
+pub struct NotificationRecord {
+    pub kind: ToastKind,
+    pub message: String,
+    pub at: std::time::SystemTime,
+}
+
 #[derive(Default)]
 pub struct ToastManager {
     toasts: Vec<Toast>,
+    /// Riwayat, terbaru di depan.
+    history: std::collections::VecDeque<NotificationRecord>,
+    unread: usize,
+    last_recorded: Option<(ToastKind, String, Instant)>,
     /// Kunci pesan yang sudah pernah ditampilkan lewat `*_once` di sesi ini.
     reported_once: std::collections::HashSet<String>,
 }
@@ -91,11 +108,50 @@ impl ToastManager {
         self.toasts.iter().map(|t| t.message.as_str()).collect()
     }
 
+    /// Riwayat notifikasi sesi ini, terbaru dulu.
+    pub fn history(&self) -> impl Iterator<Item = &NotificationRecord> {
+        self.history.iter()
+    }
+
+    /// Jumlah notifikasi yang belum dilihat di panel Notifications.
+    pub fn unread(&self) -> usize {
+        self.unread
+    }
+
+    pub fn mark_all_read(&mut self) {
+        self.unread = 0;
+    }
+
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+        self.unread = 0;
+    }
+
+    fn record(&mut self, kind: ToastKind, message: &str) {
+        let now = Instant::now();
+        if let Some((k, m, at)) = &self.last_recorded
+            && *k == kind
+            && m == message
+            && now.duration_since(*at) < HISTORY_DEDUP
+        {
+            return;
+        }
+        self.last_recorded = Some((kind, message.to_string(), now));
+        self.history.push_front(NotificationRecord {
+            kind,
+            message: message.to_string(),
+            at: std::time::SystemTime::now(),
+        });
+        self.history.truncate(HISTORY_CAP);
+        self.unread = (self.unread + 1).min(HISTORY_CAP);
+    }
+
     pub fn push(&mut self, kind: ToastKind, message: impl Into<String>) {
         let message = message.into();
         if message.trim().is_empty() {
             return;
         }
+        self.record(kind, &message);
         // De-duplicate identical messages that are already visible (avoids
         // spamming the same error every frame from a polling loop).
         if self
@@ -226,5 +282,34 @@ impl ToastManager {
         {
             self.toasts.remove(idx);
         }
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn history_keeps_newest_first_and_caps() {
+        let mut m = ToastManager::default();
+        for i in 0..205 {
+            m.info(format!("message {i}"));
+        }
+        assert_eq!(m.history().count(), 200);
+        assert_eq!(m.history().next().unwrap().message, "message 204");
+        assert_eq!(m.unread(), 200);
+        m.mark_all_read();
+        assert_eq!(m.unread(), 0);
+        m.warning("later");
+        assert_eq!(m.unread(), 1);
+    }
+
+    #[test]
+    fn repeated_message_within_two_seconds_is_recorded_once() {
+        let mut m = ToastManager::default();
+        for _ in 0..3 {
+            m.error("same failure");
+        }
+        assert_eq!(m.history().count(), 1);
     }
 }

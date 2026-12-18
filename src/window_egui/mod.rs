@@ -60,6 +60,7 @@ pub mod integration_test_ui;
 mod mongo_sample_jobs;
 pub mod multi_compare_jobs;
 pub mod multi_compare_ui;
+mod notification_center;
 pub mod notifications;
 pub mod pagination;
 mod persist_notices;
