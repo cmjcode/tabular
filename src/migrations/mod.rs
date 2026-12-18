@@ -6,6 +6,8 @@
 
 pub mod files;
 pub mod history;
+pub mod status;
 
 pub use files::{MIGRATIONS_DIR, MigrationError, MigrationFile, migrations_root};
 pub use history::{AppliedRow, HISTORY_TABLE};
+pub use status::{MigrationState, MigrationStatus, StatusReport};
