@@ -16,6 +16,10 @@ use eframe::egui;
 pub enum DiagramCommand {
     Undo,
     Redo,
+    /// Pilih semua tabel (kecuali tabel link).
+    SelectAll,
+    /// Kosongkan seleksi tabel.
+    ClearSelection,
 }
 
 /// Hasil menerapkan perintah.
@@ -46,6 +50,19 @@ pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, _view_size: egui::Ve
             } else {
                 Applied::NotApplicable("Nothing to redo")
             }
+        }
+        DiagramCommand::SelectAll => {
+            state.selected_nodes = state
+                .nodes
+                .iter()
+                .filter(|n| !crate::diagram_links::is_linked_id(&n.id))
+                .map(|n| n.id.clone())
+                .collect();
+            Applied::Done
+        }
+        DiagramCommand::ClearSelection => {
+            state.selected_nodes.clear();
+            Applied::Done
         }
     };
     state.history = history;
@@ -90,6 +107,30 @@ mod tests {
             from_palette_key("Diagram: Redo"),
             Some(DiagramCommand::Redo)
         );
+    }
+
+    #[test]
+    fn select_all_skips_linked_and_clear_empties() {
+        let mut state = DiagramState::default();
+        for id in ["a", "b", "lnk_abcd1234::users"] {
+            state.nodes.push(DiagramNode {
+                id: id.into(),
+                ..Default::default()
+            });
+        }
+        let size = egui::vec2(800.0, 600.0);
+        assert_eq!(
+            apply(&mut state, DiagramCommand::SelectAll, size),
+            Applied::Done
+        );
+        let ids: Vec<&str> = state.selected_nodes.iter().map(String::as_str).collect();
+        assert_eq!(ids, ["a", "b"]);
+        assert!(!state.save_requested, "selection is not a document change");
+        assert_eq!(
+            apply(&mut state, DiagramCommand::ClearSelection, size),
+            Applied::Done
+        );
+        assert!(state.selected_nodes.is_empty());
     }
 
     #[test]

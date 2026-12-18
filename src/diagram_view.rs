@@ -1155,6 +1155,8 @@ pub fn render_diagram(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<Dia
 fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<DiagramAction> {
     // Diisi ulang oleh search box bila tampil dan fokus.
     state.search_focused = false;
+    // Buang id seleksi yang tabelnya sudah hilang (dihapus, undo, sinkron ulang).
+    crate::diagram_selection::prune(&mut state.selected_nodes, &state.nodes);
     let frame_start = std::time::Instant::now();
     let mut action: Option<DiagramAction> = None;
     // API rail: panel kiri berskala layar. Digambar lebih dulu supaya kanvas
@@ -1191,11 +1193,41 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
         egui::Sense::click_and_drag(),
     );
 
-    // Pan with middle mouse or drag on background
-    if response.dragged() {
-        state.pan += response.drag_delta();
-        state.view_anim = None;
+    // Shift+drag di latar menggambar kotak seleksi (marquee) dalam koordinat
+    // diagram; drag biasa menggeser kanvas (pan).
+    let screen_to_diagram =
+        |p: egui::Pos2, pan: egui::Vec2, zoom: f32| ((p - rect.min - pan) / zoom).to_pos2();
+    if response.drag_started()
+        && !state.hand_tool
+        && ui.input(|i| i.modifiers.shift && !i.key_down(egui::Key::Space))
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+    {
+        let o = screen_to_diagram(origin, state.pan, state.zoom);
+        state.marquee = Some((o, o));
     }
+    if response.dragged() {
+        if let Some((_, end)) = state.marquee.as_mut() {
+            if let Some(p) = response.interact_pointer_pos() {
+                *end = screen_to_diagram(p, state.pan, state.zoom);
+            }
+        } else {
+            state.pan += response.drag_delta();
+            state.view_anim = None;
+        }
+    }
+    if response.drag_stopped()
+        && let Some((a, b)) = state.marquee.take()
+    {
+        let hits =
+            crate::diagram_selection::nodes_in_rect(&state.nodes, egui::Rect::from_two_pos(a, b));
+        // Shift saat dilepas menambah ke seleksi yang ada.
+        if !ui.input(|i| i.modifiers.shift) {
+            state.selected_nodes.clear();
+        }
+        state.selected_nodes.extend(hits);
+    }
+    // Klik latar kosong (bukan tabel/edge di atasnya) mengosongkan seleksi tabel.
+    let background_clicked = response.clicked();
     // Klik latar kosong menghentikan animasi aliran data dan pemutaran, tapi
     // flow card terpilih tetap tampil sampai Esc atau endpoint-nya diklik
     // lagi di rail.
@@ -1324,6 +1356,8 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                 key_command = Some(DiagramCommand::Redo);
             } else if i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z) {
                 key_command = Some(DiagramCommand::Undo);
+            } else if i.consume_key(egui::Modifiers::COMMAND, egui::Key::A) {
+                key_command = Some(DiagramCommand::SelectAll);
             }
         }
         // Toggle Hand Tool (H) & Switch to Select (V / Esc)
@@ -1337,6 +1371,8 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
             }
             // Esc juga keluar dari mode fokus dan menghentikan aliran data.
             if esc {
+                state.selected_nodes.clear();
+                state.marquee = None;
                 state.focus_table = None;
                 state.focus_group = None;
                 state.flow_anim = None;
@@ -2272,6 +2308,8 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
     let mut drag_stopped_node_id: Option<String> = None;
     let mut node_clicked = false;
     let mut column_clicked_request: Option<(String, String)> = None;
+    // Klik tabel: (id, Cmd ditahan) diterapkan ke seleksi setelah loop.
+    let mut click_select: Option<(String, bool)> = None;
 
     // Snapshot nodes untuk deteksi tabrakan, hanya saat ada node di-drag
     // (clone penuh tiap frame mahal untuk diagram besar).
@@ -2364,6 +2402,7 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
 
         if !is_hand_mode && node_response.clicked() {
             node_clicked = true;
+            click_select = Some((node.id.clone(), ui.input(|i| i.modifiers.command)));
         }
         // Double-click judul tabel: pusatkan & zoom, lalu animasikan relasinya.
         if !is_hand_mode
@@ -2636,6 +2675,14 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
             egui::Stroke::new(border_width, border_color),
             egui::StrokeKind::Middle,
         );
+        if state.selected_nodes.contains(&node.id) {
+            ui.painter().rect_stroke(
+                node_rect.expand(3.0 * scale),
+                6.0 * scale,
+                egui::Stroke::new(2.0, ui.visuals().selection.stroke.color),
+                egui::StrokeKind::Outside,
+            );
+        }
 
         let is_dimmed = focus_set
             .as_ref()
@@ -3150,6 +3197,19 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
             state.selected_virtual = None;
         }
     }
+    if background_clicked && !node_clicked {
+        state.selected_nodes.clear();
+    }
+    if let Some((id, toggle)) = click_select {
+        if toggle {
+            crate::diagram_selection::toggle(&mut state.selected_nodes, &id);
+        } else {
+            state.selected_nodes.clear();
+            state.selected_nodes.insert(id);
+        }
+        // Tabel link tidak bisa dipilih.
+        crate::diagram_selection::prune(&mut state.selected_nodes, &state.nodes);
+    }
 
     if let Some(req) = column_clicked_request {
         if req.0.is_empty() {
@@ -3194,10 +3254,18 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
         remove_virtual(state, idx);
     }
 
-    if let Some(id) = dragging_node_id
-        && let Some(node) = state.nodes.iter_mut().find(|n| n.id == id)
-    {
-        node.pos += drag_delta / scale;
+    if let Some(id) = dragging_node_id {
+        // Tabel yang di-drag bagian dari seleksi: semua tabel terpilih ikut
+        // bergeser (tabel link tidak). Selain itu seleksi diganti tabel ini.
+        if !state.selected_nodes.contains(&id) {
+            state.selected_nodes.clear();
+            state.selected_nodes.insert(id);
+        }
+        crate::diagram_selection::move_selected(
+            &mut state.nodes,
+            &state.selected_nodes,
+            drag_delta / scale,
+        );
     }
 
     if let Some(id) = drag_stopped_node_id {
@@ -3205,6 +3273,15 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
             resolve_all_overlaps(&mut state.nodes, 20.0, Some(&id));
         }
         state.save_requested = true;
+    }
+
+    if let Some((a, b)) = state.marquee {
+        let r = egui::Rect::from_two_pos(to_screen(a), to_screen(b));
+        let sel = ui.visuals().selection;
+        ui.painter()
+            .rect_filled(r, 0.0, sel.bg_fill.gamma_multiply(0.15));
+        ui.painter()
+            .rect_stroke(r, 0.0, sel.stroke, egui::StrokeKind::Inside);
     }
 
     if !flow_frame.rects.is_empty() {
@@ -9716,6 +9793,295 @@ mod tests {
         history_step(&ctx, &mut state, 3.0, vec![]);
         assert!(state.pending_commands.is_empty());
         assert_eq!(state.nodes[0].pos, start);
+    }
+
+    // ---- Seleksi banyak tabel di kanvas (gelombang 5B) ----
+
+    const SEL_LINKED: &str = "lnk_abcd1234::users";
+
+    /// Tiga tabel host (a, b, c) dan satu tabel link di kanan.
+    fn selection_fixture() -> DiagramState {
+        let mut state = DiagramState {
+            prevent_overlap: false,
+            ..Default::default()
+        };
+        for (id, x, y) in [
+            ("a", 100.0, 100.0),
+            ("b", 400.0, 100.0),
+            ("c", 100.0, 400.0),
+            (SEL_LINKED, 700.0, 100.0),
+        ] {
+            state.nodes.push(DiagramNode {
+                id: id.into(),
+                title: id.into(),
+                pos: egui::pos2(x, y),
+                columns: vec!["id".into()],
+                ..Default::default()
+            });
+        }
+        state
+    }
+
+    /// Satu frame kanvas dengan modifier keyboard yang sedang ditahan.
+    fn sel_step(
+        ctx: &egui::Context,
+        state: &mut DiagramState,
+        t: f64,
+        events: Vec<egui::Event>,
+        modifiers: egui::Modifiers,
+    ) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 1000.0),
+            )),
+            time: Some(t),
+            // Modifier yang ditahan dikirim sebagai event, seperti backend.
+            events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
+                .chain(events)
+                .collect(),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            render_diagram(ui, state);
+        });
+        out.textures_delta.clear();
+    }
+
+    /// Penggerak pointer untuk tes seleksi: klik dan drag dalam koordinat diagram.
+    struct SelDriver {
+        ctx: egui::Context,
+        origin: egui::Pos2,
+        t: f64,
+    }
+
+    impl SelDriver {
+        fn new(state: &mut DiagramState) -> Self {
+            let ctx = egui::Context::default();
+            canvas_origin(&ctx, state);
+            let origin = canvas_origin(&ctx, state);
+            Self {
+                ctx,
+                origin,
+                t: 1.0,
+            }
+        }
+
+        fn screen(&self, state: &DiagramState, world: egui::Pos2) -> egui::Pos2 {
+            self.origin + state.pan + world.to_vec2() * state.zoom
+        }
+
+        /// Titik di header tabel `id` (layar).
+        fn on_node(&self, state: &DiagramState, id: &str) -> egui::Pos2 {
+            let n = state.nodes.iter().find(|n| n.id == id).expect("node");
+            self.screen(state, n.pos + egui::vec2(n.size.x / 2.0, 10.0))
+        }
+
+        fn frame(
+            &mut self,
+            state: &mut DiagramState,
+            events: Vec<egui::Event>,
+            m: egui::Modifiers,
+        ) {
+            self.t += 0.05;
+            sel_step(&self.ctx, state, self.t, events, m);
+        }
+
+        fn button(pos: egui::Pos2, pressed: bool, m: egui::Modifiers) -> egui::Event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: m,
+            }
+        }
+
+        fn click(&mut self, state: &mut DiagramState, p: egui::Pos2, m: egui::Modifiers) {
+            self.frame(state, vec![egui::Event::PointerMoved(p)], m);
+            self.frame(state, vec![Self::button(p, true, m)], m);
+            self.frame(state, vec![Self::button(p, false, m)], m);
+            self.frame(state, vec![], m);
+        }
+
+        fn drag(
+            &mut self,
+            state: &mut DiagramState,
+            from: egui::Pos2,
+            to: egui::Pos2,
+            m: egui::Modifiers,
+        ) {
+            self.frame(state, vec![egui::Event::PointerMoved(from)], m);
+            self.frame(state, vec![Self::button(from, true, m)], m);
+            let mid = from + (to - from) / 2.0;
+            self.frame(state, vec![egui::Event::PointerMoved(mid)], m);
+            self.frame(state, vec![egui::Event::PointerMoved(to)], m);
+            self.frame(state, vec![Self::button(to, false, m)], m);
+        }
+    }
+
+    fn sel_ids(list: &[&str]) -> std::collections::BTreeSet<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn click_selects_one_table() {
+        let mut state = selection_fixture();
+        let mut d = SelDriver::new(&mut state);
+        let p = d.on_node(&state, "b");
+        d.click(&mut state, p, egui::Modifiers::NONE);
+        assert_eq!(state.selected_nodes, sel_ids(&["b"]));
+        let p = d.on_node(&state, "a");
+        d.click(&mut state, p, egui::Modifiers::NONE);
+        assert_eq!(state.selected_nodes, sel_ids(&["a"]));
+        // Klik tabel link tidak memilihnya (tabel link tidak bisa dipilih).
+        let p = d.on_node(&state, SEL_LINKED);
+        d.click(&mut state, p, egui::Modifiers::NONE);
+        assert!(state.selected_nodes.is_empty());
+    }
+
+    #[test]
+    fn cmd_click_toggles_selection() {
+        let mut state = selection_fixture();
+        let mut d = SelDriver::new(&mut state);
+        let (pa, pb) = (d.on_node(&state, "a"), d.on_node(&state, "b"));
+        d.click(&mut state, pa, egui::Modifiers::NONE);
+        d.click(&mut state, pb, egui::Modifiers::COMMAND);
+        assert_eq!(state.selected_nodes, sel_ids(&["a", "b"]));
+        d.click(&mut state, pa, egui::Modifiers::COMMAND);
+        assert_eq!(state.selected_nodes, sel_ids(&["b"]));
+    }
+
+    #[test]
+    fn shift_drag_on_background_selects_tables_in_rect() {
+        let mut state = selection_fixture();
+        let mut d = SelDriver::new(&mut state);
+        let pan = state.pan;
+        // Dari kanan bawah (kosong) ke kiri atas: mencakup a, b, c dan
+        // tabel link, tapi tabel link tidak ikut terpilih.
+        let from = d.screen(&state, egui::pos2(760.0, 600.0));
+        let to = d.screen(&state, egui::pos2(50.0, 50.0));
+        d.drag(&mut state, from, to, egui::Modifiers::SHIFT);
+        assert_eq!(state.pan, pan, "marquee must not pan");
+        assert!(state.marquee.is_none());
+        assert_eq!(state.selected_nodes, sel_ids(&["a", "b", "c"]));
+    }
+
+    #[test]
+    fn plain_drag_on_background_still_pans() {
+        let mut state = selection_fixture();
+        let mut d = SelDriver::new(&mut state);
+        let pan = state.pan;
+        let from = d.screen(&state, egui::pos2(760.0, 600.0));
+        let to = from + egui::vec2(-100.0, -50.0);
+        d.drag(&mut state, from, to, egui::Modifiers::NONE);
+        assert_eq!(state.pan, pan + egui::vec2(-100.0, -50.0));
+        assert!(state.selected_nodes.is_empty());
+        assert!(state.marquee.is_none());
+    }
+
+    #[test]
+    fn drag_moves_selection_except_linked() {
+        let mut state = selection_fixture();
+        let mut d = SelDriver::new(&mut state);
+        let start: Vec<egui::Pos2> = state.nodes.iter().map(|n| n.pos).collect();
+        state.selected_nodes = sel_ids(&["a", "b"]);
+        let from = d.on_node(&state, "a");
+        state.save_requested = false;
+        d.drag(
+            &mut state,
+            from,
+            from + egui::vec2(80.0, 0.0),
+            egui::Modifiers::NONE,
+        );
+        assert!(state.save_requested, "group move must request a save");
+        let dx = 80.0 / state.zoom;
+        assert_eq!(state.nodes[0].pos, start[0] + egui::vec2(dx, 0.0));
+        assert_eq!(state.nodes[1].pos, start[1] + egui::vec2(dx, 0.0));
+        assert_eq!(state.nodes[2].pos, start[2]);
+        assert_eq!(state.nodes[3].pos, start[3]);
+        assert_eq!(state.selected_nodes, sel_ids(&["a", "b"]));
+        // Satu langkah undo mengembalikan keduanya.
+        d.frame(&mut state, vec![], egui::Modifiers::NONE);
+        let mut history = std::mem::take(&mut state.history);
+        assert!(history.undo(&mut state));
+        assert_eq!(state.nodes[0].pos, start[0]);
+        assert_eq!(state.nodes[1].pos, start[1]);
+    }
+
+    #[test]
+    fn dragging_unselected_table_selects_only_it() {
+        let mut state = selection_fixture();
+        let mut d = SelDriver::new(&mut state);
+        let start_b = state.nodes[1].pos;
+        state.selected_nodes = sel_ids(&["a", "b"]);
+        let from = d.on_node(&state, "c");
+        d.drag(
+            &mut state,
+            from,
+            from + egui::vec2(60.0, 0.0),
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(state.selected_nodes, sel_ids(&["c"]));
+        assert_eq!(state.nodes[1].pos, start_b);
+    }
+
+    #[test]
+    fn shift_drag_on_table_still_drops_into_group() {
+        let mut state = selection_fixture();
+        state.groups.push(crate::models::structs::DiagramGroup {
+            id: "g".into(),
+            title: "Sales".into(),
+            color: egui::Color32::from_rgb(80, 120, 200),
+            manual_pos: None,
+            repo_url: None,
+        });
+        state.nodes[2].add_to_group("g".into());
+        let mut d = SelDriver::new(&mut state);
+        let pan = state.pan;
+        let from = d.on_node(&state, "a");
+        let c = &state.nodes[2];
+        let to = d.screen(&state, c.pos + c.size / 2.0);
+        d.drag(&mut state, from, to, egui::Modifiers::SHIFT);
+        assert!(state.nodes[0].group_ids.contains(&"g".to_string()));
+        assert_eq!(state.pan, pan);
+        assert!(state.marquee.is_none());
+    }
+
+    #[test]
+    fn cmd_a_selects_all_and_esc_clears() {
+        let mut state = selection_fixture();
+        let mut d = SelDriver::new(&mut state);
+        d.frame(
+            &mut state,
+            vec![cmd_key(egui::Key::A, egui::Modifiers::COMMAND)],
+            egui::Modifiers::COMMAND,
+        );
+        assert_eq!(state.selected_nodes, sel_ids(&["a", "b", "c"]));
+        d.frame(
+            &mut state,
+            vec![cmd_key(egui::Key::Escape, egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+        );
+        assert!(state.selected_nodes.is_empty());
+    }
+
+    #[test]
+    fn background_click_clears_selection() {
+        let mut state = selection_fixture();
+        let mut d = SelDriver::new(&mut state);
+        state.selected_nodes = sel_ids(&["a", "b"]);
+        let p = d.screen(&state, egui::pos2(760.0, 600.0));
+        d.click(&mut state, p, egui::Modifiers::NONE);
+        assert!(state.selected_nodes.is_empty());
+    }
+
+    #[test]
+    fn removed_table_is_pruned_from_selection() {
+        let mut state = selection_fixture();
+        let mut d = SelDriver::new(&mut state);
+        state.selected_nodes = sel_ids(&["a", "gone", SEL_LINKED]);
+        d.frame(&mut state, vec![], egui::Modifiers::NONE);
+        assert_eq!(state.selected_nodes, sel_ids(&["a"]));
     }
 
     /// Impor JSON juga mengganti link database (di luar dokumen undo), jadi
