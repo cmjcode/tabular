@@ -258,6 +258,9 @@ rmcp = { version = "3.6", features = [
        "client",
        "transport-child-process",
 ] }
+# Terminal tersemat (Wave 7B): PTY lintas OS + parser VT; keduanya MIT.
+portable-pty = "0.9"
+vt100 = "0.16"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["protected"] }
