@@ -100,9 +100,16 @@ jobs:
         options: >-
           --health-cmd "mysqladmin ping -proot"
           --health-interval 5s --health-timeout 5s --health-retries 30
+      mongo:
+        image: mongo:7
+        ports: ["27017:27017"]
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping: 1}).ok'"
+          --health-interval 5s --health-timeout 5s --health-retries 30
     env:
       TABULAR_TEST_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/tabular
       TABULAR_TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306/tabular
+      TABULAR_TEST_MONGO_URL: mongodb://127.0.0.1:27017
     steps:
       - uses: actions/checkout@v4
         with:
