@@ -2556,7 +2556,8 @@ fn auth_description(auth: &HttpAuthType) -> &'static str {
 
 /// Field secret dengan tombol mata untuk menampilkan/menyembunyikan isinya.
 fn secret_field(ui: &mut egui::Ui, id: &str, value: &mut String, hint: &str, width: f32) {
-    let reveal_id = egui::Id::new((id, "reveal"));
+    // Dicakup ke Ui pemanggil agar dua panel split tidak berbagi state.
+    let reveal_id = ui.id().with((id, "reveal"));
     let revealed = ui
         .ctx()
         .data(|d| d.get_temp::<bool>(reveal_id))

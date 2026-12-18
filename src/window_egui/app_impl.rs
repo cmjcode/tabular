@@ -3548,8 +3548,11 @@ impl Tabular {
                                             crate::session_restore::request_close_tabs_to_the_right(self, i);
                                             any_tab_action = true;
                                         }
-                                        if to_focus_secondary && let Some(s) = self.split.as_mut() {
-                                            s.focus = crate::window_egui::split_view::SplitPane::Secondary;
+                                        if to_focus_secondary && self.split.is_some() {
+                                            crate::window_egui::split_view::set_focus(
+                                                self,
+                                                crate::window_egui::split_view::SplitPane::Secondary,
+                                            );
                                             any_tab_action = true;
                                         }
                                         if let Some(id) = to_open_side {
@@ -3667,9 +3670,15 @@ impl Tabular {
                     );
                     // Kartu melayang konteks database (koneksi/database/schema) di pojok
                     // kanan atas area editor, tepat di bawah tab bar.
+                    // Dengan split, kartu dan panel History berhenti di tepi panel utama.
+                    let body_right = ui.max_rect().right()
+                        - crate::window_egui::split_view::main_pane_inset(
+                            self,
+                            ui.max_rect().width(),
+                        );
                     let db_context_rect = egui::Rect::from_min_max(
                         egui::pos2(bar_rect.left(), bar_rect.bottom()),
-                        ui.max_rect().right_bottom(),
+                        egui::pos2(body_right, ui.max_rect().bottom()),
                     );
                     if !crate::window_chrome::integrated_title_bar() {
                         crate::window_egui::db_context_bar::render(self, ui, db_context_rect, &metrics);
@@ -4893,6 +4902,8 @@ impl App for Tabular {
         // which is set when user clicks table cell and reset when clicking editor.
         // This avoids timing issues with egui focus state which updates AFTER render.
         let mut copy_shortcut_detected = false;
+        // Split view: grid di panel utama hanya menerima shortcut bila panel utama fokus.
+        let grid_keys = crate::window_egui::split_view::grid_has_keys(self);
 
         ctx.input(|i| {
             // Check for Copy event OR CMD+C key combo
@@ -4903,7 +4914,7 @@ impl App for Tabular {
             if copy_event || (cmd_held && key_c_pressed) {
                 // Only handle copy for table/structure based on recent click flag
                 // If table_recently_clicked=false, user is in editor, so let editor handle copy
-                if self.table_recently_clicked {
+                if self.table_recently_clicked && grid_keys {
                     copy_shortcut_detected = true;
                     debug!("📋 Copy shortcut detected for table! copy_event={}, cmd_held={}, key_c={}", 
                         copy_event, cmd_held, key_c_pressed);
@@ -4964,7 +4975,7 @@ impl App for Tabular {
             if !overlay_open && consume(ctx, &self.keymap, Action::ShowHover) {
                 editor::show_hover_info(self);
             }
-            if consume(ctx, &self.keymap, Action::Refresh) {
+            if grid_keys && consume(ctx, &self.keymap, Action::Refresh) {
                 match self.table_bottom_view {
                     models::structs::TableBottomView::Structure => {
                         self.request_structure_refresh = true;
@@ -5063,6 +5074,7 @@ impl App for Tabular {
                 && !self.show_theme_selector
                 && self.selected_cell.is_some()
                 && self.table_recently_clicked
+                && grid_keys
             {
                 let mut cell_changed = false;
                 let mut consumed_arrow = false; // track if we handled an arrow key so we can suppress editor reaction
@@ -5289,6 +5301,8 @@ impl App for Tabular {
                     self.show_command_palette = false;
                     self.command_palette_input.clear();
                     self.command_palette_selected_index = 0;
+                } else if !grid_keys {
+                    // Esc milik panel kanan (diagram/HTTP); grid panel utama tidak disentuh.
                 } else if self.grid_ext.close_topmost_overlay() {
                     // Dialog/overlay grid (review SQL, find, jump, picker) ditutup dulu.
                 } else if self.spreadsheet_state.editing_cell.is_some() {

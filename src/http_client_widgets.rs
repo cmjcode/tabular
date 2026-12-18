@@ -32,6 +32,8 @@ pub fn render_tab_strip(
     active: usize,
     right: impl FnOnce(&mut egui::Ui),
 ) -> Option<usize> {
+    // Id dicakup ke Ui pemanggil agar dua panel split tidak berbagi state.
+    let scope = ui.id();
     let ctx = ui.ctx().clone();
     let height = 34.0;
     let (row_rect, _) = ui.allocate_exact_size(
@@ -75,7 +77,7 @@ pub fn render_tab_strip(
         let resp = ui
             .interact(
                 tab_rect,
-                egui::Id::new((id_salt, "tab", i)),
+                scope.with((id_salt, "tab", i)),
                 egui::Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -496,6 +498,8 @@ pub fn render_kv_table(
     id_salt: &str,
     opts: &KvOptions<'_>,
 ) {
+    // Id dicakup ke Ui pemanggil agar dua panel split tidak berbagi state.
+    let scope = ui.id();
     let ctx = ui.ctx().clone();
     let is_touch = ui.spacing().interact_size.y >= 30.0;
     let row_h = if is_touch { 38.0 } else { 30.0 };
@@ -508,8 +512,8 @@ pub fn render_kv_table(
     ensure_trailing_empty_row(rows);
 
     // ── Toolbar: jumlah aktif + toggle bulk edit ──
-    let bulk_id = egui::Id::new((id_salt, "bulk"));
-    let bulk_text_id = egui::Id::new((id_salt, "bulk_text"));
+    let bulk_id = scope.with((id_salt, "bulk"));
+    let bulk_text_id = scope.with((id_salt, "bulk_text"));
     let mut bulk = ctx.data(|d| d.get_temp::<bool>(bulk_id)).unwrap_or(false);
     ui.horizontal(|ui| {
         let n = active_count(rows);
@@ -575,7 +579,7 @@ pub fn render_kv_table(
     let key_w = ((total_w - check_w - action_w) * 0.4).max(80.0);
     let value_w = (total_w - check_w - action_w - key_w).max(80.0);
 
-    let suggest_id = egui::Id::new((id_salt, "suggest"));
+    let suggest_id = scope.with((id_salt, "suggest"));
     let mut focused_key: Option<(usize, egui::Rect)> = None;
     let mut to_remove: Vec<usize> = Vec::new();
     let last = rows.len().saturating_sub(1);
@@ -680,7 +684,7 @@ pub fn render_kv_table(
                 }
 
                 let sensitive = opts.mask_sensitive && is_sensitive_key(key);
-                let reveal_id = egui::Id::new((id_salt, idx, "reveal"));
+                let reveal_id = scope.with((id_salt, idx, "reveal"));
                 let revealed = ctx.data(|d| d.get_temp::<bool>(reveal_id)).unwrap_or(false);
                 let value_resp = ui.put(
                     value_rect.shrink2(egui::vec2(8.0, 3.0)),
@@ -1037,6 +1041,81 @@ pub fn error_hint(err: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dua tab strip dengan salt sama di dua panel (split view) harus punya
+    /// id sendiri-sendiri: klik di panel kiri hanya mengenai panel kiri.
+    #[test]
+    fn tab_strips_in_two_panes_do_not_share_ids() {
+        let ctx = egui::Context::default();
+        let items = [
+            TabItem {
+                label: "Params",
+                badge: None,
+                dot: false,
+            },
+            TabItem {
+                label: "Headers",
+                badge: None,
+                dot: false,
+            },
+        ];
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 200.0));
+        let click_at = egui::pos2(20.0, 17.0);
+        let frames: [Vec<egui::Event>; 3] = [
+            vec![egui::Event::PointerMoved(click_at)],
+            vec![egui::Event::PointerButton {
+                pos: click_at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: click_at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ];
+        let mut left_clicked = None;
+        let mut right_clicked = None;
+        for events in frames {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let halves = [
+                    (
+                        egui::Rect::from_min_max(screen.min, egui::pos2(400.0, 200.0)),
+                        "L",
+                    ),
+                    (
+                        egui::Rect::from_min_max(egui::pos2(400.0, 0.0), screen.max),
+                        "R",
+                    ),
+                ];
+                for (rect, name) in halves {
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id(egui::Id::new(name))
+                            .max_rect(rect),
+                    );
+                    let hit = render_tab_strip(&mut child, "http_request_tabs", &items, 0, |_| {});
+                    if hit.is_some() {
+                        if name == "L" {
+                            left_clicked = hit;
+                        } else {
+                            right_clicked = hit;
+                        }
+                    }
+                }
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(left_clicked, Some(0));
+        assert_eq!(right_clicked, None);
+    }
 
     fn row(k: &str, v: &str, en: bool) -> (String, String, bool) {
         (k.to_string(), v.to_string(), en)

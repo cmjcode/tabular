@@ -221,6 +221,45 @@ pub(crate) fn split_keyboard_events(
     })
 }
 
+/// Builder Ui panel; id eksplisit per panel agar id widget tidak ikut urutan render.
+pub(crate) fn pane_builder(parent: egui::Id, pane: SplitPane, rect: egui::Rect) -> egui::UiBuilder {
+    let salt = match pane {
+        SplitPane::Primary => "split_primary",
+        SplitPane::Secondary => "split_secondary_pane",
+    };
+    egui::UiBuilder::new().id(parent.with(salt)).max_rect(rect)
+}
+
+/// Grid hasil (panel utama) menerima shortcut keyboardnya hanya bila panel utama fokus.
+pub(crate) fn grid_has_keys(t: &Tabular) -> bool {
+    t.split
+        .as_ref()
+        .is_none_or(|s| s.focus == SplitPane::Primary || secondary_index(t).is_none())
+}
+
+/// Pindahkan fokus panel. Ke panel kanan: tanda "tabel baru diklik" dihapus
+/// agar panah dan Cmd+C tidak lagi menyasar grid di panel utama.
+pub(crate) fn set_focus(t: &mut Tabular, pane: SplitPane) {
+    if let Some(s) = t.split.as_mut() {
+        s.focus = pane;
+        if pane == SplitPane::Secondary {
+            t.table_recently_clicked = false;
+        }
+    }
+}
+
+/// Lebar yang dipakai panel kanan + pemisah, dihitung dari state frame ini.
+pub(crate) fn main_pane_inset(t: &Tabular, full_width: f32) -> f32 {
+    match (&t.split, secondary_index(t)) {
+        (Some(split), Some(_)) => full_width - main_pane_width(full_width, split.ratio),
+        _ => 0.0,
+    }
+}
+
+fn main_pane_width(full_width: f32, ratio: f32) -> f32 {
+    ((full_width - DIVIDER_W) * ratio).max(0.0)
+}
+
 const DIVIDER_W: f32 = 6.0;
 const HEADER_H: f32 = 24.0;
 
@@ -233,7 +272,7 @@ pub(crate) fn render_body(t: &mut Tabular, ui: &mut egui::Ui) {
         return;
     };
     let full = ui.available_rect_before_wrap();
-    let left_w = ((full.width() - DIVIDER_W) * split.ratio).max(0.0);
+    let left_w = main_pane_width(full.width(), split.ratio);
     let left = egui::Rect::from_min_size(full.min, egui::vec2(left_w, full.height()));
     let divider = egui::Rect::from_min_size(
         egui::pos2(left.right(), full.top()),
@@ -249,11 +288,11 @@ pub(crate) fn render_body(t: &mut Tabular, ui: &mut egui::Ui) {
             .then(|| i.pointer.interact_pos())
             .flatten()
     });
-    if let (Some(p), Some(s)) = (press, t.split.as_mut()) {
+    if let Some(p) = press {
         if left.contains(p) {
-            s.focus = SplitPane::Primary;
+            set_focus(t, SplitPane::Primary);
         } else if right.contains(p) {
-            s.focus = SplitPane::Secondary;
+            set_focus(t, SplitPane::Secondary);
         }
     }
     render_divider(t, ui, full, divider);
@@ -278,7 +317,7 @@ pub(crate) fn render_body(t: &mut Tabular, ui: &mut egui::Ui) {
         } else {
             right
         };
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        let mut child = ui.new_child(pane_builder(ui.id(), pane, rect));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         match pane {
             SplitPane::Primary => t.render_tab_body(&mut child),
@@ -475,13 +514,9 @@ pub(crate) fn close_split(t: &mut Tabular) {
 /// Perintah "View: Focus Other Pane".
 pub(crate) fn focus_other_pane(t: &mut Tabular) {
     prune(t);
-    match t.split.as_mut() {
-        Some(s) => {
-            s.focus = match s.focus {
-                SplitPane::Primary => SplitPane::Secondary,
-                SplitPane::Secondary => SplitPane::Primary,
-            }
-        }
+    match t.split.as_ref().map(|s| s.focus) {
+        Some(SplitPane::Primary) => set_focus(t, SplitPane::Secondary),
+        Some(SplitPane::Secondary) => set_focus(t, SplitPane::Primary),
         None => t.toasts.error("There is no split view to focus"),
     }
 }
@@ -671,6 +706,39 @@ pub(crate) mod tests {
         assert!(pick_split_target(&t.query_tabs, a, None).is_err());
     }
 
+    /// Id widget di panel tidak boleh berubah saat urutan render panel berubah,
+    /// kalau tidak klik pertama ke panel lain hilang.
+    #[test]
+    fn pane_widget_ids_do_not_depend_on_render_order() {
+        fn button_id(order: [SplitPane; 2]) -> egui::Id {
+            let ctx = egui::Context::default();
+            let mut id = None;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let rect = ui.max_rect();
+                for pane in order {
+                    let mut child = ui.new_child(pane_builder(ui.id(), pane, rect));
+                    let r = child.button("x");
+                    if pane == SplitPane::Secondary {
+                        id = Some(r.id);
+                    }
+                }
+            });
+            out.textures_delta.clear();
+            id.expect("tombol dirender")
+        }
+        assert_eq!(
+            button_id([SplitPane::Primary, SplitPane::Secondary]),
+            button_id([SplitPane::Secondary, SplitPane::Primary])
+        );
+    }
+
     #[test]
     fn held_events_are_only_keyboard_events() {
         use eframe::egui::{Event, Key, Modifiers, pos2};
@@ -703,6 +771,52 @@ pub(crate) mod tests {
         assert!(matches!(kept[0], Event::PointerMoved(_)));
         assert!(matches!(kept[1], Event::Zoom(_)));
         assert_eq!(kept.len(), 2);
+    }
+
+    /// Shortcut grid (panah, Cmd+C, Esc, Refresh) hanya untuk panel utama.
+    #[test]
+    fn grid_keys_follow_pane_focus() {
+        let mut t = fresh();
+        let sql = add(&mut t, Kind::Sql);
+        let http = add(&mut t, Kind::Http);
+        crate::editor::switch_to_tab(&mut t, sql);
+        assert!(grid_has_keys(&t));
+        t.split = Some(SplitView {
+            secondary_tab_id: t.query_tabs[http].id,
+            focus: SplitPane::Primary,
+            ratio: 0.5,
+        });
+        assert!(grid_has_keys(&t));
+        t.table_recently_clicked = true;
+        set_focus(&mut t, SplitPane::Secondary);
+        assert!(!grid_has_keys(&t));
+        assert!(
+            !t.table_recently_clicked,
+            "klik tabel lama tidak berlaku di panel kanan"
+        );
+        set_focus(&mut t, SplitPane::Primary);
+        assert!(grid_has_keys(&t));
+        focus_other_pane(&mut t);
+        assert_eq!(
+            t.split.as_ref().map(|s| s.focus),
+            Some(SplitPane::Secondary)
+        );
+    }
+
+    /// Kartu konteks DB dan panel History harus berhenti di tepi panel utama.
+    #[test]
+    fn main_pane_inset_follows_split() {
+        let mut t = fresh();
+        let sql = add(&mut t, Kind::Sql);
+        let http = add(&mut t, Kind::Http);
+        crate::editor::switch_to_tab(&mut t, sql);
+        assert_eq!(main_pane_inset(&t, 1006.0), 0.0);
+        t.split = Some(SplitView {
+            secondary_tab_id: t.query_tabs[http].id,
+            focus: SplitPane::Primary,
+            ratio: 0.5,
+        });
+        assert_eq!(main_pane_inset(&t, 1006.0), 506.0);
     }
 
     #[test]
