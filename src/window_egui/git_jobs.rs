@@ -13,7 +13,7 @@
 //! `QueryTab` harus `Clone`; hal runtime (stream AI, handle pembatalan, cache
 //! markdown, data Git Graph) disimpan di [`GitUiState`] per id tab.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -30,6 +30,7 @@ use crate::git::graph::GraphRow;
 use crate::git::history::DiffRange;
 use crate::git::history_ops::RepoState;
 use crate::git::log::CommitInfo;
+use crate::git::patch::{FilePatch, LineSel, PartialBlock};
 use crate::git::repos::{GitRepoStore, LinkKind, LinkSource, RepoEntry, RepoPrefs};
 use crate::git::review::insights::{InsightsInput, ReviewConnection, ReviewInsights};
 use crate::git::review::{
@@ -129,6 +130,17 @@ pub struct GitTabState {
     pub show_insights: bool,
     /// Pembatalan job insights yang sedang berjalan.
     pub insights_cancel: Arc<AtomicBool>,
+    /// Teks diff mentah yang sedang ditampilkan (dibandingkan ulang sebelum
+    /// stage/unstage/discard parsial).
+    pub raw_patch: String,
+    /// Model hunk dari `raw_patch` (file pertama).
+    pub file_patch: Option<Arc<FilePatch>>,
+    /// Baris +/- yang dipilih pengguna.
+    pub selection: BTreeSet<LineSel>,
+    /// Titik awal shift-click.
+    pub sel_anchor: Option<LineSel>,
+    /// Alasan diff ini tidak bisa di-stage per baris.
+    pub partial_block: Option<PartialBlock>,
 }
 
 impl GitTabState {
@@ -158,6 +170,11 @@ impl GitTabState {
             insights_error: None,
             show_insights: true,
             insights_cancel: Arc::new(AtomicBool::new(false)),
+            raw_patch: String::new(),
+            file_patch: None,
+            selection: BTreeSet::new(),
+            sel_anchor: None,
+            partial_block: None,
         }
     }
 
@@ -172,12 +189,34 @@ impl GitTabState {
 
     pub(crate) fn set_patch(&mut self, patch: &str) {
         self.binary = diff::is_binary_patch(patch);
+        let files = FilePatch::parse(patch);
         self.rows = if self.binary {
             Vec::new()
         } else {
             diff::parse_patch(patch)
         };
         self.show_all_rows = false;
+        self.raw_patch = patch.to_string();
+        self.file_patch = files.into_iter().next().map(Arc::new);
+        self.selection.clear();
+        self.sel_anchor = None;
+        let renamed = self.file_patch.as_ref().is_some_and(|p| p.is_rename());
+        if diff::is_combined(patch) {
+            // Diff konflik tidak bisa dipilih per baris.
+            self.file_patch = None;
+        }
+        self.partial_block = match &self.view {
+            GitView::FileDiff { source, .. } => match source {
+                DiffSource::Untracked => Some(PartialBlock::Untracked),
+                _ if self.binary => Some(PartialBlock::Binary),
+                DiffSource::Staged if renamed => Some(PartialBlock::Rename),
+                // Teks diff dibaca lossy; karakter pengganti berarti file
+                // bukan UTF-8 sehingga patch parsial tidak akan cocok.
+                _ if patch.contains('\u{FFFD}') => Some(PartialBlock::NotUtf8),
+                _ => None,
+            },
+            _ => None,
+        };
     }
 }
 

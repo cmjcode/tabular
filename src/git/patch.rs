@@ -31,6 +31,8 @@ pub struct Hunk {
     pub new_len: u32,
     /// Teks setelah `@@` kedua (mis. `" fn z"`), boleh kosong.
     pub section: String,
+    /// Baris header `@@ ... @@` asli, untuk tampilan.
+    pub raw_header: String,
     pub lines: Vec<HunkLine>,
 }
 
@@ -107,6 +109,7 @@ fn parse_hunk_header(line: &str) -> Option<Hunk> {
         new_start,
         new_len,
         section,
+        raw_header: line.to_string(),
         lines: Vec::new(),
     })
 }

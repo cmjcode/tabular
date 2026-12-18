@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use super::patch::{FilePatch, LineKind};
 use super::{GitError, cli};
 
 /// File untracked lebih besar dari ini tidak ditampilkan isinya.
@@ -27,6 +28,11 @@ pub struct DiffRow {
     pub left: Option<String>,
     pub right_num: Option<u32>,
     pub right: Option<String>,
+    /// Indeks hunk di [`FilePatch::hunks`]; `None` pada baris header hunk.
+    pub hunk: Option<usize>,
+    /// Indeks baris kiri/kanan di `Hunk::lines`; `None` bila sisi itu kosong.
+    pub left_line: Option<usize>,
+    pub right_line: Option<usize>,
 }
 
 /// Ringkasan jumlah baris di patch.
@@ -51,6 +57,92 @@ pub fn is_binary_patch(patch: &str) -> bool {
         .any(|l| l.starts_with("Binary files ") || l == "GIT binary patch")
 }
 
+/// Baris side-by-side satu file patch. Blok hapus/tambah yang berurutan
+/// dipasangkan baris demi baris.
+pub fn rows_of(p: &FilePatch) -> Vec<DiffRow> {
+    let mut out = Vec::new();
+    for (h, hunk) in p.hunks.iter().enumerate() {
+        out.push(DiffRow {
+            kind: RowKind::Hunk,
+            hunk_header: hunk.raw_header.clone(),
+            left_num: None,
+            left: None,
+            right_num: None,
+            right: None,
+            hunk: None,
+            left_line: None,
+            right_line: None,
+        });
+        let mut old_num = hunk.old_start.saturating_sub(1);
+        let mut new_num = hunk.new_start.saturating_sub(1);
+        let lines = &hunk.lines;
+        let mut i = 0;
+        while i < lines.len() {
+            if lines[i].kind == LineKind::Context {
+                old_num += 1;
+                new_num += 1;
+                out.push(DiffRow {
+                    kind: RowKind::Context,
+                    hunk_header: String::new(),
+                    left_num: Some(old_num),
+                    left: Some(lines[i].text.clone()),
+                    right_num: Some(new_num),
+                    right: Some(lines[i].text.clone()),
+                    hunk: Some(h),
+                    left_line: Some(i),
+                    right_line: Some(i),
+                });
+                i += 1;
+                continue;
+            }
+            let mut removes: Vec<(u32, usize)> = Vec::new();
+            let mut adds: Vec<(u32, usize)> = Vec::new();
+            while i < lines.len() && lines[i].kind != LineKind::Context {
+                if lines[i].kind == LineKind::Removed {
+                    old_num += 1;
+                    removes.push((old_num, i));
+                } else {
+                    new_num += 1;
+                    adds.push((new_num, i));
+                }
+                i += 1;
+            }
+            for j in 0..removes.len().max(adds.len()) {
+                let rem = removes.get(j);
+                let add = adds.get(j);
+                out.push(DiffRow {
+                    kind: RowKind::Change,
+                    hunk_header: String::new(),
+                    left_num: rem.map(|r| r.0),
+                    left: rem.map(|r| lines[r.1].text.clone()),
+                    right_num: add.map(|a| a.0),
+                    right: add.map(|a| lines[a.1].text.clone()),
+                    hunk: Some(h),
+                    left_line: rem.map(|r| r.1),
+                    right_line: add.map(|a| a.1),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Ubah patch unified menjadi baris side-by-side. Header file (`diff --git`,
+/// `index`, `---`, `+++`) dilewati.
+pub fn parse_patch(patch: &str) -> Vec<DiffRow> {
+    if is_combined(patch) {
+        return parse_combined(patch);
+    }
+    FilePatch::parse(patch).iter().flat_map(rows_of).collect()
+}
+
+/// Diff gabungan (file konflik): `diff --cc` atau header hunk `@@@`.
+pub fn is_combined(patch: &str) -> bool {
+    patch
+        .split('\n')
+        .any(|l| l.starts_with("diff --cc ") || l.starts_with("@@@ "))
+}
+
 fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
     // @@ -12,5 +12,7 @@ fn x
     let rest = line.strip_prefix("@@ -")?;
@@ -60,9 +152,10 @@ fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
     Some((start(old)?, start(new)?))
 }
 
-/// Ubah patch unified menjadi baris side-by-side. Header file (`diff --git`,
-/// `index`, `---`, `+++`) dilewati; blok hapus/tambah dipasangkan berurutan.
-pub fn parse_patch(patch: &str) -> Vec<DiffRow> {
+/// Parser lama berbasis baris untuk diff gabungan (`diff --cc`, header
+/// `@@@`) dari file konflik, yang tidak dimodelkan [`FilePatch`]. Satu kolom
+/// prefiks dibuang seperti sebelumnya.
+fn parse_combined(patch: &str) -> Vec<DiffRow> {
     let lines: Vec<&str> = patch.lines().collect();
     let mut out = Vec::new();
     let (mut old_num, mut new_num) = (0u32, 0u32);
@@ -83,6 +176,9 @@ pub fn parse_patch(patch: &str) -> Vec<DiffRow> {
                 left: None,
                 right_num: None,
                 right: None,
+                hunk: None,
+                left_line: None,
+                right_line: None,
             });
             i += 1;
             continue;
@@ -120,6 +216,9 @@ pub fn parse_patch(patch: &str) -> Vec<DiffRow> {
                     left: rem.map(|r| r.1.to_string()),
                     right_num: add.map(|a| a.0),
                     right: add.map(|a| a.1.to_string()),
+                    hunk: None,
+                    left_line: None,
+                    right_line: None,
                 });
             }
             continue;
@@ -134,6 +233,9 @@ pub fn parse_patch(patch: &str) -> Vec<DiffRow> {
                 left: Some(t.to_string()),
                 right_num: Some(new_num),
                 right: Some(t.to_string()),
+                hunk: None,
+                left_line: None,
+                right_line: None,
             });
         }
         i += 1;
@@ -295,6 +397,38 @@ mod tests {
         assert_eq!(rows[8].right, None);
         // Header `---`/`+++` di luar hunk tidak dihitung sebagai baris.
         assert_eq!(rows.len(), 9);
+    }
+
+    #[test]
+    fn rows_carry_hunk_and_line_indexes() {
+        let rows = parse_patch(PATCH);
+        assert_eq!(rows[0].hunk, None);
+        assert_eq!(rows[2].left.as_deref(), Some("b"));
+        assert_eq!(rows[2].hunk, Some(0));
+        assert_eq!(rows[2].left_line, Some(1));
+        assert_eq!(rows[2].right_line, Some(3));
+        assert_eq!(rows[4].left_line, None);
+        assert_eq!(rows[4].right_line, Some(5));
+        assert_eq!(rows[6].kind, RowKind::Hunk);
+        assert_eq!(rows[6].hunk, None);
+        assert_eq!(rows[6].hunk_header, "@@ -10,2 +11,1 @@ fn z");
+        assert_eq!(rows[8].hunk, Some(1));
+        assert_eq!(rows[8].left_line, Some(1));
+        assert_eq!(rows[8].right_line, None);
+        // Header satu baris memakai format git (`-1` tanpa `,1`).
+        let rows = parse_patch("@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n");
+        assert_eq!(rows[0].hunk_header, "@@ -1 +1 @@");
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn combined_conflict_diff_still_renders() {
+        let cc = "diff --cc f.txt\nindex 1,2..0\n--- a/f.txt\n+++ b/f.txt\n@@@ -1,1 -1,1 +1,5 @@@\n++<<<<<<< HEAD\n +ours\n++=======\n+ theirs\n++>>>>>>> b\n";
+        assert!(is_combined(cc));
+        let rows = parse_patch(cc);
+        assert_eq!(rows[0].kind, RowKind::Hunk);
+        assert!(rows.len() > 1);
+        assert!(rows.iter().all(|r| r.hunk.is_none()));
     }
 
     #[test]
