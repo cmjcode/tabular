@@ -62,6 +62,7 @@ pub mod diagram_repo;
 pub mod diagram_repo_paths;
 pub mod diagram_schema;
 pub mod diagram_search;
+pub mod diagram_selection;
 pub mod diagram_storage;
 pub mod diagram_svg;
 pub mod diagram_sync;

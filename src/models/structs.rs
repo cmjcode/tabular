@@ -1312,6 +1312,13 @@ pub struct DiagramState {
     /// untuk riwayat undo).
     #[serde(skip)]
     pub search_focused: bool,
+    /// Tabel terpilih di kanvas (id node). Runtime saja.
+    #[serde(skip)]
+    pub selected_nodes: std::collections::BTreeSet<String>,
+    /// Persegi marquee (awal, ujung) dalam koordinat diagram selama Shift+drag
+    /// di latar kosong.
+    #[serde(skip)]
+    pub marquee: Option<(eframe::egui::Pos2, eframe::egui::Pos2)>,
 }
 
 /// Endpoint HTTP API yang membaca/menulis sebuah tabel diagram.
@@ -1884,6 +1891,8 @@ impl Default for DiagramState {
             history: Default::default(),
             pending_commands: Vec::new(),
             search_focused: false,
+            selected_nodes: Default::default(),
+            marquee: None,
         }
     }
 }
