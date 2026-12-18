@@ -141,6 +141,16 @@ fn snapshot(state: &DiagramState) -> Option<Snapshot> {
     }
 }
 
+/// Snapshot dokumen dengan ukuran node dinolkan: ukuran adalah hasil
+/// hitung tampilan, bukan isi yang diubah pengguna.
+fn snapshot_without_sizes(state: &DiagramState) -> Option<Snapshot> {
+    let mut doc = DiagramDoc::capture(state);
+    for n in &mut doc.nodes {
+        n.size = eframe::egui::Vec2::ZERO;
+    }
+    serde_json::to_vec(&doc).ok().map(Into::into)
+}
+
 /// Tumpukan undo/redo terbatas. Tidak diserialisasi; `Clone` hanya
 /// menyalin `Arc`, jadi murah walau state di-clone tiap simpan.
 #[derive(Clone, Debug)]
@@ -153,10 +163,11 @@ pub struct DiagramHistory {
     dirty: bool,
     /// Total ukuran snapshot di `undo`.
     bytes: usize,
-    /// Undo/redo baru saja diterapkan: `observe` berikutnya mengambil
-    /// baseline ulang tanpa membuat langkah (ukuran node dihitung ulang
-    /// setelah restore dan tidak boleh membuang redo).
-    restored: bool,
+    /// Undo/redo baru saja diterapkan: snapshot tanpa ukuran node dari state
+    /// hasil restore. Pada `observe` berikutnya, bila yang berbeda hanya
+    /// ukuran node (dihitung ulang dari metrik font), baseline diambil ulang
+    /// tanpa langkah supaya redo tidak terbuang; perubahan lain tetap dicatat.
+    restored: Option<Snapshot>,
     max_steps: usize,
     max_bytes: usize,
 }
@@ -169,7 +180,7 @@ impl Default for DiagramHistory {
             baseline: None,
             dirty: false,
             bytes: 0,
-            restored: false,
+            restored: None,
             max_steps: MAX_STEPS,
             max_bytes: MAX_BYTES,
         }
@@ -195,7 +206,9 @@ impl DiagramHistory {
             self.dirty = false;
             return;
         }
-        if std::mem::take(&mut self.restored) {
+        if let Some(restored) = self.restored.take()
+            && snapshot_without_sizes(state).as_deref() == Some(&*restored)
+        {
             self.dirty = false;
             if let Some(current) = snapshot(state) {
                 self.baseline = Some(current);
@@ -298,7 +311,7 @@ impl DiagramHistory {
             self.redo.push(cur);
         }
         self.dirty = false;
-        self.restored = true;
+        self.restored = snapshot_without_sizes(state);
         state.save_requested = true;
         true
     }
@@ -316,7 +329,7 @@ impl DiagramHistory {
             self.push_undo(cur);
         }
         self.dirty = false;
-        self.restored = true;
+        self.restored = snapshot_without_sizes(state);
         state.save_requested = true;
         true
     }
@@ -553,6 +566,23 @@ mod tests {
         s.nodes[0].pos = pos2(1.0, 0.0);
         h.observe(&s, true, false);
         assert!(!h.can_undo(), "a snapshot over the budget is not kept");
+    }
+
+    /// Perubahan nyata pada frame setelah undo tetap jadi langkah (bukan
+    /// ditelan sebagai baseline) dan membuang redo.
+    #[test]
+    fn real_change_right_after_undo_is_recorded() {
+        let mut s = fixture();
+        let mut h = DiagramHistory::default();
+        h.observe(&s, false, false);
+        s.nodes[0].pos = pos2(50.0, 0.0);
+        h.observe(&s, true, false);
+        assert!(h.undo(&mut s));
+        s.nodes[1].pos = pos2(5.0, 5.0);
+        h.observe(&s, true, false);
+        assert!(!h.can_redo());
+        assert!(h.undo(&mut s));
+        assert_eq!(pos_of(&s, "b"), pos2(0.0, 0.0));
     }
 
     #[test]
