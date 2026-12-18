@@ -58,7 +58,10 @@ fn kit_widgets_are_defined_once() {
                 continue;
             }
             if text.contains(def) {
-                problems.push(format!("{rel}: defines `{def}`; use style::{}", &def[3..def.len() - 1]));
+                problems.push(format!(
+                    "{rel}: defines `{def}`; use style::{}",
+                    &def[3..def.len() - 1]
+                ));
             }
         }
     }
