@@ -2460,24 +2460,25 @@ impl super::Tabular {
                     if let Some(conn_id) = node.connection_id {
                         // Show refreshing spinner
                         if params.refreshing_connections.contains(&conn_id) {
-                            name_text.push_str(" ⏳ Syncing…");
+                            name_text.push_str(&format!(" {} Syncing…", egui_icons::icons::ICON_HOURGLASS_EMPTY.codepoint));
                         } else if params.pending_connection_pools.contains(&conn_id) {
                             // Surface an in-progress connect with elapsed time, so a
                             // slow server reads as slow rather than as a hung app.
                             match params.pending_started_at.get(&conn_id) {
                                 Some(started) => name_text.push_str(&format!(
-                                    " ⏳ Connecting… ({}s)",
+                                    " {} Connecting… ({}s)",
+                                    egui_icons::icons::ICON_HOURGLASS_EMPTY.codepoint,
                                     started.elapsed().as_secs()
                                 )),
-                                None => name_text.push_str(" ⏳ Connecting…"),
+                                None => name_text.push_str(&format!(" {} Connecting…", egui_icons::icons::ICON_HOURGLASS_EMPTY.codepoint)),
                             }
                         } else if params.connection_errors.contains_key(&conn_id) {
-                            name_text.push_str(" ❌ Failed");
+                            name_text.push_str(&format!(" {} Failed", egui_icons::icons::ICON_ERROR.codepoint));
                             status_color = egui::Color32::from_rgb(235, 75, 75);
                         }
                         // Show prefetch progress
                         if let Some((completed, total)) = params.prefetch_progress.get(&conn_id) {
-                            name_text.push_str(&format!(" 📦 {}/{}", completed, total));
+                            name_text.push_str(&format!(" {} {}/{}", egui_icons::icons::ICON_INVENTORY_2.codepoint, completed, total));
                         }
                     }
                     // Proses latar (skema diagram, group per service): spinner
@@ -2566,7 +2567,7 @@ impl super::Tabular {
                     if let Some(ref desc) = node.description {
                         let trimmed = desc.trim();
                         if !trimmed.is_empty() {
-                            resp = resp.on_hover_text(format!("💬 {}", trimmed));
+                            resp = resp.on_hover_text(format!("{} {}", egui_icons::icons::ICON_CHAT_BUBBLE_OUTLINE.codepoint, trimmed));
                         }
                     }
                     resp
@@ -2601,7 +2602,7 @@ impl super::Tabular {
                     let mut tip = if let Some(conn_id) = node.connection_id
                         && let Some(err_msg) = params.connection_errors.get(&conn_id)
                     {
-                        format!("❌ Connection Failed: {}\nClick ⚡ Reconnect or 🔧 Edit Connection", err_msg)
+                        format!("{} Connection Failed: {}\nUse Reconnect or Edit Connection from the context menu", egui_icons::icons::ICON_ERROR.codepoint, err_msg)
                     } else if !status_text.is_empty() {
                         format!("Status: {}", status_text)
                     } else {
@@ -2648,7 +2649,7 @@ impl super::Tabular {
                                 painter.text(
                                     pos + egui::vec2(12.0, -8.0),
                                     egui::Align2::LEFT_TOP,
-                                    format!("📦 {}", node.name),
+                                    format!("{} {}", egui_icons::icons::ICON_INVENTORY_2.codepoint, node.name),
                                     egui::FontId::proportional(13.0),
                                     ui.visuals().text_color(),
                                 );
@@ -2871,7 +2872,7 @@ impl super::Tabular {
                 // Add context menu for connection nodes
                 if node.node_type == models::enums::NodeType::Connection {
                     response.context_menu(|ui| {
-                        if ui.button("⚡ Reconnect").clicked() {
+                        if ui.button(format!("{} Reconnect", egui_icons::icons::ICON_BOLT.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 context_menu_request = Some(conn_id + 1000);
                             }
@@ -2881,25 +2882,25 @@ impl super::Tabular {
                             .connection_id
                             .and_then(|id| params.connection_types.get(&id))
                             .is_some_and(|t| t.plugin_id().is_some());
-                        if !is_plugin && ui.button("⚡ Live DBA Process Monitor…").clicked() {
+                        if !is_plugin && ui.button(format!("{} Live DBA Process Monitor…", egui_icons::icons::ICON_BOLT.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 dba_click_request = Some((conn_id, models::enums::NodeType::ProcessesFolder));
                             }
                             ui.close();
                         }
-                        if !is_plugin && ui.button("👥 Manage Users & Privileges…").clicked() {
+                        if !is_plugin && ui.button(format!("{} Manage Users & Privileges…", egui_icons::icons::ICON_ACCOUNT_GROUP.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 dba_click_request = Some((conn_id, models::enums::NodeType::UsersFolder));
                             }
                             ui.close();
                         }
-                        if ui.button("📋 Copy Connection").clicked() {
+                        if ui.button(format!("{} Copy Connection", egui_icons::icons::ICON_CONTENT_COPY.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 context_menu_request = Some(conn_id + 10000); // Use +10000 to indicate copy
                             }
                             ui.close();
                         }
-                        if ui.button("🔄 Refresh Connection").clicked() {
+                        if ui.button(format!("{} Refresh Connection", egui_icons::icons::ICON_REFRESH.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 // Use +1000 range to indicate refresh (handled in render_tree handler)
                                 context_menu_request = Some(conn_id + 1000);
@@ -2916,14 +2917,14 @@ impl super::Tabular {
                             ui.close();
                         }
                         // NEW: Disconnect option
-                        if ui.button("🔌 Disconnect").clicked() {
+                        if ui.button(format!("{} Disconnect", egui_icons::icons::ICON_POWER_OFF.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 // Use +3000 range to indicate disconnect (handled in render_tree handler)
                                 context_menu_request = Some(conn_id + 3000);
                             }
                             ui.close();
                         }
-                        if ui.button("🔧 Edit Connection").clicked() {
+                        if ui.button(format!("{} Edit Connection", egui_icons::icons::ICON_EDIT.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 context_menu_request = Some(conn_id);
                             }
@@ -2938,7 +2939,7 @@ impl super::Tabular {
                         if let Some(conn_id) = node.connection_id
                             && let Some(models::enums::DatabaseType::MySQL) =
                                 params.connection_types.get(&conn_id)
-                            && ui.button("🔗 Add Replication").clicked()
+                            && ui.button(format!("{} Add Replication", egui_icons::icons::ICON_LINK.codepoint)).clicked()
                         {
                             request_add_replication_dialog = Some(conn_id);
                             ui.close();
@@ -2955,19 +2956,19 @@ impl super::Tabular {
                 // Add context menu for Replication Status Folder
                 if node.node_type == models::enums::NodeType::ReplicationStatusFolder {
                     response.context_menu(|ui| {
-                        if ui.button("▶️ Start Replication").clicked() {
+                        if ui.button(format!("{} Start Replication", egui_icons::icons::ICON_PLAY_ARROW.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 context_menu_request = Some(conn_id + 60000);
                             }
                             ui.close();
                         }
-                        if ui.button("⏹️ Stop Replication").clicked() {
+                        if ui.button(format!("{} Stop Replication", egui_icons::icons::ICON_STOP.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 context_menu_request = Some(conn_id + 61000);
                             }
                             ui.close();
                         }
-                        if ui.button("🔄 Restart Replication").clicked() {
+                        if ui.button(format!("{} Restart Replication", egui_icons::icons::ICON_REFRESH.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 context_menu_request = Some(conn_id + 62000);
                             }
@@ -2979,7 +2980,7 @@ impl super::Tabular {
                 // Add context menu for DBA Views folder
                 if node.node_type == models::enums::NodeType::DBAViewsFolder {
                     response.context_menu(|ui| {
-                        if ui.button("➕ Add New View").clicked() {
+                        if ui.button(format!("{} Add New View", egui_icons::icons::ICON_ADD.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 // Set state to show dialog
                                 request_add_view_dialog = Some(conn_id);
@@ -3018,7 +3019,7 @@ impl super::Tabular {
                     }
 
                     response.context_menu(|ui| {
-                        if ui.button("📂 Open .sql File Here…").clicked() {
+                        if ui.button(format!("{} Open .sql File Here…", egui_icons::icons::ICON_FOLDER_OPEN.codepoint)).clicked() {
                             let rel_path = if let Some(full_path) = &node.file_path {
                                 let query_dir = directory::get_query_dir();
                                 std::path::Path::new(full_path)
@@ -3035,7 +3036,7 @@ impl super::Tabular {
                             ui.close();
                         }
 
-                        if ui.button("📁 Create New Folder").clicked() {
+                        if ui.button(format!("{} Create New Folder", egui_icons::icons::ICON_FOLDER.codepoint)).clicked() {
                             // Store the parent folder name for creation
                             parent_folder_for_creation = Some(node.name.clone());
                             // Use ID range 50000+ for create folder in folder operations
@@ -3065,7 +3066,7 @@ impl super::Tabular {
                             ui.close();
                         }
 
-                        if ui.button("✏️ Rename Folder").clicked() {
+                        if ui.button(format!("{} Rename Folder", egui_icons::icons::ICON_EDIT.codepoint)).clicked() {
                             let relative_path = if let Some(full_path) = &node.file_path {
                                 let query_dir = directory::get_query_dir();
                                 std::path::Path::new(full_path)
@@ -3125,7 +3126,7 @@ impl super::Tabular {
                         .clone()
                         .unwrap_or_else(|| node.name.clone());
                     response.context_menu(|ui| {
-                        if ui.button("📁 Create Subfolder").clicked() {
+                        if ui.button(format!("{} Create Subfolder", egui_icons::icons::ICON_FOLDER.codepoint)).clicked() {
                             // Signal: "subfolder_req:<folder_path>"
                             ui.ctx().data_mut(|d| {
                                 d.insert_temp(
@@ -3135,7 +3136,7 @@ impl super::Tabular {
                             });
                             ui.close();
                         }
-                        if ui.button("➕ Add Connection Here").clicked() {
+                        if ui.button(format!("{} Add Connection Here", egui_icons::icons::ICON_ADD.codepoint)).clicked() {
                             // Signal: "add_to_folder_req:<folder_path>"
                             ui.ctx().data_mut(|d| {
                                 d.insert_temp(
@@ -3158,7 +3159,7 @@ impl super::Tabular {
                             ui.close();
                         }
                         if node.name != "Default" {
-                            if ui.button("✏️ Rename Folder").clicked() {
+                            if ui.button(format!("{} Rename Folder", egui_icons::icons::ICON_EDIT.codepoint)).clicked() {
                                 ui.ctx().data_mut(|d| {
                                     d.insert_temp(
                                         egui::Id::new("conn_rename_folder_req"),
@@ -3193,7 +3194,7 @@ impl super::Tabular {
                                     | Some(models::enums::DatabaseType::MsSQL)
                             );
                             if supported {
-                                if ui.button("➕ Create New Table").clicked() {
+                                if ui.button(format!("{} Create New Table", egui_icons::icons::ICON_ADD.codepoint)).clicked() {
                                     let database_name = node
                                         .database_name
                                         .clone()
@@ -3201,7 +3202,7 @@ impl super::Tabular {
                                     create_table_request = Some((conn_id, database_name));
                                     ui.close();
                                 }
-                                if ui.button("📊 Diagrams").clicked() {
+                                if ui.button(format!("{} Diagrams", egui_icons::icons::ICON_SITEMAP.codepoint)).clicked() {
                                     let database_name = node
                                         .database_name
                                         .clone()
@@ -3210,15 +3211,15 @@ impl super::Tabular {
                                     open_diagram_request = Some((conn_id, database_name));
                                     ui.close();
                                 }
-                                if ui.button("⚡ Live DBA Process Monitor…").clicked() {
+                                if ui.button(format!("{} Live DBA Process Monitor…", egui_icons::icons::ICON_BOLT.codepoint)).clicked() {
                                     dba_click_request = Some((conn_id, models::enums::NodeType::ProcessesFolder));
                                     ui.close();
                                 }
-                                if ui.button("👥 Manage Users & Privileges…").clicked() {
+                                if ui.button(format!("{} Manage Users & Privileges…", egui_icons::icons::ICON_ACCOUNT_GROUP.codepoint)).clicked() {
                                     dba_click_request = Some((conn_id, models::enums::NodeType::UsersFolder));
                                     ui.close();
                                 }
-                                if ui.button("🔀 Schema Diff…").clicked() {
+                                if ui.button(format!("{} Schema Diff…", egui_icons::icons::ICON_DIFFERENCE.codepoint)).clicked() {
                                     let database_name = node
                                         .database_name
                                         .clone()
@@ -3227,7 +3228,7 @@ impl super::Tabular {
                                     schema_diff_request = Some((conn_id, database_name));
                                     ui.close();
                                 }
-                                if ui.button("💾 Backup Database…").clicked() {
+                                if ui.button(format!("{} Backup Database…", egui_icons::icons::ICON_SAVE.codepoint)).clicked() {
                                     let database_name = node
                                         .database_name
                                         .clone()
@@ -3236,7 +3237,7 @@ impl super::Tabular {
                                     backup_request = Some((conn_id, database_name));
                                     ui.close();
                                 }
-                                if ui.button("📥 Restore Database…").clicked() {
+                                if ui.button(format!("{} Restore Database…", egui_icons::icons::ICON_SETTINGS_BACKUP_RESTORE.codepoint)).clicked() {
                                     let database_name = node
                                         .database_name
                                         .clone()
@@ -3245,7 +3246,7 @@ impl super::Tabular {
                                     restore_request = Some((conn_id, database_name));
                                     ui.close();
                                 }
-                                if ui.button("📋 Copy Database…").clicked() {
+                                if ui.button(format!("{} Copy Database…", egui_icons::icons::ICON_CONTENT_COPY.codepoint)).clicked() {
                                     let database_name = node
                                         .database_name
                                         .clone()
@@ -3269,7 +3270,7 @@ impl super::Tabular {
                                 if supported {
                                     ui.separator();
                                 }
-                                if ui.button("🗑 Drop Database…").clicked() {
+                                if ui.button(format!("{} Drop Database…", egui_icons::icons::ICON_DELETE.codepoint)).clicked() {
                                     let database_name = node
                                         .database_name
                                         .clone()
@@ -3297,7 +3298,7 @@ impl super::Tabular {
                                     | Some(models::enums::DatabaseType::MsSQL)
                             );
                             if supported {
-                                if ui.button("➕ Create New Table").clicked() {
+                                if ui.button(format!("{} Create New Table", egui_icons::icons::ICON_ADD.codepoint)).clicked() {
                                     create_table_request = Some((
                                         conn_id,
                                         node.database_name.clone(),
@@ -3308,7 +3309,7 @@ impl super::Tabular {
                                 ui.label("Create table not supported for this database");
                             }
                             // Refresh: force reload from cache/server
-                            if ui.button("🔄 Refresh Tables").clicked() {
+                            if ui.button(format!("{} Refresh Tables", egui_icons::icons::ICON_REFRESH.codepoint)).clicked() {
                                 node.is_loaded = false;
                                 node.children.clear();
                                 expansion_request = Some(models::structs::ExpansionRequest {
@@ -3325,20 +3326,20 @@ impl super::Tabular {
 
                 // Refresh context menu for Views, Stored Procedures, Functions, Triggers, Events folders
                 let folder_refresh_info: Option<(&str, models::enums::NodeType)> = match node.node_type {
-                    models::enums::NodeType::ViewsFolder => Some(("🔄 Refresh Views", models::enums::NodeType::ViewsFolder)),
-                    models::enums::NodeType::StoredProceduresFolder => Some(("🔄 Refresh Procedures", models::enums::NodeType::StoredProceduresFolder)),
-                    models::enums::NodeType::UserFunctionsFolder => Some(("🔄 Refresh Functions", models::enums::NodeType::UserFunctionsFolder)),
-                    models::enums::NodeType::TriggersFolder => Some(("🔄 Refresh Triggers", models::enums::NodeType::TriggersFolder)),
-                    models::enums::NodeType::EventsFolder => Some(("🔄 Refresh Events", models::enums::NodeType::EventsFolder)),
-                    models::enums::NodeType::MaterializedViewsFolder => Some(("🔄 Refresh Materialized Views", models::enums::NodeType::MaterializedViewsFolder)),
-                    models::enums::NodeType::TypesFolder => Some(("🔄 Refresh Types", models::enums::NodeType::TypesFolder)),
+                    models::enums::NodeType::ViewsFolder => Some(("Refresh Views", models::enums::NodeType::ViewsFolder)),
+                    models::enums::NodeType::StoredProceduresFolder => Some(("Refresh Procedures", models::enums::NodeType::StoredProceduresFolder)),
+                    models::enums::NodeType::UserFunctionsFolder => Some(("Refresh Functions", models::enums::NodeType::UserFunctionsFolder)),
+                    models::enums::NodeType::TriggersFolder => Some(("Refresh Triggers", models::enums::NodeType::TriggersFolder)),
+                    models::enums::NodeType::EventsFolder => Some(("Refresh Events", models::enums::NodeType::EventsFolder)),
+                    models::enums::NodeType::MaterializedViewsFolder => Some(("Refresh Materialized Views", models::enums::NodeType::MaterializedViewsFolder)),
+                    models::enums::NodeType::TypesFolder => Some(("Refresh Types", models::enums::NodeType::TypesFolder)),
                     _ => None,
                 };
                 if let Some((label, folder_node_type)) = folder_refresh_info
                     && let Some(conn_id) = node.connection_id
                 {
                     response.context_menu(|ui| {
-                        if ui.button(label).clicked() {
+                        if ui.button(format!("{} {}", egui_icons::icons::ICON_REFRESH.codepoint, label)).clicked() {
                             node.is_loaded = false;
                             node.children.clear();
                             expansion_request = Some(models::structs::ExpansionRequest {
@@ -3355,7 +3356,7 @@ impl super::Tabular {
                 // Add context menu for table nodes
                 if node.node_type == models::enums::NodeType::Table {
                     response.context_menu(|ui| {
-                        if ui.button("📊 View Data").clicked() {
+                        if ui.button(format!("{} View Data", egui_icons::icons::ICON_TABLE.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 let actual_table_name =
                                     node.table_name.as_ref().unwrap_or(&node.name).clone();
@@ -3370,7 +3371,7 @@ impl super::Tabular {
                             .and_then(|id| params.connection_types.get(&id))
                             .is_some_and(|t| t.plugin_id().is_some());
                         if is_plugin {
-                            if ui.button("📋 Copy Table Name").clicked() {
+                            if ui.button(format!("{} Copy Table Name", egui_icons::icons::ICON_CONTENT_COPY.codepoint)).clicked() {
                                 let name = node.table_name.as_ref().unwrap_or(&node.name).clone();
                                 ui.ctx().copy_text(name);
                                 ui.close();
@@ -3391,7 +3392,7 @@ impl super::Tabular {
                         }
 
                         if !is_mongodb {
-                            if ui.button("📜 Generate Query Create Table").clicked() {
+                            if ui.button(format!("{} Generate Query Create Table", egui_icons::icons::ICON_DESCRIPTION.codepoint)).clicked() {
                                 if let Some(conn_id) = node.connection_id {
                                     let actual_table_name =
                                         node.table_name.as_ref().unwrap_or(&node.name).clone();
@@ -3403,7 +3404,7 @@ impl super::Tabular {
                                 }
                                 ui.close();
                             }
-                            if ui.button("📋 Copy Table DDL").clicked() {
+                            if ui.button(format!("{} Copy Table DDL", egui_icons::icons::ICON_CONTENT_COPY.codepoint)).clicked() {
                                 if let Some(conn_id) = node.connection_id {
                                     let actual_table_name =
                                         node.table_name.as_ref().unwrap_or(&node.name).clone();
@@ -3427,7 +3428,7 @@ impl super::Tabular {
                             );
                         } else {
                             // MongoDB specific quick actions
-                            if ui.button("🔍 Count Documents (Current Tab)").clicked() {
+                            if ui.button(format!("{} Count Documents (Current Tab)", egui_icons::icons::ICON_SEARCH.codepoint)).clicked() {
                                 if let Some(db) = node.database_name.as_ref() {
                                     let coll = node.table_name.as_ref().unwrap_or(&node.name);
                                     editor.set_text(format!("// MongoDB mongo shell snippet\ndb.{}.{}.countDocuments({{}});", db, coll));
@@ -3437,7 +3438,7 @@ impl super::Tabular {
                                 editor.mark_text_modified();
                                 ui.close();
                             }
-                            if ui.button("📝 Show Collection Stats (Current Tab)").clicked() {
+                            if ui.button(format!("{} Show Collection Stats (Current Tab)", egui_icons::icons::ICON_EDIT_NOTE.codepoint)).clicked() {
                                 if let Some(db) = node.database_name.as_ref() {
                                     let coll = node.table_name.as_ref().unwrap_or(&node.name);
                                     editor.set_text(format!("db.{}.runCommand({{ collStats: \"{}\" }});", db, coll));
@@ -3449,7 +3450,7 @@ impl super::Tabular {
                             }
                         }
                         if !is_mongodb
-                            && ui.button("📥 Import Data (CSV, JSON, Excel)…").clicked() {
+                            && ui.button(format!("{} Import Data (CSV, JSON, Excel)…", egui_icons::icons::ICON_DOWNLOAD.codepoint)).clicked() {
                                 if let Some(conn_id) = node.connection_id {
                                     let actual_table_name =
                                         node.table_name.as_ref().unwrap_or(&node.name).clone();
@@ -3463,7 +3464,7 @@ impl super::Tabular {
                             }
                         ui.separator();
                         if !is_mongodb {
-                            if ui.button("🗑 Drop Table").clicked() {
+                            if ui.button(format!("{} Drop Table", egui_icons::icons::ICON_DELETE.codepoint)).clicked() {
                                 if let (Some(conn_id), Some(db)) = (node.connection_id, node.database_name.as_ref()) {
                                     let actual_table_name = node.table_name.as_ref().unwrap_or(&node.name).clone();
                                     // Generate the DROP TABLE statement with USE database
@@ -3472,7 +3473,7 @@ impl super::Tabular {
                                 }
                                 ui.close();
                             }
-                        } else if ui.button("🗑️ Drop Collection").clicked() {
+                        } else if ui.button(format!("{} Drop Collection", egui_icons::icons::ICON_DELETE.codepoint)).clicked() {
                             if let (Some(conn_id), Some(db)) = (node.connection_id, node.database_name.as_ref()) {
                                 let coll = node.table_name.as_ref().unwrap_or(&node.name).clone();
                                 drop_collection_request = Some((conn_id, db.clone(), coll));
@@ -3480,7 +3481,7 @@ impl super::Tabular {
                             ui.close();
                         }
                         ui.separator();
-                        if ui.button("➕ Add Index (New Tab)").clicked() {
+                        if ui.button(format!("{} Add Index (New Tab)", egui_icons::icons::ICON_ADD.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 let actual_table_name =
                                     node.table_name.as_ref().unwrap_or(&node.name).clone();
@@ -3493,7 +3494,7 @@ impl super::Tabular {
                             ui.close();
                         }
                         ui.separator();
-                        if !is_mongodb && ui.button("🔧 Alter Table").clicked() {
+                        if !is_mongodb && ui.button(format!("{} Alter Table", egui_icons::icons::ICON_EDIT.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 let actual_table_name =
                                     node.table_name.as_ref().unwrap_or(&node.name).clone();
@@ -3511,7 +3512,7 @@ impl super::Tabular {
                 // Add context menu for view nodes
                 if node.node_type == models::enums::NodeType::View {
                     response.context_menu(|ui| {
-                        if ui.button("📊 View Data").clicked() {
+                        if ui.button(format!("{} View Data", egui_icons::icons::ICON_TABLE.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 let actual_table_name =
                                     node.table_name.as_ref().unwrap_or(&node.name).clone();
@@ -3519,7 +3520,7 @@ impl super::Tabular {
                             }
                             ui.close();
                         }
-                        if ui.button("📝 DESCRIBE View (Current Tab)").clicked() {
+                        if ui.button(format!("{} DESCRIBE View (Current Tab)", egui_icons::icons::ICON_EDIT_NOTE.codepoint)).clicked() {
                             // Different DESCRIBE syntax for different database types
                             if node.database_name.is_some() {
                                 editor.set_text(format!("DESCRIBE {};", node.name));
@@ -3554,7 +3555,7 @@ impl super::Tabular {
                 // Context menu for Indexes folder: create index
                 if node.node_type == models::enums::NodeType::IndexesFolder {
                     response.context_menu(|ui| {
-                        if ui.button("➕ New Index").clicked() {
+                        if ui.button(format!("{} New Index", egui_icons::icons::ICON_ADD.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 create_index_request = Some((
                                     conn_id,
@@ -3570,7 +3571,7 @@ impl super::Tabular {
                 // Context menu for Index node: edit index
                 if node.node_type == models::enums::NodeType::Index {
                     response.context_menu(|ui| {
-                        if ui.button("✏️ Edit Index").clicked() {
+                        if ui.button(format!("{} Edit Index", egui_icons::icons::ICON_EDIT.codepoint)).clicked() {
                             if let Some(conn_id) = node.connection_id {
                                 index_click_request = Some((
                                     conn_id,
@@ -4474,7 +4475,12 @@ impl super::Tabular {
             ) {
                 response.context_menu(|ui| {
                     if node.node_type == models::enums::NodeType::MaterializedView
-                        && ui.button("📊 View Data").clicked()
+                        && ui
+                            .button(format!(
+                                "{} View Data",
+                                egui_icons::icons::ICON_TABLE.codepoint
+                            ))
+                            .clicked()
                     {
                         if let Some(conn_id) = node.connection_id {
                             let name = node.table_name.as_ref().unwrap_or(&node.name).clone();
@@ -4533,7 +4539,13 @@ impl super::Tabular {
             // Add context menu for history items
             if node.node_type == models::enums::NodeType::QueryHistItem {
                 response.context_menu(|ui| {
-                    if ui.button("📋 Copy Query").clicked() {
+                    if ui
+                        .button(format!(
+                            "{} Copy Query",
+                            egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                        ))
+                        .clicked()
+                    {
                         if let Some(data) = &node.file_path {
                             if let Some((_connection_name, original_query)) = data.split_once("||")
                             {
@@ -4545,7 +4557,13 @@ impl super::Tabular {
                         ui.close();
                     }
 
-                    if ui.button("▶️ Execute Query").clicked() {
+                    if ui
+                        .button(format!(
+                            "{} Execute Query",
+                            egui_icons::icons::ICON_PLAY_ARROW.codepoint
+                        ))
+                        .clicked()
+                    {
                         if let Some(data) = &node.file_path {
                             if let Some((_connection_name, original_query)) = data.split_once("||")
                             {
@@ -4559,7 +4577,13 @@ impl super::Tabular {
                         ui.close();
                     }
 
-                    if ui.button("🔁 Auto Refresh Execute").clicked() {
+                    if ui
+                        .button(format!(
+                            "{} Auto Refresh Execute",
+                            egui_icons::icons::ICON_REFRESH.codepoint
+                        ))
+                        .clicked()
+                    {
                         if let Some(data) = &node.file_path {
                             if let Some((_connection_name, original_query)) = data.split_once("||")
                             {
@@ -4605,7 +4629,13 @@ impl super::Tabular {
             if is_dba_item {
                 response.context_menu(|ui| {
                     if let Some(conn_id) = node.connection_id {
-                        if ui.button("⚡ Open View / Interactive Tab").clicked() {
+                        if ui
+                            .button(format!(
+                                "{} Open View / Interactive Tab",
+                                egui_icons::icons::ICON_BOLT.codepoint
+                            ))
+                            .clicked()
+                        {
                             match node.node_type {
                                 models::enums::NodeType::ProcessesFolder => {
                                     dba_click_request =
@@ -4636,17 +4666,37 @@ impl super::Tabular {
                         }
 
                         if let Some(query) = &node.query {
-                            if ui.button("📝 Open as SQL Editor Tab").clicked() {
+                            if ui
+                                .button(format!(
+                                    "{} Open as SQL Editor Tab",
+                                    egui_icons::icons::ICON_EDIT_NOTE.codepoint
+                                ))
+                                .clicked()
+                            {
                                 ui.ctx().data_mut(|d| {
                                     d.insert_temp(
                                         egui::Id::new("open_dba_sql_tab_req"),
-                                        (conn_id, format!("⚡ {}", node.name), query.clone()),
+                                        (
+                                            conn_id,
+                                            format!(
+                                                "{} {}",
+                                                egui_icons::icons::ICON_BOLT.codepoint,
+                                                node.name
+                                            ),
+                                            query.clone(),
+                                        ),
                                     );
                                 });
                                 ui.close();
                             }
 
-                            if ui.button("📋 Copy SQL Query").clicked() {
+                            if ui
+                                .button(format!(
+                                    "{} Copy SQL Query",
+                                    egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                                ))
+                                .clicked()
+                            {
                                 ui.ctx().copy_text(query.clone());
                                 ui.close();
                             }
@@ -4655,13 +4705,25 @@ impl super::Tabular {
                         if node.node_type == models::enums::NodeType::CustomView {
                             ui.separator();
                             if let Some(query) = &node.query {
-                                if ui.button("✏️ Edit View").clicked() {
+                                if ui
+                                    .button(format!(
+                                        "{} Edit View",
+                                        egui_icons::icons::ICON_EDIT.codepoint
+                                    ))
+                                    .clicked()
+                                {
                                     edit_custom_view_request =
                                         Some((conn_id, node.name.clone(), query.clone()));
                                     ui.close();
                                 }
                             }
-                            if ui.button("🗑️ Delete View").clicked() {
+                            if ui
+                                .button(format!(
+                                    "{} Delete View",
+                                    egui_icons::icons::ICON_DELETE.codepoint
+                                ))
+                                .clicked()
+                            {
                                 delete_custom_view_request = Some((conn_id, node.name.clone()));
                                 ui.close();
                             }
@@ -4673,7 +4735,13 @@ impl super::Tabular {
             // Add context menu for Index nodes (non-expandable branch)
             if node.node_type == models::enums::NodeType::Index {
                 response.context_menu(|ui| {
-                    if ui.button("✏️ Edit Index").clicked() {
+                    if ui
+                        .button(format!(
+                            "{} Edit Index",
+                            egui_icons::icons::ICON_EDIT.codepoint
+                        ))
+                        .clicked()
+                    {
                         if let Some(conn_id) = node.connection_id {
                             index_click_request = Some((
                                 conn_id,

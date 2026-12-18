@@ -78,7 +78,11 @@ fn source_items(ui: &mut egui::Ui, node: &TreeNode, kind: RoutineKind) {
         );
     }
     if ui
-        .button(format!("📜 Show {} Source", kind.label()))
+        .button(format!(
+            "{} Show {} Source",
+            egui_icons::icons::ICON_DESCRIPTION.codepoint,
+            kind.label()
+        ))
         .clicked()
     {
         push(
@@ -93,7 +97,13 @@ fn source_items(ui: &mut egui::Ui, node: &TreeNode, kind: RoutineKind) {
         );
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    if ui.button("💾 Export Source to File…").clicked() {
+    if ui
+        .button(format!(
+            "{} Export Source to File…",
+            egui_icons::icons::ICON_SAVE.codepoint
+        ))
+        .clicked()
+    {
         push(
             ui,
             SchemaAction::ViewSource {
@@ -199,7 +209,13 @@ pub(crate) fn table_menu_items(ui: &mut egui::Ui, node: &TreeNode, db_type: Opti
             );
         }
     }
-    if sql::supports_rename(db_type, RenameTarget::Table) && ui.button("✏️ Rename Table…").clicked()
+    if sql::supports_rename(db_type, RenameTarget::Table)
+        && ui
+            .button(format!(
+                "{} Rename Table…",
+                egui_icons::icons::ICON_EDIT.codepoint
+            ))
+            .clicked()
     {
         push(
             ui,
@@ -214,7 +230,12 @@ pub(crate) fn table_menu_items(ui: &mut egui::Ui, node: &TreeNode, db_type: Opti
     if matches!(
         db_type,
         DatabaseType::MySQL | DatabaseType::PostgreSQL | DatabaseType::MsSQL
-    ) && ui.button("📝 Edit Table Comment…").clicked()
+    ) && ui
+        .button(format!(
+            "{} Edit Table Comment…",
+            egui_icons::icons::ICON_EDIT_NOTE.codepoint
+        ))
+        .clicked()
     {
         push(
             ui,
@@ -226,7 +247,13 @@ pub(crate) fn table_menu_items(ui: &mut egui::Ui, node: &TreeNode, db_type: Opti
             },
         );
     }
-    if !sql::table_maintenance_ops(db_type).is_empty() && ui.button("🔧 Maintenance…").clicked()
+    if !sql::table_maintenance_ops(db_type).is_empty()
+        && ui
+            .button(format!(
+                "{} Maintenance…",
+                egui_icons::icons::ICON_EDIT.codepoint
+            ))
+            .clicked()
     {
         push(
             ui,
@@ -249,7 +276,13 @@ pub(crate) fn view_menu_items(ui: &mut egui::Ui, node: &TreeNode, db_type: Optio
     source_items(ui, node, RoutineKind::View);
     let name = object_name(node);
     let database = node.database_name.clone();
-    if sql::supports_rename(db_type, RenameTarget::View) && ui.button("✏️ Rename View…").clicked()
+    if sql::supports_rename(db_type, RenameTarget::View)
+        && ui
+            .button(format!(
+                "{} Rename View…",
+                egui_icons::icons::ICON_EDIT.codepoint
+            ))
+            .clicked()
     {
         push(
             ui,
@@ -262,7 +295,12 @@ pub(crate) fn view_menu_items(ui: &mut egui::Ui, node: &TreeNode, db_type: Optio
         );
     }
     if matches!(db_type, DatabaseType::PostgreSQL | DatabaseType::MsSQL)
-        && ui.button("📝 Edit View Comment…").clicked()
+        && ui
+            .button(format!(
+                "{} Edit View Comment…",
+                egui_icons::icons::ICON_EDIT_NOTE.codepoint
+            ))
+            .clicked()
     {
         push(
             ui,
@@ -274,7 +312,13 @@ pub(crate) fn view_menu_items(ui: &mut egui::Ui, node: &TreeNode, db_type: Optio
             },
         );
     }
-    if ui.button("🗑 Drop View…").clicked() {
+    if ui
+        .button(format!(
+            "{} Drop View…",
+            egui_icons::icons::ICON_DELETE.codepoint
+        ))
+        .clicked()
+    {
         push(
             ui,
             SchemaAction::DropView {
@@ -300,7 +344,12 @@ pub(crate) fn database_menu_items(
         return;
     };
     if sql::supports_rename(db_type, RenameTarget::Database)
-        && ui.button("✏️ Rename Database…").clicked()
+        && ui
+            .button(format!(
+                "{} Rename Database…",
+                egui_icons::icons::ICON_EDIT.codepoint
+            ))
+            .clicked()
     {
         push(
             ui,
@@ -313,7 +362,12 @@ pub(crate) fn database_menu_items(
         );
     }
     if !sql::database_maintenance_ops(db_type).is_empty()
-        && ui.button("🔧 Database Maintenance…").clicked()
+        && ui
+            .button(format!(
+                "{} Database Maintenance…",
+                egui_icons::icons::ICON_EDIT.codepoint
+            ))
+            .clicked()
     {
         push(
             ui,
@@ -325,7 +379,13 @@ pub(crate) fn database_menu_items(
         );
     }
     if *db_type == DatabaseType::PostgreSQL {
-        if ui.button("➕ Create Schema…").clicked() {
+        if ui
+            .button(format!(
+                "{} Create Schema…",
+                egui_icons::icons::ICON_ADD.codepoint
+            ))
+            .clicked()
+        {
             push(
                 ui,
                 SchemaAction::CreateSchema {
@@ -334,7 +394,13 @@ pub(crate) fn database_menu_items(
                 },
             );
         }
-        if ui.button("👥 Manage Schemas…").clicked() {
+        if ui
+            .button(format!(
+                "{} Manage Schemas…",
+                egui_icons::icons::ICON_ACCOUNT_GROUP.codepoint
+            ))
+            .clicked()
+        {
             push(
                 ui,
                 SchemaAction::ManageSchemas {
@@ -376,7 +442,13 @@ pub(crate) fn object_node_menu_items(
     if supported {
         source_items(ui, node, kind);
     }
-    if ui.button("📋 Copy Name").clicked() {
+    if ui
+        .button(format!(
+            "{} Copy Name",
+            egui_icons::icons::ICON_CONTENT_COPY.codepoint
+        ))
+        .clicked()
+    {
         ui.ctx().copy_text(object_name(node));
         ui.close();
     }
@@ -385,7 +457,13 @@ pub(crate) fn object_node_menu_items(
     match node.node_type {
         NodeType::MaterializedView => {
             ui.separator();
-            if ui.button("🔄 Refresh Materialized View…").clicked() {
+            if ui
+                .button(format!(
+                    "{} Refresh Materialized View…",
+                    egui_icons::icons::ICON_REFRESH.codepoint
+                ))
+                .clicked()
+            {
                 push(
                     ui,
                     SchemaAction::RefreshMatView {
@@ -395,7 +473,13 @@ pub(crate) fn object_node_menu_items(
                     },
                 );
             }
-            if ui.button("✏️ Rename…").clicked() {
+            if ui
+                .button(format!(
+                    "{} Rename…",
+                    egui_icons::icons::ICON_EDIT.codepoint
+                ))
+                .clicked()
+            {
                 push(
                     ui,
                     SchemaAction::Rename {
@@ -406,7 +490,13 @@ pub(crate) fn object_node_menu_items(
                     },
                 );
             }
-            if ui.button("🗑 Drop Materialized View…").clicked() {
+            if ui
+                .button(format!(
+                    "{} Drop Materialized View…",
+                    egui_icons::icons::ICON_DELETE.codepoint
+                ))
+                .clicked()
+            {
                 push(
                     ui,
                     SchemaAction::DropView {
@@ -420,7 +510,13 @@ pub(crate) fn object_node_menu_items(
         }
         NodeType::UserType => {
             ui.separator();
-            if ui.button("✏️ Edit Type…").clicked() {
+            if ui
+                .button(format!(
+                    "{} Edit Type…",
+                    egui_icons::icons::ICON_EDIT.codepoint
+                ))
+                .clicked()
+            {
                 push(
                     ui,
                     SchemaAction::EditType {

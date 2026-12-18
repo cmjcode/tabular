@@ -3,6 +3,8 @@
 # boleh naik, dan harus diturunkan bila emoji diganti. Pakai
 # egui_icons::icons::ICON_* (lihat tabel pemetaan di
 # docs/superpowers/plans/2026-12-18-wave-1e-design-system.md).
+# Sisa sidebar_tree.rs (5): awalan emoji yang dibuang oleh
+# sanitize_display_table_name (parser nama, bukan ikon).
 # Buat ulang: cargo test --test ui_glyph_coverage -- --ignored --nocapture
 # total 559 in 48 files
 src/backup_restore.rs 2
@@ -44,9 +46,8 @@ src/window_egui/git_review_view.rs 3
 src/window_egui/preferences.rs 3
 src/window_egui/query_stats_ui.rs 2
 src/window_egui/render_dialogs.rs 15
-src/window_egui/schema_menus.rs 17
 src/window_egui/search.rs 5
-src/window_egui/sidebar_tree.rs 77
+src/window_egui/sidebar_tree.rs 5
 src/window_egui/sync_tick.rs 2
 src/window_egui/table_group_dialog.rs 1
 src/window_egui/update.rs 4
