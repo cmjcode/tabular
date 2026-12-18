@@ -4,7 +4,7 @@ use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 
 /// Sub-tabs in the User & Role Manager view
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum UserManagerTab {
     #[default]
     Users,

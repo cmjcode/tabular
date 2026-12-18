@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use crate::{editor, window_egui::Tabular};
 
 /// Versi format file sesi; naikkan jika struktur berubah tidak kompatibel.
-const SESSION_VERSION: u32 = 1;
+/// Versi 2 menambah `SessionTab::kind`; file versi 1 tetap dibaca.
+const SESSION_VERSION: u32 = 2;
 /// Jeda minimum antar pengecekan perubahan sesi.
 const SAVE_INTERVAL: Duration = Duration::from_secs(2);
 /// Batas ukuran konten per tab yang disimpan (draft raksasa dilewati).
@@ -33,6 +34,55 @@ pub struct SessionTab {
     /// Tab File Viewer: dibuka ulang dari `file_path`, isinya tidak disimpan.
     #[serde(default)]
     pub viewer: bool,
+    /// Jenis tab khusus. `None` = tab query (atau File Viewer bila `viewer`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SessionTabKind>,
+}
+
+/// Cukup data untuk membuka ulang tab khusus lewat pembuka yang sudah ada.
+/// Tidak pernah memuat `ConnectionConfig` atau kredensial.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SessionTabKind {
+    /// Tab HTTP milik koneksi API; state-nya sudah disimpan `save_http_state`.
+    HttpConnection {
+        connection_id: i64,
+    },
+    /// Tab HTTP lepas: state tanpa kredensial dan tanpa response (JSON
+    /// `HttpClientState`, disimpan sebagai `Value` agar perubahan struct
+    /// tidak membuat file sesi lama gagal dibaca).
+    HttpDraft {
+        state: serde_json::Value,
+        had_secrets: bool,
+    },
+    Redis {
+        connection_id: i64,
+    },
+    Diagram {
+        connection_id: i64,
+        database: String,
+        focus_table: Option<String>,
+    },
+    DbaMonitor {
+        connection_id: i64,
+        tab: crate::models::enums::DbaMonitorTab,
+    },
+    UserManager {
+        connection_id: i64,
+        tab: crate::user_manager::UserManagerTab,
+    },
+    GitGraph {
+        repo_key: String,
+    },
+    Compare {
+        saved_id: i64,
+    },
+    IntegrationTest {
+        suite_id: String,
+    },
+    SecurityAudit {
+        project_id: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -63,8 +113,7 @@ fn session_path() -> PathBuf {
     crate::config::get_data_dir().join("session.json")
 }
 
-/// Tab editor SQL biasa. Tab khusus (HTTP, monitor DBA, user manager, Redis,
-/// diagram) dan tab hasil browse tabel tidak ikut disimpan.
+/// Tab editor SQL biasa (bukan tab khusus dan bukan hasil browse tabel).
 fn is_plain_query_tab(tab: &crate::models::structs::QueryTab) -> bool {
     tab.http_client_state.is_none()
         && tab.dba_monitor_state.is_none()
@@ -119,46 +168,182 @@ fn strip_tabular_headers(content: &str) -> String {
         .to_string()
 }
 
-fn snapshot(tabular: &Tabular, window: Option<WindowGeometry>) -> SessionSnapshot {
-    let mut tabs = Vec::new();
-    let mut active_index = 0;
-    for (index, tab) in tabular.query_tabs.iter().enumerate() {
-        if let Some(viewer) = &tab.file_viewer_state {
-            if index == tabular.active_tab_index {
-                active_index = tabs.len();
+/// Salinan state HTTP tanpa kredensial dan tanpa response, untuk sesi.
+/// Nilai kedua `true` bila ada kredensial yang dibuang.
+pub(crate) fn redact_http_state(
+    state: &crate::models::structs::HttpClientState,
+) -> (crate::models::structs::HttpClientState, bool) {
+    let mut out = state.clone();
+    let mut had_secrets = false;
+    for field in [
+        &mut out.bearer_token,
+        &mut out.basic_pass,
+        &mut out.api_key_value,
+    ] {
+        had_secrets |= !field.is_empty();
+        field.clear();
+    }
+    for (_, value) in out.auth.secret_fields_mut() {
+        had_secrets |= !value.is_empty();
+        value.clear();
+    }
+    out.response_status = None;
+    out.response_status_text.clear();
+    out.response_body.clear();
+    out.response_headers.clear();
+    out.response_time_ms = None;
+    out.response_size_bytes = None;
+    out.response_error = None;
+    out.is_loading = false;
+    (out, had_secrets)
+}
+
+/// Jenis tab khusus untuk sesi. `Err(())` = tab khusus yang tidak dipulihkan
+/// (browse tabel, diff/commit/MR Git, compare yang belum disimpan).
+fn tab_kind(tab: &crate::models::structs::QueryTab) -> Result<Option<SessionTabKind>, ()> {
+    use crate::window_egui::git_jobs::GitView;
+    if let Some(state) = &tab.http_client_state {
+        return Ok(Some(match tab.connection_id {
+            Some(connection_id) => SessionTabKind::HttpConnection { connection_id },
+            None => {
+                let (redacted, had_secrets) = redact_http_state(state);
+                SessionTabKind::HttpDraft {
+                    state: serde_json::to_value(&redacted).map_err(|_| ())?,
+                    had_secrets,
+                }
             }
-            tabs.push(SessionTab {
-                title: tab.title.clone(),
-                content: String::new(),
-                file_path: Some(viewer.path.to_string_lossy().to_string()),
-                connection_id: None,
-                database_name: None,
-                is_pinned: tab.is_pinned,
-                is_modified: false,
-                viewer: true,
-            });
-            continue;
-        }
-        if !is_plain_query_tab(tab) {
-            continue;
-        }
-        let content = current_content(tabular, index);
-        if content.len() > MAX_TAB_CONTENT_BYTES {
-            continue;
-        }
-        if index == tabular.active_tab_index {
-            active_index = tabs.len();
-        }
-        tabs.push(SessionTab {
+        }));
+    }
+    let conn = tab.connection_id;
+    if tab.redis_browser_state.is_some() {
+        return conn
+            .map(|connection_id| Some(SessionTabKind::Redis { connection_id }))
+            .ok_or(());
+    }
+    if let Some(diagram) = &tab.diagram_state {
+        return match (conn, &tab.database_name) {
+            (Some(connection_id), Some(database)) => Ok(Some(SessionTabKind::Diagram {
+                connection_id,
+                database: database.clone(),
+                focus_table: diagram.focus_table.clone(),
+            })),
+            _ => Err(()),
+        };
+    }
+    if let Some(monitor) = &tab.dba_monitor_state {
+        return conn
+            .map(|connection_id| {
+                Some(SessionTabKind::DbaMonitor {
+                    connection_id,
+                    tab: monitor.selected_tab,
+                })
+            })
+            .ok_or(());
+    }
+    if let Some(users) = &tab.user_manager_state {
+        return conn
+            .map(|connection_id| {
+                Some(SessionTabKind::UserManager {
+                    connection_id,
+                    tab: users.selected_tab,
+                })
+            })
+            .ok_or(());
+    }
+    if let Some(git) = &tab.git_state {
+        return match &git.view {
+            GitView::Graph { key, .. } => Ok(Some(SessionTabKind::GitGraph {
+                repo_key: key.clone(),
+            })),
+            _ => Err(()),
+        };
+    }
+    if let Some(compare) = &tab.compare_state {
+        return compare
+            .saved_id
+            .map(|saved_id| Some(SessionTabKind::Compare { saved_id }))
+            .ok_or(());
+    }
+    if let Some(test) = &tab.integration_test_state {
+        return Ok(Some(SessionTabKind::IntegrationTest {
+            suite_id: test.suite_id().to_string(),
+        }));
+    }
+    if let Some(audit) = &tab.security_audit_state {
+        return Ok(Some(SessionTabKind::SecurityAudit {
+            project_id: audit.project_id.clone(),
+        }));
+    }
+    if tab.is_table_browse_mode {
+        return Err(());
+    }
+    Ok(None)
+}
+
+/// Deskripsi satu tab untuk sesi; sumber tunggal untuk `snapshot` dan
+/// `live_fingerprint`. `with_content = false` membiarkan `content` kosong
+/// agar sidik tidak menyalin draft besar (kontennya di-hash terpisah).
+fn session_tab(tabular: &Tabular, index: usize, with_content: bool) -> Option<SessionTab> {
+    let tab = tabular.query_tabs.get(index)?;
+    if let Some(viewer) = &tab.file_viewer_state {
+        return Some(SessionTab {
             title: tab.title.clone(),
-            content: content.to_string(),
-            file_path: tab.file_path.clone(),
+            content: String::new(),
+            file_path: Some(viewer.path.to_string_lossy().to_string()),
+            connection_id: None,
+            database_name: None,
+            is_pinned: tab.is_pinned,
+            is_modified: false,
+            viewer: true,
+            kind: None,
+        });
+    }
+    let kind = tab_kind(tab).ok()?;
+    if kind.is_some() {
+        return Some(SessionTab {
+            title: tab.title.clone(),
+            content: String::new(),
+            file_path: None,
             connection_id: tab.connection_id,
             database_name: tab.database_name.clone(),
             is_pinned: tab.is_pinned,
-            is_modified: tab_has_unsaved_changes(tabular, index),
+            is_modified: false,
             viewer: false,
+            kind,
         });
+    }
+    let content = current_content(tabular, index);
+    if content.len() > MAX_TAB_CONTENT_BYTES {
+        return None;
+    }
+    Some(SessionTab {
+        title: tab.title.clone(),
+        content: if with_content {
+            content.to_string()
+        } else {
+            String::new()
+        },
+        file_path: tab.file_path.clone(),
+        connection_id: tab.connection_id,
+        database_name: tab.database_name.clone(),
+        is_pinned: tab.is_pinned,
+        is_modified: tab_has_unsaved_changes(tabular, index),
+        viewer: false,
+        kind: None,
+    })
+}
+
+fn snapshot(tabular: &Tabular, window: Option<WindowGeometry>) -> SessionSnapshot {
+    let mut tabs = Vec::new();
+    let mut active_index = 0;
+    for index in 0..tabular.query_tabs.len() {
+        let Some(tab) = session_tab(tabular, index, true) else {
+            continue;
+        };
+        if index == tabular.active_tab_index {
+            active_index = tabs.len();
+        }
+        tabs.push(tab);
     }
     SessionSnapshot {
         version: SESSION_VERSION,
@@ -168,73 +353,42 @@ fn snapshot(tabular: &Tabular, window: Option<WindowGeometry>) -> SessionSnapsho
     }
 }
 
-/// Sidik sesi langsung dari state, tanpa menyalin isi tab: salinan snapshot
-/// Sidik dari snapshot yang sudah jadi (dipakai test serialisasi).
-#[cfg(test)]
-fn fingerprint(snapshot: &SessionSnapshot) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    snapshot.active_index.hash(&mut hasher);
-    let mut tabs_hasher = std::collections::hash_map::DefaultHasher::new();
-    for tab in &snapshot.tabs {
-        tab.title.hash(&mut tabs_hasher);
-        tab.content.hash(&mut tabs_hasher);
-        tab.file_path.hash(&mut tabs_hasher);
-        tab.connection_id.hash(&mut tabs_hasher);
-        tab.database_name.hash(&mut tabs_hasher);
-        tab.is_pinned.hash(&mut tabs_hasher);
-        tab.is_modified.hash(&mut tabs_hasher);
-    }
-    tabs_hasher.finish().hash(&mut hasher);
-    if let Some(w) = snapshot.window {
-        (w.width as i32, w.height as i32, w.maximized).hash(&mut hasher);
-    }
-    hasher.finish()
-}
-/// (bisa puluhan MB untuk banyak tab besar) hanya dibuat bila ada perubahan.
+/// Sidik sesi langsung dari state. Isi query di-hash lewat referensi, jadi
+/// salinan snapshot (bisa puluhan MB untuk banyak tab besar) hanya dibuat
+/// bila ada perubahan.
 fn live_fingerprint(tabular: &Tabular, window: Option<WindowGeometry>) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let mut active_index = 0usize;
     let mut count = 0usize;
-    let mut tabs_hasher = std::collections::hash_map::DefaultHasher::new();
-    for (index, tab) in tabular.query_tabs.iter().enumerate() {
-        if let Some(viewer) = &tab.file_viewer_state {
-            if index == tabular.active_tab_index {
-                active_index = count;
-            }
-            count += 1;
-            tab.title.hash(&mut tabs_hasher);
-            "".hash(&mut tabs_hasher);
-            Some(viewer.path.to_string_lossy().to_string()).hash(&mut tabs_hasher);
-            None::<i64>.hash(&mut tabs_hasher);
-            None::<String>.hash(&mut tabs_hasher);
-            tab.is_pinned.hash(&mut tabs_hasher);
-            false.hash(&mut tabs_hasher);
+    for index in 0..tabular.query_tabs.len() {
+        let Some(tab) = session_tab(tabular, index, false) else {
             continue;
-        }
-        if !is_plain_query_tab(tab) {
-            continue;
-        }
-        let content = current_content(tabular, index);
-        if content.len() > MAX_TAB_CONTENT_BYTES {
-            continue;
-        }
+        };
         if index == tabular.active_tab_index {
             active_index = count;
         }
         count += 1;
-        tab.title.hash(&mut tabs_hasher);
-        content.hash(&mut tabs_hasher);
-        tab.file_path.hash(&mut tabs_hasher);
-        tab.connection_id.hash(&mut tabs_hasher);
-        tab.database_name.hash(&mut tabs_hasher);
-        tab.is_pinned.hash(&mut tabs_hasher);
-        tab_has_unsaved_changes(tabular, index).hash(&mut tabs_hasher);
+        serde_json::to_string(&tab)
+            .unwrap_or_default()
+            .hash(&mut hasher);
+        if !tab.viewer && tab.kind.is_none() {
+            current_content(tabular, index).hash(&mut hasher);
+        }
     }
     active_index.hash(&mut hasher);
-    tabs_hasher.finish().hash(&mut hasher);
     if let Some(w) = window {
         (w.width as i32, w.height as i32, w.maximized).hash(&mut hasher);
     }
+    hasher.finish()
+}
+
+/// Sidik dari snapshot yang sudah jadi (dipakai test serialisasi).
+#[cfg(test)]
+fn fingerprint(snapshot: &SessionSnapshot) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(snapshot)
+        .unwrap_or_default()
+        .hash(&mut hasher);
     hasher.finish()
 }
 
@@ -327,8 +481,13 @@ pub fn save_now(tabular: &Tabular, ctx: Option<&egui::Context>) {
 
 fn load() -> Option<SessionSnapshot> {
     let content = std::fs::read_to_string(session_path()).ok()?;
-    match serde_json::from_str::<SessionSnapshot>(&content) {
-        Ok(snap) if snap.version == SESSION_VERSION => Some(snap),
+    parse_session(&content)
+}
+
+/// Bagian murni `load`: versi 1 dan 2 diterima, versi lain diabaikan.
+fn parse_session(content: &str) -> Option<SessionSnapshot> {
+    match serde_json::from_str::<SessionSnapshot>(content) {
+        Ok(snap) if (1..=SESSION_VERSION).contains(&snap.version) => Some(snap),
         Ok(_) => None,
         Err(e) => {
             log::warn!("Ignoring unreadable session file: {}", e);
@@ -757,7 +916,112 @@ mod tests {
             is_pinned: false,
             is_modified: true,
             viewer: false,
+            kind: None,
         }
+    }
+
+    #[test]
+    fn version_1_session_still_restores_query_and_viewer_tabs() {
+        let json = r#"{"version":1,"active_index":0,"window":null,"tabs":[
+            {"title":"a.sql","content":"select 1","file_path":null,"connection_id":4,
+             "database_name":"app","is_pinned":false,"is_modified":true},
+            {"title":"img.png","content":"","file_path":"/tmp/img.png","connection_id":null,
+             "database_name":null,"is_pinned":true,"is_modified":false,"viewer":true}]}"#;
+        let snap = parse_session(json).expect("v1 masih terbaca");
+        assert_eq!(snap.tabs.len(), 2);
+        assert!(snap.tabs.iter().all(|t| t.kind.is_none()));
+        assert!(snap.tabs[1].viewer);
+    }
+
+    #[test]
+    fn http_draft_never_writes_credentials() {
+        let state = crate::models::structs::HttpClientState {
+            bearer_token: "tok-123".into(),
+            basic_pass: "pw-9".into(),
+            api_key_value: "key-7".into(),
+            response_body: "secret-body".into(),
+            ..Default::default()
+        };
+        let (redacted, had_secrets) = redact_http_state(&state);
+        assert!(had_secrets);
+        let tab = SessionTab {
+            kind: Some(SessionTabKind::HttpDraft {
+                state: serde_json::to_value(&redacted).unwrap(),
+                had_secrets,
+            }),
+            ..draft("")
+        };
+        let json = serde_json::to_string(&tab).unwrap();
+        for secret in ["tok-123", "pw-9", "key-7", "secret-body"] {
+            assert!(!json.contains(secret), "{secret} bocor ke session.json");
+        }
+    }
+
+    #[test]
+    fn every_special_tab_kind_roundtrips() {
+        use crate::models::enums::DbaMonitorTab;
+        let kinds = vec![
+            SessionTabKind::HttpConnection { connection_id: 1 },
+            SessionTabKind::HttpDraft {
+                state: serde_json::json!({"url": "https://x.test"}),
+                had_secrets: false,
+            },
+            SessionTabKind::Redis { connection_id: 2 },
+            SessionTabKind::Diagram {
+                connection_id: 3,
+                database: "shop".into(),
+                focus_table: Some("orders".into()),
+            },
+            SessionTabKind::DbaMonitor {
+                connection_id: 4,
+                tab: DbaMonitorTab::LockTree,
+            },
+            SessionTabKind::UserManager {
+                connection_id: 5,
+                tab: crate::user_manager::UserManagerTab::ObjectGrants,
+            },
+            SessionTabKind::GitGraph {
+                repo_key: "github.com/a/b".into(),
+            },
+            SessionTabKind::Compare { saved_id: 9 },
+            SessionTabKind::IntegrationTest {
+                suite_id: "s-1".into(),
+            },
+            SessionTabKind::SecurityAudit {
+                project_id: "p-1".into(),
+            },
+        ];
+        for kind in kinds {
+            let tab = SessionTab {
+                kind: Some(kind),
+                ..draft("")
+            };
+            let back: SessionTab =
+                serde_json::from_str(&serde_json::to_string(&tab).unwrap()).unwrap();
+            assert_eq!(back, tab);
+        }
+    }
+
+    #[test]
+    fn snapshot_and_fingerprint_follow_the_same_tabs() {
+        let mut t = Tabular::new();
+        editor::create_new_tab_with_connection_and_database(
+            &mut t,
+            "Diagram: shop".into(),
+            String::new(),
+            Some(7),
+            Some("shop".into()),
+        );
+        let idx = t.query_tabs.len() - 1;
+        t.query_tabs[idx].diagram_state = Some(Default::default());
+        let snap = snapshot(&t, None);
+        assert!(snap.tabs.iter().any(|tab| matches!(
+            &tab.kind,
+            Some(SessionTabKind::Diagram { connection_id: 7, database, .. }) if database == "shop"
+        )));
+        let before = live_fingerprint(&t, None);
+        t.query_tabs[idx].database_name = Some("shop2".into());
+        assert_ne!(before, live_fingerprint(&t, None));
     }
 
     #[test]
@@ -797,6 +1061,7 @@ mod tests {
                     is_pinned: true,
                     is_modified: false,
                     viewer: false,
+                    kind: None,
                 },
             ],
             window: Some(WindowGeometry {
