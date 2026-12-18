@@ -568,6 +568,7 @@ pub(crate) fn open_query_file(
         user_manager_state: None,
         git_state: None,
         compare_state: None,
+        schema_compare_state: None,
         integration_test_state: None,
         file_viewer_state: None,
         security_audit_state: None,

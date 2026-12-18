@@ -2699,6 +2699,17 @@ impl Tabular {
                 rendered_compare = true;
             }
 
+            // Tab Schema Compare.
+            if !rendered_compare
+                && self
+                    .query_tabs
+                    .get(self.active_tab_index)
+                    .is_some_and(|t| t.schema_compare_state.is_some())
+            {
+                crate::window_egui::schema_compare_ui::render_active_tab(self, ui);
+                rendered_compare = true;
+            }
+
             // Tab Integration Testing.
             if !rendered_compare
                 && self
@@ -5805,6 +5816,7 @@ impl App for Tabular {
         crate::window_egui::shell_command_ui::tick(self, ctx);
         crate::window_egui::repo_setup_jobs::tick(self, ctx);
         crate::window_egui::multi_compare_jobs::tick(self, ctx);
+        crate::window_egui::schema_compare_jobs::tick(self);
         crate::window_egui::integration_test_jobs::tick(self, ctx);
         crate::window_egui::data_health_ui::render(self, ctx);
         crate::window_egui::trail_ui::render(self, ctx);

@@ -808,6 +808,7 @@ pub fn is_sql_tab(tab: &QueryTab) -> bool {
         && tab.diagram_state.is_none()
         && tab.git_state.is_none()
         && tab.compare_state.is_none()
+        && tab.schema_compare_state.is_none()
         && tab.integration_test_state.is_none()
         && tab.file_viewer_state.is_none()
         && tab.security_audit_state.is_none()

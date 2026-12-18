@@ -348,7 +348,7 @@ pub(super) fn filter_combo(
 
 /// Pilihan koneksi + database untuk satu sisi operasi, dengan daftar tabel
 /// yang dimuat di latar belakang.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct EndpointPick {
     pub conn_id: Option<i64>,
     pub database: String,

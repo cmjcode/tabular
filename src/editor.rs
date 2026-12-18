@@ -93,6 +93,7 @@ pub(crate) fn create_new_tab(
         user_manager_state: None,
         git_state: None,
         compare_state: None,
+        schema_compare_state: None,
         integration_test_state: None,
         file_viewer_state: None,
         security_audit_state: None,
@@ -330,6 +331,7 @@ pub(crate) fn remember_closed_tab(tabular: &mut window_egui::Tabular, index: usi
         || tab.user_manager_state.is_some()
         || tab.git_state.is_some()
         || tab.compare_state.is_some()
+        || tab.schema_compare_state.is_some()
         || tab.integration_test_state.is_some()
         || tab.file_viewer_state.is_some()
         || tab.security_audit_state.is_some()

@@ -134,12 +134,11 @@ pub async fn apply_statements(
         .cloned()
         .collect();
     if transactional_ddl(&db) {
-        // Cari statement yang gagal dengan menjalankan satu per satu di dalam
-        // transaksi yang sama tidak mungkin lewat execute_atomic; jadi hitung
-        // dari jumlah yang sudah jalan sebelum error.
+        // Indeks statement yang gagal = jumlah statement yang sudah diambil
+        // execute_atomic dari iterator saat error terjadi.
         let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let c = counter.clone();
-        let iter = runnable.iter().inspect(move |_| {
+        let iter = runnable.clone().into_iter().inspect(move |_: &String| {
             c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         });
         match ep.execute_atomic(iter).await {

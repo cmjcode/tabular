@@ -80,6 +80,8 @@ mod redis_preview_jobs;
 pub mod render_dialogs;
 pub mod repo_setup_jobs;
 pub mod schema_actions;
+pub mod schema_compare_jobs;
+pub mod schema_compare_ui;
 pub mod schema_menus;
 pub mod search;
 pub mod searchable_picker;

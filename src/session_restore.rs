@@ -97,6 +97,15 @@ pub enum SessionTabKind {
     ProjectHome {
         project_id: String,
     },
+    /// Tab Schema Compare: kedua sisi (id koneksi + nama) dan opsinya, tanpa hasil.
+    SchemaCompare {
+        source: crate::window_egui::schema_compare_ui::CompareSide,
+        target: crate::window_egui::schema_compare_ui::CompareSide,
+        #[serde(default)]
+        options: crate::schema_compare::SchemaCompareOptions,
+        #[serde(default)]
+        script_opts: crate::schema_compare::ScriptOptions,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -164,6 +173,7 @@ pub(crate) fn is_plain_query_tab(tab: &crate::models::structs::QueryTab) -> bool
         && tab.diagram_state.is_none()
         && tab.git_state.is_none()
         && tab.compare_state.is_none()
+        && tab.schema_compare_state.is_none()
         && tab.integration_test_state.is_none()
         && tab.file_viewer_state.is_none()
         && tab.security_audit_state.is_none()
@@ -322,6 +332,14 @@ fn tab_kind(tab: &crate::models::structs::QueryTab) -> Result<Option<SessionTabK
             .saved_id
             .map(|saved_id| Some(SessionTabKind::Compare { saved_id }))
             .ok_or(());
+    }
+    if let Some(sc) = &tab.schema_compare_state {
+        return Ok(Some(SessionTabKind::SchemaCompare {
+            source: sc.source.clone(),
+            target: sc.target.clone(),
+            options: sc.options.clone(),
+            script_opts: sc.script_opts.clone(),
+        }));
     }
     if let Some(test) = &tab.integration_test_state {
         return Ok(Some(SessionTabKind::IntegrationTest {
@@ -941,6 +959,26 @@ fn restore_tab(
             crate::window_egui::project_home_ui::open_for_project(t, project_id)
                 && opened_as(t, before, kind)
         }
+        SessionTabKind::SchemaCompare {
+            source,
+            target,
+            options,
+            script_opts,
+        } => {
+            use crate::window_egui::schema_compare_ui::{
+                CompareSide, SchemaCompareTabState, open_with_state,
+            };
+            // Koneksi yang sudah dihapus dikosongkan; pemilihnya minta pilih ulang.
+            let keep = |t: &Tabular, side: &CompareSide| match side.connection_id {
+                Some(id) if has_conn(t, id) => side.clone(),
+                _ => CompareSide::default(),
+            };
+            let mut state = SchemaCompareTabState::new(keep(t, source), keep(t, target));
+            state.options = options.clone();
+            state.script_opts = script_opts.clone();
+            open_with_state(t, state);
+            opened_as(t, before, kind)
+        }
     };
     if !opened {
         skipped.push(saved.title.clone());
@@ -1361,6 +1399,16 @@ mod tests {
             },
             SessionTabKind::ProjectHome {
                 project_id: "p-1".into(),
+            },
+            SessionTabKind::SchemaCompare {
+                source: crate::window_egui::schema_compare_ui::CompareSide {
+                    connection_id: Some(1),
+                    database: Some("shop".into()),
+                    schema: Some("public".into()),
+                },
+                target: Default::default(),
+                options: Default::default(),
+                script_opts: Default::default(),
             },
         ];
         for kind in kinds {

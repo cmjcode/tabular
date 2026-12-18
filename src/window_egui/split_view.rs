@@ -53,6 +53,7 @@ pub(crate) fn pane_capable(tab: &QueryTab) -> bool {
         || tab.diagram_state.is_some()
         || tab.git_state.is_some()
         || tab.compare_state.is_some()
+        || tab.schema_compare_state.is_some()
         || tab.integration_test_state.is_some()
         || tab.security_audit_state.is_some()
 }
@@ -442,6 +443,8 @@ fn render_secondary_pane(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
             crate::window_egui::git_view::render_git_tab(t, ui, idx);
         } else if tab.compare_state.is_some() {
             crate::window_egui::multi_compare_ui::render_tab(t, ui, idx);
+        } else if tab.schema_compare_state.is_some() {
+            crate::window_egui::schema_compare_ui::render_tab(t, ui, idx);
         } else if tab.integration_test_state.is_some() {
             crate::window_egui::integration_test_ui::render_tab(t, ui, idx);
         } else if tab.security_audit_state.is_some() {

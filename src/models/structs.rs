@@ -2046,6 +2046,8 @@ pub struct QueryTab {
     pub git_state: Option<crate::window_egui::git_jobs::GitTabState>,
     /// Tab Multi-source Comparison.
     pub compare_state: Option<crate::window_egui::multi_compare_ui::MultiCompareTabState>,
+    /// Tab Schema Compare (dua database, skrip maju dan rollback).
+    pub schema_compare_state: Option<crate::window_egui::schema_compare_ui::SchemaCompareTabState>,
     /// Tab Integration Testing (suite langkah HTTP berurutan).
     pub integration_test_state:
         Option<crate::window_egui::integration_test_ui::IntegrationTestTabState>,
@@ -3346,6 +3348,7 @@ mod tests {
             user_manager_state: None,
             git_state: None,
             compare_state: None,
+            schema_compare_state: None,
             integration_test_state: None,
             file_viewer_state: None,
             security_audit_state: None,
