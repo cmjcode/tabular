@@ -594,6 +594,9 @@ impl super::Tabular {
             session_last_fingerprint: None,
             auto_updater: crate::auto_updater::AutoUpdater::new().ok(),
             settings_active_pref_tab: PrefTab::ApplicationTheme,
+            settings_search: String::new(),
+            settings_search_target: None,
+            settings_search_focus: false,
             show_settings_menu: false,
             // Pool-wait defaults
             pool_wait_in_progress: false,

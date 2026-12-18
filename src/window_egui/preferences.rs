@@ -2,6 +2,7 @@
 //! UI bersama (header, section card, baris form, toggle, callout) supaya
 //! semua halaman punya tampilan yang seragam dan mengikuti tema aktif.
 
+use super::settings_index;
 use eframe::egui;
 
 use super::{PrefTab, Tabular, style};
@@ -126,16 +127,20 @@ pub(crate) fn section<R>(
             .color(style::theme_muted_text(ui.ctx())),
     );
     ui.add_space(4.0);
-    let inner = style::theme_card_frame(ui.ctx())
+    settings_index::set_current_section(ui.ctx(), Some(title));
+    let shown = style::theme_card_frame(ui.ctx())
         .inner_margin(egui::Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 6.0;
             add_contents(ui)
-        })
-        .inner;
+        });
+    settings_index::set_current_section(ui.ctx(), None);
+    if let Some(scroll) = settings_index::highlight_for(ui.ctx(), title, "") {
+        settings_index::paint_highlight(ui, shown.response.rect, scroll);
+    }
     ui.add_space(16.0);
-    inner
+    shown.inner
 }
 
 /// Garis pemisah tipis antar baris di dalam section.
@@ -187,7 +192,7 @@ pub(crate) fn row<R>(
     hint_text: Option<&str>,
     add_control: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    ui.horizontal(|ui| {
+    let shown = ui.horizontal(|ui| {
         let total = ui.available_width();
         let label_w = (total * 0.42).clamp(150.0, 300.0);
         ui.allocate_ui_with_layout(
@@ -204,8 +209,17 @@ pub(crate) fn row<R>(
         );
         ui.add_space(12.0);
         add_control(ui)
-    })
-    .inner
+    });
+    highlight_row(ui, label, shown.response.rect);
+    shown.inner
+}
+
+/// Sorot baris yang dituju pencarian Preferences (lihat `settings_index`).
+fn highlight_row(ui: &egui::Ui, label: &str, rect: egui::Rect) {
+    let section = settings_index::current_section(ui.ctx());
+    if let Some(scroll) = settings_index::highlight_for(ui.ctx(), &section, label) {
+        settings_index::paint_highlight(ui, rect, scroll);
+    }
 }
 
 /// Baris dengan toggle switch. Mengembalikan `true` bila nilainya berubah.
@@ -225,12 +239,16 @@ pub(crate) fn stacked<R>(
     hint_text: Option<&str>,
     add_control: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    ui.label(egui::RichText::new(label).size(13.0));
-    let r = add_control(ui);
-    if let Some(h) = hint_text {
-        hint(ui, h);
-    }
-    r
+    let shown = ui.scope(|ui| {
+        ui.label(egui::RichText::new(label).size(13.0));
+        let r = add_control(ui);
+        if let Some(h) = hint_text {
+            hint(ui, h);
+        }
+        r
+    });
+    highlight_row(ui, label, shown.response.rect);
+    shown.inner
 }
 
 /// Toggle switch bergaya iOS/macOS dengan animasi.
@@ -601,6 +619,7 @@ impl Tabular {
 
         let mut open_flag = true;
         let mut close_requested = false;
+        settings_index::publish_target(ctx, &mut self.settings_search_target);
 
         crate::window_egui::style::render_modal_backdrop(
             ctx,
@@ -635,11 +654,17 @@ impl Tabular {
                             ui.set_min_size(egui::vec2(NAV_WIDTH, body_h));
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.add_space(4.0);
-                            for tab in PrefTab::visible() {
-                                let selected = self.settings_active_pref_tab == tab;
-                                if nav_item(ui, tab.icon(), tab.label(), selected).clicked() {
-                                    self.settings_active_pref_tab = tab;
+                            self.render_settings_search_field(ui);
+                            ui.add_space(6.0);
+                            if self.settings_search.trim().is_empty() {
+                                for tab in PrefTab::visible() {
+                                    let selected = self.settings_active_pref_tab == tab;
+                                    if nav_item(ui, tab.icon(), tab.label(), selected).clicked() {
+                                        self.settings_active_pref_tab = tab;
+                                    }
                                 }
+                            } else {
+                                self.render_settings_search_results(ui);
                             }
                         },
                     );
@@ -691,6 +716,81 @@ impl Tabular {
         if !open_flag || close_requested {
             self.show_settings_window = false;
         }
+    }
+
+    /// Kolom "Search settings" di atas navigasi Preferences.
+    fn render_settings_search_field(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(egui_icons::icons::ICON_SEARCH.codepoint)
+                    .color(style::theme_muted_text(ui.ctx())),
+            );
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.settings_search)
+                    .hint_text("Search settings")
+                    .desired_width(f32::INFINITY),
+            );
+            if std::mem::take(&mut self.settings_search_focus) {
+                resp.request_focus();
+            }
+            if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.settings_search.clear();
+            }
+        });
+    }
+
+    /// Daftar hasil pencarian, menggantikan navigasi tab selama kueri terisi.
+    fn render_settings_search_results(&mut self, ui: &mut egui::Ui) {
+        let results = settings_index::search(&self.settings_search);
+        if results.is_empty() {
+            hint(ui, "No settings match");
+            return;
+        }
+        let muted = style::theme_muted_text(ui.ctx());
+        egui::ScrollArea::vertical()
+            .id_salt("settings_search_results")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for entry in results {
+                    let title = if entry.label.is_empty() {
+                        entry.section
+                    } else {
+                        entry.label
+                    };
+                    let resp = ui
+                        .vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.label(egui::RichText::new(title).size(12.5));
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} / {}",
+                                    entry.tab.label(),
+                                    entry.section
+                                ))
+                                .size(10.5)
+                                .color(muted),
+                            );
+                        })
+                        .response
+                        .interact(egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if resp.hovered() {
+                        ui.painter().rect_filled(
+                            resp.rect.expand(2.0),
+                            4.0,
+                            ui.visuals()
+                                .widgets
+                                .hovered
+                                .weak_bg_fill
+                                .gamma_multiply(0.5),
+                        );
+                    }
+                    if resp.clicked() {
+                        settings_index::open_settings_at(self, entry);
+                    }
+                    ui.add_space(4.0);
+                }
+            });
     }
 
     fn render_pref_page(&mut self, ui: &mut egui::Ui) {

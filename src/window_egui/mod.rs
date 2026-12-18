@@ -83,6 +83,7 @@ pub mod search;
 pub mod searchable_picker;
 pub mod security_audit_ui;
 pub mod settings;
+pub(crate) mod settings_index;
 pub(crate) mod shell_command_ui;
 pub mod sidebar_tree;
 mod status_bar;
@@ -707,6 +708,12 @@ pub struct Tabular {
     pub auto_updater: Option<crate::auto_updater::AutoUpdater>,
     // Preferences window active tab
     pub settings_active_pref_tab: PrefTab,
+    /// Kueri pencarian Preferences (kosong = navigasi tab biasa).
+    pub settings_search: String,
+    /// Baris yang dituju hasil pencarian, disorot sebentar.
+    pub(crate) settings_search_target: Option<settings_index::SettingTarget>,
+    /// Fokuskan kolom pencarian pada frame berikutnya.
+    pub settings_search_focus: bool,
     // Lightweight settings context menu (gear popup)
     pub show_settings_menu: bool,
     // Query execution wait when pool is being created

@@ -58,6 +58,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Edit SQL Snippets…", "Editor: Edit SQL Snippets...", None),
         Separator,
         Item("Preferences…", "Preferences: Settings", Some(Action::OpenSettings)),
+        Item("Search Settings…", "Settings: Search", None),
     ]),
     ("View", &[
         Item("Command Palette…", "View: Command Palette", Some(Action::QuickOpen)),
@@ -303,6 +304,7 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
         "View: Match System Appearance",
         "Follow the system light or dark appearance",
     ),
+    ("Settings: Search", "Search all preferences by name"),
     ("View: Zoom In", "Make the interface larger"),
     ("View: Zoom Out", "Make the interface smaller"),
     ("View: Actual Size", "Reset the interface scale to 100%"),
@@ -807,6 +809,10 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         }
         "Project: Home" => super::project_home_ui::open_for_active_project(t),
         // `ui_scale::tick` menerapkan nilai baru ke egui di frame berikutnya.
+        "Settings: Search" => {
+            t.show_settings_window = true;
+            t.settings_search_focus = true;
+        }
         "View: Zoom In" => {
             t.ui_scale = super::ui_scale::step_ui_scale(t.ui_scale, 1);
             t.prefs_dirty = true;
