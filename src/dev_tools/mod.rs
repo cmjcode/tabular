@@ -5,6 +5,7 @@
 //! `window_egui` (juga dikompilasi untuk iOS). Semua alat bekerja lokal,
 //! tanpa jaringan.
 
+pub mod codec;
 pub mod jwt;
 
 /// Batas ukuran input setiap alat (1 MiB) supaya kerja di thread UI tetap singkat.
