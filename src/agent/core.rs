@@ -371,7 +371,16 @@ pub(super) fn kind_label(t: &DatabaseType) -> &'static str {
 }
 
 fn supports_query(kind: &str) -> bool {
-    matches!(kind, "MySQL" | "PostgreSQL" | "SQLite" | "MsSQL" | "Redis")
+    matches!(
+        kind,
+        "MySQL" | "PostgreSQL" | "SQLite" | "MsSQL" | "Redis" | "MongoDB"
+    )
+}
+
+/// Jenis koneksi yang bisa menerima `execute_statement`. MongoDB hanya
+/// menjalankan perintah baca lewat agent.
+pub(crate) fn supports_writes(kind: &str) -> bool {
+    supports_query(kind) && kind != "MongoDB"
 }
 
 impl HeadlessSession {
@@ -1407,6 +1416,14 @@ pub fn truncate_result(result: &mut AgentQueryResult, max_rows: usize, limits: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mongo_connections_support_read_queries_only() {
+        assert!(supports_query("MongoDB"));
+        assert!(!supports_writes("MongoDB"));
+        assert!(supports_writes("PostgreSQL"));
+        assert!(!supports_query("ApiHttp"));
+    }
 
     #[test]
     fn schema_description_converts_to_mermaid() {

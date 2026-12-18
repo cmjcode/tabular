@@ -2797,6 +2797,14 @@ async fn execute_mongodb_query_job(
     })?;
     let cmd =
         mongo_source::parse_mongo_command(&options.query).map_err(QueryExecutionError::Message)?;
+    // Pertahanan berlapis untuk jalur baca agent: classifier sudah menolak
+    // tulisan, tetapi eksekutor tetap tidak boleh menjalankannya.
+    if options.read_only && cmd.is_write() {
+        return Err(QueryExecutionError::Message(format!(
+            "{} is a write; this run is read-only",
+            cmd.op_name()
+        )));
+    }
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let _cancel_on_drop = CancelOnDrop(cancel.clone());
     let max_rows = u64::try_from(options.max_rows.max(1)).unwrap_or(u64::MAX);
@@ -2940,6 +2948,20 @@ mod tests {
             err.to_string().contains("MongoDB query must be JSON"),
             "{err}"
         );
+    }
+
+    #[tokio::test]
+    async fn mongo_read_only_job_refuses_writes() {
+        let mut options = mongo_options(
+            r#"{"op": "deleteMany", "collection": "orders", "filter": {}}"#,
+            Some("shop"),
+            "",
+        );
+        options.read_only = true;
+        let err = execute_mongodb_query_job(&options, lazy_mongo_pool().await)
+            .await
+            .expect_err("read-only job must not write");
+        assert!(err.to_string().contains("read-only"), "{err}");
     }
 
     /// Job SQLite di atas pool yang sudah ada, supaya beberapa job bisa

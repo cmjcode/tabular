@@ -248,7 +248,8 @@ impl HeadlessSession {
                     crate::connection_env::effective(envs.get(&summary.id).copied(), &summary.name)
                         .map(|e| e.key());
                 Some(AgentConnection {
-                    writes_allowed: acc.level.allows_writes() && summary.supports_query,
+                    writes_allowed: acc.level.allows_writes()
+                        && super::core::supports_writes(&summary.kind),
                     access: acc.level,
                     environment,
                     summary,
