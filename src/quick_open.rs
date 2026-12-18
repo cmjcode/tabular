@@ -30,6 +30,8 @@ pub enum QuickOpenKind {
     TestSuite,
     /// Multi-source comparison tersimpan.
     Comparison,
+    /// Satu baris atau section di Preferences.
+    Setting,
 }
 
 impl QuickOpenKind {
@@ -48,6 +50,7 @@ impl QuickOpenKind {
             Self::GitRepo => "Git Repository",
             Self::TestSuite => "Test Suite",
             Self::Comparison => "Comparison",
+            Self::Setting => "Setting",
         }
     }
 
@@ -66,6 +69,7 @@ impl QuickOpenKind {
             Self::GitRepo => egui_icons::icons::ICON_SOURCE_BRANCH.codepoint,
             Self::TestSuite => egui_icons::icons::ICON_TEST_TUBE.codepoint,
             Self::Comparison => egui_icons::icons::ICON_DIFFERENCE.codepoint,
+            Self::Setting => egui_icons::icons::ICON_SETTINGS.codepoint,
         }
     }
 
@@ -109,7 +113,11 @@ impl QuickOpenKind {
                     egui::Color32::from_rgb(20, 55, 55),
                     egui::Color32::from_rgb(45, 212, 191),
                 ),
-                Self::Diagram | Self::GitRepo | Self::TestSuite | Self::Comparison => (
+                Self::Diagram
+                | Self::GitRepo
+                | Self::TestSuite
+                | Self::Comparison
+                | Self::Setting => (
                     egui::Color32::from_rgb(35, 50, 75),
                     egui::Color32::from_rgb(147, 197, 253),
                 ),
@@ -152,7 +160,11 @@ impl QuickOpenKind {
                     egui::Color32::from_rgb(204, 251, 241),
                     egui::Color32::from_rgb(17, 94, 89),
                 ),
-                Self::Diagram | Self::GitRepo | Self::TestSuite | Self::Comparison => (
+                Self::Diagram
+                | Self::GitRepo
+                | Self::TestSuite
+                | Self::Comparison
+                | Self::Setting => (
                     egui::Color32::from_rgb(219, 234, 254),
                     egui::Color32::from_rgb(30, 64, 175),
                 ),
@@ -390,7 +402,8 @@ impl QuickOpenState {
                     QuickOpenKind::Diagram => 550,
                     QuickOpenKind::GitRepo
                     | QuickOpenKind::TestSuite
-                    | QuickOpenKind::Comparison => 420,
+                    | QuickOpenKind::Comparison
+                    | QuickOpenKind::Setting => 420,
                     QuickOpenKind::HttpRequest => 450,
                     QuickOpenKind::Command => 300,
                 };
@@ -539,6 +552,7 @@ fn parse_query_prefix(query: &str) -> (Option<QuickOpenKind>, &str) {
         (["git:", "@git "], QuickOpenKind::GitRepo),
         (["test:", "@test "], QuickOpenKind::TestSuite),
         (["cmp:", "@cmp "], QuickOpenKind::Comparison),
+        (["set:", "@settings "], QuickOpenKind::Setting),
     ] {
         if let Some(rest) = prefixes.iter().find_map(|p| lower_str.strip_prefix(p)) {
             return (Some(kind), query[query.len() - rest.len()..].trim());
@@ -1011,6 +1025,9 @@ pub fn load_all_quick_open_items(tabular: &mut Tabular) -> Vec<QuickOpenItem> {
     // 5b. Repository Git, suite test, dan comparison ditambahkan oleh
     // `refresh_tool_items` setiap Quick Open dibuka.
 
+    // 5c. Preferences (data statis, tanpa I/O).
+    items.extend(setting_items());
+
     // 6. ACTIONS & COMMANDS
     let commands = [
         (
@@ -1280,6 +1297,31 @@ fn simple_item(id: String, title: String, subtitle: String, kind: QuickOpenKind)
         None,
         Some("↵ Open".to_string()),
     )
+}
+
+/// Item Quick Open untuk setiap entri indeks Preferences (`setting:<indeks>`).
+fn setting_items() -> Vec<QuickOpenItem> {
+    crate::window_egui::settings_index::SETTINGS
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let title = if s.label.is_empty() {
+                s.section
+            } else {
+                s.label
+            };
+            let mut item = simple_item(
+                format!("setting:{i}"),
+                title.to_string(),
+                format!("{} / {}", s.tab.label(), s.section),
+                QuickOpenKind::Setting,
+            );
+            if !s.keywords.is_empty() {
+                item.title_lower = format!("{} {}", item.title_lower, s.keywords.to_lowercase());
+            }
+            item
+        })
+        .collect()
 }
 
 /// Perbarui item repo Git, suite test, dan comparison. Repo dan comparison
@@ -1704,6 +1746,16 @@ pub fn execute_quick_open_item(tabular: &mut Tabular, item: &QuickOpenItem) {
                 .and_then(|i| i.parse().ok())
             {
                 crate::window_egui::multi_compare_ui::open_saved(tabular, id);
+            }
+        }
+        QuickOpenKind::Setting => {
+            let entry = item
+                .id
+                .strip_prefix("setting:")
+                .and_then(|i| i.parse::<usize>().ok())
+                .and_then(|i| crate::window_egui::settings_index::SETTINGS.get(i));
+            if let Some(entry) = entry {
+                crate::window_egui::settings_index::open_settings_at(tabular, entry);
             }
         }
     }
@@ -2156,6 +2208,7 @@ pub fn render_quick_open(tabular: &mut Tabular, ctx: &egui::Context) {
                                         (Some(QuickOpenKind::GitRepo), "Git", egui_icons::icons::ICON_SOURCE_BRANCH.codepoint),
                                         (Some(QuickOpenKind::TestSuite), "Tests", egui_icons::icons::ICON_TEST_TUBE.codepoint),
                                         (Some(QuickOpenKind::Comparison), "Comparisons", egui_icons::icons::ICON_DIFFERENCE.codepoint),
+                                        (Some(QuickOpenKind::Setting), "Settings", egui_icons::icons::ICON_SETTINGS.codepoint),
                                         (Some(QuickOpenKind::Command), "Commands", egui_icons::icons::ICON_TERMINAL.codepoint),
                                     ];
 
@@ -2463,6 +2516,35 @@ fn command_shortcut_action(title: &str) -> Option<crate::keymap::Action> {
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setting_items_cover_index() {
+        let items = setting_items();
+        assert_eq!(
+            items.len(),
+            crate::window_egui::settings_index::SETTINGS.len()
+        );
+        assert!(items.iter().all(|i| i.id.starts_with("setting:")));
+        assert!(items.iter().all(|i| i.kind == QuickOpenKind::Setting));
+        // Kata kunci ikut dicari.
+        assert!(
+            items
+                .iter()
+                .any(|i| i.title == "Interface scale" && i.title_lower.contains("zoom"))
+        );
+    }
+
+    #[test]
+    fn prefix_filters_settings() {
+        assert_eq!(
+            parse_query_prefix("set: scale"),
+            (Some(QuickOpenKind::Setting), "scale")
+        );
+        assert_eq!(
+            parse_query_prefix("@settings theme"),
+            (Some(QuickOpenKind::Setting), "theme")
+        );
+    }
 
     #[test]
     fn test_parse_query_prefix() {
