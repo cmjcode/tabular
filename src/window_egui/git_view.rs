@@ -4,8 +4,10 @@
 use eframe::egui;
 use egui_icons::icons as i;
 
-use super::git_diff_view;
+use super::git_diff_view::{self, DiffViewEvent};
 use super::git_jobs::{self, DiffSource, GitTabState, GitView, MAX_DIFF_ROWS};
+use crate::git::ops::PartialOp;
+use crate::git::patch::Pick;
 use crate::git::status::ChangeKind;
 use crate::window_egui::{Tabular, style};
 
@@ -65,6 +67,8 @@ pub fn render_git_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     let Some(mut st) = tab.git_state.take() else {
         return;
     };
+    // Tombol keyboard (Esc) hanya untuk panel yang sedang fokus.
+    let focused = idx == super::split_view::focused_tab_index(t);
     if let GitView::Graph { key, repo } = st.view.clone() {
         // Data Git Graph ada di `t.git.graphs`; state tab dikembalikan dulu.
         if let Some(tab) = t.query_tabs.get_mut(idx) {
@@ -80,7 +84,7 @@ pub fn render_git_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| match &st.view {
-            GitView::FileDiff { .. } => render_file_diff(t, ui, &mut st),
+            GitView::FileDiff { .. } => render_file_diff(t, ui, &mut st, focused),
             GitView::Commit { .. } => render_commit(t, ui, tab_id, &mut st),
             GitView::MergeRequest { .. } => {
                 super::git_review_view::render_mr(t, ui, tab_id, &mut st)
@@ -138,7 +142,7 @@ pub fn diff_body(
     }
 }
 
-fn render_file_diff(t: &mut Tabular, ui: &mut egui::Ui, st: &mut GitTabState) {
+fn render_file_diff(t: &mut Tabular, ui: &mut egui::Ui, st: &mut GitTabState, focused: bool) {
     let GitView::FileDiff {
         key,
         repo,
@@ -211,7 +215,134 @@ fn render_file_diff(t: &mut Tabular, ui: &mut egui::Ui, st: &mut GitTabState) {
         );
     }
     ui.separator();
-    diff_body(ui, ("git_file_diff", &path), st);
+    file_diff_body(t, ui, st, &key, &path, source, focused);
+}
+
+/// Aksi dari toolbar/tombol hunk, dijalankan setelah render selesai.
+enum PartialAct {
+    Run(PartialOp, Pick),
+    ClearSelection,
+}
+
+/// Diff file lokal dengan tombol per hunk dan pemilihan baris
+/// (klik, shift-klik, Cmd/Ctrl-klik).
+fn file_diff_body(
+    t: &mut Tabular,
+    ui: &mut egui::Ui,
+    st: &mut GitTabState,
+    key: &str,
+    path: &str,
+    source: DiffSource,
+    focused: bool,
+) {
+    let muted = style::theme_muted_text(ui.ctx());
+    if st.error.is_some() || st.loading || st.rows.is_empty() || st.binary {
+        if let (Some(block), false) = (st.partial_block, st.loading || st.error.is_some()) {
+            ui.label(egui::RichText::new(block.reason()).color(muted));
+        }
+        diff_body(ui, ("git_file_diff", path), st);
+        return;
+    }
+    let partial_ok = st.partial_block.is_none()
+        && st.file_patch.is_some()
+        && matches!(source, DiffSource::Worktree | DiffSource::Staged);
+    let busy = t.git.is_busy(key);
+    let mut acts: Vec<PartialAct> = Vec::new();
+    if let Some(block) = st.partial_block {
+        ui.label(egui::RichText::new(block.reason()).color(muted));
+    } else if partial_ok && !st.selection.is_empty() {
+        let n = st.selection.len();
+        let pick = Pick::Lines(st.selection.clone());
+        ui.horizontal(|ui| {
+            if source == DiffSource::Staged {
+                if ui
+                    .add_enabled(
+                        !busy,
+                        egui::Button::new(format!("Unstage selected lines ({n})")),
+                    )
+                    .clicked()
+                {
+                    acts.push(PartialAct::Run(PartialOp::Unstage, pick.clone()));
+                }
+            } else {
+                if ui
+                    .add_enabled(
+                        !busy,
+                        egui::Button::new(format!("Stage selected lines ({n})")),
+                    )
+                    .clicked()
+                {
+                    acts.push(PartialAct::Run(PartialOp::Stage, pick.clone()));
+                }
+                if ui
+                    .add_enabled(
+                        !busy,
+                        egui::Button::new(format!("Discard selected lines ({n})…")),
+                    )
+                    .clicked()
+                {
+                    acts.push(PartialAct::Run(PartialOp::Discard, pick.clone()));
+                }
+            }
+            if ui.link("Clear selection").clicked() {
+                acts.push(PartialAct::ClearSelection);
+            }
+        });
+        if focused && t.git.confirm.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            acts.push(PartialAct::ClearSelection);
+        }
+    }
+    let buttons = if partial_ok {
+        git_jobs::hunk_buttons(source)
+    } else {
+        &[]
+    };
+    let mut events = Vec::new();
+    {
+        let opts = git_diff_view::DiffViewOpts {
+            side_by_side: st.side_by_side,
+            limit: (!st.show_all_rows).then_some(MAX_DIFF_ROWS),
+            hunk_buttons: buttons,
+            selection: partial_ok.then_some(&st.selection),
+        };
+        git_diff_view::render_diff_with(ui, ("git_file_diff", path), &st.rows, &opts, &mut events);
+    }
+    for ev in events {
+        match ev {
+            DiffViewEvent::ShowAll => st.show_all_rows = true,
+            DiffViewEvent::LineClick { sel, shift, toggle } => {
+                let order = git_diff_view::selectable_order(&st.rows, st.side_by_side);
+                git_diff_view::apply_click(
+                    &mut st.selection,
+                    &mut st.sel_anchor,
+                    &order,
+                    sel,
+                    shift,
+                    toggle,
+                );
+            }
+            DiffViewEvent::HunkButton { hunk, button } => {
+                let op = match buttons.get(button).copied() {
+                    Some("Stage hunk") => PartialOp::Stage,
+                    Some("Unstage hunk") => PartialOp::Unstage,
+                    Some("Discard hunk") => PartialOp::Discard,
+                    _ => continue,
+                };
+                acts.push(PartialAct::Run(op, Pick::Hunk(hunk)));
+            }
+        }
+    }
+    for act in acts {
+        match act {
+            PartialAct::ClearSelection => {
+                st.selection.clear();
+                st.sel_anchor = None;
+            }
+            PartialAct::Run(op, pick) => {
+                git_jobs::start_partial(t, key, path, st, op, pick);
+            }
+        }
+    }
 }
 
 /// Diff satu file pada rentang revisi (dibuka dari Git Graph).

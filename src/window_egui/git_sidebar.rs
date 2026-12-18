@@ -1487,6 +1487,13 @@ pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
                 ),
                 "Abort",
             ),
+            SidebarConfirm::DiscardLines { path, count, .. } => (
+                "Discard selected lines",
+                format!(
+                    "Discard {count} changed lines in \"{path}\" ({repo})? This cannot be undone."
+                ),
+                "Discard",
+            ),
         };
         let danger = !matches!(c, SidebarConfirm::Checkout { .. });
         match style::confirm_dialog_with(

@@ -30,7 +30,8 @@ use crate::git::graph::GraphRow;
 use crate::git::history::DiffRange;
 use crate::git::history_ops::RepoState;
 use crate::git::log::CommitInfo;
-use crate::git::patch::{FilePatch, LineSel, PartialBlock};
+use crate::git::ops::PartialOp;
+use crate::git::patch::{FilePatch, LineSel, PartialBlock, Pick};
 use crate::git::repos::{GitRepoStore, LinkKind, LinkSource, RepoEntry, RepoPrefs};
 use crate::git::review::insights::{InsightsInput, ReviewConnection, ReviewInsights};
 use crate::git::review::{
@@ -270,6 +271,14 @@ pub enum SidebarConfirm {
     },
     RemoveRepo,
     AbortOperation(RepoState),
+    /// Buang hunk atau baris terpilih dari working tree.
+    DiscardLines {
+        path: String,
+        /// Diff mentah yang dilihat pengguna saat memilih.
+        shown: String,
+        pick: Pick,
+        count: usize,
+    },
 }
 
 /// Dialog clone repository.
@@ -1196,6 +1205,112 @@ pub fn unstage(t: &mut Tabular, key: &str, paths: Vec<String>) {
     });
 }
 
+/// Label operasi parsial (juga dipakai untuk menahan toast sukses).
+const PARTIAL_LABELS: [&str; 3] = ["Stage lines", "Unstage lines", "Discard lines"];
+
+/// Stage/unstage/buang hunk atau baris terpilih dari tab diff file.
+pub fn partial(t: &mut Tabular, key: &str, path: String, op: PartialOp, shown: String, pick: Pick) {
+    let label = match op {
+        PartialOp::Stage => PARTIAL_LABELS[0],
+        PartialOp::Unstage => PARTIAL_LABELS[1],
+        PartialOp::Discard => PARTIAL_LABELS[2],
+    };
+    run_op(t, key, label, move |p, _| {
+        ops::apply_partial(p, &path, op, &shown, &pick).map(|_| String::new())
+    });
+}
+
+/// Mulai operasi parsial dari state tab diff: Stage/Unstage langsung,
+/// Discard lewat dialog konfirmasi.
+pub(crate) fn start_partial(
+    t: &mut Tabular,
+    key: &str,
+    path: &str,
+    st: &GitTabState,
+    op: PartialOp,
+    pick: Pick,
+) {
+    let shown = st.raw_patch.clone();
+    if op != PartialOp::Discard {
+        partial(t, key, path.to_string(), op, shown, pick);
+        return;
+    }
+    let count = match &pick {
+        Pick::Lines(set) => set.len(),
+        Pick::Hunk(h) => st
+            .file_patch
+            .as_ref()
+            .and_then(|p| p.hunks.get(*h))
+            .map_or(0, |h| {
+                h.lines
+                    .iter()
+                    .filter(|l| l.kind != crate::git::patch::LineKind::Context)
+                    .count()
+            }),
+    };
+    t.git.confirm = Some((
+        key.to_string(),
+        SidebarConfirm::DiscardLines {
+            path: path.to_string(),
+            shown,
+            pick,
+            count,
+        },
+    ));
+}
+
+/// Tombol di header hunk per jenis diff.
+pub(crate) fn hunk_buttons(source: DiffSource) -> &'static [&'static str] {
+    match source {
+        DiffSource::Worktree => &["Stage hunk", "Discard hunk"],
+        DiffSource::Staged => &["Unstage hunk"],
+        DiffSource::Untracked | DiffSource::Conflict => &[],
+    }
+}
+
+/// Isi diff satu file lokal sesuai sumbernya (dipanggil dari thread job).
+fn load_file_patch(
+    repo: &Path,
+    path: &str,
+    orig: Option<&str>,
+    source: DiffSource,
+) -> Result<String, GitError> {
+    match source {
+        DiffSource::Staged => diff::staged(repo, path, orig),
+        DiffSource::Untracked => diff::untracked(repo, path),
+        DiffSource::Worktree | DiffSource::Conflict => diff::worktree(repo, path),
+    }
+}
+
+/// Muat ulang semua tab diff file milik repository `key` (setelah operasi
+/// yang mengubah index/working tree).
+pub fn reload_file_diffs(t: &mut Tabular, key: &str) {
+    let mut jobs = Vec::new();
+    for tab in &mut t.query_tabs {
+        let Some(st) = tab.git_state.as_mut() else {
+            continue;
+        };
+        if let GitView::FileDiff {
+            key: k,
+            repo,
+            path,
+            orig,
+            source,
+        } = &st.view
+            && k == key
+        {
+            jobs.push((tab.id, repo.clone(), path.clone(), orig.clone(), *source));
+            st.loading = true;
+        }
+    }
+    for (tab_id, repo, path, orig, source) in jobs {
+        t.git.spawn(move || JobResult::Patch {
+            tab_id,
+            res: load_file_patch(&repo, &path, orig.as_deref(), source),
+        });
+    }
+}
+
 pub fn commit(t: &mut Tabular, key: &str) {
     let ui = t.git.ui_mut(key);
     let msg = ui.commit_message.trim().to_string();
@@ -1316,6 +1431,9 @@ pub fn confirm_sidebar(t: &mut Tabular, key: &str, c: SidebarConfirm) {
         SidebarConfirm::AbortOperation(st) => run_op(t, key, "Abort", move |p, _| {
             crate::git::history_ops::abort_op(p, st).map(|_| String::new())
         }),
+        SidebarConfirm::DiscardLines {
+            path, shown, pick, ..
+        } => partial(t, key, path, PartialOp::Discard, shown, pick),
     }
 }
 
@@ -1474,11 +1592,7 @@ pub fn open_file_diff(t: &mut Tabular, key: &str, change: &FileChange, source: D
     let orig = change.orig_path.clone();
     t.git.spawn(move || JobResult::Patch {
         tab_id,
-        res: match source {
-            DiffSource::Staged => diff::staged(&repo, &path, orig.as_deref()),
-            DiffSource::Untracked => diff::untracked(&repo, &path),
-            DiffSource::Worktree | DiffSource::Conflict => diff::worktree(&repo, &path),
-        },
+        res: load_file_patch(&repo, &path, orig.as_deref(), source),
     });
 }
 
@@ -2331,11 +2445,18 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                         log::warn!("[GIT] {note}");
                         ui.last_error = Some(note.clone());
                         t.toasts.warning(note);
-                    } else if !matches!(label.as_str(), "Stage" | "Unstage") {
+                    } else if !matches!(label.as_str(), "Stage" | "Unstage")
+                        && !PARTIAL_LABELS.contains(&label.as_str())
+                    {
                         t.toasts.success(format!("{label} completed"));
                     }
                 }
                 Err(GitError::Cancelled) => t.toasts.info(format!("{label} cancelled")),
+                // Diff berubah sejak ditampilkan: bukan kegagalan git, tab dimuat ulang.
+                Err(e) if describe(&e).contains(ops::STALE_DIFF) => {
+                    log::info!("[GIT] {label} refused: stale diff");
+                    t.toasts.warning(ops::STALE_DIFF);
+                }
                 Err(e) => {
                     let msg = describe(&e);
                     log::warn!("[GIT] {label} failed: {msg}");
@@ -2344,6 +2465,7 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                 }
             }
             refresh_all(t, &key);
+            reload_file_diffs(t, &key);
             git_graph_jobs::on_repo_changed(t, &key);
         }
         JobResult::Cloned {
@@ -2631,6 +2753,51 @@ mod tests {
             ratio: 0.5,
         });
         assert_eq!(command_repo_key(&t), Ok("b".to_string()));
+    }
+
+    #[test]
+    fn hunk_buttons_per_source() {
+        assert_eq!(
+            hunk_buttons(DiffSource::Worktree),
+            &["Stage hunk", "Discard hunk"]
+        );
+        assert_eq!(hunk_buttons(DiffSource::Staged), &["Unstage hunk"]);
+        assert!(hunk_buttons(DiffSource::Untracked).is_empty());
+        assert!(hunk_buttons(DiffSource::Conflict).is_empty());
+    }
+
+    #[test]
+    fn reload_file_diffs_targets_only_that_repo() {
+        let mut t = Tabular::new();
+        t.query_tabs.clear();
+        // Folder yang tidak ada: job reload tidak pernah menyentuh repo nyata.
+        let base =
+            std::env::temp_dir().join(format!("tabular-reload-missing-{}", std::process::id()));
+        for key in ["a", "b"] {
+            let mut st = GitTabState::new(GitView::FileDiff {
+                key: key.into(),
+                repo: base.join(key),
+                path: "f.txt".into(),
+                orig: None,
+                source: DiffSource::Worktree,
+            });
+            st.loading = false;
+            open_tab(&mut t, None, key.into(), st);
+        }
+        reload_file_diffs(&mut t, "a");
+        let loading: Vec<(String, bool)> = t
+            .query_tabs
+            .iter()
+            .filter_map(|q| q.git_state.as_ref())
+            .map(|s| match &s.view {
+                GitView::FileDiff { key, .. } => (key.clone(), s.loading),
+                _ => (String::new(), s.loading),
+            })
+            .collect();
+        assert_eq!(
+            loading,
+            vec![("a".to_string(), true), ("b".to_string(), false)]
+        );
     }
 
     #[test]
