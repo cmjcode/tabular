@@ -2,6 +2,22 @@
 
 ## 1.18.0
 
+### Response history, compare and preview
+
+- **History tab** in the REST client response: the last 20 responses of each
+  saved request, with status, time and size. Click one to see it in Body,
+  Headers and Raw; "Back to Latest" returns to the newest. Tokens, cookies and
+  passwords are masked before a response is stored. Unsaved requests keep
+  their history until the tab closes.
+- **Compare responses**: check two responses (or one and compare it with the
+  latest) to see what changed in status, headers and body. JSON key order is
+  ignored. Tools > Compare Last Two Responses compares the two newest.
+- **JSON tree**: switch the Body to Tree to fold objects and arrays, expand or
+  collapse everything, search keys and values, and copy a path or value from
+  the right-click menu.
+- **Preview** images and SVG inside the app, and read the text of an HTML page.
+  "Open in Browser" shows the full page in your default browser.
+
 ### Import and export API collections
 
 - **Import OpenAPI 3 and Swagger 2** specs (JSON or YAML, from a file or a URL),

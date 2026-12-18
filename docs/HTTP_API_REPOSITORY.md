@@ -970,6 +970,59 @@ Variables** (also **Tools > Clear HTTP Session Variables**).
 Integration-test suites ignore request scripts. A step keeps its own extracts
 and checks, so a request copied into a suite does not run its script twice.
 
+## Response history, diff and preview
+
+### History
+
+The **History** tab of a response lists the last 20 responses of the request,
+newest first, with when it arrived, the status, the time and the size. Click a
+row to show that response in Body, Headers and Raw; a banner says which
+response you are looking at, and **Back to Latest** returns to the newest one.
+
+- Responses of a saved request are stored in `<data dir>/http_history/<request
+  id>.json`. Before a response is stored, header values that carry secrets and
+  `Set-Cookie` values are masked, the URL loses its password and token query
+  values, and JSON body values under keys such as `token`, `password` or
+  `secret` are masked. Bodies over 1 MB are cut at 1 MB. The response shown in
+  the tab itself is not masked.
+- Responses of an unsaved request stay in memory until the tab closes.
+- Integration test step tabs do not record history.
+- **Clear History** deletes the stored responses of the request after you
+  confirm. If the history file cannot be read or written, Tabular shows an
+  error and leaves the file as it is.
+
+### Compare two responses
+
+Check two rows and click **Compare**, or check one row and click **Compare
+with Latest**. Tools > **Compare Last Two Responses** compares the two newest
+responses of the active request.
+
+The Compare Responses window shows whether the status changed, then the
+headers and the body as removed (`-`) and added (`+`) lines. Header names are
+compared without case. JSON bodies are compared with their keys sorted, so a
+server that returns the same keys in a different order shows no change. Runs of
+more than 6 unchanged lines are folded; **Show only changes** folds all of
+them.
+
+### JSON tree
+
+When the body is JSON (up to 10 MB), the Body tab offers **Text | Tree**. The
+tree opens with the first level expanded. **Expand All** and **Collapse All**
+change every node, the search field highlights matching keys and values, and
+the right-click menu of a row copies its path (`$.items[0].id`) or value.
+Nesting deeper than 64 levels shows `…`; use the Text view for those parts.
+
+### Preview
+
+Images (PNG, JPEG, GIF, WebP, BMP, ICO) and SVG show in **Preview**, decoded
+in the background, with **Fit** and **100%** sizes. An image that cannot be
+decoded shows the decoder's error.
+
+For HTML, Preview shows the text of the page (scripts and styles removed).
+Tabular does not render HTML itself. **Open in Browser** writes the response to
+a temporary file and opens it in your default browser, where the page's scripts
+run; nothing opens until you click it.
+
 ## Import and export
 
 The **+** menu of the APIs sidebar imports a file as a new collection:
