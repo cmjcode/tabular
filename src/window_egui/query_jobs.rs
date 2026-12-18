@@ -87,6 +87,14 @@ impl super::Tabular {
             return;
         }
 
+        // `_id` baris hasil find MongoDB ikut tab asal (hasil lain mengosongkannya).
+        if let Some(tab) = message
+            .tab_id
+            .and_then(|id| self.query_tabs.iter_mut().find(|t| t.id == id))
+        {
+            tab.mongo_row_keys = message.row_keys.take();
+        }
+
         // User bisa saja pindah tab selama query berjalan. Hasil tab aktif
         // disimpan di state tampilan global, sedangkan tab lain di field
         // miliknya sendiri. Jadi hasil untuk tab di latar belakang ditulis
@@ -644,6 +652,7 @@ impl super::Tabular {
                 Err(e) => (false, None, Some(e.to_string())),
             };
             let message = connection::QueryResultMessage {
+                row_keys: None,
                 job_id,
                 tab_id,
                 connection_id,
@@ -1169,6 +1178,7 @@ pub(crate) fn failed_query_message(
     error: String,
 ) -> connection::QueryResultMessage {
     connection::QueryResultMessage {
+        row_keys: None,
         job_id,
         tab_id: None,
         connection_id,

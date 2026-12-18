@@ -490,6 +490,20 @@ pub async fn fetch(
     row_limit: Option<u64>,
     cancel: &AtomicBool,
 ) -> Result<(TableData, bool), String> {
+    let (docs, truncated) =
+        fetch_documents(client, database, query, None, row_limit, cancel).await?;
+    Ok((flatten_documents(&docs), truncated))
+}
+
+/// Dokumen hasil query (find dengan `skip` opsional, atau pipeline).
+async fn fetch_documents(
+    client: &mongodb::Client,
+    database: &str,
+    query: &MongoQuery,
+    skip: Option<u64>,
+    row_limit: Option<u64>,
+    cancel: &AtomicBool,
+) -> Result<(Vec<Document>, bool), String> {
     let database = database.trim();
     if database.is_empty() {
         return Err("Choose the MongoDB database".to_string());
@@ -520,6 +534,9 @@ pub async fn fetch(
             if let Some(s) = &query.sort {
                 find = find.sort(s.clone());
             }
+            if let Some(n) = skip {
+                find = find.skip(n);
+            }
             if let Some(n) = effective {
                 find = find.limit(as_i64(n));
             }
@@ -544,7 +561,246 @@ pub async fn fetch(
         }
         None => false,
     };
-    Ok((flatten_documents(&docs), truncated))
+    Ok((docs, truncated))
+}
+
+/// Hasil satu perintah editor. `row_keys`: `_id` tiap baris sebagai
+/// Extended JSON kanonik (hanya find, dan hanya bila semua dokumen punya
+/// `_id`), agar editor dokumen menarget dokumen yang tepat.
+#[derive(Clone, Debug, Default)]
+pub struct CommandOutput {
+    pub table: TableData,
+    pub row_keys: Option<Vec<String>>,
+    pub truncated: bool,
+    pub affected: Option<u64>,
+}
+
+/// Objek JSON tingkat atas di bawah kursor (atau yang terakhir sebelum
+/// kursor), untuk Run tanpa seleksi di tab MongoDB yang berisi beberapa
+/// perintah. `None` bila teks tidak berisi objek.
+pub fn command_at_cursor(text: &str, cursor: usize) -> Option<&str> {
+    // Rentang objek tingkat atas; string JSON dilewati agar `{`/`}` di
+    // dalamnya tidak terhitung.
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '{' => {
+                if depth == 0 {
+                    start = i;
+                }
+                depth += 1;
+            }
+            '}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    spans.push((start, i + 1));
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth > 0 {
+        spans.push((start, text.len()));
+    }
+    let cursor = cursor.min(text.len());
+    spans
+        .iter()
+        .find(|(s, e)| cursor >= *s && cursor <= *e)
+        .or_else(|| spans.iter().rev().find(|(_, e)| *e <= cursor))
+        .or_else(|| spans.first())
+        .map(|(s, e)| &text[*s..*e])
+}
+
+/// `_id` dokumen sebagai Extended JSON kanonik.
+pub fn id_key(doc: &Document) -> Option<String> {
+    doc.get("_id")
+        .map(|id| id.clone().into_canonical_extjson().to_string())
+}
+
+/// Kebalikan [`id_key`].
+pub fn parse_id_key(key: &str) -> Result<Bson, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(key).map_err(|e| format!("Invalid document id {key}: {e}"))?;
+    Bson::try_from(value).map_err(|e| format!("Invalid document id {key}: {e}"))
+}
+
+/// Tabel satu kolom `Result` untuk hasil tulis.
+fn result_lines(lines: Vec<String>, affected: u64) -> CommandOutput {
+    CommandOutput {
+        table: TableData::from_cells(
+            vec!["Result".to_string()],
+            lines.into_iter().map(|l| vec![Some(l)]).collect(),
+        ),
+        row_keys: None,
+        truncated: false,
+        affected: Some(affected),
+    }
+}
+
+fn plural(n: u64) -> &'static str {
+    if n == 1 { "document" } else { "documents" }
+}
+
+/// Jalankan perintah editor di `database`. Find/aggregate berhenti di
+/// `max_rows` (satu dokumen ekstra menandai terpotong) dan memeriksa `cancel`
+/// tiap 1000 dokumen.
+pub async fn run_command(
+    client: &mongodb::Client,
+    database: &str,
+    cmd: &MongoCommand,
+    max_rows: u64,
+    cancel: &AtomicBool,
+) -> Result<CommandOutput, String> {
+    let database = database.trim();
+    if database.is_empty() {
+        return Err("Choose the MongoDB database".to_string());
+    }
+    let coll = client
+        .database(database)
+        .collection::<Document>(cmd.collection());
+    let err = |e: mongodb::error::Error| e.to_string();
+    match cmd {
+        MongoCommand::Find { query, skip } => {
+            let (docs, truncated) =
+                fetch_documents(client, database, query, *skip, Some(max_rows), cancel).await?;
+            let row_keys = docs.iter().map(id_key).collect::<Option<Vec<_>>>();
+            Ok(CommandOutput {
+                table: flatten_documents(&docs),
+                row_keys,
+                truncated,
+                affected: None,
+            })
+        }
+        MongoCommand::Aggregate { query } => {
+            // Baris aggregate bukan dokumen satu koleksi: tanpa row_keys.
+            let (docs, truncated) =
+                fetch_documents(client, database, query, None, Some(max_rows), cancel).await?;
+            Ok(CommandOutput {
+                table: flatten_documents(&docs),
+                row_keys: None,
+                truncated,
+                affected: None,
+            })
+        }
+        MongoCommand::Count { filter, .. } => {
+            let n = coll.count_documents(filter.clone()).await.map_err(err)?;
+            Ok(CommandOutput {
+                table: TableData::from_cells(
+                    vec!["count".to_string()],
+                    vec![vec![Some(n.to_string())]],
+                ),
+                ..Default::default()
+            })
+        }
+        MongoCommand::Distinct { key, filter, .. } => {
+            let values = coll.distinct(key, filter.clone()).await.map_err(err)?;
+            let limit = usize::try_from(max_rows).unwrap_or(usize::MAX);
+            Ok(CommandOutput {
+                truncated: values.len() > limit,
+                table: TableData::from_cells(
+                    vec!["value".to_string()],
+                    values
+                        .iter()
+                        .take(limit)
+                        .map(|v| vec![cell_text(v)])
+                        .collect(),
+                ),
+                ..Default::default()
+            })
+        }
+        MongoCommand::InsertOne { document, .. } => {
+            let r = coll.insert_one(document).await.map_err(err)?;
+            Ok(result_lines(
+                vec![
+                    "Inserted 1 document".to_string(),
+                    format!("Inserted id: {}", r.inserted_id.into_relaxed_extjson()),
+                ],
+                1,
+            ))
+        }
+        MongoCommand::InsertMany { documents, .. } => {
+            let r = coll.insert_many(documents).await.map_err(err)?;
+            let n = r.inserted_ids.len() as u64;
+            Ok(result_lines(vec![format!("Inserted {n} {}", plural(n))], n))
+        }
+        MongoCommand::Update {
+            filter,
+            update,
+            many,
+            upsert,
+            ..
+        } => {
+            let modifications: mongodb::options::UpdateModifications = match update {
+                UpdateSpec::Document(d) => d.clone().into(),
+                UpdateSpec::Pipeline(p) => p.clone().into(),
+            };
+            let action = if *many {
+                coll.update_many(filter.clone(), modifications)
+            } else {
+                coll.update_one(filter.clone(), modifications)
+            };
+            let r = action.upsert(*upsert).await.map_err(err)?;
+            Ok(update_lines(
+                r.matched_count,
+                r.modified_count,
+                r.upserted_id,
+            ))
+        }
+        MongoCommand::Replace {
+            filter,
+            replacement,
+            upsert,
+            ..
+        } => {
+            let r = coll
+                .replace_one(filter.clone(), replacement)
+                .upsert(*upsert)
+                .await
+                .map_err(err)?;
+            Ok(update_lines(
+                r.matched_count,
+                r.modified_count,
+                r.upserted_id,
+            ))
+        }
+        MongoCommand::Delete { filter, many, .. } => {
+            let action = if *many {
+                coll.delete_many(filter.clone())
+            } else {
+                coll.delete_one(filter.clone())
+            };
+            let n = action.await.map_err(err)?.deleted_count;
+            Ok(result_lines(vec![format!("Deleted {n} {}", plural(n))], n))
+        }
+    }
+}
+
+fn update_lines(matched: u64, modified: u64, upserted: Option<Bson>) -> CommandOutput {
+    let mut lines = vec![format!(
+        "Matched {matched} {}, modified {modified}",
+        plural(matched)
+    )];
+    let mut affected = modified;
+    if let Some(id) = upserted {
+        lines.push(format!("Upserted id: {}", id.into_relaxed_extjson()));
+        affected += 1;
+    }
+    result_lines(lines, affected)
 }
 
 #[cfg(test)]
@@ -617,6 +873,60 @@ mod tests {
     }
 
     const OID: &str = "65a1b2c3d4e5f60718293a4b";
+
+    #[test]
+    fn command_at_cursor_picks_object_under_cursor() {
+        let text = "{\"collection\": \"a\", \"filter\": {\"x\": \"}{\"}}\n\n{\"op\": \"count\", \"collection\": \"b\"}\n";
+        let second = text.find("{\"op\"").unwrap();
+        assert_eq!(
+            command_at_cursor(text, 3),
+            Some("{\"collection\": \"a\", \"filter\": {\"x\": \"}{\"}}")
+        );
+        assert_eq!(
+            command_at_cursor(text, second + 5),
+            Some("{\"op\": \"count\", \"collection\": \"b\"}")
+        );
+        // Kursor di baris kosong setelah objek kedua: objek terakhir sebelum kursor.
+        assert_eq!(
+            command_at_cursor(text, text.len()),
+            Some("{\"op\": \"count\", \"collection\": \"b\"}")
+        );
+        // Di antara dua objek: yang sebelumnya.
+        assert_eq!(
+            command_at_cursor(text, second - 1).map(|s| &s[..3]),
+            Some("{\"c")
+        );
+        assert_eq!(command_at_cursor("  ", 0), None);
+        // Objek yang belum ditutup: sisa teks.
+        assert_eq!(
+            command_at_cursor("{\"collection\": ", 2),
+            Some("{\"collection\": ")
+        );
+    }
+
+    #[test]
+    fn row_keys_round_trip_non_objectid_ids() {
+        let uuid =
+            mongodb::bson::Uuid::parse_str("00112233-4455-6677-8899-aabbccddeeff").expect("uuid");
+        let ids = vec![
+            Bson::ObjectId(ObjectId::parse_str(OID).unwrap()),
+            Bson::String("abc".into()),
+            Bson::Int64(5),
+            Bson::Int32(7),
+            Bson::Double(1.5),
+            Bson::Binary(mongodb::bson::Binary::from_uuid(uuid)),
+            Bson::Document(doc! {"a": 1, "b": "x"}),
+        ];
+        for id in ids {
+            let d = doc! {"_id": id.clone(), "x": 1};
+            let key = id_key(&d).expect("key");
+            assert_eq!(parse_id_key(&key).unwrap(), id, "{key}");
+        }
+        // Int64 dan Int32 dengan angka sama tidak boleh tertukar.
+        assert_ne!(id_key(&doc! {"_id": 5_i64}), id_key(&doc! {"_id": 5_i32}));
+        assert_eq!(id_key(&doc! {"x": 1}), None);
+        assert!(parse_id_key("not json").is_err());
+    }
 
     #[test]
     fn find_with_skip_parses() {

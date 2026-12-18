@@ -677,6 +677,7 @@ fn session_message(
 ) -> QueryResultMessage {
     match outcome {
         Ok((headers, rows, affected, truncated)) => QueryResultMessage {
+            row_keys: None,
             job_id,
             tab_id,
             connection_id,
@@ -697,6 +698,7 @@ fn session_message(
             column_metadata: None,
         },
         Err(message) => QueryResultMessage {
+            row_keys: None,
             job_id,
             tab_id,
             connection_id,

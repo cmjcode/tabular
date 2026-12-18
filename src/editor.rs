@@ -58,6 +58,7 @@ pub(crate) fn create_new_tab(
     tabular.next_tab_id += 1;
 
     let new_tab = models::structs::QueryTab {
+        mongo_row_keys: None,
         id: tab_id,
         title,
         content: content.clone(),
@@ -11082,6 +11083,14 @@ pub(crate) fn extract_query_from_cursor(tabular: &mut window_egui::Tabular) -> S
     }
     let text = &tabular.editor.text;
     let cursor_pos = tabular.cursor_position.min(text.len());
+    // MongoDB: perintah = objek JSON di bawah kursor (pemecah SQL tidak
+    // paham JSON).
+    if active_tab_db_type(tabular) == Some(crate::models::enums::DatabaseType::MongoDB) {
+        return crate::data_transfer::mongo_source::command_at_cursor(text, cursor_pos)
+            .unwrap_or(text)
+            .trim()
+            .to_string();
+    }
     // Lexer yang paham dialek (dollar-quote PostgreSQL, backtick MySQL,
     // bracket SQL Server) adalah sumber tunggal batas statement; splitter
     // lama tetap jadi cadangan untuk koneksi non-SQL.

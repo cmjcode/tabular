@@ -673,6 +673,7 @@ pub(crate) fn send_and_wake(
 fn skipped_statement_message(job: &QueryJob) -> QueryResultMessage {
     let message = "Skipped: a previous statement in this batch failed".to_string();
     QueryResultMessage {
+        row_keys: None,
         job_id: job.job_id,
         tab_id: job.tab_id,
         connection_id: job.options.connection_id,
@@ -727,6 +728,7 @@ async fn execute_query_job_all_in(
     )
     .await;
     let message_for = |headers: Vec<String>, rows: Vec<Vec<String>>| QueryResultMessage {
+        row_keys: None,
         job_id: job.job_id,
         tab_id: job.tab_id,
         connection_id: job.options.connection_id,
@@ -849,6 +851,7 @@ async fn execute_query_job_in(
 
     match outcome {
         Ok(output) => QueryResultMessage {
+            row_keys: output.row_keys,
             job_id: job.job_id,
             tab_id,
             connection_id,
@@ -880,6 +883,7 @@ async fn execute_query_job_in(
             }
             let (message, error_location) = describe_execution_error(err, &job.options);
             QueryResultMessage {
+                row_keys: None,
                 job_id: job.job_id,
                 tab_id,
                 connection_id,
@@ -1664,6 +1668,7 @@ async fn execute_mysql_query_job(
                 );
             }
             return Ok(QueryJobOutput {
+                row_keys: None,
                 headers: final_headers,
                 rows: final_data,
                 ast_debug_sql,
@@ -1944,6 +1949,7 @@ async fn execute_postgres_query_job(
     batch_connection.postgres = Some(conn);
 
     Ok(QueryJobOutput {
+        row_keys: None,
         headers: final_headers,
         rows: final_data,
         ast_debug_sql,
@@ -1978,6 +1984,7 @@ async fn execute_plugin_query_job(
     });
 
     let mut output = QueryJobOutput {
+        row_keys: None,
         headers: Vec::new(),
         rows: Vec::new(),
         ast_debug_sql: None,
@@ -2250,6 +2257,7 @@ async fn execute_sqlite_query_job(
     batch_connection.sqlite = Some(conn);
 
     Ok(QueryJobOutput {
+        row_keys: None,
         headers: final_headers,
         rows: final_data,
         ast_debug_sql,
@@ -2415,6 +2423,7 @@ async fn execute_redis_query_job(
             .await
             {
                 Ok(Ok(Some(value))) => Ok(QueryJobOutput {
+                    row_keys: None,
                     headers: vec!["Key".to_string(), "Value".to_string()],
                     rows: vec![vec![parts[1].to_string(), value]],
                     ast_debug_sql: None,
@@ -2424,6 +2433,7 @@ async fn execute_redis_query_job(
                     truncated: false,
                 }),
                 Ok(Ok(None)) => Ok(QueryJobOutput {
+                    row_keys: None,
                     headers: vec!["Key".to_string(), "Value".to_string()],
                     rows: vec![vec![
                         parts[1].to_string(),
@@ -2458,6 +2468,7 @@ async fn execute_redis_query_job(
                 Ok(Ok((keys, truncated))) => {
                     let table_data: Vec<Vec<String>> = keys.into_iter().map(|k| vec![k]).collect();
                     Ok(QueryJobOutput {
+                        row_keys: None,
                         headers: vec!["Key".to_string()],
                         rows: table_data,
                         ast_debug_sql: None,
@@ -2565,6 +2576,7 @@ async fn execute_redis_query_job(
                         }
                     }
                     Ok(QueryJobOutput {
+                        row_keys: None,
                         headers: vec!["Type".to_string(), "Value".to_string()],
                         rows: table_data,
                         ast_debug_sql: None,
@@ -2599,6 +2611,7 @@ async fn execute_redis_query_job(
                         }
                     }
                     Ok(QueryJobOutput {
+                        row_keys: None,
                         headers: vec!["Property".to_string(), "Value".to_string()],
                         rows: table_data,
                         ast_debug_sql: None,
@@ -2640,6 +2653,7 @@ async fn execute_redis_query_job(
                         ]);
                     }
                     Ok(QueryJobOutput {
+                        row_keys: None,
                         headers: vec!["Field".to_string(), "Value".to_string()],
                         rows: table_data,
                         ast_debug_sql: None,
@@ -2710,6 +2724,7 @@ async fn execute_mssql_query_job(
         .await
         {
             Ok(affected) => Ok(QueryJobOutput {
+                row_keys: None,
                 headers: Vec::new(),
                 rows: Vec::new(),
                 ast_debug_sql: None,
@@ -2734,6 +2749,7 @@ async fn execute_mssql_query_job(
     .await
     {
         Ok((headers, rows, truncated)) => Ok(QueryJobOutput {
+            row_keys: None,
             headers,
             rows,
             ast_debug_sql: None,
@@ -2746,27 +2762,65 @@ async fn execute_mssql_query_job(
     }
 }
 
+/// Database tab MongoDB: pilihan tab, lalu database bawaan koneksi.
+fn mongo_database(options: &QueryExecutionOptions) -> Option<String> {
+    options
+        .selected_database
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .or_else(|| Some(options.connection.database.trim()).filter(|d| !d.is_empty()))
+        .map(str::to_string)
+}
+
+/// Menyalakan flag batal saat future job di-drop (tab ditutup, Stop).
+struct CancelOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 async fn execute_mongodb_query_job(
-    _options: &QueryExecutionOptions,
+    options: &QueryExecutionOptions,
     pool: models::enums::DatabasePool,
 ) -> Result<QueryJobOutput, QueryExecutionError> {
-    match pool {
-        models::enums::DatabasePool::MongoDB(_) => Ok(QueryJobOutput {
-            headers: vec!["Info".to_string()],
-            rows: vec![vec![
-                "MongoDB query execution is not supported. Use tree to browse collections."
-                    .to_string(),
-            ]],
-            ast_debug_sql: None,
-            ast_headers: None,
-            column_metadata: None,
-            affected_rows: None,
-            truncated: false,
-        }),
-        _ => Err(QueryExecutionError::Message(
+    use crate::data_transfer::mongo_source;
+    let models::enums::DatabasePool::MongoDB(client) = pool else {
+        return Err(QueryExecutionError::Message(
             "Invalid pool type for MongoDB".to_string(),
-        )),
-    }
+        ));
+    };
+    let database = mongo_database(options).ok_or_else(|| {
+        QueryExecutionError::Message("Select a database for this MongoDB tab".to_string())
+    })?;
+    let cmd =
+        mongo_source::parse_mongo_command(&options.query).map_err(QueryExecutionError::Message)?;
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _cancel_on_drop = CancelOnDrop(cancel.clone());
+    let max_rows = u64::try_from(options.max_rows.max(1)).unwrap_or(u64::MAX);
+    let run = mongo_source::run_command(&client, &database, &cmd, max_rows, &cancel);
+    let out = run_with_timeout(options.query_timeout, run)
+        .await
+        .map_err(|_| QueryExecutionError::Timeout)?
+        .map_err(|e| {
+            if e == "Cancelled" {
+                QueryExecutionError::Cancelled
+            } else {
+                QueryExecutionError::Message(e)
+            }
+        })?;
+    Ok(QueryJobOutput {
+        headers: out.table.headers,
+        rows: out.table.rows,
+        ast_debug_sql: None,
+        ast_headers: None,
+        column_metadata: None,
+        affected_rows: out.affected,
+        truncated: out.truncated,
+        row_keys: out.row_keys,
+    })
 }
 
 #[cfg(test)]
@@ -2818,6 +2872,74 @@ mod tests {
             on_result: None,
         };
         execute_query_job(job).await
+    }
+
+    fn mongo_options(
+        query: &str,
+        selected: Option<&str>,
+        default_db: &str,
+    ) -> QueryExecutionOptions {
+        QueryExecutionOptions {
+            connection_id: 9,
+            connection: models::structs::ConnectionConfig {
+                connection_type: models::enums::DatabaseType::MongoDB,
+                database: default_db.to_string(),
+                ..Default::default()
+            },
+            query: query.to_string(),
+            selected_database: selected.map(str::to_string),
+            schema_name: None,
+            use_server_pagination: false,
+            current_page: 0,
+            page_size: 100,
+            base_query: None,
+            dba_special_mode: None,
+            save_to_history: false,
+            split_result_sets: false,
+            ast_enabled: false,
+            job_id: 9,
+            query_timeout: None,
+            max_rows: 100,
+            backend_pids: Default::default(),
+            read_only: false,
+        }
+    }
+
+    /// Klien lazy ke port 1 (tidak ada server): tidak pernah dipakai karena
+    /// job harus gagal sebelum menghubungi server.
+    async fn lazy_mongo_pool() -> models::enums::DatabasePool {
+        let client = mongodb::Client::with_uri_str("mongodb://127.0.0.1:1/?connectTimeoutMS=100")
+            .await
+            .expect("lazy client");
+        models::enums::DatabasePool::MongoDB(Arc::new(client))
+    }
+
+    #[tokio::test]
+    async fn mongo_job_without_database_errors_clearly() {
+        let query = r#"{"collection":"orders","filter":{}}"#;
+        for (selected, default_db) in [(None, ""), (Some("  "), " ")] {
+            let err = execute_mongodb_query_job(
+                &mongo_options(query, selected, default_db),
+                lazy_mongo_pool().await,
+            )
+            .await
+            .expect_err("a tab without a database must not run");
+            assert_eq!(err.to_string(), "Select a database for this MongoDB tab");
+        }
+    }
+
+    #[tokio::test]
+    async fn mongo_job_reports_parse_errors() {
+        let err = execute_mongodb_query_job(
+            &mongo_options("db.orders.find()", Some("shop"), ""),
+            lazy_mongo_pool().await,
+        )
+        .await
+        .expect_err("not JSON");
+        assert!(
+            err.to_string().contains("MongoDB query must be JSON"),
+            "{err}"
+        );
     }
 
     /// Job SQLite di atas pool yang sudah ada, supaya beberapa job bisa

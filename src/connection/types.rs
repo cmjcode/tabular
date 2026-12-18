@@ -127,6 +127,9 @@ pub struct QueryResultMessage {
     pub timing: Option<super::timing::QueryTiming>,
     /// Notice PostgreSQL / PRINT SQL Server yang dikirim selama statement.
     pub server_messages: Vec<super::server_messages::ServerMessage>,
+    /// MongoDB find: `_id` tiap baris (Extended JSON kanonik), untuk editor
+    /// dokumen. `None` untuk engine lain.
+    pub row_keys: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -139,6 +142,8 @@ pub struct QueryJobOutput {
     /// Jumlah baris terdampak dari driver jika statement terakhir mengubah data.
     pub affected_rows: Option<u64>,
     pub truncated: bool,
+    /// Lihat [`QueryResultMessage::row_keys`].
+    pub row_keys: Option<Vec<String>>,
 }
 
 #[derive(Debug)]

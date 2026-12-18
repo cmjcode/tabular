@@ -4,6 +4,8 @@
 //!
 //! - `TABULAR_TEST_PG_URL`, mis. `postgres://postgres:postgres@127.0.0.1:5432/tabular`
 //! - `TABULAR_TEST_MYSQL_URL`, mis. `mysql://root:root@127.0.0.1:3306/tabular`
+//! - `TABULAR_TEST_MONGO_URL`, mis. `mongodb://127.0.0.1:27017` (database
+//!   `tabular_test`, koleksi sementara yang dihapus di akhir tes)
 //!
 //! Yang diuji adalah jaminan yang membuat hasil Tabular bisa dipercaya: simpan
 //! grid atomik (satu baris yang tidak cocok membatalkan semuanya) dan daftar
@@ -490,4 +492,124 @@ async fn mysql_fetch_schema_reads_indexes_fks_views_routines() {
     assert_eq!(m.routines.len(), 1);
     assert!(m.routines["p_count"].definition.contains("PROCEDURE"));
     assert_eq!(m.triggers.len(), 1);
+}
+
+// ---- MongoDB ---------------------------------------------------------------
+
+/// Klien dan nama koleksi sementara, atau `None` tanpa `TABULAR_TEST_MONGO_URL`.
+async fn mongo_fixture(prefix: &str) -> Option<(mongodb::Client, String)> {
+    let raw = std::env::var("TABULAR_TEST_MONGO_URL").ok()?;
+    let client = mongodb::Client::with_uri_str(&raw)
+        .await
+        .expect("TABULAR_TEST_MONGO_URL is not a valid MongoDB URL");
+    Some((client, temp_table(prefix)))
+}
+
+const MONGO_DB: &str = "tabular_test";
+
+async fn mongo_run(
+    client: &mongodb::Client,
+    text: &str,
+    max_rows: u64,
+) -> crate::data_transfer::mongo_source::CommandOutput {
+    use crate::data_transfer::mongo_source::{parse_mongo_command, run_command};
+    let cmd = parse_mongo_command(text).expect("command parses");
+    run_command(
+        client,
+        MONGO_DB,
+        &cmd,
+        max_rows,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{text}: {e}"))
+}
+
+async fn mongo_drop(client: &mongodb::Client, coll: &str) {
+    let _ = client
+        .database(MONGO_DB)
+        .collection::<mongodb::bson::Document>(coll)
+        .drop()
+        .await;
+}
+
+#[tokio::test]
+async fn mongo_find_count_distinct_and_writes() {
+    let Some((client, coll)) = mongo_fixture("mongo_cmds").await else {
+        return;
+    };
+    let insert = mongo_run(
+        &client,
+        &format!(
+            r#"{{"op":"insertMany","collection":"{coll}","documents":[{{"_id":"a","s":"open","n":1}},{{"_id":2,"s":"open","n":2}},{{"_id":{{"$numberLong":"3"}},"s":"done","n":3}}]}}"#
+        ),
+        100,
+    )
+    .await;
+    assert_eq!(insert.affected, Some(3));
+    let count = mongo_run(
+        &client,
+        &format!(r#"{{"op":"count","collection":"{coll}","filter":{{"s":"open"}}}}"#),
+        100,
+    )
+    .await;
+    assert_eq!(count.table.value(0, 0), Some("2"));
+    let distinct = mongo_run(
+        &client,
+        &format!(r#"{{"op":"distinct","collection":"{coll}","key":"s"}}"#),
+        100,
+    )
+    .await;
+    assert_eq!(distinct.table.rows.len(), 2);
+    let find = mongo_run(
+        &client,
+        &format!(r#"{{"collection":"{coll}","sort":{{"n":1}},"skip":1}}"#),
+        100,
+    )
+    .await;
+    assert_eq!(find.table.rows.len(), 2);
+    let keys = find.row_keys.expect("row keys");
+    assert_eq!(
+        crate::data_transfer::mongo_source::parse_id_key(&keys[1]).unwrap(),
+        mongodb::bson::Bson::Int64(3)
+    );
+    let update = mongo_run(
+        &client,
+        &format!(
+            r#"{{"op":"updateOne","collection":"{coll}","filter":{{"_id":"a"}},"update":{{"$set":{{"n":10}}}}}}"#
+        ),
+        100,
+    )
+    .await;
+    assert_eq!(update.affected, Some(1));
+    let delete = mongo_run(
+        &client,
+        &format!(r#"{{"op":"deleteMany","collection":"{coll}","filter":{{"s":"open"}}}}"#),
+        100,
+    )
+    .await;
+    assert_eq!(delete.affected, Some(2));
+    mongo_drop(&client, &coll).await;
+}
+
+#[tokio::test]
+async fn find_without_limit_uses_max_rows() {
+    let Some((client, coll)) = mongo_fixture("mongo_cap").await else {
+        return;
+    };
+    let docs: Vec<String> = (0..120).map(|i| format!(r#"{{"i":{i}}}"#)).collect();
+    mongo_run(
+        &client,
+        &format!(
+            r#"{{"op":"insertMany","collection":"{coll}","documents":[{}]}}"#,
+            docs.join(",")
+        ),
+        100,
+    )
+    .await;
+    let find = mongo_run(&client, &format!(r#"{{"collection":"{coll}"}}"#), 100).await;
+    assert_eq!(find.table.rows.len(), 100);
+    assert!(find.truncated);
+    assert_eq!(find.row_keys.map(|k| k.len()), Some(100));
+    mongo_drop(&client, &coll).await;
 }
