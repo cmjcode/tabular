@@ -79,11 +79,11 @@ const MENUS: &[(&str, &[Entry])] = &[
         Separator,
         Item("Refresh", "View: Refresh", Some(Action::Refresh)),
         Item("Color Theme…", "Preferences: Color Theme", None),
-        Item(
-            "Match System Appearance",
-            "View: Match System Appearance",
-            None,
-        ),
+        Item("Match System Appearance", "View: Match System Appearance", None),
+        Separator,
+        Item("Zoom In", "View: Zoom In", None),
+        Item("Zoom Out", "View: Zoom Out", None),
+        Item("Actual Size", "View: Actual Size", None),
     ]),
     ("Database", &[
         Item("New Connection…", "Database: New Connection", None),
@@ -303,6 +303,9 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
         "View: Match System Appearance",
         "Follow the system light or dark appearance",
     ),
+    ("View: Zoom In", "Make the interface larger"),
+    ("View: Zoom Out", "Make the interface smaller"),
+    ("View: Actual Size", "Reset the interface scale to 100%"),
     ("HTTP: New Request", "Open a new HTTP request tab"),
     (
         "HTTP: Send Request",
@@ -803,6 +806,19 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             }
         }
         "Project: Home" => super::project_home_ui::open_for_active_project(t),
+        // `ui_scale::tick` menerapkan nilai baru ke egui di frame berikutnya.
+        "View: Zoom In" => {
+            t.ui_scale = super::ui_scale::step_ui_scale(t.ui_scale, 1);
+            t.prefs_dirty = true;
+        }
+        "View: Zoom Out" => {
+            t.ui_scale = super::ui_scale::step_ui_scale(t.ui_scale, -1);
+            t.prefs_dirty = true;
+        }
+        "View: Actual Size" => {
+            t.ui_scale = 1.0;
+            t.prefs_dirty = true;
+        }
         "View: Match System Appearance" => {
             // Tema diterapkan oleh `sync_system_theme` + `apply_theme` di frame berikutnya.
             t.follow_system_theme = !t.follow_system_theme;

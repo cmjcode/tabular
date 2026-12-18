@@ -658,6 +658,8 @@ impl super::Tabular {
             follow_system_theme: fast_prefs.follow_system_theme,
             system_light_theme: fast_prefs.system_light_theme.light_variant(),
             ui_scale: crate::config::clamp_ui_scale(fast_prefs.ui_scale),
+            ui_scale_applied: None,
+            ui_scale_settling: false,
             show_welcome_on_startup: fast_prefs.show_welcome_on_startup,
             last_seen_version: fast_prefs.last_seen_version.clone(),
             show_notification_center: false,

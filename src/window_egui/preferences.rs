@@ -900,6 +900,40 @@ impl Tabular {
             });
 
             ui.add_space(8.0);
+            row(
+                ui,
+                "Interface scale",
+                Some("Also Cmd+Plus, Cmd+Minus and Cmd+0"),
+                |ui| {
+                    // Nilai slider disimpan sementara selama drag: zoom langsung
+                    // akan menggeser slider di bawah kursor.
+                    let id = ui.id().with("pref_ui_scale_drag");
+                    let mut pct = ui
+                        .data(|d| d.get_temp::<f32>(id))
+                        .unwrap_or(self.ui_scale * 100.0);
+                    let resp = ui.add(
+                        egui::Slider::new(&mut pct, 75.0..=200.0)
+                            .suffix("%")
+                            .step_by(5.0),
+                    );
+                    let commit = resp.drag_stopped() || (resp.changed() && !resp.dragged());
+                    if resp.dragged() {
+                        ui.data_mut(|d| d.insert_temp(id, pct));
+                    } else {
+                        ui.data_mut(|d| d.remove::<f32>(id));
+                    }
+                    if commit {
+                        self.ui_scale = crate::config::clamp_ui_scale(pct / 100.0);
+                        self.save_prefs_now();
+                    }
+                    if self.ui_scale != 1.0 && ui.button("Reset").clicked() {
+                        self.ui_scale = 1.0;
+                        self.save_prefs_now();
+                    }
+                },
+            );
+
+            ui.add_space(8.0);
             if toggle_row(
                 ui,
                 &mut self.auto_hide_menu_bar,

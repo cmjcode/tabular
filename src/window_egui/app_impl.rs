@@ -10,7 +10,7 @@ use crate::{
 
 /// Jeda tanpa perubahan sebelum preferensi yang berubah terus-menerus
 /// (lebar panel) benar-benar ditulis ke storage.
-const PREFS_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
+pub(crate) const PREFS_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Batas waktu perintah drop collection MongoDB.
 const DROP_COLLECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -4112,6 +4112,7 @@ impl App for Tabular {
             &metrics,
             self.follow_system_theme,
         );
+        crate::window_egui::ui_scale::tick(self, ctx);
 
         // If Cmd+A was pressed, set a short-lived flag or state?
         // Actually, we need to know if "Select All" happened recently.

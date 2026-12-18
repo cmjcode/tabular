@@ -95,6 +95,7 @@ pub(crate) mod transfer_compare_ui;
 pub(crate) mod transfer_dialogs;
 pub mod transfer_ui;
 pub mod tree_loader;
+pub(crate) mod ui_scale;
 pub(crate) mod ui_tasks;
 pub mod update;
 
@@ -778,6 +779,10 @@ pub struct Tabular {
     pub system_light_theme: crate::config::AppTheme,
     /// Skala antarmuka yang disimpan (zoom egui).
     pub ui_scale: f32,
+    /// Zoom terakhir yang diminta ke egui (bukan preferensi; lihat `ui_scale::tick`).
+    pub ui_scale_applied: Option<f32>,
+    /// Permintaan zoom terakhir belum terlihat di `ctx.zoom_factor()`.
+    pub ui_scale_settling: bool,
     /// Tampilkan tab Welcome saat tidak ada sesi yang dipulihkan.
     pub show_welcome_on_startup: bool,
     /// Versi terakhir yang What's New-nya sudah ditampilkan.
