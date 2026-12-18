@@ -2,6 +2,7 @@
 //! tombol xterm (`keys`), tampilan layar bergaya (`screen`), dan pilihan
 //! shell/cwd/env per project (`launch`). Tidak mengimpor `egui`.
 
+pub mod keys;
 pub mod session;
 
 /// Jumlah baris scrollback yang disimpan parser per sesi.
