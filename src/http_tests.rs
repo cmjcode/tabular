@@ -197,6 +197,13 @@ pub struct HttpTestStep {
     /// Id request asal di collection, bila ada.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// Lewati langkah bila kondisi ini lulus. Target: `var:<nama>`,
+    /// `step:<id>.outcome` (passed|failed|error|blocked|skipped), `step:<id>.status`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_if: Option<Assertion>,
+    /// Percobaan ulang langkah HTTP biasa (bukan concurrent/DB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<crate::http_test_control::RetryPolicy>,
 }
 
 fn default_true() -> bool {
@@ -1585,7 +1592,7 @@ impl StepResult {
         }
     }
 
-    fn not_run(index: usize, step: &HttpTestStep, blocked: bool, note: String) -> Self {
+    pub(crate) fn not_run(index: usize, step: &HttpTestStep, blocked: bool, note: String) -> Self {
         StepResult {
             index,
             step_id: step.id.clone(),
@@ -2366,6 +2373,10 @@ pub fn run_suite_with(
             StepResult::not_run(i, step, false, "Run stopped before this step".into())
         } else if let Some(reason) = &halt {
             StepResult::not_run(i, step, true, reason.clone())
+        } else if let Some(reason) =
+            crate::http_test_control::skip_reason(step, &vars, suite, &results)
+        {
+            StepResult::not_run(i, step, false, reason)
         } else {
             let missing = missing_vars(step, &vars);
             if !missing.is_empty() {
@@ -2457,6 +2468,17 @@ pub fn run_suite_with(
                 ));
             }
             StepResult::not_run(i, step, false, "Disabled".into())
+        } else if let Some(reason) =
+            crate::http_test_control::skip_reason(step, &vars, suite, &results)
+        {
+            if let Some(t) = target {
+                residue.push(residue_for(
+                    t,
+                    format!("Cleanup '{}' skipped by its condition", step.name),
+                    &results,
+                ));
+            }
+            StepResult::not_run(i, step, false, reason)
         } else {
             let missing = missing_vars(step, &vars);
             if !missing.is_empty() {
