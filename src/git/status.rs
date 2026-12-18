@@ -45,6 +45,51 @@ impl ChangeKind {
     }
 }
 
+/// Jenis konflik file unmerged (kode `XY` porcelain v2 baris `u`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictKind {
+    BothModified,
+    BothAdded,
+    DeletedByUs,
+    DeletedByThem,
+    AddedByUs,
+    AddedByThem,
+    BothDeleted,
+}
+
+impl ConflictKind {
+    pub fn from_xy(xy: &str) -> Option<Self> {
+        Some(match xy {
+            "UU" => Self::BothModified,
+            "AA" => Self::BothAdded,
+            "DU" => Self::DeletedByUs,
+            "UD" => Self::DeletedByThem,
+            "AU" => Self::AddedByUs,
+            "UA" => Self::AddedByThem,
+            "DD" => Self::BothDeleted,
+            _ => return None,
+        })
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BothModified => "Both modified",
+            Self::BothAdded => "Both added",
+            Self::DeletedByUs => "Deleted by us",
+            Self::DeletedByThem => "Deleted by them",
+            Self::AddedByUs => "Added by us",
+            Self::AddedByThem => "Added by them",
+            Self::BothDeleted => "Both deleted",
+        }
+    }
+
+    /// Hanya konflik dua sisi yang mengubah isi file yang punya penanda
+    /// `<<<<<<<` di working tree.
+    pub fn has_markers(self) -> bool {
+        matches!(self, Self::BothModified | Self::BothAdded)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileChange {
     pub path: String,
@@ -66,6 +111,8 @@ pub struct RepoStatus {
     pub unstaged: Vec<FileChange>,
     pub untracked: Vec<FileChange>,
     pub conflicted: Vec<FileChange>,
+    /// Jenis konflik per path di `conflicted`.
+    pub conflict_kinds: std::collections::BTreeMap<String, ConflictKind>,
 }
 
 impl RepoStatus {
@@ -141,6 +188,9 @@ pub fn parse(raw: &str) -> RepoStatus {
                 // u XY sub m1 m2 m3 mW h1 h2 h3 path
                 let parts: Vec<&str> = entry.splitn(11, ' ').collect();
                 if parts.len() == 11 {
+                    if let Some(kind) = ConflictKind::from_xy(parts[1]) {
+                        st.conflict_kinds.insert(parts[10].to_string(), kind);
+                    }
                     st.conflicted.push(FileChange {
                         path: parts[10].to_string(),
                         orig_path: None,
@@ -229,6 +279,37 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict.rs\0\
         assert_eq!(st.conflicted[0].path, "conflict.rs");
         assert_eq!(st.untracked[0].path, "new file.txt");
         assert_eq!(st.change_count(), 7);
+    }
+
+    #[test]
+    fn conflict_kind_from_xy() {
+        use ConflictKind::*;
+        let cases = [
+            ("UU", BothModified),
+            ("AA", BothAdded),
+            ("DU", DeletedByUs),
+            ("UD", DeletedByThem),
+            ("AU", AddedByUs),
+            ("UA", AddedByThem),
+            ("DD", BothDeleted),
+        ];
+        for (xy, kind) in cases {
+            assert_eq!(ConflictKind::from_xy(xy), Some(kind), "{xy}");
+            assert!(!kind.label().is_empty());
+        }
+        assert_eq!(ConflictKind::from_xy("MM"), None);
+        assert!(BothModified.has_markers() && BothAdded.has_markers());
+        assert!(!DeletedByThem.has_markers());
+    }
+
+    #[test]
+    fn modify_delete_conflict_kind() {
+        let st = parse("u UD N... 100644 100644 000000 100644 h1 h2 h3 gone.rs\0");
+        assert_eq!(st.conflicted[0].path, "gone.rs");
+        assert_eq!(
+            st.conflict_kinds.get("gone.rs"),
+            Some(&ConflictKind::DeletedByThem)
+        );
     }
 
     #[test]
