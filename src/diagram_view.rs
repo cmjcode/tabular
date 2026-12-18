@@ -1197,7 +1197,7 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
     // diagram; drag biasa menggeser kanvas (pan).
     let screen_to_diagram =
         |p: egui::Pos2, pan: egui::Vec2, zoom: f32| ((p - rect.min - pan) / zoom).to_pos2();
-    if response.drag_started()
+    if response.drag_started_by(egui::PointerButton::Primary)
         && !state.hand_tool
         && ui.input(|i| i.modifiers.shift && !i.key_down(egui::Key::Space))
         && let Some(origin) = ui.input(|i| i.pointer.press_origin())
@@ -3227,7 +3227,7 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
             state.selected_virtual = None;
         }
     }
-    if background_clicked && !node_clicked {
+    if background_clicked && !node_clicked && !edge_was_clicked {
         state.selected_nodes.clear();
     }
     if let Some((id, toggle)) = click_select {
@@ -3300,7 +3300,11 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
 
     if let Some(id) = drag_stopped_node_id {
         if state.prevent_overlap {
-            resolve_all_overlaps(&mut state.nodes, 20.0, Some(&id));
+            if state.selected_nodes.len() > 1 && state.selected_nodes.contains(&id) {
+                resolve_selection_overlaps(&mut state.nodes, &state.selected_nodes, &id, 20.0);
+            } else {
+                resolve_all_overlaps(&mut state.nodes, 20.0, Some(&id));
+            }
         }
         state.save_requested = true;
     }
@@ -7580,10 +7584,88 @@ pub fn resolve_dragged_node_overlap(nodes: &mut [DiagramNode], dragged_id: &str,
     }
 }
 
+/// Seleksi beberapa tabel yang baru dijatuhkan: dipisahkan dari tabel lain
+/// sebagai satu blok. Semua tabel terpilih (kecuali link) digeser dengan
+/// vektor yang sama, jadi jarak antar tabel terpilih tetap. Group dipisahkan
+/// seperti [`resolve_all_overlaps`] dengan `dragged_id` sebagai mover.
+pub fn resolve_selection_overlaps(
+    nodes: &mut [DiagramNode],
+    sel: &std::collections::BTreeSet<String>,
+    dragged_id: &str,
+    padding: f32,
+) {
+    for _ in 0..5 {
+        resolve_group_overlaps(nodes, padding, Some(dragged_id));
+        push_block_clear(nodes, sel, padding);
+        if !check_groups_overlap(nodes, padding) {
+            break;
+        }
+    }
+}
+
+/// Geser blok tabel terpilih (satu vektor bersama) sampai tidak menumpuk
+/// tabel di luar blok. Tiap langkah memakai dorongan terkecil yang
+/// memisahkan satu pasangan; dibatasi 50 langkah.
+fn push_block_clear(
+    nodes: &mut [DiagramNode],
+    sel: &std::collections::BTreeSet<String>,
+    padding: f32,
+) {
+    let half_pad = padding.max(0.0) / 2.0;
+    let in_block: Vec<bool> = nodes
+        .iter()
+        .map(|n| sel.contains(&n.id) && !crate::diagram_links::is_linked_id(&n.id))
+        .collect();
+    if !in_block.iter().any(|b| *b) {
+        return;
+    }
+    let rect = |n: &DiagramNode| egui::Rect::from_min_size(n.pos, n.size).expand(half_pad);
+    for _ in 0..50 {
+        let mut best: Option<egui::Vec2> = None;
+        for (i, a) in nodes.iter().enumerate().filter(|(i, _)| in_block[*i]) {
+            let ra = rect(a);
+            for (j, b) in nodes.iter().enumerate() {
+                if in_block[j] || i == j {
+                    continue;
+                }
+                let rb = rect(b);
+                let inter = ra.intersect(rb);
+                if inter.width() <= 0.0 || inter.height() <= 0.0 {
+                    continue;
+                }
+                let dx = if ra.center().x <= rb.center().x {
+                    -1.0
+                } else {
+                    1.0
+                };
+                let dy = if ra.center().y <= rb.center().y {
+                    -1.0
+                } else {
+                    1.0
+                };
+                let push = if inter.width() < inter.height() {
+                    egui::vec2(dx * (inter.width() + 1.0), 0.0)
+                } else {
+                    egui::vec2(0.0, dy * (inter.height() + 1.0))
+                };
+                if best.is_none_or(|p| push.length_sq() < p.length_sq()) {
+                    best = Some(push);
+                }
+            }
+        }
+        let Some(push) = best else {
+            return;
+        };
+        for (n, _) in nodes.iter_mut().zip(&in_block).filter(|(_, b)| **b) {
+            n.pos += push;
+        }
+    }
+}
+
 /// Padding kotak group di sekitar anggotanya (world unit), sama dengan saat
 /// render: 20 di sisi, plus judul 30 dan offset judul maksimal 16 di atas.
-const GROUP_SIDE_PAD: f32 = 20.0;
-const GROUP_TOP_PAD: f32 = GROUP_SIDE_PAD + 30.0 + 16.0;
+pub const GROUP_SIDE_PAD: f32 = 20.0;
+pub const GROUP_TOP_PAD: f32 = GROUP_SIDE_PAD + 30.0 + 16.0;
 
 /// Kelompokkan group yang beririsan (berbagi tabel) ke dalam satu cluster.
 /// Group dalam cluster yang sama boleh tumpang tindih dan selalu digeser
@@ -10301,6 +10383,74 @@ mod tests {
         let p = d.screen(&state, egui::pos2(760.0, 600.0));
         d.click(&mut state, p, egui::Modifiers::NONE);
         assert!(state.selected_nodes.is_empty());
+    }
+
+    /// Klik garis relasi memilih relasinya tanpa mengosongkan seleksi tabel.
+    #[test]
+    fn clicking_a_relation_line_keeps_table_selection() {
+        let mut state = selection_fixture();
+        state.edges.push(crate::models::structs::DiagramEdge {
+            source: "a".into(),
+            target: "b".into(),
+            label: String::new(),
+        });
+        let mut d = SelDriver::new(&mut state);
+        state.selected_nodes = sel_ids(&["a", "c"]);
+        let (a, b) = (state.nodes[0].clone(), state.nodes[1].clone());
+        let to_screen = |p: egui::Pos2| d.screen(&state, p);
+        let (_, _, _, bezier) = column_curve(&a, "", &b, "", &to_screen, state.zoom);
+        let mid = bezier.sample(0.5);
+        d.click(&mut state, mid, egui::Modifiers::NONE);
+        assert!(state.selected_edge.is_some(), "click must hit the relation");
+        assert_eq!(state.selected_nodes, sel_ids(&["a", "c"]));
+    }
+
+    /// Shift+drag dengan tombol selain kiri tidak memulai marquee.
+    #[test]
+    fn marquee_needs_the_primary_button() {
+        let mut state = selection_fixture();
+        let mut d = SelDriver::new(&mut state);
+        let from = d.screen(&state, egui::pos2(760.0, 600.0));
+        let to = d.screen(&state, egui::pos2(50.0, 50.0));
+        let m = egui::Modifiers::SHIFT;
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: m,
+        };
+        d.frame(&mut state, vec![egui::Event::PointerMoved(from)], m);
+        d.frame(&mut state, vec![button(from, true)], m);
+        let mid = from + (to - from) / 2.0;
+        d.frame(&mut state, vec![egui::Event::PointerMoved(mid)], m);
+        assert!(state.marquee.is_none());
+        d.frame(&mut state, vec![egui::Event::PointerMoved(to)], m);
+        d.frame(&mut state, vec![button(to, false)], m);
+        assert!(state.marquee.is_none());
+        assert!(state.selected_nodes.is_empty());
+    }
+
+    /// Dengan "prevent overlap", seleksi yang dijatuhkan di atas tabel lain
+    /// digeser sebagai satu blok: jarak antar tabel terpilih tetap.
+    #[test]
+    fn dropping_selection_on_a_table_keeps_its_spacing() {
+        let mut state = selection_fixture();
+        state.prevent_overlap = true;
+        let mut d = SelDriver::new(&mut state);
+        state.selected_nodes = sel_ids(&["a", "b"]);
+        let spacing = state.nodes[1].pos - state.nodes[0].pos;
+        // a jatuh tepat di atas c (300 unit diagram ke bawah).
+        let from = d.on_node(&state, "a");
+        let to = from + egui::vec2(0.0, 300.0 * state.zoom);
+        d.drag(&mut state, from, to, egui::Modifiers::NONE);
+        d.frame(&mut state, vec![], egui::Modifiers::NONE);
+        let spacing_after = state.nodes[1].pos - state.nodes[0].pos;
+        assert!(
+            (spacing_after - spacing).length() < 0.01,
+            "{spacing:?} -> {spacing_after:?}"
+        );
+        assert!(!check_nodes_overlap(&state.nodes, 0.0));
+        assert_eq!(state.nodes[2].pos, egui::pos2(100.0, 400.0), "c stays");
     }
 
     #[test]

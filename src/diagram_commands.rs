@@ -139,7 +139,15 @@ fn arrange_by_relations(
         {
             return Applied::NotApplicable("No tables to arrange");
         }
-        crate::diagram_layout::hierarchical_layout(&mut state.nodes, &pairs, None, dir);
+        crate::diagram_layout::hierarchical_layout_grouped(
+            &mut state.nodes,
+            &pairs,
+            dir,
+            (
+                crate::diagram_view::GROUP_SIDE_PAD,
+                crate::diagram_view::GROUP_TOP_PAD,
+            ),
+        );
         if !state.linked_databases.is_empty() {
             crate::diagram_links::restack_links(state);
         }
@@ -412,6 +420,56 @@ mod tests {
             .map(|n| n.pos - link.offset)
             .collect();
         assert_eq!(linked_before, linked_after);
+    }
+
+    /// Group dengan relasi silang: tanpa penanganan group, anggotanya tersebar
+    /// di lapis yang sama dan kotak group saling menumpuk.
+    #[test]
+    fn arrange_keeps_group_frames_apart() {
+        let mut state = DiagramState::default();
+        for id in ["a1", "a2", "b1", "b2", "solo"] {
+            state.nodes.push(DiagramNode {
+                id: id.into(),
+                ..Default::default()
+            });
+        }
+        let fk = |child: &str, parent: &str| crate::models::structs::ForeignKey {
+            constraint_name: format!("fk_{child}"),
+            table_name: child.into(),
+            column_name: format!("{parent}_id"),
+            referenced_table_name: parent.into(),
+            referenced_column_name: "id".into(),
+        };
+        state.nodes[2].foreign_keys.push(fk("b1", "a1"));
+        state.nodes[3].foreign_keys.push(fk("b2", "a2"));
+        state.nodes[4].foreign_keys.push(fk("solo", "a1"));
+        for (gid, members) in [("g1", ["a1", "b2"]), ("g2", ["a2", "b1"])] {
+            state.groups.push(crate::models::structs::DiagramGroup {
+                id: gid.into(),
+                title: gid.into(),
+                color: egui::Color32::BLUE,
+                manual_pos: None,
+                repo_url: None,
+            });
+            for m in members {
+                let n = state.nodes.iter_mut().find(|n| n.id == m).unwrap();
+                n.add_to_group(gid.into());
+            }
+        }
+        let size = egui::vec2(800.0, 600.0);
+        assert_eq!(
+            apply(
+                &mut state,
+                DiagramCommand::ArrangeByRelations(LayoutDirection::TopDown),
+                size
+            ),
+            Applied::Done
+        );
+        assert!(!crate::diagram_view::check_groups_overlap(
+            &state.nodes,
+            0.0
+        ));
+        assert!(!crate::diagram_view::check_nodes_overlap(&state.nodes, 0.0));
     }
 
     #[test]

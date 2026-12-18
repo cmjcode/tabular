@@ -191,6 +191,125 @@ pub fn hierarchical_layout(
     }
 }
 
+/// Tata seluruh tabel host berlapis dengan group tetap utuh. Anggota tiap
+/// cluster group (group yang berbagi tabel digabung) ditata dulu menjadi satu
+/// blok, lalu blok itu ikut tata letak sebagai satu "super-node" seukuran
+/// kotak group-nya (`frame_pad` = padding sisi dan atas kotak group saat
+/// render). Hasilnya kotak group tidak saling menumpuk. Tabel link tidak
+/// pernah digeser.
+pub fn hierarchical_layout_grouped(
+    nodes: &mut [DiagramNode],
+    pairs: &[(String, String)],
+    dir: LayoutDirection,
+    frame_pad: (f32, f32),
+) {
+    // Cluster group: union-find atas id group per tabel host.
+    let mut group_index: BTreeMap<String, usize> = BTreeMap::new();
+    let mut parent: Vec<usize> = Vec::new();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    let mut node_groups: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    for (i, n) in nodes.iter().enumerate() {
+        if is_linked_id(&n.id) {
+            continue;
+        }
+        for gid in n.group_ids.iter().chain(n.group_id.as_ref()) {
+            let next = group_index.len();
+            let g = *group_index.entry(gid.clone()).or_insert_with(|| {
+                parent.push(next);
+                next
+            });
+            node_groups[i].push(g);
+        }
+        if let Some((&first, rest)) = node_groups[i].split_first() {
+            for &g in rest {
+                let (a, b) = (find(&mut parent, first), find(&mut parent, g));
+                if a != b {
+                    parent[a.max(b)] = a.min(b);
+                }
+            }
+        }
+    }
+    if group_index.is_empty() {
+        hierarchical_layout(nodes, pairs, None, dir);
+        return;
+    }
+    let mut clusters: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, gs) in node_groups.iter().enumerate() {
+        if let Some(&g) = gs.first() {
+            let root = find(&mut parent, g);
+            clusters.entry(root).or_default().push(i);
+        }
+    }
+    // Urutan cluster deterministik: id anggota terkecil.
+    let mut clusters: Vec<Vec<usize>> = clusters.into_values().collect();
+    for c in &mut clusters {
+        c.sort_by(|&a, &b| nodes[a].id.cmp(&nodes[b].id));
+    }
+    clusters.sort_by(|a, b| nodes[a[0]].id.cmp(&nodes[b[0]].id));
+
+    let (side, top) = frame_pad;
+    let mut proxies: Vec<DiagramNode> = Vec::new();
+    // id tabel -> id super-node (tabel tanpa group memakai id-nya sendiri).
+    let mut proxy_of: HashMap<String, String> = HashMap::new();
+    let mut member_of: Vec<Option<usize>> = vec![None; nodes.len()];
+    for (k, members) in clusters.iter().enumerate() {
+        let ids: BTreeSet<String> = members.iter().map(|&i| nodes[i].id.clone()).collect();
+        hierarchical_layout(nodes, pairs, Some(&ids), dir);
+        let Some(bbox) = members
+            .iter()
+            .map(|&i| egui::Rect::from_min_size(nodes[i].pos, nodes[i].size))
+            .reduce(|a, b| a.union(b))
+        else {
+            continue;
+        };
+        let proxy_id = format!("\u{1}group{k:06}");
+        for &i in members {
+            proxy_of.insert(nodes[i].id.clone(), proxy_id.clone());
+            member_of[i] = Some(proxies.len());
+        }
+        proxies.push(DiagramNode {
+            id: proxy_id,
+            pos: bbox.min - egui::vec2(side, top),
+            size: bbox.size() + egui::vec2(2.0 * side, top + side),
+            ..Default::default()
+        });
+    }
+    let mut solo_of: Vec<Option<usize>> = vec![None; nodes.len()];
+    for (i, n) in nodes.iter().enumerate() {
+        if is_linked_id(&n.id) || member_of[i].is_some() {
+            continue;
+        }
+        proxy_of.insert(n.id.clone(), n.id.clone());
+        solo_of[i] = Some(proxies.len());
+        proxies.push(DiagramNode {
+            id: n.id.clone(),
+            pos: n.pos,
+            size: n.size,
+            ..Default::default()
+        });
+    }
+    let proxy_pairs: Vec<(String, String)> = pairs
+        .iter()
+        .filter_map(|(c, p)| Some((proxy_of.get(c)?.clone(), proxy_of.get(p)?.clone())))
+        .filter(|(c, p)| c != p)
+        .collect();
+    let before: Vec<egui::Pos2> = proxies.iter().map(|p| p.pos).collect();
+    hierarchical_layout(&mut proxies, &proxy_pairs, None, dir);
+    for (i, n) in nodes.iter_mut().enumerate() {
+        if let Some(k) = member_of[i] {
+            n.pos += proxies[k].pos - before[k];
+        } else if let Some(k) = solo_of[i] {
+            n.pos = proxies[k].pos;
+        }
+    }
+}
+
 /// Tata satu komponen. Mengembalikan posisi relatif `(main, cross)` per node
 /// lokal, panjang total di sumbu lapis, dan lebar total di sumbu silang.
 fn layout_component(

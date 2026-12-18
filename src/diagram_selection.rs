@@ -35,7 +35,9 @@ pub fn prune(sel: &mut BTreeSet<String>, nodes: &[DiagramNode]) {
     if sel.is_empty() {
         return;
     }
-    sel.retain(|id| !is_linked_id(id) && nodes.iter().any(|n| &n.id == id));
+    // Set id sekali per panggilan: O(tabel + seleksi), bukan O(tabel x seleksi).
+    let present: std::collections::HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
+    sel.retain(|id| !is_linked_id(id) && present.contains(id.as_str()));
 }
 
 /// Kotak pembatas tabel terpilih; `None` bila tidak ada yang terpilih.
@@ -228,6 +230,18 @@ mod tests {
         let mut s = set(&["a", "gone", LINKED]);
         prune(&mut s, &nodes);
         assert_eq!(s, set(&["a"]));
+    }
+
+    #[test]
+    fn prune_on_large_diagram_keeps_present_ids() {
+        let nodes: Vec<DiagramNode> = (0..2000)
+            .map(|i| node(&format!("t{i}"), 0.0, 0.0, 10.0, 10.0))
+            .collect();
+        let mut s: BTreeSet<String> = nodes.iter().map(|n| n.id.clone()).collect();
+        s.insert("gone".into());
+        prune(&mut s, &nodes);
+        assert_eq!(s.len(), 2000);
+        assert!(!s.contains("gone"));
     }
 
     #[test]
