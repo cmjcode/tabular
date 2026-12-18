@@ -373,7 +373,7 @@ fn scrub_result(r: &mut StepResult, masks: &[(String, String)]) {
     for (_, v) in r.response_headers.iter_mut().chain(r.extracted.iter_mut()) {
         mask(v, masks);
     }
-    for a in &mut r.assertions {
+    for a in r.assertions.iter_mut().chain(r.contract.iter_mut()) {
         mask(&mut a.assertion.value, masks);
         if let Some(t) = &mut a.actual {
             mask(t, masks);
@@ -749,6 +749,7 @@ mod tests {
             run: &run,
             history: &[],
             catalog: &[],
+            contract: None,
         });
         leaks("report", &md);
         let (_, prompt) =
