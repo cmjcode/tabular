@@ -1,0 +1,9 @@
+//! Migrasi project: folder berisi file SQL bernomor (`000001_nama.up.sql` +
+//! `.down.sql`, penamaan golang-migrate/dbmate), tabel riwayat di database
+//! tujuan, status per koneksi, dan runner yang selalu lewat
+//! `connection_safety::assess` (via `schema_compare::apply::preflight`).
+//! Headless: tidak pernah memakai `window_egui`.
+
+pub mod files;
+
+pub use files::{MIGRATIONS_DIR, MigrationError, MigrationFile, migrations_root};
