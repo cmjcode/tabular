@@ -61,6 +61,9 @@ fn adopt_merged(state: &mut DiagramState, merged: DiagramState, conn_id: i64, db
     diagram_sync::adopt_schema_from(state, &old);
     state.schema_syncing = old.schema_syncing;
     state.db_dirty_since = old.db_dirty_since;
+    // Hasil merge / versi database menggantikan dokumen: langkah undo lama
+    // akan membatalkan perubahan orang lain, jadi riwayat dimulai baru.
+    state.history.clear();
 }
 
 impl super::Tabular {
@@ -503,5 +506,31 @@ impl super::Tabular {
                 self.toasts.error(format!("Merge failed: {e}"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hasil merge (popup merge maupun `Reconciled::Replaced`, keduanya lewat
+    /// `adopt_merged`) memulai riwayat undo baru.
+    #[test]
+    fn adopt_merged_clears_history() {
+        let mut state = DiagramState::default();
+        state.nodes.push(crate::models::structs::DiagramNode {
+            id: "orders".into(),
+            ..Default::default()
+        });
+        state.history.observe(&state.clone(), false, false);
+        state.nodes[0].pos = eframe::egui::pos2(40.0, 0.0);
+        let snap = state.clone();
+        state.history.observe(&snap, true, false);
+        assert!(state.history.can_undo());
+        let mut merged = state.clone();
+        merged.nodes[0].pos = eframe::egui::pos2(80.0, 0.0);
+        adopt_merged(&mut state, merged, 1, "shop");
+        assert!(!state.history.can_undo());
+        assert!(!state.history.can_redo());
     }
 }

@@ -53,7 +53,7 @@ pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, _view_size: egui::Ve
 }
 
 /// Terapkan perintah dan ubah hasilnya menjadi aksi untuk aplikasi:
-/// `NotApplicable` menjadi `DiagramAction::Info`.
+/// `NotApplicable` menjadi `DiagramAction::Notice` (toast info, bukan sukses).
 pub fn apply_to_action(
     state: &mut DiagramState,
     cmd: DiagramCommand,
@@ -61,7 +61,7 @@ pub fn apply_to_action(
 ) -> Option<DiagramAction> {
     match apply(state, cmd, view_size) {
         Applied::Done => None,
-        Applied::NotApplicable(msg) => Some(DiagramAction::Info(msg.to_string())),
+        Applied::NotApplicable(msg) => Some(DiagramAction::Notice(msg.to_string())),
         Applied::App(action) => Some(action),
     }
 }
@@ -109,6 +109,20 @@ mod tests {
         assert_eq!(
             apply(&mut state, DiagramCommand::Redo, size),
             Applied::NotApplicable("Nothing to redo")
+        );
+    }
+
+    #[test]
+    fn nothing_to_undo_is_a_notice_not_a_success() {
+        let mut state = DiagramState::default();
+        let size = egui::vec2(800.0, 600.0);
+        assert_eq!(
+            apply_to_action(&mut state, DiagramCommand::Undo, size),
+            Some(DiagramAction::Notice("Nothing to undo".into()))
+        );
+        assert_eq!(
+            apply_to_action(&mut state, DiagramCommand::Redo, size),
+            Some(DiagramAction::Notice("Nothing to redo".into()))
         );
     }
 

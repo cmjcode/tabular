@@ -143,7 +143,7 @@ fn snapshot(state: &DiagramState) -> Option<Snapshot> {
 
 /// Tumpukan undo/redo terbatas. Tidak diserialisasi; `Clone` hanya
 /// menyalin `Arc`, jadi murah walau state di-clone tiap simpan.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct DiagramHistory {
     undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
@@ -153,15 +153,53 @@ pub struct DiagramHistory {
     dirty: bool,
     /// Total ukuran snapshot di `undo`.
     bytes: usize,
+    /// Undo/redo baru saja diterapkan: `observe` berikutnya mengambil
+    /// baseline ulang tanpa membuat langkah (ukuran node dihitung ulang
+    /// setelah restore dan tidak boleh membuang redo).
+    restored: bool,
+    max_steps: usize,
+    max_bytes: usize,
+}
+
+impl Default for DiagramHistory {
+    fn default() -> Self {
+        Self {
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            baseline: None,
+            dirty: false,
+            bytes: 0,
+            restored: false,
+            max_steps: MAX_STEPS,
+            max_bytes: MAX_BYTES,
+        }
+    }
 }
 
 impl DiagramHistory {
+    /// Riwayat dengan batas kecil untuk tes.
+    #[cfg(test)]
+    fn with_limits(max_steps: usize, max_bytes: usize) -> Self {
+        Self {
+            max_steps,
+            max_bytes,
+            ..Self::default()
+        }
+    }
+
     /// Dipanggil sekali per frame setelah render. `changed` = frame ini meminta simpan;
     /// `busy` = ada drag atau field teks fokus. Commit hanya saat dirty && !busy.
     pub fn observe(&mut self, state: &DiagramState, changed: bool, busy: bool) {
         if self.baseline.is_none() {
             self.baseline = snapshot(state);
             self.dirty = false;
+            return;
+        }
+        if std::mem::take(&mut self.restored) {
+            self.dirty = false;
+            if let Some(current) = snapshot(state) {
+                self.baseline = Some(current);
+            }
             return;
         }
         if changed {
@@ -183,12 +221,51 @@ impl DiagramHistory {
         self.redo.clear();
     }
 
+    /// Commit perubahan yang belum tercatat (masih "sibuk" atau mutasi tanpa
+    /// `save_requested`) sebagai satu langkah, supaya undo/redo tidak
+    /// membuangnya diam-diam.
+    fn commit_pending(&mut self, state: &DiagramState) {
+        self.dirty = false;
+        let Some(current) = snapshot(state) else {
+            return;
+        };
+        match &self.baseline {
+            None => {
+                self.baseline = Some(current);
+                return;
+            }
+            Some(base) if **base == *current => return,
+            Some(_) => {}
+        }
+        if let Some(prev) = self.baseline.replace(current) {
+            self.push_undo(prev);
+        }
+        self.redo.clear();
+    }
+
     fn push_undo(&mut self, snap: Snapshot) {
+        if snap.len() > self.max_bytes {
+            log::warn!(
+                "[DIAGRAM] A diagram snapshot of {} bytes is over the undo budget of {} bytes; this step cannot be undone",
+                snap.len(),
+                self.max_bytes
+            );
+        }
         self.bytes += snap.len();
         self.undo.push_back(snap);
-        while self.undo.len() > MAX_STEPS || self.bytes > MAX_BYTES {
+        while self.undo.len() > self.max_steps || self.bytes > self.max_bytes {
+            let over_bytes = self.bytes > self.max_bytes;
             match self.undo.pop_front() {
-                Some(old) => self.bytes -= old.len(),
+                Some(old) => {
+                    self.bytes -= old.len();
+                    if over_bytes {
+                        log::warn!(
+                            "[DIAGRAM] Undo history is over {} bytes: dropped the oldest step ({} bytes)",
+                            self.max_bytes,
+                            old.len()
+                        );
+                    }
+                }
                 None => break,
             }
         }
@@ -210,6 +287,7 @@ impl DiagramHistory {
 
     /// true bila state berubah. Menandai state.save_requested = true.
     pub fn undo(&mut self, state: &mut DiagramState) -> bool {
+        self.commit_pending(state);
         let Some(target) = self.pop_undo() else {
             return false;
         };
@@ -220,12 +298,14 @@ impl DiagramHistory {
             self.redo.push(cur);
         }
         self.dirty = false;
+        self.restored = true;
         state.save_requested = true;
         true
     }
 
     /// Kebalikan `undo`.
     pub fn redo(&mut self, state: &mut DiagramState) -> bool {
+        self.commit_pending(state);
         let Some(target) = self.redo.pop() else {
             return false;
         };
@@ -236,6 +316,7 @@ impl DiagramHistory {
             self.push_undo(cur);
         }
         self.dirty = false;
+        self.restored = true;
         state.save_requested = true;
         true
     }
@@ -386,6 +467,92 @@ mod tests {
         assert_eq!(pos_of(&s, "a"), pos2(0.0, 0.0));
         assert!(s.nodes.iter().any(|n| n.id == linked));
         assert_eq!(s.nodes.len(), 3);
+    }
+
+    /// Perubahan yang belum dicommit (field fokus terus / mutasi tanpa
+    /// save_requested) dicommit dulu saat undo: hanya perubahan itu yang
+    /// dibatalkan, dan redo mengembalikannya.
+    #[test]
+    fn undo_commits_pending_change_first() {
+        let mut s = fixture();
+        let mut h = DiagramHistory::default();
+        h.observe(&s, false, false);
+        s.nodes[0].pos = pos2(50.0, 0.0);
+        h.observe(&s, true, false);
+        // Perubahan kedua tertahan karena "sibuk".
+        s.nodes[1].pos = pos2(5.0, 5.0);
+        h.observe(&s, true, true);
+        assert!(h.undo(&mut s));
+        assert_eq!(pos_of(&s, "b"), pos2(0.0, 0.0));
+        assert_eq!(
+            pos_of(&s, "a"),
+            pos2(50.0, 0.0),
+            "only the pending change is undone"
+        );
+        assert!(h.redo(&mut s));
+        assert_eq!(pos_of(&s, "b"), pos2(5.0, 5.0));
+        assert_eq!(pos_of(&s, "a"), pos2(50.0, 0.0));
+    }
+
+    #[test]
+    fn undo_commits_unflagged_change_first() {
+        let mut s = fixture();
+        let mut h = DiagramHistory::default();
+        h.observe(&s, false, false);
+        s.nodes[0].pos = pos2(50.0, 0.0);
+        h.observe(&s, true, false);
+        // Mutasi langsung tanpa save_requested dan tanpa observe.
+        s.nodes[1].pos = pos2(7.0, 0.0);
+        assert!(h.undo(&mut s));
+        assert_eq!(pos_of(&s, "b"), pos2(0.0, 0.0));
+        assert_eq!(pos_of(&s, "a"), pos2(50.0, 0.0));
+    }
+
+    /// Ukuran node dihitung ulang setelah restore: tidak boleh menjadi
+    /// langkah baru yang membuang redo.
+    #[test]
+    fn no_phantom_step_after_undo() {
+        let mut s = fixture();
+        let mut h = DiagramHistory::default();
+        h.observe(&s, false, false);
+        s.nodes[0].pos = pos2(50.0, 0.0);
+        h.observe(&s, true, false);
+        assert!(h.undo(&mut s));
+        s.nodes[0].size = eframe::egui::vec2(123.0, 45.0);
+        h.observe(&s, true, false);
+        assert!(h.can_redo(), "redo survives the frame after an undo");
+        assert!(!h.can_undo());
+        // Perubahan nyata berikutnya tetap tercatat.
+        s.nodes[1].pos = pos2(9.0, 9.0);
+        h.observe(&s, true, false);
+        assert!(h.can_undo());
+    }
+
+    /// Batas byte: langkah tertua dibuang lebih dulu; snapshot tunggal yang
+    /// lebih besar dari batas tidak disimpan sama sekali.
+    #[test]
+    fn history_drops_oldest_over_byte_budget() {
+        let mut s = fixture();
+        let one = serde_json::to_vec(&DiagramDoc::capture(&s)).unwrap().len();
+        let mut h = DiagramHistory::with_limits(MAX_STEPS, one * 3 + one / 2);
+        h.observe(&s, false, false);
+        for i in 1..=10 {
+            s.nodes[0].pos = pos2(i as f32, 0.0);
+            h.observe(&s, true, false);
+        }
+        let mut n = 0;
+        while h.undo(&mut s) {
+            n += 1;
+        }
+        assert_eq!(n, 3, "only three snapshots fit the byte budget");
+        assert_eq!(pos_of(&s, "a"), pos2(7.0, 0.0));
+
+        let mut s = fixture();
+        let mut h = DiagramHistory::with_limits(MAX_STEPS, one / 2);
+        h.observe(&s, false, false);
+        s.nodes[0].pos = pos2(1.0, 0.0);
+        h.observe(&s, true, false);
+        assert!(!h.can_undo(), "a snapshot over the budget is not kept");
     }
 
     #[test]

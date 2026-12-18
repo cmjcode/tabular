@@ -110,6 +110,8 @@ pub enum DiagramAction {
         force: bool,
     },
     Info(String),
+    /// Pemberitahuan netral (toast info, bukan sukses), mis. "Nothing to undo".
+    Notice(String),
     Error(String),
 }
 
@@ -200,12 +202,11 @@ fn export_svg(state: &DiagramState) -> Option<DiagramAction> {
     })
 }
 
-/// Ganti seluruh dokumen diagram (impor JSON) tanpa membuang riwayat undo,
-/// sehingga impor menjadi satu langkah yang bisa di-undo.
+/// Ganti seluruh dokumen diagram (impor JSON). Impor juga mengganti link
+/// database, yang tidak ikut snapshot undo, jadi riwayat dimulai baru.
 fn replace_document(state: &mut DiagramState, new_state: DiagramState) {
-    let history = std::mem::take(&mut state.history);
     *state = new_state;
-    state.history = history;
+    state.history.clear();
     state.dragging_node = None;
     state.last_mouse_pos = None;
     state.save_requested = true;
@@ -1140,9 +1141,10 @@ pub fn render_diagram(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<Dia
     let action = render_diagram_frame(ui, state);
     // Perubahan baru dicommit setelah gestur selesai: tidak ada drag, tidak
     // ada field teks fokus, dan tombol pointer sudah dilepas.
-    let busy = state.dragging_node.is_some()
-        || ui.ctx().egui_wants_keyboard_input()
-        || ui.input(|i| i.pointer.any_down());
+    // Search box diagram ini tidak dihitung: saat terbuka dan kosong ia
+    // merebut fokus tiap frame, dan isinya bukan bagian dokumen.
+    let typing = ui.ctx().egui_wants_keyboard_input() && !state.search_focused;
+    let busy = state.dragging_node.is_some() || typing || ui.input(|i| i.pointer.any_down());
     let changed = state.save_requested;
     let mut history = std::mem::take(&mut state.history);
     history.observe(state, changed, busy);
@@ -1151,6 +1153,8 @@ pub fn render_diagram(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<Dia
 }
 
 fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<DiagramAction> {
+    // Diisi ulang oleh search box bila tampil dan fokus.
+    state.search_focused = false;
     let frame_start = std::time::Instant::now();
     let mut action: Option<DiagramAction> = None;
     // API rail: panel kiri berskala layar. Digambar lebih dulu supaya kanvas
@@ -4163,6 +4167,8 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                             response.request_focus();
                         }
 
+                        state.search_focused = ui.memory(|m| m.has_focus(search_id));
+
                         if response.changed() {
                             search_changed = true;
                         }
@@ -5527,17 +5533,25 @@ fn draw_link_containers(
         state.save_requested = true;
     }
     if let Some(id) = unlink_request {
-        let name = state
-            .linked_databases
-            .iter()
-            .find(|l| l.link_id == id)
-            .map(|l| l.database_name.clone())
-            .unwrap_or_default();
-        links::unlink(state, &id);
-        state.save_requested = true;
-        action = Some(DiagramAction::Info(format!("Database '{name}' unlinked")));
+        action = Some(unlink_database(state, &id));
     }
     action
+}
+
+/// Lepas link database `id` dari diagram host. Daftar link tidak ikut
+/// snapshot undo (undo hanya akan memulihkan separuhnya), jadi riwayat
+/// dimulai baru.
+fn unlink_database(state: &mut DiagramState, id: &str) -> DiagramAction {
+    let name = state
+        .linked_databases
+        .iter()
+        .find(|l| l.link_id == id)
+        .map(|l| l.database_name.clone())
+        .unwrap_or_default();
+    crate::diagram_links::unlink(state, id);
+    state.history.clear();
+    state.save_requested = true;
+    DiagramAction::Info(format!("Database '{name}' unlinked"))
 }
 
 /// Gambar relasi virtual sebagai garis putus-putus dari baris kolom child ke
@@ -9704,11 +9718,16 @@ mod tests {
         assert_eq!(state.nodes[0].pos, start);
     }
 
-    /// Impor JSON mengganti dokumen tapi riwayat tetap: impor = satu langkah undo.
+    /// Impor JSON juga mengganti link database (di luar dokumen undo), jadi
+    /// impor memulai riwayat baru, bukan langkah yang setengah bisa di-undo.
     #[test]
-    fn import_keeps_history() {
+    fn import_clears_history() {
         let mut state = history_fixture();
         state.history.observe(&state.clone(), false, false);
+        state.nodes[0].pos = egui::pos2(300.0, 300.0);
+        let snap = state.clone();
+        state.history.observe(&snap, true, false);
+        assert!(state.history.can_undo());
         let mut imported = DiagramState::default();
         imported.nodes.push(DiagramNode {
             id: "invoices".into(),
@@ -9718,10 +9737,56 @@ mod tests {
         assert!(state.save_requested);
         let snap = state.clone();
         state.history.observe(&snap, true, false);
+        assert!(!state.history.can_undo());
+        assert_eq!(state.nodes[0].id, "invoices");
+    }
+
+    /// Unlink mengubah daftar link (di luar snapshot undo): riwayat baru.
+    #[test]
+    fn unlink_clears_history() {
+        let mut state = history_fixture();
+        state
+            .linked_databases
+            .push(crate::models::structs::LinkedDatabase {
+                link_id: "lnk_abcd1234".into(),
+                connection_id: Some(3),
+                connection_name: "other".into(),
+                database_name: "billing".into(),
+                offset: egui::pos2(0.0, 0.0),
+                color: egui::Color32::GRAY,
+                status: crate::models::structs::LinkStatus::Pending,
+            });
+        state.history.observe(&state.clone(), false, false);
+        state.nodes[0].pos = egui::pos2(300.0, 300.0);
+        let snap = state.clone();
+        state.history.observe(&snap, true, false);
         assert!(state.history.can_undo());
-        let mut history = std::mem::take(&mut state.history);
-        assert!(history.undo(&mut state));
-        assert_eq!(state.nodes[0].id, "orders");
+        let action = unlink_database(&mut state, "lnk_abcd1234");
+        assert_eq!(
+            action,
+            DiagramAction::Info("Database 'billing' unlinked".into())
+        );
+        assert!(state.linked_databases.is_empty());
+        assert!(!state.history.can_undo());
+    }
+
+    /// Search box yang kosong merebut fokus tiap frame; itu bukan "sedang
+    /// mengetik" untuk riwayat, jadi perubahan tetap dicommit.
+    #[test]
+    fn open_search_box_does_not_hold_back_commits() {
+        let ctx = egui::Context::default();
+        let mut state = history_fixture();
+        state.show_search = true;
+        history_step(&ctx, &mut state, 1.0, vec![]);
+        history_step(&ctx, &mut state, 2.0, vec![]);
+        assert!(
+            ctx.memory(|m| m.focused().is_some()),
+            "search field focused"
+        );
+        state.nodes[0].pos += egui::vec2(60.0, 0.0);
+        state.save_requested = true;
+        history_step(&ctx, &mut state, 3.0, vec![]);
+        assert!(state.history.can_undo());
     }
 
     /// Vertex yang ditambahkan card sorotan beserta garisnya, di luar
