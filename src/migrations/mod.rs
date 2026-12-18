@@ -6,6 +6,7 @@
 
 pub mod files;
 pub mod history;
+pub mod run;
 pub mod status;
 
 pub use files::{MIGRATIONS_DIR, MigrationError, MigrationFile, migrations_root};
