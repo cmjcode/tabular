@@ -1,7 +1,8 @@
 //! Kendali alur langkah integration test: `skip_if` dan retry terkonfigurasi.
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -116,19 +117,71 @@ impl Default for RetryPolicy {
 }
 
 pub const MAX_RETRY_DELAY_MS: u64 = 60_000;
+/// Batas percobaan tambahan.
+pub const MAX_RETRY_ATTEMPTS: u8 = 10;
 
-pub fn should_retry(_policy: &RetryPolicy, _result: &StepResult) -> bool {
-    false
+pub fn should_retry(policy: &RetryPolicy, result: &StepResult) -> bool {
+    let on = |t: RetryOn| policy.on.contains(&t);
+    if result.skipped || result.blocked {
+        return false;
+    }
+    if result.error.is_some() {
+        return on(RetryOn::Error);
+    }
+    (result.status == 429 && on(RetryOn::Status429))
+        || ((500..600).contains(&result.status) && on(RetryOn::Status5xx))
+        || (!result.passed() && on(RetryOn::AssertionFailed))
 }
 
 /// Jeda sebelum percobaan ke-`attempt` (1-based), dibatasi MAX_RETRY_DELAY_MS.
-pub fn retry_delay(_policy: &RetryPolicy, _attempt: u8) -> std::time::Duration {
-    std::time::Duration::ZERO
+pub fn retry_delay(policy: &RetryPolicy, attempt: u8) -> Duration {
+    let base = policy.delay_ms.min(MAX_RETRY_DELAY_MS) as f64;
+    let backoff = if policy.backoff.is_finite() {
+        f64::from(policy.backoff.clamp(1.0, 4.0))
+    } else {
+        1.0
+    };
+    let exp = i32::from(attempt.max(1) - 1);
+    let ms = (base * backoff.powi(exp)).min(MAX_RETRY_DELAY_MS as f64);
+    Duration::from_millis(ms.round() as u64)
 }
 
 /// Tidur dalam potongan 50 ms; `false` bila `cancel` menyala.
-pub fn sleep_unless_cancelled(_d: std::time::Duration, _cancel: &AtomicBool) -> bool {
-    true
+pub fn sleep_unless_cancelled(d: Duration, cancel: &AtomicBool) -> bool {
+    let deadline = Instant::now() + d;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(50)));
+    }
+}
+
+/// Jalankan langkah HTTP biasa dengan kebijakan retry-nya (bila ada).
+/// `retries` pada hasil = jumlah percobaan ulang yang dipakai.
+pub fn run_with_retry(
+    policy: Option<&RetryPolicy>,
+    cancel: &AtomicBool,
+    mut run: impl FnMut() -> StepResult,
+) -> StepResult {
+    let mut r = run();
+    let Some(p) = policy else {
+        return r;
+    };
+    let mut used = 0u8;
+    while used < p.attempts.min(MAX_RETRY_ATTEMPTS) && should_retry(p, &r) {
+        if !sleep_unless_cancelled(retry_delay(p, used + 1), cancel) {
+            break;
+        }
+        used += 1;
+        r = run();
+    }
+    r.retries = used;
+    r
 }
 
 #[cfg(test)]
@@ -142,8 +195,6 @@ mod tests {
     };
     use crate::models::structs::{HttpClientResponse, HttpMethod};
     use std::cell::RefCell;
-    use std::sync::atomic::Ordering;
-    use std::time::{Duration, Instant};
 
     fn resp(status: u16, body: &str) -> HttpClientResponse {
         HttpClientResponse {
