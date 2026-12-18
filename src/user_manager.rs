@@ -1934,9 +1934,13 @@ fn render_header_bar(
                     .inner_margin(egui::Margin::symmetric(6, 2))
                     .show(ui, |ui| {
                         ui.label(
-                            egui::RichText::new(format!("🔗 {}", conn_name))
-                                .size(11.0)
-                                .color(ui.visuals().text_color()),
+                            egui::RichText::new(format!(
+                                "{} {}",
+                                egui_icons::icons::ICON_LINK.codepoint,
+                                conn_name
+                            ))
+                            .size(11.0)
+                            .color(ui.visuals().text_color()),
                         );
                     });
 
@@ -1944,7 +1948,12 @@ fn render_header_bar(
 
                 let user_count = state.users.len();
                 let role_count = state.roles.len();
-                let users_label = format!("👥 Users & Roles ({}+{})", user_count, role_count);
+                let users_label = format!(
+                    "{} Users & Roles ({}+{})",
+                    egui_icons::icons::ICON_ACCOUNT_GROUP.codepoint,
+                    user_count,
+                    role_count
+                );
                 if ui
                     .selectable_label(state.selected_tab == UserManagerTab::Users, users_label)
                     .clicked()
@@ -1955,7 +1964,7 @@ fn render_header_bar(
                 if ui
                     .selectable_label(
                         state.selected_tab == UserManagerTab::CreateUser,
-                        "➕ New User",
+                        format!("{} New User", egui_icons::icons::ICON_ADD.codepoint),
                     )
                     .clicked()
                 {
@@ -1964,9 +1973,17 @@ fn render_header_bar(
 
                 let modified_count = state.object_grants.iter().filter(|g| g.is_modified).count();
                 let grants_label = if modified_count > 0 {
-                    format!("🛡️ Object Grants (● {})", modified_count)
+                    format!(
+                        "{} Object Grants ({} {})",
+                        egui_icons::icons::ICON_SHIELD.codepoint,
+                        egui_icons::icons::ICON_CIRCLE.codepoint,
+                        modified_count
+                    )
                 } else {
-                    "🛡️ Object Grants Matrix".to_string()
+                    format!(
+                        "{} Object Grants Matrix",
+                        egui_icons::icons::ICON_SHIELD.codepoint
+                    )
                 };
                 if ui
                     .selectable_label(
@@ -1984,9 +2001,17 @@ fn render_header_bar(
                     .filter(|q| q.error.is_some())
                     .count();
                 let sql_tab_label = if diag_errors > 0 {
-                    format!("📜 SQL & Diagnostics (⚠️ {})", diag_errors)
+                    format!(
+                        "{} SQL & Diagnostics ({} {})",
+                        egui_icons::icons::ICON_DESCRIPTION.codepoint,
+                        egui_icons::icons::ICON_WARNING.codepoint,
+                        diag_errors
+                    )
                 } else {
-                    "📜 SQL & Diagnostics".to_string()
+                    format!(
+                        "{} SQL & Diagnostics",
+                        egui_icons::icons::ICON_DESCRIPTION.codepoint
+                    )
                 };
                 if ui
                     .selectable_label(
@@ -2025,9 +2050,15 @@ fn render_header_bar(
                     }
 
                     let diag_btn_text = if state.show_diagnostics_panel {
-                        "🔍 Hide SQL Queries"
+                        format!(
+                            "{} Hide SQL Queries",
+                            egui_icons::icons::ICON_SEARCH.codepoint
+                        )
                     } else {
-                        "🔍 Show SQL Queries"
+                        format!(
+                            "{} Show SQL Queries",
+                            egui_icons::icons::ICON_SEARCH.codepoint
+                        )
                     };
                     if ui.small_button(diag_btn_text).clicked() {
                         state.show_diagnostics_panel = !state.show_diagnostics_panel;
@@ -2042,13 +2073,13 @@ fn render_status_banner(ui: &mut egui::Ui, message: &str, is_error: bool) {
         (
             egui::Color32::from_rgb(80, 20, 20),
             egui::Color32::from_rgb(255, 180, 180),
-            "⚠️",
+            egui_icons::icons::ICON_WARNING.codepoint,
         )
     } else {
         (
             egui::Color32::from_rgb(20, 70, 30),
             egui::Color32::from_rgb(180, 255, 190),
-            "✅",
+            egui_icons::icons::ICON_CHECK_CIRCLE.codepoint,
         )
     };
 
@@ -2091,7 +2122,7 @@ fn render_users_and_roles_tab(
                 };
                 ui.label(egui::RichText::new(title_text).strong().size(13.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("➕ Add User").clicked() {
+                    if ui.small_button(format!("{} Add User", egui_icons::icons::ICON_ADD.codepoint)).clicked() {
                         state.selected_tab = UserManagerTab::CreateUser;
                     }
                 });
@@ -2113,7 +2144,7 @@ fn render_users_and_roles_tab(
                     field_width,
                 );
                 if !state.user_search_text.is_empty() {
-                    if ui.small_button("✖").on_hover_text("Clear search").clicked() {
+                    if crate::window_egui::style::ai_icon_button(ui, egui_icons::icons::ICON_CLOSE.codepoint, "Clear search").clicked() {
                         state.user_search_text.clear();
                     }
                 }
@@ -2129,10 +2160,10 @@ fn render_users_and_roles_tab(
                     if state.users.is_empty() && !state.is_loading {
                         ui.vertical_centered(|ui| {
                             ui.add_space(20.0);
-                            ui.label(egui::RichText::new("⚠️ No user accounts retrieved.").strong().color(egui::Color32::from_rgb(255, 180, 80)));
+                            ui.label(egui::RichText::new(format!("{} No user accounts retrieved.", egui_icons::icons::ICON_WARNING.codepoint)).strong().color(crate::window_egui::style::tone_color(ui.ctx(), crate::window_egui::style::Tone::Warning)));
                             ui.label(egui::RichText::new("Inspect the executed SQL queries below to see exact errors or permissions.").weak().size(11.0));
                             ui.add_space(8.0);
-                            if ui.button("🔄 Retry Query").clicked() {
+                            if ui.button(format!("{} Retry Query", egui_icons::icons::ICON_REFRESH.codepoint)).clicked() {
                                 *out_action = Some(UserManagerAction::Refresh);
                             }
                         });
@@ -2154,11 +2185,11 @@ fn render_users_and_roles_tab(
                         item_frame.show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 let icon = if user.is_superuser {
-                                    "👑"
+                                    egui_icons::icons::ICON_SHIELD_CROWN.codepoint
                                 } else if user.can_login {
-                                    "👤"
+                                    egui_icons::icons::ICON_PERSON.codepoint
                                 } else {
-                                    "🛡️"
+                                    egui_icons::icons::ICON_SHIELD.codepoint
                                 };
                                 ui.label(egui::RichText::new(icon).size(14.0));
 
@@ -2200,7 +2231,7 @@ fn render_users_and_roles_tab(
                         ui.vertical_centered(|ui| {
                             ui.add_space(16.0);
                             ui.label(
-                                egui::RichText::new("🔍 No users match the search query.")
+                                egui::RichText::new(format!("{} No users match the search query.", egui_icons::icons::ICON_SEARCH.codepoint))
                                     .size(11.0)
                                     .color(ui.visuals().weak_text_color()),
                             );
@@ -2225,7 +2256,7 @@ fn render_users_and_roles_tab(
 
                             for role in matching_roles {
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("🛡️").size(13.0));
+                                    ui.label(egui::RichText::new(egui_icons::icons::ICON_SHIELD.codepoint).size(13.0));
                                     ui.label(egui::RichText::new(&role.role_name).strong());
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         ui.label(
@@ -2253,11 +2284,11 @@ fn render_users_and_roles_tab(
                 if let Some(user) = state.users.get(idx).cloned() {
                     ui.horizontal(|ui| {
                         let icon = if user.is_superuser {
-                            "👑"
+                            egui_icons::icons::ICON_SHIELD_CROWN.codepoint
                         } else if user.can_login {
-                            "👤"
+                            egui_icons::icons::ICON_PERSON.codepoint
                         } else {
-                            "🛡️"
+                            egui_icons::icons::ICON_SHIELD.codepoint
                         };
                         ui.label(egui::RichText::new(icon).size(20.0));
                         ui.vertical(|ui| {
@@ -2271,7 +2302,7 @@ fn render_users_and_roles_tab(
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let drop_btn = egui::Button::new(
-                                egui::RichText::new("🗑️ Drop User")
+                                egui::RichText::new(format!("{} Drop User", egui_icons::icons::ICON_DELETE.codepoint))
                                     .color(egui::Color32::from_rgb(255, 100, 100))
                                     .size(11.0),
                             );
@@ -2283,7 +2314,7 @@ fn render_users_and_roles_tab(
                             }
 
                             let pass_btn = egui::Button::new(
-                                egui::RichText::new("🔑 Change Password").size(11.0),
+                                egui::RichText::new(format!("{} Change Password", egui_icons::icons::ICON_KEY.codepoint)).size(11.0),
                             );
                             if ui.add(pass_btn).clicked() {
                                 *out_action = Some(UserManagerAction::OpenChangePasswordModal(
@@ -2333,7 +2364,7 @@ fn render_users_and_roles_tab(
                         ui.label(egui::RichText::new("Granted Roles / Group Memberships").strong().size(12.0));
                         ui.horizontal_wrapped(|ui| {
                             for role in &user.member_of {
-                                render_badge(ui, &format!("🛡️ {}", role), egui::Color32::from_rgb(50, 80, 140));
+                                render_badge(ui, &format!("{} {}", egui_icons::icons::ICON_SHIELD.codepoint, role), egui::Color32::from_rgb(50, 80, 140));
                             }
                         });
                     }
@@ -2356,7 +2387,7 @@ fn render_users_and_roles_tab(
 
                     ui.add_space(12.0);
                     let edit_grants_btn = egui::Button::new(
-                        egui::RichText::new("🛡️ View / Edit Object Grants for this User")
+                        egui::RichText::new(format!("{} View / Edit Object Grants for this User", egui_icons::icons::ICON_SHIELD.codepoint))
                             .strong()
                             .size(12.0),
                     );
@@ -2370,7 +2401,7 @@ fn render_users_and_roles_tab(
             } else {
                 ui.vertical_centered(|ui| {
                     ui.add_space(40.0);
-                    ui.label(egui::RichText::new("👈 Select a user to inspect or manage permissions").weak());
+                    ui.label(egui::RichText::new("Select a user to inspect or manage permissions").weak());
                 });
             }
         });
@@ -2399,10 +2430,22 @@ fn render_diagnostics_card(
                 );
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("🔄 Re-run Queries").clicked() {
+                    if ui
+                        .small_button(format!(
+                            "{} Re-run Queries",
+                            egui_icons::icons::ICON_REFRESH.codepoint
+                        ))
+                        .clicked()
+                    {
                         *out_action = Some(UserManagerAction::Refresh);
                     }
-                    if ui.small_button("⚡ Open All in SQL Tab").clicked() {
+                    if ui
+                        .small_button(format!(
+                            "{} Open All in SQL Tab",
+                            egui_icons::icons::ICON_BOLT.codepoint
+                        ))
+                        .clicked()
+                    {
                         let full_log = state
                             .executed_queries
                             .iter()
@@ -2411,7 +2454,13 @@ fn render_diagnostics_card(
                             .join("\n");
                         *out_action = Some(UserManagerAction::OpenInSqlTab(full_log));
                     }
-                    if ui.small_button("📋 Copy All Queries").clicked() {
+                    if ui
+                        .small_button(format!(
+                            "{} Copy All Queries",
+                            egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                        ))
+                        .clicked()
+                    {
                         let full_log = state
                             .executed_queries
                             .iter()
@@ -2456,13 +2505,25 @@ fn render_diagnostics_card(
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.small_button("⚡ Open in SQL Tab / Test").clicked() {
+                                        if ui
+                                            .small_button(format!(
+                                                "{} Open in SQL Tab / Test",
+                                                egui_icons::icons::ICON_BOLT.codepoint
+                                            ))
+                                            .clicked()
+                                        {
                                             *out_action = Some(UserManagerAction::OpenInSqlTab(
                                                 q.sql.clone(),
                                             ));
                                         }
 
-                                        if ui.small_button("📋 Copy").clicked() {
+                                        if ui
+                                            .small_button(format!(
+                                                "{} Copy",
+                                                egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                                            ))
+                                            .clicked()
+                                        {
                                             ui.ctx().copy_text(q.sql.clone());
                                         }
 
@@ -2494,9 +2555,13 @@ fn render_diagnostics_card(
                             if let Some(err) = &q.error {
                                 ui.add_space(2.0);
                                 ui.label(
-                                    egui::RichText::new(format!("⚠️ Error Details: {}", err))
-                                        .color(egui::Color32::from_rgb(255, 120, 120))
-                                        .size(11.0),
+                                    egui::RichText::new(format!(
+                                        "{} Error Details: {}",
+                                        egui_icons::icons::ICON_WARNING.codepoint,
+                                        err
+                                    ))
+                                    .color(egui::Color32::from_rgb(255, 120, 120))
+                                    .size(11.0),
                                 );
                             }
                         });
@@ -2517,9 +2582,12 @@ fn render_create_user_tab(
     ui.columns(2, |cols| {
         cols[0].group(|ui| {
             ui.label(
-                egui::RichText::new("➕ Create New Database User")
-                    .strong()
-                    .size(14.0),
+                egui::RichText::new(format!(
+                    "{} Create New Database User",
+                    egui_icons::icons::ICON_ADD.codepoint
+                ))
+                .strong()
+                .size(14.0),
             );
             ui.separator();
             ui.add_space(6.0);
@@ -2572,9 +2640,9 @@ fn render_create_user_tab(
                         );
                         ui.add_space(spacing);
                         let icon = if state.new_user_form.show_password {
-                            "👁"
+                            egui_icons::icons::ICON_VISIBILITY.codepoint
                         } else {
-                            "🔒"
+                            egui_icons::icons::ICON_LOCK.codepoint
                         };
                         if ui
                             .add(
@@ -2649,10 +2717,13 @@ fn render_create_user_tab(
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 let create_btn = egui::Button::new(
-                    egui::RichText::new("🚀 Create User")
-                        .strong()
-                        .size(13.0)
-                        .color(egui::Color32::WHITE),
+                    egui::RichText::new(format!(
+                        "{} Create User",
+                        egui_icons::icons::ICON_ROCKET_LAUNCH.codepoint
+                    ))
+                    .strong()
+                    .size(13.0)
+                    .color(egui::Color32::WHITE),
                 )
                 .fill(egui::Color32::from_rgb(30, 120, 60));
 
@@ -2678,9 +2749,12 @@ fn render_create_user_tab(
 
         cols[1].group(|ui| {
             ui.label(
-                egui::RichText::new("📜 Live Generated SQL DDL")
-                    .strong()
-                    .size(13.0),
+                egui::RichText::new(format!(
+                    "{} Live Generated SQL DDL",
+                    egui_icons::icons::ICON_DESCRIPTION.codepoint
+                ))
+                .strong()
+                .size(13.0),
             );
             ui.separator();
             ui.add_space(6.0);
@@ -2700,7 +2774,13 @@ fn render_create_user_tab(
                 });
 
             ui.add_space(8.0);
-            if ui.button("📋 Copy SQL to Clipboard").clicked() {
+            if ui
+                .button(format!(
+                    "{} Copy SQL to Clipboard",
+                    egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                ))
+                .clicked()
+            {
                 ui.ctx().copy_text(preview_sql);
             }
         });
@@ -2734,17 +2814,30 @@ fn render_object_grants_matrix_tab(
 
         let mut switched_grantee = None;
         egui::ComboBox::from_id_salt("grantee_combo")
-            .selected_text(format!("👤 {}", current_target))
+            .selected_text(format!(
+                "{} {}",
+                egui_icons::icons::ICON_PERSON.codepoint,
+                current_target
+            ))
             .show_ui(ui, |ui| {
                 for user in &state.users {
-                    let label = format!("👤 {}@{}", user.username, user.host);
+                    let label = format!(
+                        "{} {}@{}",
+                        egui_icons::icons::ICON_PERSON.codepoint,
+                        user.username,
+                        user.host
+                    );
                     let is_sel = state.selected_grantee.as_deref() == Some(&user.username);
                     if ui.selectable_label(is_sel, label).clicked() {
                         switched_grantee = Some((user.username.clone(), user.host.clone()));
                     }
                 }
                 for role in &state.roles {
-                    let label = format!("🛡️ [Role] {}", role.role_name);
+                    let label = format!(
+                        "{} [Role] {}",
+                        egui_icons::icons::ICON_SHIELD.codepoint,
+                        role.role_name
+                    );
                     let is_sel = state.selected_grantee.as_deref() == Some(&role.role_name);
                     if ui.selectable_label(is_sel, label).clicked() {
                         switched_grantee = Some((role.role_name.clone(), "%".to_string()));
@@ -2772,28 +2865,40 @@ fn render_object_grants_matrix_tab(
         ui.label(egui::RichText::new(presets_label).strong());
 
         if ui
-            .small_button("📖 Read-Only (SELECT)")
+            .small_button(format!(
+                "{} Read-Only (SELECT)",
+                egui_icons::icons::ICON_MENU_BOOK.codepoint
+            ))
             .on_hover_text("Grant SELECT on visible objects")
             .clicked()
         {
             apply_preset = Some(GrantPresetAction::ReadOnly);
         }
         if ui
-            .small_button("✏️ Read-Write (CRUD)")
+            .small_button(format!(
+                "{} Read-Write (CRUD)",
+                egui_icons::icons::ICON_EDIT.codepoint
+            ))
             .on_hover_text("Grant SELECT, INSERT, UPDATE, DELETE on visible objects")
             .clicked()
         {
             apply_preset = Some(GrantPresetAction::ReadWrite);
         }
         if ui
-            .small_button("👑 Grant ALL")
+            .small_button(format!(
+                "{} Grant ALL",
+                egui_icons::icons::ICON_SHIELD_CROWN.codepoint
+            ))
             .on_hover_text("Grant ALL privileges on visible objects")
             .clicked()
         {
             apply_preset = Some(GrantPresetAction::GrantAll);
         }
         if ui
-            .small_button("❌ Revoke ALL")
+            .small_button(format!(
+                "{} Revoke ALL",
+                egui_icons::icons::ICON_ERROR.codepoint
+            ))
             .on_hover_text("Revoke ALL privileges on visible objects")
             .clicked()
         {
@@ -2803,9 +2908,13 @@ fn render_object_grants_matrix_tab(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let modified_count = state.object_grants.iter().filter(|g| g.is_modified).count();
             let save_btn = egui::Button::new(
-                egui::RichText::new(format!("💾 Save Changes ({})", modified_count))
-                    .strong()
-                    .color(egui::Color32::WHITE),
+                egui::RichText::new(format!(
+                    "{} Save Changes ({})",
+                    egui_icons::icons::ICON_SAVE.codepoint,
+                    modified_count
+                ))
+                .strong()
+                .color(egui::Color32::WHITE),
             )
             .fill(if modified_count > 0 {
                 egui::Color32::from_rgb(30, 120, 60)
@@ -2863,7 +2972,13 @@ fn render_object_grants_matrix_tab(
     unique_dbs.sort();
 
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("🗄️ Database:").strong());
+        ui.label(
+            egui::RichText::new(format!(
+                "{} Database:",
+                egui_icons::icons::ICON_DATABASE.codepoint
+            ))
+            .strong(),
+        );
 
         let current_schema_label = if state.schema_filter.is_empty() || state.schema_filter == "ALL"
         {
@@ -2874,16 +2989,29 @@ fn render_object_grants_matrix_tab(
 
         let mut db_selected = None;
         egui::ComboBox::from_id_salt("matrix_database_combo")
-            .selected_text(format!("🗄️ {}", current_schema_label))
+            .selected_text(format!(
+                "{} {}",
+                egui_icons::icons::ICON_DATABASE.codepoint,
+                current_schema_label
+            ))
             .show_ui(ui, |ui| {
                 let is_all = state.schema_filter.is_empty() || state.schema_filter == "ALL";
-                if ui.selectable_label(is_all, "🌐 All Databases").clicked() {
+                if ui
+                    .selectable_label(
+                        is_all,
+                        format!("{} All Databases", egui_icons::icons::ICON_PUBLIC.codepoint),
+                    )
+                    .clicked()
+                {
                     db_selected = Some("ALL".to_string());
                 }
                 for db_name in &unique_dbs {
                     let is_sel = state.schema_filter == *db_name;
                     if ui
-                        .selectable_label(is_sel, format!("🗄️ {}", db_name))
+                        .selectable_label(
+                            is_sel,
+                            format!("{} {}", egui_icons::icons::ICON_DATABASE.codepoint, db_name),
+                        )
                         .clicked()
                     {
                         db_selected = Some(db_name.clone());
@@ -2910,10 +3038,12 @@ fn render_object_grants_matrix_tab(
             state.schema_filter = "ALL".to_string();
         }
         if !state.database_search_text.is_empty() {
-            if ui
-                .small_button("✖")
-                .on_hover_text("Clear database search")
-                .clicked()
+            if crate::window_egui::style::ai_icon_button(
+                ui,
+                egui_icons::icons::ICON_CLOSE.codepoint,
+                "Clear database search",
+            )
+            .clicked()
             {
                 state.database_search_text.clear();
             }
@@ -2928,10 +3058,12 @@ fn render_object_grants_matrix_tab(
             170.0,
         );
         if !state.search_text.is_empty() {
-            if ui
-                .small_button("✖")
-                .on_hover_text("Clear object search")
-                .clicked()
+            if crate::window_egui::style::ai_icon_button(
+                ui,
+                egui_icons::icons::ICON_CLOSE.codepoint,
+                "Clear object search",
+            )
+            .clicked()
             {
                 state.search_text.clear();
             }
@@ -3076,7 +3208,7 @@ fn render_object_grants_matrix_tab(
                         ui.horizontal(|ui| {
                             if entry.is_modified {
                                 ui.label(
-                                    egui::RichText::new("●")
+                                    egui::RichText::new(egui_icons::icons::ICON_CIRCLE.codepoint)
                                         .color(egui::Color32::from_rgb(255, 180, 50)),
                                 );
                             }
@@ -3126,9 +3258,12 @@ fn render_object_grants_matrix_tab(
 
                     if rendered_count == 0 && !state.object_grants.is_empty() {
                         ui.label(
-                            egui::RichText::new("🔍 No objects match filter")
-                                .italics()
-                                .weak(),
+                            egui::RichText::new(format!(
+                                "{} No objects match filter",
+                                egui_icons::icons::ICON_SEARCH.codepoint
+                            ))
+                            .italics()
+                            .weak(),
                         );
                         ui.end_row();
                     }
@@ -3139,9 +3274,12 @@ fn render_object_grants_matrix_tab(
         ui.vertical_centered(|ui| {
             ui.add_space(20.0);
             ui.label(
-                egui::RichText::new("⚠️ No database objects or tables retrieved.")
-                    .strong()
-                    .color(egui::Color32::from_rgb(255, 180, 80)),
+                egui::RichText::new(format!(
+                    "{} No database objects or tables retrieved.",
+                    egui_icons::icons::ICON_WARNING.codepoint
+                ))
+                .strong()
+                .color(egui::Color32::from_rgb(255, 180, 80)),
             );
             ui.label(
                 egui::RichText::new(
@@ -3161,15 +3299,30 @@ fn render_sql_preview_tab(
 ) {
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("📜 Database Introspection & DDL Execution Log")
-                .strong()
-                .size(14.0),
+            egui::RichText::new(format!(
+                "{} Database Introspection & DDL Execution Log",
+                egui_icons::icons::ICON_DESCRIPTION.codepoint
+            ))
+            .strong()
+            .size(14.0),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("🗑️ Clear Log").clicked() {
+            if ui
+                .button(format!(
+                    "{} Clear Log",
+                    egui_icons::icons::ICON_DELETE.codepoint
+                ))
+                .clicked()
+            {
                 state.generated_sql_log.clear();
             }
-            if ui.button("🔄 Refresh Data & Queries").clicked() {
+            if ui
+                .button(format!(
+                    "{} Refresh Data & Queries",
+                    egui_icons::icons::ICON_REFRESH.codepoint
+                ))
+                .clicked()
+            {
                 *out_action = Some(UserManagerAction::Refresh);
             }
         });
@@ -3180,7 +3333,7 @@ fn render_sql_preview_tab(
     egui::ScrollArea::vertical()
         .id_salt("sql_diagnostics_scroll")
         .show(ui, |ui| {
-            ui.label(egui::RichText::new("🔍 Data Fetch & Introspection Queries (Background Queries)").strong().size(13.0));
+            ui.label(egui::RichText::new(format!("{} Data Fetch & Introspection Queries (Background Queries)", egui_icons::icons::ICON_SEARCH.codepoint)).strong().size(13.0));
             ui.label(egui::RichText::new("The queries Tabular executed to detect users, roles, table list, and permissions:").weak().size(11.0));
             ui.add_space(4.0);
 
@@ -3198,10 +3351,10 @@ fn render_sql_preview_tab(
                                 ui.label(egui::RichText::new(&q.step_name).strong());
 
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.small_button("⚡ Open in SQL Tab").clicked() {
+                                    if ui.small_button(format!("{} Open in SQL Tab", egui_icons::icons::ICON_BOLT.codepoint)).clicked() {
                                         *out_action = Some(UserManagerAction::OpenInSqlTab(q.sql.clone()));
                                     }
-                                    if ui.small_button("📋 Copy SQL").clicked() {
+                                    if ui.small_button(format!("{} Copy SQL", egui_icons::icons::ICON_CONTENT_COPY.codepoint)).clicked() {
                                         ui.ctx().copy_text(q.sql.clone());
                                     }
                                     if q.error.is_some() {
@@ -3221,7 +3374,7 @@ fn render_sql_preview_tab(
                             if let Some(err) = &q.error {
                                 ui.add_space(2.0);
                                 ui.label(
-                                    egui::RichText::new(format!("⚠️ Error: {}", err))
+                                    egui::RichText::new(format!("{} Error: {}", egui_icons::icons::ICON_WARNING.codepoint, err))
                                         .color(egui::Color32::from_rgb(255, 120, 120))
                                         .size(11.0),
                                 );
@@ -3235,7 +3388,7 @@ fn render_sql_preview_tab(
             ui.separator();
             ui.add_space(6.0);
 
-            ui.label(egui::RichText::new("⚡ Session DDL Operations (CREATE, ALTER, DROP, GRANT)").strong().size(13.0));
+            ui.label(egui::RichText::new(format!("{} Session DDL Operations (CREATE, ALTER, DROP, GRANT)", egui_icons::icons::ICON_BOLT.codepoint)).strong().size(13.0));
             ui.add_space(4.0);
 
             if state.generated_sql_log.is_empty() {
@@ -3250,7 +3403,7 @@ fn render_sql_preview_tab(
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(format!("DDL #{}:", idx + 1)).weak());
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.small_button("📋 Copy").clicked() {
+                                    if ui.small_button(format!("{} Copy", egui_icons::icons::ICON_CONTENT_COPY.codepoint)).clicked() {
                                         ui.ctx().copy_text(sql.clone());
                                     }
                                 });
@@ -3323,7 +3476,11 @@ fn render_modals(
                                     None,
                                 );
                                 ui.add_space(spacing);
-                                let icon = if form.show_password { "👁" } else { "🔒" };
+                                let icon = if form.show_password {
+                                    egui_icons::icons::ICON_VISIBILITY.codepoint
+                                } else {
+                                    egui_icons::icons::ICON_LOCK.codepoint
+                                };
                                 if ui
                                     .add(
                                         crate::window_egui::style::btn_field_action(ui, icon)

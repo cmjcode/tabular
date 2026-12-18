@@ -604,27 +604,27 @@ fn render_executed_query_panel(
                 // Status badge
                 if state.is_loading {
                     ui.label(
-                        egui::RichText::new("⏳ Fetching live data...")
-                            .color(egui::Color32::from_rgb(220, 180, 50))
+                        egui::RichText::new(format!("{} Fetching live data...", egui_icons::icons::ICON_HOURGLASS_EMPTY.codepoint))
+                            .color(crate::window_egui::style::tone_color(ui.ctx(), crate::window_egui::style::Tone::Warning))
                             .size(11.0),
                     );
                 } else if let Some((err_msg, true)) = &state.status_message {
                     ui.label(
-                        egui::RichText::new(format!("⚠️ Error: {}", err_msg))
-                            .color(egui::Color32::from_rgb(255, 100, 100))
+                        egui::RichText::new(format!("{} Error: {}", egui_icons::icons::ICON_WARNING.codepoint, err_msg))
+                            .color(crate::window_egui::style::tone_color(ui.ctx(), crate::window_egui::style::Tone::Danger))
                             .size(11.0),
                     );
                 } else {
                     let total = state.processes.len();
                     let badge_text = if total == 0 {
-                        "⚠️ 0 active processes retrieved (No current running queries or insufficient privileges)".to_string()
+                        format!("{} 0 active processes retrieved (No current running queries or insufficient privileges)", egui_icons::icons::ICON_WARNING.codepoint)
                     } else {
-                        format!("✅ {} processes retrieved", total)
+                        format!("{} {} processes retrieved", egui_icons::icons::ICON_CHECK_CIRCLE.codepoint, total)
                     };
                     let badge_col = if total == 0 {
-                        egui::Color32::from_rgb(200, 150, 40)
+                        crate::window_egui::style::tone_color(ui.ctx(), crate::window_egui::style::Tone::Warning)
                     } else {
-                        egui::Color32::from_rgb(40, 180, 80)
+                        crate::window_egui::style::tone_color(ui.ctx(), crate::window_egui::style::Tone::Success)
                     };
                     ui.label(
                         egui::RichText::new(badge_text)
@@ -634,15 +634,15 @@ fn render_executed_query_panel(
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("⚡ Open in SQL Tab / Test Query").clicked() {
+                    if ui.small_button(format!("{} Open in SQL Tab / Test Query", egui_icons::icons::ICON_BOLT.codepoint)).clicked() {
                         *to_execute = Some(DbaAction::OpenInSqlTab(query.to_string()));
                     }
 
-                    if ui.small_button("📋 Copy SQL Query").clicked() {
+                    if ui.small_button(format!("{} Copy SQL Query", egui_icons::icons::ICON_CONTENT_COPY.codepoint)).clicked() {
                         ui.ctx().copy_text(query.to_string());
                     }
 
-                    if ui.small_button("🔄 Re-run").clicked() {
+                    if ui.small_button(format!("{} Re-run", egui_icons::icons::ICON_REFRESH.codepoint)).clicked() {
                         *to_execute = Some(DbaAction::Refresh);
                     }
                 });
@@ -1109,9 +1109,17 @@ fn render_processlist_table(
 
                         ui.horizontal(|ui| {
                             let label = if p.is_blocking {
-                                format!("⛔ BLOCKER: {}", p.state)
+                                format!(
+                                    "{} BLOCKER: {}",
+                                    egui_icons::icons::ICON_ERROR.codepoint,
+                                    p.state
+                                )
                             } else if p.blocked_by.is_some() {
-                                format!("⏳ BLOCKED by {}", p.blocked_by.unwrap())
+                                format!(
+                                    "{} BLOCKED by {}",
+                                    egui_icons::icons::ICON_HOURGLASS_EMPTY.codepoint,
+                                    p.blocked_by.unwrap()
+                                )
                             } else {
                                 p.state.clone()
                             };
