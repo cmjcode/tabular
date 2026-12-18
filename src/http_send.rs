@@ -59,18 +59,67 @@ fn open_upload(path: &std::path::Path) -> Result<(reqwest::Body, u64), String> {
     Ok((reqwest::Body::from(tokio::fs::File::from_std(file)), len))
 }
 
+/// (workspace_id, folder_id) tempat request tab ini berada sekarang: lewat id
+/// request di `workspaces` (mengikuti pemindahan), lalu lingkup saat dibuka,
+/// lalu id simpan tab. `None` = request belum ada di collection mana pun.
+pub fn state_auth_scope(
+    state: &HttpClientState,
+    workspaces: &[crate::http_collection::HttpWorkspace],
+) -> Option<(String, Option<String>)> {
+    if let Some(req) = state
+        .saved_request_id
+        .as_deref()
+        .and_then(|id| crate::http_collection::find_request(workspaces, id))
+    {
+        return Some((req.workspace_id.clone(), req.folder_id.clone()));
+    }
+    if let Some(scope) = &state.inherit_scope {
+        return Some(scope.clone());
+    }
+    state
+        .saved_workspace_id
+        .clone()
+        .map(|ws| (ws, state.saved_folder_id.clone()))
+}
+
+/// Auth induk (beserta nama sumbernya) untuk request tab ini di `workspaces`.
+pub fn state_parent_auth<'a>(
+    state: &HttpClientState,
+    workspaces: &'a [crate::http_collection::HttpWorkspace],
+) -> Option<(String, &'a crate::http_collection::ParentAuth)> {
+    let (ws_id, folder_id) = state_auth_scope(state, workspaces)?;
+    let ws = workspaces.iter().find(|w| w.id == ws_id)?;
+    crate::http_collection::resolve_parent_auth_source(ws, folder_id.as_deref())
+}
+
+/// Hitung ulang auth induk tab dari collection terkini milik aplikasi.
+/// Dipanggil tiap frame oleh tab request; hanya menyalin bila request
+/// memilih "Inherit from Parent".
+pub fn refresh_live_parent_auth(
+    state: &mut HttpClientState,
+    collections: &[crate::http_collection::HttpWorkspace],
+) {
+    let live = if state.auth_type == HttpAuthType::InheritParent {
+        state_parent_auth(state, collections).map(|(src, a)| (src, a.clone()))
+    } else {
+        None
+    };
+    state.live_parent_auth = Some(live);
+}
+
 impl RequestSpec {
     /// Spec dari tab request. "Inherit from Parent" diselesaikan dengan
     /// folder/collection tempat request ini tersimpan.
     pub fn from_state(state: &HttpClientState) -> Self {
-        let parent = state
-            .saved_workspace_id
-            .as_deref()
-            .and_then(|id| state.workspaces.iter().find(|w| w.id == id))
-            .and_then(|ws| {
-                crate::http_collection::resolve_parent_auth(ws, state.saved_folder_id.as_deref())
-            });
-        Self::from_state_raw(state).with_parent_auth(parent)
+        let raw = Self::from_state_raw(state);
+        match &state.live_parent_auth {
+            Some(live) => raw.with_parent_auth(live.as_ref().map(|(_, a)| a)),
+            // Belum dihitung dari collection aplikasi (headless/tes): pakai
+            // salinan collection di state.
+            None => {
+                raw.with_parent_auth(state_parent_auth(state, &state.workspaces).map(|(_, a)| a))
+            }
+        }
     }
 
     /// Terapkan auth induk bila spec memilih "Inherit from Parent"; tanpa
@@ -385,6 +434,107 @@ mod tests {
 
         let own = spec(HttpAuthType::BasicAuth).with_parent_auth(Some(&parent));
         assert_eq!(own.auth_type, HttpAuthType::BasicAuth);
+    }
+
+    /// ws(auth Bearer "W") > fa(Basic u) > request r (Inherit); fb tanpa auth.
+    fn live_collection() -> crate::http_collection::HttpWorkspace {
+        use crate::http_collection::{HttpFolder, HttpWorkspace, ParentAuth};
+        let req = SavedRequest {
+            id: "r".into(),
+            workspace_id: "ws".into(),
+            folder_id: Some("fa".into()),
+            url: "http://h".into(),
+            auth_type: HttpAuthType::InheritParent,
+            ..Default::default()
+        };
+        HttpWorkspace {
+            id: "ws".into(),
+            name: "WS".into(),
+            auth: Some(ParentAuth {
+                auth_type: HttpAuthType::BearerToken,
+                bearer_token: "W".into(),
+                ..Default::default()
+            }),
+            folders: vec![
+                HttpFolder {
+                    id: "fa".into(),
+                    name: "A".into(),
+                    auth: Some(ParentAuth {
+                        auth_type: HttpAuthType::BasicAuth,
+                        basic_user: "u".into(),
+                        ..Default::default()
+                    }),
+                    requests: vec![req],
+                    ..Default::default()
+                },
+                HttpFolder {
+                    id: "fb".into(),
+                    name: "B".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn opening_from_collection_then_send_uses_live_parent_auth() {
+        let ws = live_collection();
+        let req = ws.folders[0].requests[0].clone();
+        let mut state = HttpClientState::default();
+        crate::http_collection::apply_saved_request(&req, &mut state);
+        assert!(state.workspaces.is_empty());
+        refresh_live_parent_auth(&mut state, std::slice::from_ref(&ws));
+        let spec = RequestSpec::from_state(&state);
+        assert_eq!(spec.auth_type, HttpAuthType::BasicAuth);
+        assert_eq!(spec.basic_user, "u");
+    }
+
+    #[test]
+    fn moved_request_follows_its_current_folder() {
+        let mut ws = live_collection();
+        let req = ws.folders[0].requests.remove(0);
+        let mut state = HttpClientState::default();
+        crate::http_collection::apply_saved_request(&req, &mut state);
+        state.saved_request_id = Some("r".into());
+        // Dipindah ke folder B (tanpa auth): mewarisi collection.
+        let mut moved = req.clone();
+        moved.folder_id = Some("fb".into());
+        ws.folders[1].requests.push(moved);
+        refresh_live_parent_auth(&mut state, std::slice::from_ref(&ws));
+        assert_eq!(RequestSpec::from_state(&state).bearer_token, "W");
+    }
+
+    #[test]
+    fn step_tab_without_saved_ids_still_inherits() {
+        let ws = live_collection();
+        let mut state = HttpClientState::default();
+        crate::http_collection::apply_saved_request(&ws.folders[0].requests[0], &mut state);
+        state.saved_request_id = None;
+        state.saved_workspace_id = None;
+        state.saved_folder_id = None;
+        refresh_live_parent_auth(&mut state, std::slice::from_ref(&ws));
+        assert_eq!(
+            RequestSpec::from_state(&state).auth_type,
+            HttpAuthType::BasicAuth
+        );
+    }
+
+    #[test]
+    fn live_collection_wins_over_stale_tab_copy() {
+        let ws = live_collection();
+        let mut state = HttpClientState::default();
+        crate::http_collection::apply_saved_request(&ws.folders[0].requests[0], &mut state);
+        state.workspaces = vec![ws];
+        // Auth folder dan collection dihapus di sidebar.
+        let mut live = live_collection();
+        live.auth = None;
+        live.folders[0].auth = None;
+        refresh_live_parent_auth(&mut state, std::slice::from_ref(&live));
+        assert_eq!(
+            RequestSpec::from_state(&state).auth_type,
+            HttpAuthType::NoAuth
+        );
     }
 
     #[test]

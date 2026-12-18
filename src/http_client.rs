@@ -116,7 +116,11 @@ pub fn render_http_client(
     ai: &AiBackend,
     env_store: &mut crate::http_env::HttpEnvStore,
     env_scope: &crate::http_env::HttpEnvScopeInfo,
+    collections: &[crate::http_collection::HttpWorkspace],
 ) -> bool {
+    // Auth "Inherit from Parent" selalu dihitung dari collection terkini
+    // aplikasi, bukan salinan di tab yang bisa kosong atau basi.
+    crate::http_send::refresh_live_parent_auth(state, collections);
     ui.style_mut().visuals.selection.bg_fill = crate::window_egui::style::theme_accent(ui.ctx());
     ui.style_mut().visuals.selection.stroke.color = egui::Color32::WHITE;
 
@@ -1840,21 +1844,7 @@ pub fn save_or_update_http_tab(
             req: &mut crate::http_collection::SavedRequest,
             state: &HttpClientState,
         ) {
-            req.url = state.url.clone();
-            req.method = state.method.clone();
-            req.params = state.params.clone();
-            req.headers = state.headers.clone();
-            req.body_type = state.body_type.clone();
-            req.body_text = state.body_text.clone();
-            req.form_data = state.form_data.clone();
-            req.auth_type = state.auth_type.clone();
-            req.bearer_token = state.bearer_token.clone();
-            req.basic_user = state.basic_user.clone();
-            req.basic_pass = state.basic_pass.clone();
-            req.api_key_name = state.api_key_name.clone();
-            req.api_key_value = state.api_key_value.clone();
-            req.api_key_in_header = state.api_key_in_header;
-            req.auth = state.auth.clone();
+            crate::http_collection::update_request_from_state(req, state);
             if !state.save_dialog_name.trim().is_empty() {
                 req.name = state.save_dialog_name.trim().to_string();
             }
@@ -2679,20 +2669,23 @@ fn render_auth_panel(ui: &mut egui::Ui, state: &mut HttpClientState) {
 
 /// Kalimat sumber auth yang diwarisi request di tab ini.
 fn inherited_auth_hint(state: &HttpClientState) -> String {
-    let Some(ws) = state
-        .saved_workspace_id
-        .as_deref()
-        .and_then(|id| state.workspaces.iter().find(|w| w.id == id))
-    else {
-        return "Save this request in a collection to inherit the auth of its folder or collection."
-            .to_string();
+    let inherited = match &state.live_parent_auth {
+        Some(live) => live
+            .as_ref()
+            .map(|(src, a)| (src.clone(), a.auth_type.clone())),
+        None => crate::http_send::state_parent_auth(state, &state.workspaces)
+            .map(|(src, a)| (src, a.auth_type.clone())),
     };
-    match crate::http_collection::resolve_parent_auth_source(ws, state.saved_folder_id.as_deref()) {
-        Some((source, auth)) => format!(
+    match inherited {
+        Some((source, auth_type)) => format!(
             "Inherits {} from \"{}\". Change it with Edit Auth… on that folder or collection.",
-            auth_label(&auth.auth_type),
+            auth_label(&auth_type),
             source
         ),
+        None if crate::http_send::state_auth_scope(state, &[]).is_none() => {
+            "Save this request in a collection to inherit the auth of its folder or collection."
+                .to_string()
+        }
         None => "No auth inherited: no parent folder or collection sets one. \
                  Use Edit Auth… on a folder or collection to add it."
             .to_string(),

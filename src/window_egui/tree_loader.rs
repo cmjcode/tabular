@@ -1764,12 +1764,9 @@ impl super::Tabular {
                     "tables"
                 };
                 let name = connection_display_name(self, connection_id);
-                self.toasts.error_once(
-                    &format!("sqlite_tree_fetch_{connection_id}_{table_type}"),
-                    format!(
+                self.toasts.error(format!(
                         "Could not load {kind} for \"{name}\". Check that the database file exists and is readable, then use Refresh Connection."
-                    ),
-                );
+                ));
             }
         }
         node.children = nodes_from_fetch(fetched, &folder_type, connection_id);
@@ -1906,16 +1903,13 @@ impl super::Tabular {
                 .collect();
             node.children.sort_by_key(|a| a.name.to_lowercase());
         } else {
-            // Jangan pernah mengarang isi: folder dibiarkan kosong; coba lagi
-            // lewat Refresh Connection.
-            node.children.clear();
+            // Jangan pernah mengarang isi: hanya node keterangan gagal; coba
+            // lagi lewat Refresh Connection.
+            node.children = vec![failed_load_node(kind)];
             let name = connection_display_name(self, connection_id);
-            self.toasts.error_once(
-                &format!("mssql_tree_fetch_{connection_id}_{database_name}_{kind}"),
-                format!(
+            self.toasts.error(format!(
                     "Could not load {kind}s of \"{database_name}\" on \"{name}\". Check the connection, then use Refresh Connection."
-                ),
-            );
+            ));
         }
     }
     pub fn load_redis_folder_content(
@@ -2758,20 +2752,31 @@ fn connection_display_name(app: &Tabular, connection_id: i64) -> String {
         .unwrap_or_else(|| format!("connection {connection_id}"))
 }
 
+/// Node keterangan "Failed to load …" untuk folder yang gagal dimuat (sama
+/// dengan pohon MySQL). Bukan node tabel, jadi tidak bisa dibuka atau di-query.
+fn failed_load_node(kind: &str) -> models::structs::TreeNode {
+    models::structs::TreeNode::new(
+        format!("Failed to load {kind}s"),
+        models::enums::NodeType::Column,
+    )
+}
+
 /// Node tabel/view SQLite dari hasil fetch, terurut tanpa peka huruf besar.
-/// `None` (fetch gagal) menghasilkan daftar kosong: pohon tidak pernah
-/// menampilkan nama yang tidak ada di database.
+/// `None` (fetch gagal) hanya menghasilkan node keterangan gagal: pohon tidak
+/// pernah menampilkan nama yang tidak ada di database.
 fn nodes_from_fetch(
     items: Option<Vec<String>>,
     folder_type: &models::enums::NodeType,
     connection_id: i64,
 ) -> Vec<models::structs::TreeNode> {
-    let node_type = match folder_type {
-        models::enums::NodeType::ViewsFolder => models::enums::NodeType::View,
-        _ => models::enums::NodeType::Table,
+    let (node_type, kind) = match folder_type {
+        models::enums::NodeType::ViewsFolder => (models::enums::NodeType::View, "view"),
+        _ => (models::enums::NodeType::Table, "table"),
+    };
+    let Some(items) = items else {
+        return vec![failed_load_node(kind)];
     };
     let mut nodes: Vec<models::structs::TreeNode> = items
-        .unwrap_or_default()
         .into_iter()
         .map(|name| {
             let mut n = models::structs::TreeNode::new(name, node_type.clone());
@@ -2791,9 +2796,17 @@ mod tests {
     use models::enums::NodeType;
 
     #[test]
-    fn failed_fetch_yields_no_children() {
-        assert!(nodes_from_fetch(None, &NodeType::TablesFolder, 1).is_empty());
-        assert!(nodes_from_fetch(None, &NodeType::ViewsFolder, 1).is_empty());
+    fn failed_fetch_yields_only_a_failure_placeholder() {
+        let t = nodes_from_fetch(None, &NodeType::TablesFolder, 1);
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].name, "Failed to load tables");
+        assert_ne!(t[0].node_type, NodeType::Table);
+        let v = nodes_from_fetch(None, &NodeType::ViewsFolder, 1);
+        assert_eq!(v[0].name, "Failed to load views");
+        assert_eq!(
+            failed_load_node("procedure").name,
+            "Failed to load procedures"
+        );
     }
 
     #[test]

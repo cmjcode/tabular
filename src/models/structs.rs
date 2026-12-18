@@ -157,6 +157,17 @@ pub struct HttpClientState {
     /// Bagian file multipart: (nama field, path, aktif).
     #[serde(default)]
     pub form_files: Vec<(String, std::path::PathBuf, bool)>,
+    /// Lingkup pewarisan auth: (workspace_id, folder_id) tempat request ini
+    /// berada. Diisi saat request dibuka dari collection atau langkah suite;
+    /// tetap ada walau `saved_*` dikosongkan (tab langkah suite).
+    #[serde(default)]
+    pub inherit_scope: Option<(String, Option<String>)>,
+    /// Auth induk dari collection terkini milik aplikasi, dihitung ulang tiap
+    /// frame oleh `render_http_client` (lihat
+    /// [`crate::http_send::refresh_live_parent_auth`]). `None` = belum
+    /// dihitung; `Some(None)` = tidak ada auth yang diwarisi.
+    #[serde(skip)]
+    pub live_parent_auth: Option<Option<(String, crate::http_collection::ParentAuth)>>,
 
     // Params
     pub params: Vec<(String, String, bool)>,
@@ -286,6 +297,8 @@ impl Default for HttpClientState {
             form_data: vec![("".to_string(), "".to_string(), true)],
             body_file: None,
             form_files: Vec::new(),
+            inherit_scope: None,
+            live_parent_auth: None,
             params: vec![("".to_string(), "".to_string(), true)],
             headers: vec![("Accept".to_string(), "*/*".to_string(), true)],
             auth_type: HttpAuthType::NoAuth,

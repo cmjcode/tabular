@@ -921,6 +921,9 @@ pub fn apply_saved_request(saved: &SavedRequest, state: &mut HttpClientState) {
     state.form_data = saved.form_data.clone();
     state.body_file = saved.body_file.clone();
     state.form_files = saved.form_files.clone();
+    state.inherit_scope = (!saved.workspace_id.trim().is_empty())
+        .then(|| (saved.workspace_id.clone(), saved.folder_id.clone()));
+    state.live_parent_auth = None;
     state.auth_type = saved.auth_type.clone();
     state.bearer_token = saved.bearer_token.clone();
     state.basic_user = saved.basic_user.clone();
@@ -950,33 +953,38 @@ pub fn apply_saved_request(saved: &SavedRequest, state: &mut HttpClientState) {
 
 /// Snapshot the current `HttpClientState` into a new `SavedRequest`.
 pub fn snapshot_from_state(state: &HttpClientState, name: &str) -> SavedRequest {
-    SavedRequest {
+    let mut req = SavedRequest {
         id: format!("sr_{}", chrono::Utc::now().timestamp_millis()),
         workspace_id: "local".to_string(),
-        folder_id: None,
         name: name.to_string(),
-        url: state.url.clone(),
-        method: state.method.clone(),
-        params: state.params.clone(),
-        headers: state.headers.clone(),
-        body_type: state.body_type.clone(),
-        body_text: state.body_text.clone(),
-        form_data: state.form_data.clone(),
-        body_file: state.body_file.clone(),
-        form_files: state.form_files.clone(),
-        auth_type: state.auth_type.clone(),
-        bearer_token: state.bearer_token.clone(),
-        basic_user: state.basic_user.clone(),
-        basic_pass: state.basic_pass.clone(),
-        api_key_name: state.api_key_name.clone(),
-        api_key_value: state.api_key_value.clone(),
-        api_key_in_header: state.api_key_in_header,
-        auth: state.auth.clone(),
-        description: String::new(),
-        tables: Vec::new(),
-        source: None,
-        route: None,
-    }
+        ..Default::default()
+    };
+    update_request_from_state(&mut req, state);
+    req
+}
+
+/// Salin isi request dari tab ke `req` (URL, method, baris, body, file, auth).
+/// Identitas dan metadata `req` (id, workspace, folder, nama, deskripsi,
+/// tabel, sumber, route) tidak diubah. Satu-satunya tempat pemetaan ini,
+/// supaya field baru tidak terlewat di salah satu jalur simpan.
+pub fn update_request_from_state(req: &mut SavedRequest, state: &HttpClientState) {
+    req.url = state.url.clone();
+    req.method = state.method.clone();
+    req.params = state.params.clone();
+    req.headers = state.headers.clone();
+    req.body_type = state.body_type.clone();
+    req.body_text = state.body_text.clone();
+    req.form_data = state.form_data.clone();
+    req.body_file = state.body_file.clone();
+    req.form_files = state.form_files.clone();
+    req.auth_type = state.auth_type.clone();
+    req.bearer_token = state.bearer_token.clone();
+    req.basic_user = state.basic_user.clone();
+    req.basic_pass = state.basic_pass.clone();
+    req.api_key_name = state.api_key_name.clone();
+    req.api_key_value = state.api_key_value.clone();
+    req.api_key_in_header = state.api_key_in_header;
+    req.auth = state.auth.clone();
 }
 
 // ─── Yaak Import ─────────────────────────────────────────────────────────────
@@ -2382,6 +2390,34 @@ mod tests {
         apply_saved_request(&back, &mut tab);
         assert_eq!(tab.body_file, state.body_file);
         assert_eq!(tab.form_files, state.form_files);
+    }
+
+    #[test]
+    fn updating_a_saved_request_keeps_identity_and_takes_every_field() {
+        let mut req = SavedRequest {
+            id: "keep".into(),
+            workspace_id: "ws".into(),
+            folder_id: Some("f".into()),
+            name: "Old".into(),
+            description: "d".into(),
+            ..Default::default()
+        };
+        let state = HttpClientState {
+            url: "http://new".into(),
+            body_type: HttpBodyType::BinaryFile,
+            body_file: Some("/tmp/x.bin".into()),
+            form_files: vec![("doc".into(), "/tmp/y".into(), true)],
+            ..Default::default()
+        };
+        update_request_from_state(&mut req, &state);
+        assert_eq!(req.url, "http://new");
+        assert_eq!(req.body_file, state.body_file);
+        assert_eq!(req.form_files, state.form_files);
+        assert_eq!(
+            (req.id.as_str(), req.name.as_str(), req.description.as_str()),
+            ("keep", "Old", "d")
+        );
+        assert_eq!(req.folder_id.as_deref(), Some("f"));
     }
 
     #[test]
