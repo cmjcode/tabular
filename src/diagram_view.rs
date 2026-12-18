@@ -200,6 +200,17 @@ fn export_svg(state: &DiagramState) -> Option<DiagramAction> {
     })
 }
 
+/// Ganti seluruh dokumen diagram (impor JSON) tanpa membuang riwayat undo,
+/// sehingga impor menjadi satu langkah yang bisa di-undo.
+fn replace_document(state: &mut DiagramState, new_state: DiagramState) {
+    let history = std::mem::take(&mut state.history);
+    *state = new_state;
+    state.history = history;
+    state.dragging_node = None;
+    state.last_mouse_pos = None;
+    state.save_requested = true;
+}
+
 fn import_json(state: &mut DiagramState) -> Option<DiagramAction> {
     let path = rfd::FileDialog::new()
         .add_filter("JSON", &["json"])
@@ -211,10 +222,7 @@ fn import_json(state: &mut DiagramState) -> Option<DiagramAction> {
         });
     Some(match result {
         Ok(new_state) => {
-            *state = new_state;
-            state.dragging_node = None;
-            state.last_mouse_pos = None;
-            state.save_requested = true;
+            replace_document(state, new_state);
             DiagramAction::Info("Diagram imported".to_string())
         }
         Err(e) => DiagramAction::Error(format!("Import failed: {e}")),
@@ -1127,7 +1135,22 @@ fn fade(color: egui::Color32, dim: f32) -> egui::Color32 {
     }
 }
 
+/// Render satu frame diagram lalu catat langkah undo bila dokumen berubah.
 pub fn render_diagram(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<DiagramAction> {
+    let action = render_diagram_frame(ui, state);
+    // Perubahan baru dicommit setelah gestur selesai: tidak ada drag, tidak
+    // ada field teks fokus, dan tombol pointer sudah dilepas.
+    let busy = state.dragging_node.is_some()
+        || ui.ctx().egui_wants_keyboard_input()
+        || ui.input(|i| i.pointer.any_down());
+    let changed = state.save_requested;
+    let mut history = std::mem::take(&mut state.history);
+    history.observe(state, changed, busy);
+    state.history = history;
+    action
+}
+
+fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<DiagramAction> {
     let frame_start = std::time::Instant::now();
     let mut action: Option<DiagramAction> = None;
     // API rail: panel kiri berskala layar. Digambar lebih dulu supaya kanvas
@@ -2068,10 +2091,12 @@ pub fn render_diagram(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<Dia
         }
     }
     // Group selesai digeser: group itu yang mengalah bila menabrak group lain.
-    if let Some(group_id) = group_drag_stopped
-        && state.prevent_overlap
-    {
-        resolve_all_overlaps(&mut state.nodes, 20.0, Some(&group_id));
+    // Drag selesai selalu disimpan (dan jadi langkah undo), dengan atau
+    // tanpa pencegahan tumpang tindih.
+    if let Some(group_id) = group_drag_stopped {
+        if state.prevent_overlap {
+            resolve_all_overlaps(&mut state.nodes, 20.0, Some(&group_id));
+        }
         state.save_requested = true;
     }
 
@@ -3144,8 +3169,8 @@ pub fn render_diagram(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<Dia
     if let Some(id) = drag_stopped_node_id {
         if state.prevent_overlap {
             resolve_all_overlaps(&mut state.nodes, 20.0, Some(&id));
-            state.save_requested = true;
         }
+        state.save_requested = true;
     }
 
     if !flow_frame.rects.is_empty() {
@@ -9451,6 +9476,106 @@ mod tests {
         });
         out.textures_delta.clear();
         origin
+    }
+
+    /// Satu frame kanvas 1600x1000 pada waktu `t` dengan event tertentu.
+    fn history_step(
+        ctx: &egui::Context,
+        state: &mut DiagramState,
+        t: f64,
+        events: Vec<egui::Event>,
+    ) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 1000.0),
+            )),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            render_diagram(ui, state);
+        });
+        out.textures_delta.clear();
+    }
+
+    fn history_fixture() -> DiagramState {
+        let mut state = DiagramState {
+            prevent_overlap: false,
+            ..Default::default()
+        };
+        state.nodes.push(DiagramNode {
+            id: "orders".into(),
+            title: "orders".into(),
+            pos: egui::pos2(100.0, 100.0),
+            columns: vec!["id".into(), "total".into()],
+            ..Default::default()
+        });
+        state
+    }
+
+    /// Geser tabel tanpa "prevent overlap": tetap disimpan dan bisa di-undo.
+    #[test]
+    fn drag_without_overlap_prevention_is_saved_and_undoable() {
+        let ctx = egui::Context::default();
+        let mut state = history_fixture();
+        canvas_origin(&ctx, &mut state);
+        let origin = canvas_origin(&ctx, &mut state);
+        state.save_requested = false;
+        let start_pos = state.nodes[0].pos;
+        let (pan, zoom) = (state.pan, state.zoom);
+        let node = &state.nodes[0];
+        let world = node.pos + egui::vec2(node.size.x / 2.0, 10.0);
+        let p = origin + pan + world.to_vec2() * zoom;
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut t = 1.0;
+        let mut step = |state: &mut DiagramState, events| {
+            t += 0.05;
+            history_step(&ctx, state, t, events);
+        };
+        step(&mut state, vec![egui::Event::PointerMoved(p)]);
+        step(&mut state, vec![button(p, true)]);
+        let p1 = p + egui::vec2(40.0, 0.0);
+        step(&mut state, vec![egui::Event::PointerMoved(p1)]);
+        let p2 = p1 + egui::vec2(40.0, 0.0);
+        step(&mut state, vec![egui::Event::PointerMoved(p2)]);
+        state.save_requested = false;
+        step(&mut state, vec![button(p2, false)]);
+        assert!(state.save_requested, "release frame must request a save");
+        let moved = state.nodes[0].pos;
+        assert!(moved.x > start_pos.x + 20.0, "node moved: {moved:?}");
+        // Frame tenang berikutnya mencatat langkah undo.
+        step(&mut state, vec![]);
+        assert!(state.history.can_undo());
+        let mut history = std::mem::take(&mut state.history);
+        assert!(history.undo(&mut state));
+        assert_eq!(state.nodes[0].pos, start_pos);
+    }
+
+    /// Impor JSON mengganti dokumen tapi riwayat tetap: impor = satu langkah undo.
+    #[test]
+    fn import_keeps_history() {
+        let mut state = history_fixture();
+        state.history.observe(&state.clone(), false, false);
+        let mut imported = DiagramState::default();
+        imported.nodes.push(DiagramNode {
+            id: "invoices".into(),
+            ..Default::default()
+        });
+        replace_document(&mut state, imported);
+        assert!(state.save_requested);
+        let snap = state.clone();
+        state.history.observe(&snap, true, false);
+        assert!(state.history.can_undo());
+        let mut history = std::mem::take(&mut state.history);
+        assert!(history.undo(&mut state));
+        assert_eq!(state.nodes[0].id, "orders");
     }
 
     /// Vertex yang ditambahkan card sorotan beserta garisnya, di luar
