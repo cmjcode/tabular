@@ -440,10 +440,8 @@ fn build_native_options() -> eframe::NativeOptions {
 /// Closure pembuat `Tabular` yang dipakai `run()` (desktop/iOS) dan `android_main`.
 fn app_creator() -> eframe::AppCreator<'static> {
     let fast_prefs = config::load_fast_preferences();
-    let initial_sys_theme = match fast_prefs.theme {
-        config::AppTheme::Dark => egui::SystemTheme::Dark,
-        config::AppTheme::Light | config::AppTheme::LightSoft => egui::SystemTheme::Light,
-    };
+    let initial_sys_theme =
+        window_egui::style::window_theme(fast_prefs.theme, fast_prefs.follow_system_theme);
 
     // `egui_icons::initialize` hanya mendaftarkan font ikon ke family Proportional,
     // jadi teks dengan family Monospace (mis. badge shortcut) menampilkan ikon sebagai

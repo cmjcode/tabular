@@ -141,7 +141,25 @@ fn theme_visuals(theme: AppTheme) -> egui::Visuals {
 
 use crate::window_egui::device_profile::DeviceUiMetrics;
 
-pub fn apply_theme(ctx: &egui::Context, theme: AppTheme, metrics: &DeviceUiMetrics) {
+/// Tema jendela OS: `SystemDefault` saat mengikuti sistem supaya macOS tetap
+/// melaporkan tampilan sistem yang sebenarnya (tema paksa akan dilaporkan
+/// balik sebagai tema "sistem" dan aplikasi tidak pernah berganti lagi).
+pub fn window_theme(theme: AppTheme, follow_system: bool) -> egui::SystemTheme {
+    if follow_system {
+        return egui::SystemTheme::SystemDefault;
+    }
+    match theme {
+        AppTheme::Dark => egui::SystemTheme::Dark,
+        AppTheme::Light | AppTheme::LightSoft => egui::SystemTheme::Light,
+    }
+}
+
+pub fn apply_theme(
+    ctx: &egui::Context,
+    theme: AppTheme,
+    metrics: &DeviceUiMetrics,
+    follow_system: bool,
+) {
     let visuals = theme_visuals(theme);
 
     ctx.all_styles_mut(|style| {
@@ -195,10 +213,7 @@ pub fn apply_theme(ctx: &egui::Context, theme: AppTheme, metrics: &DeviceUiMetri
     });
 
     // Synchronize OS-level window titlebar and frame theme with application theme
-    let sys_theme = match theme {
-        AppTheme::Dark => egui::SystemTheme::Dark,
-        AppTheme::Light | AppTheme::LightSoft => egui::SystemTheme::Light,
-    };
+    let sys_theme = window_theme(theme, follow_system);
     let theme_id = egui::Id::new("tabular_applied_viewport_theme");
     let prev_theme = ctx.data(|d| d.get_temp::<egui::SystemTheme>(theme_id));
     if prev_theme != Some(sys_theme) {
@@ -1880,5 +1895,23 @@ pub fn column_description_color(is_dark: bool) -> egui::Color32 {
         egui::Color32::from_rgb(203, 213, 225) // Slate-300
     } else {
         egui::Color32::from_rgb(71, 85, 105) // Slate-600
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    #[test]
+    fn window_theme_defers_to_os_when_following() {
+        assert_eq!(
+            window_theme(AppTheme::Dark, true),
+            egui::SystemTheme::SystemDefault
+        );
+        assert_eq!(
+            window_theme(AppTheme::LightSoft, false),
+            egui::SystemTheme::Light
+        );
+        assert_eq!(window_theme(AppTheme::Dark, false), egui::SystemTheme::Dark);
     }
 }

@@ -764,11 +764,31 @@ impl Tabular {
     // Halaman: Appearance
     // ─────────────────────────────────────────────────────────────────────
 
+    /// Saat mengikuti sistem: samakan `app_theme` dengan tampilan OS (gelap →
+    /// Dark, terang → `system_light_theme`). Tidak menandai prefs kotor karena
+    /// perubahan dari OS tidak perlu ditulis ke disk. Tanpa info tema dari OS
+    /// (mis. iOS/Android), tema tidak diubah.
+    pub(crate) fn sync_system_theme(&mut self, ctx: &egui::Context) {
+        if !self.follow_system_theme {
+            return;
+        }
+        let Some(system) = ctx.system_theme() else {
+            return;
+        };
+        let theme = AppTheme::for_system(system == egui::Theme::Dark, self.system_light_theme);
+        if theme != self.app_theme {
+            self.app_theme = theme;
+            if self.link_editor_theme {
+                self.advanced_editor.theme = linked_editor_theme(self.app_theme);
+            }
+        }
+    }
+
     fn apply_app_theme(&mut self, ctx: &egui::Context, theme: AppTheme) {
         self.app_theme = theme;
         let metrics =
             crate::window_egui::device_profile::DeviceUiMetrics::compute(ctx, self.ui_mode);
-        style::apply_theme(ctx, self.app_theme, &metrics);
+        style::apply_theme(ctx, self.app_theme, &metrics, self.follow_system_theme);
         if self.link_editor_theme {
             self.advanced_editor.theme = linked_editor_theme(self.app_theme);
         }
@@ -801,17 +821,49 @@ impl Tabular {
                     "Gentle warmth with soft backgrounds for long sessions.",
                 ),
             ];
+            if toggle_row(
+                ui,
+                &mut self.follow_system_theme,
+                "Match system appearance",
+                Some("Use Dark when the system is dark and your light theme when it is light."),
+            ) {
+                self.sync_system_theme(&ctx);
+                self.apply_app_theme(&ctx, self.app_theme);
+            }
             let gap = 10.0;
             let w = card_width(ui, themes.len(), gap, 150.0);
+            let following = self.follow_system_theme;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
                 for (theme, title, caption) in themes {
-                    let selected = self.app_theme == theme;
+                    let selected = match (following, theme) {
+                        (true, AppTheme::Dark) => false,
+                        (true, _) => self.system_light_theme == theme,
+                        (false, _) => self.app_theme == theme,
+                    };
                     if theme_card(ui, w, theme, title, caption, selected).clicked() && !selected {
-                        self.apply_app_theme(&ctx, theme);
+                        if theme == AppTheme::Dark {
+                            // Memilih Dark berarti berhenti mengikuti sistem.
+                            self.follow_system_theme = false;
+                            self.apply_app_theme(&ctx, theme);
+                        } else {
+                            self.system_light_theme = theme;
+                            if following {
+                                self.sync_system_theme(&ctx);
+                                self.apply_app_theme(&ctx, self.app_theme);
+                            } else {
+                                self.apply_app_theme(&ctx, theme);
+                            }
+                        }
                     }
                 }
             });
+            if following {
+                hint(
+                    ui,
+                    "Following the system. The light card you pick is used in light mode.",
+                );
+            }
         });
 
         section(ui, "Interface", |ui| {
@@ -841,7 +893,7 @@ impl Tabular {
                         &ctx,
                         self.ui_mode,
                     );
-                    style::apply_theme(&ctx, self.app_theme, &metrics);
+                    style::apply_theme(&ctx, self.app_theme, &metrics, self.follow_system_theme);
                     self.save_prefs_now();
                     ctx.request_repaint();
                 }
@@ -1993,6 +2045,16 @@ pub(crate) fn mask_secret(secret: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_system_theme_is_noop_when_not_following() {
+        let mut t = crate::window_egui::Tabular::new();
+        t.follow_system_theme = false;
+        t.app_theme = AppTheme::Light;
+        let ctx = egui::Context::default();
+        t.sync_system_theme(&ctx);
+        assert_eq!(t.app_theme, AppTheme::Light);
+    }
 
     #[test]
     fn mask_secret_keeps_head_and_tail() {

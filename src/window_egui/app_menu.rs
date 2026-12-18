@@ -79,6 +79,11 @@ const MENUS: &[(&str, &[Entry])] = &[
         Separator,
         Item("Refresh", "View: Refresh", Some(Action::Refresh)),
         Item("Color Theme…", "Preferences: Color Theme", None),
+        Item(
+            "Match System Appearance",
+            "View: Match System Appearance",
+            None,
+        ),
     ]),
     ("Database", &[
         Item("New Connection…", "Database: New Connection", None),
@@ -293,6 +298,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Project: Table Trail",
         "Endpoints, tests and code that use the table of the active tab",
+    ),
+    (
+        "View: Match System Appearance",
+        "Follow the system light or dark appearance",
     ),
     ("HTTP: New Request", "Open a new HTTP request tab"),
     (
@@ -794,6 +803,11 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             }
         }
         "Project: Home" => super::project_home_ui::open_for_active_project(t),
+        "View: Match System Appearance" => {
+            // Tema diterapkan oleh `sync_system_theme` + `apply_theme` di frame berikutnya.
+            t.follow_system_theme = !t.follow_system_theme;
+            t.prefs_dirty = true;
+        }
         "Project: Table Trail" => super::trail_ui::open_for_active_tab(t),
         "Tests: Run Suite" => {
             if let Err(e) = super::integration_test_ui::run_active_suite(t) {

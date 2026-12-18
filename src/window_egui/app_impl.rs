@@ -4105,7 +4105,13 @@ impl App for Tabular {
         let metrics =
             crate::window_egui::device_profile::DeviceUiMetrics::compute(ctx, self.ui_mode);
         // Ensure theme/style is applied for current `app_theme` and `ui_mode` each frame (idempotent)
-        crate::window_egui::style::apply_theme(ctx, self.app_theme, &metrics);
+        self.sync_system_theme(ctx);
+        crate::window_egui::style::apply_theme(
+            ctx,
+            self.app_theme,
+            &metrics,
+            self.follow_system_theme,
+        );
 
         // If Cmd+A was pressed, set a short-lived flag or state?
         // Actually, we need to know if "Select All" happened recently.
