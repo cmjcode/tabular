@@ -92,6 +92,12 @@ impl Tool {
         Tool::ALL.into_iter().find(|t| t.key() == k)
     }
 
+    /// Hasil alat ini berubah seiring waktu (status `exp`, "3 hours ago",
+    /// jadwal berikutnya), jadi dihitung ulang tiap menit.
+    fn depends_on_time(self) -> bool {
+        matches!(self, Tool::Jwt | Tool::Timestamp | Tool::Cron)
+    }
+
     fn hint(self) -> &'static str {
         match self {
             Tool::Jwt => "Decode a JSON Web Token and check an HMAC signature",
@@ -226,10 +232,22 @@ impl DevToolboxTabState {
         h.finish()
     }
 
+    /// Kunci cache: input alat aktif, plus menit sekarang untuk alat yang
+    /// hasilnya bergantung pada waktu (JWT, Timestamp, Cron).
+    fn cache_key(&self, now_unix: i64) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.input_key().hash(&mut h);
+        if self.tool.depends_on_time() {
+            now_unix.div_euclid(60).hash(&mut h);
+        }
+        h.finish()
+    }
+
     fn refresh(&mut self) {
-        let key = self.input_key();
+        let now = chrono::Utc::now();
+        let key = self.cache_key(now.timestamp());
         if self.cache_key != Some(key) {
-            self.output = compute(self, chrono::Utc::now());
+            self.output = compute(self, now);
             self.cache_key = Some(key);
         }
     }
@@ -538,6 +556,20 @@ fn decoded_output(d: dev_tools::codec::Decoded) -> Output {
     }
 }
 
+/// Potong teks panjang untuk ditampilkan; nilai penuh tetap untuk Copy.
+fn elide(s: &str, max_chars: usize) -> String {
+    match s.char_indices().nth(max_chars) {
+        None => s.to_string(),
+        Some((cut, _)) => {
+            let rest = s[cut..].chars().count();
+            format!("{}… ({rest} more characters)", &s[..cut])
+        }
+    }
+}
+
+/// Panjang maksimum nilai yang ditampilkan di tabel hasil.
+const MAX_SHOWN_CHARS: usize = 200;
+
 /// Buka tab Dev Toolbox (satu tab saja); buka ulang = aktifkan tab yang ada
 /// dan ganti alat bila `tool` diisi.
 pub fn open(t: &mut Tabular, tool: Option<Tool>) {
@@ -583,6 +615,11 @@ pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
         return;
     };
     state.refresh();
+    if state.tool.depends_on_time() {
+        let secs = 60 - chrono::Utc::now().timestamp().rem_euclid(60);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(secs.unsigned_abs()));
+    }
     let mut copied = false;
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(
@@ -870,7 +907,8 @@ fn render_output(s: &DevToolboxTabState, ui: &mut egui::Ui) -> bool {
             .show(ui, |ui| {
                 for r in &out.rows {
                     label(ui, &r.label);
-                    let mut text = egui::RichText::new(&r.value).font(mono());
+                    let mut text =
+                        egui::RichText::new(elide(&r.value, MAX_SHOWN_CHARS)).font(mono());
                     if let Some(tone) = r.tone {
                         text = text.color(style::tone_color(&ctx, tone));
                     }
@@ -990,5 +1028,32 @@ mod tests {
             !format!("{s:?}").contains("aGVs"),
             "Debug must not print inputs"
         );
+    }
+
+    #[test]
+    fn time_tools_key_changes_each_minute() {
+        for tool in [Tool::Jwt, Tool::Timestamp, Tool::Cron] {
+            let s = DevToolboxTabState {
+                tool,
+                ..Default::default()
+            };
+            assert_eq!(s.cache_key(60), s.cache_key(119), "{tool:?}");
+            assert_ne!(s.cache_key(119), s.cache_key(120), "{tool:?}");
+        }
+        let s = DevToolboxTabState {
+            tool: Tool::Base64,
+            ..Default::default()
+        };
+        assert_eq!(s.cache_key(0), s.cache_key(600));
+    }
+
+    #[test]
+    fn long_values_are_elided_for_display() {
+        assert_eq!(elide("abc", 200), "abc");
+        let long = "\u{e9}".repeat(1000);
+        let shown = elide(&long, 200);
+        assert!(shown.starts_with(&"\u{e9}".repeat(200)));
+        assert!(shown.chars().count() < 260, "{}", shown.chars().count());
+        assert!(shown.contains("800 more characters"), "{shown}");
     }
 }
