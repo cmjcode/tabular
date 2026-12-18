@@ -92,7 +92,9 @@ impl AssertOp {
 
 /// Pemeriksaan terhadap respons. `target`:
 /// `status`, `time_ms`, `body`, `header:<Nama>`, atau `json:<path>`
-/// (`$.data.items[0].id`). Langkah DB: `row_count`, `scalar`,
+/// (`$.data.items[0].id`; JSONPath penuh juga bisa: wildcard `[*]`,
+/// descendant `..`, slice, union, dan filter `[?@.harga < 10]`, hasilnya
+/// array JSON). Langkah DB: `row_count`, `scalar`,
 /// `cell:<baris>.<kolom>`, `column:<kolom>`. Langkah concurrent:
 /// `count:<target>=<nilai>`, `any:<target>`, `all:<target>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -811,7 +813,23 @@ pub fn read_target(resp: &HttpClientResponse, target: &str) -> Option<String> {
         .or_else(|| t.strip_prefix("body."))
         .or_else(|| t.starts_with('$').then_some(t))?;
     let json: Value = serde_json::from_str(&resp.body).ok()?;
-    match json_lookup(&json, path)? {
+    json_target_value(&json, path)
+}
+
+/// Nilai target JSON: path tunggal lewat [`json_lookup`] (nilai mentah), path
+/// lain (wildcard, slice, union, filter) lewat JSONPath dan menjadi teks array
+/// JSON ringkas. Tidak ada kecocokan atau path salah = `None`.
+pub fn json_target_value(json: &Value, path: &str) -> Option<String> {
+    use crate::http_test_jsonpath as jp;
+    if !jp::is_singular(path) {
+        let found = jp::query(json, path).ok()?;
+        if found.is_empty() {
+            return None;
+        }
+        let arr = Value::Array(found.into_iter().cloned().collect());
+        return serde_json::to_string(&arr).ok();
+    }
+    match json_lookup(json, path)? {
         Value::Null => None,
         Value::String(s) => Some(s.clone()),
         other => Some(other.to_string()),
@@ -4160,6 +4178,32 @@ mod tests {
         );
         assert_eq!(json_lookup(&v, "$.ok"), Some(&serde_json::json!(true)));
         assert_eq!(json_lookup(&v, "$.nope"), None);
+    }
+
+    #[test]
+    fn json_targets_accept_full_jsonpath() {
+        let r = resp(200, r#"{"items":[{"id":1,"ok":true},{"id":2,"ok":false}]}"#);
+        assert_eq!(
+            read_target(&r, "json:$.items[*].id").as_deref(),
+            Some("[1,2]")
+        );
+        assert_eq!(
+            read_target(&r, "json:$.items[?@.ok == false].id").as_deref(),
+            Some("[2]")
+        );
+        assert_eq!(read_target(&r, "json:$.items[?@.id > 5]"), None);
+        // Path tunggal tetap seperti dulu (nilai mentah, bukan array).
+        assert_eq!(read_target(&r, "json:$.items[1].id").as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn jsonpath_non_json_and_limits() {
+        assert_eq!(read_target(&resp(200, "<html>"), "json:$..a"), None);
+        assert_eq!(read_target(&resp(200, "{}"), "json:$.a[?(@.b <)]"), None);
+        let body = serde_json::to_string(&(0..20_000).collect::<Vec<u32>>()).unwrap();
+        let text = read_target(&resp(200, &body), "json:$..*").expect("matches");
+        let parsed: Vec<Value> = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed.len(), crate::http_test_jsonpath::MAX_MATCHES);
     }
 
     #[test]
