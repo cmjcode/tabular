@@ -2565,6 +2565,11 @@ pub struct RunScope {
     /// Folder file suite portabel; path data set relatif di-resolve dari sini.
     /// GUI membiarkan `None` (path data harus absolut).
     pub base_dir: Option<std::path::PathBuf>,
+    /// Run file suite portabel (CI): tidak membaca data dir Tabular (koleksi,
+    /// pengaturan klien HTTP, koneksi tersimpan).
+    pub portable: bool,
+    /// Run portabel boleh memakai koneksi tersimpan Tabular untuk langkah DB.
+    pub saved_connections: bool,
 }
 
 impl RunScope {
@@ -2927,8 +2932,30 @@ pub fn run_with_session_as(
     abort: &AtomicBool,
     emit: &mut dyn FnMut(TestEvent),
 ) -> RunSummary {
+    if scope.portable {
+        if let Some(step) = suite.steps.iter().enumerate().find_map(|(i, s)| {
+            (s.enabled && scope.includes(i) && s.request.auth_type == HttpAuthType::InheritParent)
+                .then_some(s)
+        }) {
+            return preflight_failed(
+                suite,
+                scope,
+                format!(
+                    "Step '{}' inherits auth from a collection; export the suite with `tabular test export` first",
+                    step.name
+                ),
+            );
+        }
+        if scope.needs_db(suite) && !scope.saved_connections {
+            return preflight_failed(
+                suite,
+                scope,
+                "Database steps need Tabular's saved connections; pass --with-saved-connections or remove them".into(),
+            );
+        }
+    }
     let resolved;
-    let suite = if suite_needs_collection_auth(suite) {
+    let suite = if !scope.portable && suite_needs_collection_auth(suite) {
         resolved = with_collection_auth(suite, &crate::http_collection::load_workspaces());
         &resolved
     } else {
@@ -2968,7 +2995,15 @@ pub fn run_with_session_as(
             }
         },
     };
-    let send = crate::http_send::send_blocking;
+    // Run portabel memakai pengaturan klien bawaan: `http_client.json` ada di data dir.
+    let portable_ctx = crate::http_send::SendContext::default();
+    let portable_send =
+        |spec: RequestSpec| crate::http_send::send_blocking_with(&portable_ctx, spec);
+    let send: &(dyn Fn(RequestSpec) -> HttpClientResponse + Sync) = if scope.portable {
+        &portable_send
+    } else {
+        &crate::http_send::send_blocking
+    };
     let executor = if scope.needs_db(suite) {
         match crate::http_test_db::SessionDbExecutor::open(scope.allow_production) {
             Ok(e) => Some(match agent_client {
@@ -2993,8 +3028,8 @@ pub fn run_with_session_as(
         }
     }
     let io = RunIo {
-        send: &send,
-        send_parallel: Some(&send),
+        send,
+        send_parallel: Some(send),
         db: executor.as_ref().map(|e| e as &dyn DbExecutor),
         contract: spec.as_ref(),
         contract_enforce: suite.contract.as_ref().is_some_and(|c| c.enforce),

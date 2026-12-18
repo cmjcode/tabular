@@ -12,6 +12,8 @@ pub const USAGE: &str = "\
 USAGE:
   tabular test list [--project <name|id>] [--json]
   tabular test run <suite id|name> [options]
+  tabular test run --file <suite.json> [--env-file <.env>]... [--var NAME=VALUE]... [options]
+  tabular test export <suite id|name> --out <suite.json>
 
 OPTIONS for `run`:
   --group <name>         run only this group (repeatable); required steps from other groups run too
@@ -21,6 +23,16 @@ OPTIONS for `run`:
   --allow-production     allow running against a Production environment (also lets
                          database steps read connections marked Production)
   --no-db-check          skip verifying the database for leftover test data
+  --file <path>          run a suite file (from `tabular test export`) without Tabular's
+                         data directory; no project, no saved runs
+  --env-file <path>      variables for --file runs (repeatable, later files win)
+  --var NAME=VALUE       one variable for --file runs (repeatable, wins over env files)
+  --with-saved-connections
+                         let a --file run use Tabular's saved connections for database steps
+
+`export` writes a portable suite file: collection auth is applied, literal secrets become
+{{variables}} (listed so CI can set them), data set rows are inlined and the OpenAPI
+contract file is copied next to the output.
 
 Database steps (kind db_query) read the connection named by an environment variable
 such as db_main; values from {{variables}} are bound as parameters, never spliced.
@@ -39,7 +51,15 @@ fn arg_value(rest: &[String], i: &mut usize, name: &str) -> Result<String, Strin
 pub fn run(rest: &[String]) -> Result<(), String> {
     match rest.first().map(String::as_str) {
         Some("list") => list(&rest[1..]),
-        Some("run") => run_suite(&rest[1..]),
+        Some("run") => {
+            let opts = parse_run(&rest[1..])?;
+            if opts.file.is_some() {
+                run_portable(&opts)
+            } else {
+                run_suite(opts)
+            }
+        }
+        Some("export") => export(&rest[1..]),
         Some("--help") | Some("-h") | None => {
             print!("{USAGE}");
             Ok(())
@@ -127,6 +147,7 @@ fn list(rest: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Default)]
 struct RunOptions {
     suite: String,
     groups: Vec<String>,
@@ -135,17 +156,17 @@ struct RunOptions {
     junit: Option<String>,
     allow_production: bool,
     db_check: bool,
+    /// File suite portabel (`--file`), pengganti id/nama suite.
+    file: Option<String>,
+    env_files: Vec<String>,
+    vars: Vec<(String, String)>,
+    saved_connections: bool,
 }
 
 fn parse_run(rest: &[String]) -> Result<RunOptions, String> {
     let mut o = RunOptions {
-        suite: String::new(),
-        groups: Vec::new(),
-        env: None,
-        report: None,
-        junit: None,
-        allow_production: false,
         db_check: true,
+        ..Default::default()
     };
     let mut i = 0;
     while i < rest.len() {
@@ -156,16 +177,162 @@ fn parse_run(rest: &[String]) -> Result<RunOptions, String> {
             "--junit" => o.junit = Some(arg_value(rest, &mut i, "--junit")?),
             "--allow-production" => o.allow_production = true,
             "--no-db-check" => o.db_check = false,
+            "--file" => o.file = Some(arg_value(rest, &mut i, "--file")?),
+            "--env-file" => o.env_files.push(arg_value(rest, &mut i, "--env-file")?),
+            "--var" => {
+                let pair = arg_value(rest, &mut i, "--var")?;
+                let (k, v) = pair
+                    .split_once('=')
+                    .filter(|(k, _)| !k.trim().is_empty())
+                    .ok_or_else(|| format!("--var needs NAME=VALUE, got \"{pair}\""))?;
+                o.vars.push((k.trim().to_string(), v.to_string()));
+            }
+            "--with-saved-connections" => o.saved_connections = true,
             s if s.starts_with('-') => return Err(format!("unknown option: {s}\n\n{USAGE}")),
             s if o.suite.is_empty() => o.suite = s.to_string(),
             s => return Err(format!("unexpected argument: {s}\n\n{USAGE}")),
         }
         i += 1;
     }
+    if o.file.is_some() {
+        if !o.suite.is_empty() {
+            return Err(format!(
+                "pass either a suite id/name or --file, not both\n\n{USAGE}"
+            ));
+        }
+        let project_only = [
+            (o.env.is_some(), "--env"),
+            (o.allow_production, "--allow-production"),
+            (!o.db_check, "--no-db-check"),
+        ];
+        if let Some((_, name)) = project_only.iter().find(|(set, _)| *set) {
+            return Err(format!(
+                "{name} cannot be used with --file: a suite file has no project; \
+                 use --env-file or --var for its variables"
+            ));
+        }
+        return Ok(o);
+    }
+    if !o.env_files.is_empty() || !o.vars.is_empty() || o.saved_connections {
+        return Err(format!(
+            "--env-file, --var and --with-saved-connections need --file\n\n{USAGE}"
+        ));
+    }
     if o.suite.is_empty() {
         return Err(format!("missing suite id or name\n\n{USAGE}"));
     }
     Ok(o)
+}
+
+/// `tabular test export <suite> --out <file>`.
+fn export(rest: &[String]) -> Result<(), String> {
+    let mut suite_key = String::new();
+    let mut out: Option<String> = None;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--out" => out = Some(arg_value(rest, &mut i, "--out")?),
+            s if s.starts_with('-') => return Err(format!("unknown option: {s}\n\n{USAGE}")),
+            s if suite_key.is_empty() => suite_key = s.to_string(),
+            s => return Err(format!("unexpected argument: {s}\n\n{USAGE}")),
+        }
+        i += 1;
+    }
+    if suite_key.is_empty() {
+        return Err(format!("missing suite id or name\n\n{USAGE}"));
+    }
+    let out = out.ok_or_else(|| format!("--out is required\n\n{USAGE}"))?;
+    let suite = find_suite(&suite_key)?;
+    let workspaces = crate::http_collection::load_workspaces();
+    let report =
+        crate::http_test_portable::export_suite(&suite, &workspaces, std::path::Path::new(&out))?;
+    println!("Wrote {out}");
+    for f in &report.copied_files {
+        println!("Copied the OpenAPI contract to {}", f.display());
+    }
+    if report.required_vars.is_empty() {
+        println!("No variables or files need to be provided in CI.");
+    } else {
+        println!("Provide these in the CI environment (--env-file or --var):");
+        for v in &report.required_vars {
+            println!("  - {v}");
+        }
+    }
+    Ok(())
+}
+
+/// Variabel run portabel: file env berurutan (yang belakangan menang), lalu `--var`.
+fn portable_vars(opts: &RunOptions) -> Result<std::collections::HashMap<String, String>, String> {
+    let mut vars = std::collections::HashMap::new();
+    for path in &opts.env_files {
+        let iter = dotenvy::from_path_iter(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+        for item in iter {
+            let (k, v) = item.map_err(|e| format!("cannot read {path}: {e}"))?;
+            vars.insert(k, v);
+        }
+    }
+    for (k, v) in &opts.vars {
+        vars.insert(k.clone(), v.clone());
+    }
+    Ok(vars)
+}
+
+/// `tabular test run --file …`: tanpa project, tanpa data dir, tanpa simpan run.
+fn run_portable(opts: &RunOptions) -> Result<(), String> {
+    let file = opts.file.as_deref().unwrap_or_default();
+    let path = std::path::Path::new(file);
+    let mut suite = crate::http_test_portable::load_suite_file(path)?;
+    let known = suite.group_names();
+    if let Some(g) = opts.groups.iter().find(|g| !known.contains(g)) {
+        return Err(format!(
+            "unknown group: {g}. Groups in this suite: {}",
+            known.join(", ")
+        ));
+    }
+    http_tests::fill_test_credentials(&mut suite.variables);
+    let env_vars = portable_vars(opts)?;
+    let vars = http_tests::initial_vars_with(&suite, &env_vars);
+    let mut scope = RunScope::groups(&suite, opts.groups.clone());
+    scope.portable = true;
+    scope.saved_connections = opts.saved_connections;
+    scope.base_dir = Some(
+        path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from(".")),
+    );
+    http_tests::preflight(&suite, &scope, &vars)?;
+    let run_id = vars.get("run_id").cloned().unwrap_or_default();
+    // Nilai dari file env tidak pernah dicetak, hanya jumlahnya.
+    println!(
+        "Running '{}' from {file} (run {run_id}) with {} variable(s) from the environment files",
+        suite.name,
+        env_vars.len()
+    );
+    let started = chrono::Utc::now();
+    let summary = run_printing(&suite, &scope, vars);
+    let run = TestRun::from_summary(&suite, &scope, run_id, started, summary);
+    finish_run(&suite, &scope, &run, opts, &[])
+}
+
+/// Jalankan suite sambil mencetak tiap langkah.
+fn run_printing(
+    suite: &HttpTestSuite,
+    scope: &RunScope,
+    vars: std::collections::HashMap<String, String>,
+) -> http_tests::RunSummary {
+    let cancel = AtomicBool::new(false);
+    let abort = AtomicBool::new(false);
+    let mut cleanup_announced = false;
+    let mut emit = |e: TestEvent| match e {
+        TestEvent::StepFinished(r) => print_step(&r),
+        TestEvent::CleanupStarted if !cleanup_announced => {
+            cleanup_announced = true;
+            println!("Cleaning up test data");
+        }
+        _ => {}
+    };
+    http_tests::run_with_session(suite, scope, vars, &cancel, &abort, &mut emit)
 }
 
 fn find_suite(key: &str) -> Result<HttpTestSuite, String> {
@@ -217,8 +384,7 @@ fn step_line(r: &http_tests::StepResult) -> String {
     )
 }
 
-fn run_suite(rest: &[String]) -> Result<(), String> {
-    let opts = parse_run(rest)?;
+fn run_suite(opts: RunOptions) -> Result<(), String> {
     let suite = find_suite(&opts.suite)?;
     let all = projects();
     let project = suite
@@ -269,18 +435,7 @@ fn run_suite(rest: &[String]) -> Result<(), String> {
     );
 
     let started = chrono::Utc::now();
-    let cancel = AtomicBool::new(false);
-    let abort = AtomicBool::new(false);
-    let mut cleanup_announced = false;
-    let mut emit = |e: TestEvent| match e {
-        TestEvent::StepFinished(r) => print_step(&r),
-        TestEvent::CleanupStarted if !cleanup_announced => {
-            cleanup_announced = true;
-            println!("Cleaning up test data");
-        }
-        _ => {}
-    };
-    let summary = http_tests::run_with_session(&suite, &scope, vars, &cancel, &abort, &mut emit);
+    let summary = run_printing(&suite, &scope, vars);
     let mut run = TestRun::from_summary(&suite, &scope, run_id.clone(), started, summary);
     run.project_name = project.map(|p| p.name.clone());
     run.environment = env_name;
@@ -298,15 +453,27 @@ fn run_suite(rest: &[String]) -> Result<(), String> {
     }
 
     let history = http_tests::load_runs(&suite.id, 20);
+    finish_run(&suite, &scope, &run, &opts, &history)
+}
+
+/// Laporan, ringkasan, dan kode keluar; sama untuk run tersimpan dan portabel.
+fn finish_run(
+    suite: &HttpTestSuite,
+    scope: &RunScope,
+    run: &TestRun,
+    opts: &RunOptions,
+    history: &[TestRun],
+) -> Result<(), String> {
+    let run_id = run.run_id.as_str();
     let contract = crate::http_test_contract::coverage_for(
         suite.contract.as_ref(),
         scope.base_dir.as_deref(),
         &run.results,
     );
     let input = ReportInput {
-        suite: &suite,
-        run: &run,
-        history: &history,
+        suite,
+        run,
+        history,
         catalog: &[],
         contract: contract.as_ref(),
     };
@@ -325,7 +492,7 @@ fn run_suite(rest: &[String]) -> Result<(), String> {
         println!("{} report written to {path}", format.label());
     }
 
-    let s = report::compute(&run);
+    let s = report::compute(run);
     println!(
         "\n{}: {} passed, {} failed, {} error, {} blocked, {} skipped; pass rate {:.1}% (criterion {:.0}%)",
         s.verdict().label(),
@@ -355,7 +522,7 @@ fn run_suite(rest: &[String]) -> Result<(), String> {
     }
     print!(
         "\n{}",
-        crate::http_test_findings::to_text(&crate::http_test_findings::findings(&suite, &run))
+        crate::http_test_findings::to_text(&crate::http_test_findings::findings(suite, run))
     );
     match s.verdict() {
         Verdict::Pass | Verdict::PassWithDeviations => Ok(()),
@@ -401,6 +568,57 @@ fn db_check(
 
 #[cfg(test)]
 mod tests {
+    fn argv(s: &[&str]) -> Vec<String> {
+        s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn parses_portable_options() {
+        let o = super::parse_run(&argv(&[
+            "--file",
+            "s.json",
+            "--env-file",
+            "a.env",
+            "--env-file",
+            "b.env",
+            "--var",
+            "x=1",
+            "--var",
+            "url=http://h/?a=b",
+            "--with-saved-connections",
+        ]))
+        .unwrap();
+        assert_eq!(o.file.as_deref(), Some("s.json"));
+        assert_eq!(o.env_files, ["a.env", "b.env"]);
+        assert_eq!(
+            o.vars,
+            [
+                ("x".to_string(), "1".to_string()),
+                ("url".to_string(), "http://h/?a=b".to_string())
+            ]
+        );
+        assert!(o.saved_connections);
+        assert!(o.suite.is_empty());
+    }
+
+    #[test]
+    fn rejects_project_options_with_file() {
+        for extra in [
+            &["--env", "Staging"][..],
+            &["--allow-production"][..],
+            &["--no-db-check"][..],
+        ] {
+            let mut args = argv(&["--file", "s.json"]);
+            args.extend(argv(extra));
+            let err = super::parse_run(&args).unwrap_err();
+            assert!(err.contains("has no project"), "{err}");
+            assert!(err.contains(extra[0]), "{err}");
+        }
+        assert!(super::parse_run(&argv(&["orders", "--file", "s.json"])).is_err());
+        assert!(super::parse_run(&argv(&["orders", "--env-file", "a.env"])).is_err());
+        assert!(super::parse_run(&argv(&["--file", "s.json", "--var", "novalue"])).is_err());
+    }
+
     #[test]
     fn step_line_names_the_data_row() {
         let r = crate::http_tests::StepResult {
