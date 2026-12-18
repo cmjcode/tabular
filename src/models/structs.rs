@@ -255,6 +255,13 @@ pub struct HttpClientState {
     /// pemanggil yang punya akses ke `Tabular`).
     #[serde(skip)]
     pub open_cookie_jar: bool,
+    /// Hasil script (extract + checks) dari respons terakhir.
+    #[serde(skip)]
+    pub last_script: Option<crate::http_script::ScriptOutcome>,
+    /// Variabel sesi baru dari script, menunggu dipindah ke
+    /// `Tabular::http_runtime_vars` oleh pemanggil.
+    #[serde(skip)]
+    pub pending_vars: Vec<(String, String)>,
 
     // ── Collection / Saved-request sidebar ───────────────────────────────────
     /// All imported/saved workspaces. Skipped from JSON (loaded separately).
@@ -361,6 +368,8 @@ impl Default for HttpClientState {
             response_timing: None,
             cookies_revealed: false,
             open_cookie_jar: false,
+            last_script: None,
+            pending_vars: Vec::new(),
             workspaces: Vec::new(),
             collection_panel: crate::http_collection::CollectionPanelState::default(),
             saved_request_id: None,

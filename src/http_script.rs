@@ -128,6 +128,62 @@ pub fn run_after(
     out
 }
 
+/// Scope variabel sesi untuk request di luar collection.
+pub const LOOSE_SCOPE: &str = "loose";
+
+/// Kunci scope variabel sesi: id collection, atau [`LOOSE_SCOPE`].
+pub fn scope_key(workspace_id: Option<&str>) -> String {
+    match workspace_id.map(str::trim) {
+        Some(id) if !id.is_empty() => id.to_string(),
+        _ => LOOSE_SCOPE.to_string(),
+    }
+}
+
+/// Variabel sesi per collection, hasil script request. Hanya di memori:
+/// tidak pernah ditulis ke disk dan tidak dikirim ke AI.
+#[derive(Default, Debug, Clone)]
+pub struct RuntimeVars {
+    by_scope: HashMap<String, HashMap<String, String>>,
+}
+
+impl RuntimeVars {
+    /// Simpan nilai baru; nilai lama dengan nama sama ditimpa.
+    pub fn apply(&mut self, scope: &str, updates: &[(String, String)]) {
+        if updates.is_empty() {
+            return;
+        }
+        let map = self.by_scope.entry(scope.to_string()).or_default();
+        for (k, v) in updates {
+            map.insert(k.clone(), v.clone());
+        }
+    }
+
+    /// env project ditimpa nilai sesi (nilai terbaru menang).
+    pub fn merged(&self, scope: &str, env: &HashMap<String, String>) -> HashMap<String, String> {
+        let mut out = env.clone();
+        if let Some(map) = self.by_scope.get(scope) {
+            out.extend(map.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        out
+    }
+
+    /// Variabel sesi satu scope, urut nama.
+    pub fn vars(&self, scope: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .by_scope
+            .get(scope)
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default();
+        out.sort();
+        out
+    }
+
+    /// Hapus semua variabel sesi satu scope.
+    pub fn clear(&mut self, scope: &str) {
+        self.by_scope.remove(scope);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +217,61 @@ mod tests {
             op,
             value: value.into(),
         }
+    }
+
+    fn env() -> HashMap<String, String> {
+        [
+            ("base".to_string(), "http://h".to_string()),
+            ("tok".to_string(), "env".to_string()),
+        ]
+        .into()
+    }
+
+    #[test]
+    fn runtime_vars_scoped_by_collection() {
+        let mut rv = RuntimeVars::default();
+        rv.apply("A", &[("sess".to_string(), "1".to_string())]);
+        assert!(!rv.merged("B", &env()).contains_key("sess"));
+        assert_eq!(
+            rv.merged("A", &env()).get("sess").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(scope_key(None), LOOSE_SCOPE);
+        assert_eq!(scope_key(Some(" ")), LOOSE_SCOPE);
+        assert_eq!(scope_key(Some("A")), "A");
+    }
+
+    #[test]
+    fn session_value_overrides_env() {
+        let mut rv = RuntimeVars::default();
+        rv.apply("A", &[("tok".to_string(), "s1".to_string())]);
+        rv.apply("A", &[("tok".to_string(), "s2".to_string())]);
+        let m = rv.merged("A", &env());
+        assert_eq!(m.get("tok").map(String::as_str), Some("s2"));
+        assert_eq!(m.get("base").map(String::as_str), Some("http://h"));
+    }
+
+    #[test]
+    fn clear_removes_only_scope() {
+        let mut rv = RuntimeVars::default();
+        rv.apply(
+            "A",
+            &[
+                ("b".to_string(), "2".to_string()),
+                ("a".to_string(), "1".to_string()),
+            ],
+        );
+        rv.apply("B", &[("x".to_string(), "9".to_string())]);
+        assert_eq!(
+            rv.vars("A"),
+            vec![
+                ("a".to_string(), "1".to_string()),
+                ("b".to_string(), "2".to_string())
+            ]
+        );
+        rv.clear("A");
+        assert!(rv.vars("A").is_empty());
+        assert_eq!(rv.vars("B").len(), 1);
     }
 
     #[test]

@@ -3711,6 +3711,15 @@ fn execute_request(state: &mut HttpClientState, net: &crate::http_send::HttpNet)
     state.response_size_bytes = None;
     state.response_error = None;
     state.request_started = Some(std::time::Instant::now());
+    state.last_script = None;
+
+    // Script "Before send" (bukan untuk tab langkah suite: editor langkah
+    // yang memegang extract dan assertion di sana).
+    if state.test_step.is_none() {
+        let before = crate::http_script::run_before(&state.script, &state.env_vars);
+        state.env_vars.extend(before.iter().cloned());
+        state.pending_vars.extend(before);
+    }
 
     let (tx, rx) = mpsc::channel::<HttpClientResponse>();
     state.response_receiver = Some(Arc::new(Mutex::new(rx)));
@@ -3802,6 +3811,15 @@ fn apply_response(state: &mut HttpClientState, resp: HttpClientResponse) {
     state.is_loading = false;
     state.response_receiver = None;
     state.request_started = None;
+    // Script dijalankan sebelum body dirapikan supaya `read_target` melihat
+    // body asli. Respons error dan script kosong tidak menghasilkan apa pun.
+    state.last_script = None;
+    if state.test_step.is_none() && !state.script.is_empty() && resp.error.is_none() {
+        let outcome = crate::http_script::run_after(&state.script, &resp, &state.env_vars);
+        state.env_vars.extend(outcome.set.iter().cloned());
+        state.pending_vars.extend(outcome.set.iter().cloned());
+        state.last_script = Some(outcome);
+    }
     if let Some(err) = resp.error {
         state.response_error = Some(err);
         state.response_status = None;
@@ -4643,6 +4661,47 @@ pub(crate) fn highlight_code(
 mod tests {
     use super::*;
     use crate::http_client_widgets::Syntax;
+
+    #[test]
+    fn apply_response_runs_script_and_queues_vars() {
+        let mut state = HttpClientState::default();
+        state.script.extract.push(crate::http_tests::Extract {
+            var: "tok".into(),
+            from: "json:$.t".into(),
+        });
+        let resp = HttpClientResponse {
+            status: 200,
+            body: r#"{"t":"x"}"#.into(),
+            ..Default::default()
+        };
+        apply_response(&mut state, resp);
+        assert_eq!(
+            state.pending_vars,
+            vec![("tok".to_string(), "x".to_string())]
+        );
+        assert_eq!(state.env_vars.get("tok").map(String::as_str), Some("x"));
+        assert_eq!(state.last_script.as_ref().map(|o| o.failed()), Some(0));
+    }
+
+    #[test]
+    fn test_step_tab_skips_request_script() {
+        let mut state = HttpClientState {
+            test_step: Some(Default::default()),
+            ..Default::default()
+        };
+        state.script.extract.push(crate::http_tests::Extract {
+            var: "tok".into(),
+            from: "json:$.t".into(),
+        });
+        let resp = HttpClientResponse {
+            status: 200,
+            body: r#"{"t":"x"}"#.into(),
+            ..Default::default()
+        };
+        apply_response(&mut state, resp);
+        assert!(state.pending_vars.is_empty());
+        assert!(state.last_script.is_none());
+    }
 
     #[test]
     fn legacy_state_json_loads_with_layout_defaults() {

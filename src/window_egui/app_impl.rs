@@ -1576,7 +1576,7 @@ impl Tabular {
         };
 
         // Variabel environment project dan scope host environment untuk tab HTTP aktif.
-        let (http_env_vars, http_env_scope) = {
+        let (http_env_vars, http_env_scope, http_vars_scope) = {
             let (ws_id, folder_id) = self
                 .query_tabs
                 .get(idx)
@@ -1585,6 +1585,9 @@ impl Tabular {
                 .unwrap_or((None, None));
             let vars =
                 crate::window_egui::project_ui::http_vars_for_workspace(self, ws_id.as_deref());
+            // Variabel sesi collection ini menimpa environment project.
+            let vars_scope = crate::http_script::scope_key(ws_id.as_deref());
+            let vars = self.http_runtime_vars.merged(&vars_scope, &vars);
             let ws = ws_id
                 .as_deref()
                 .and_then(|id| self.yaak_workspaces.iter().find(|w| w.id == id));
@@ -1597,7 +1600,7 @@ impl Tabular {
                 workspace_name: ws.map(|w| w.name.clone()),
                 folder_chain,
             };
-            (vars, scope)
+            (vars, scope, vars_scope)
         };
 
         // Check for HTTP client tab
@@ -1623,6 +1626,8 @@ impl Tabular {
                     &self.yaak_workspaces,
                     &self.http_net,
                 );
+                let new_vars = std::mem::take(&mut state.pending_vars);
+                self.http_runtime_vars.apply(&http_vars_scope, &new_vars);
                 if std::mem::take(&mut state.open_cookie_jar) {
                     open_jar = Some(crate::http_cookies::jar_key(
                         state.saved_workspace_id.as_deref(),

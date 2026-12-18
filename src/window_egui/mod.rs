@@ -1181,6 +1181,9 @@ pub struct Tabular {
     // ─── HTTP Collections (Yaak import) ──────────────────────────────────────
     /// All imported/saved API collections (workspaces → folders → requests).
     pub yaak_workspaces: Vec<crate::http_collection::HttpWorkspace>,
+    /// Variabel sesi REST client per collection (hasil script request).
+    /// Hanya di memori; tidak disimpan ke sesi atau disk.
+    pub http_runtime_vars: crate::http_script::RuntimeVars,
     /// Pengaturan klien HTTP aktif dan jar cookie per koleksi.
     pub http_net: crate::http_send::HttpNet,
     /// Background receiver for initial asynchronous loading of yaak_workspaces

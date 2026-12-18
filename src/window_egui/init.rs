@@ -876,6 +876,7 @@ impl super::Tabular {
             vault_team_bootstrap_receiver: None,
             db_init_receiver: None,
             yaak_workspaces: Vec::new(),
+            http_runtime_vars: Default::default(),
             http_net: Default::default(),
             workspaces_load_receiver: None,
             collection_search: String::new(),
