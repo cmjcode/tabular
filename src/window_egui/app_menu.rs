@@ -65,6 +65,9 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Toggle AI Assistant", "View: Toggle AI Assistant", Some(Action::ToggleAiPanel)),
         Item("Toggle Query History", "View: Toggle Query History", None),
         Item("Toggle Auto-Hide Menu Bar", "View: Toggle Auto-Hide Menu Bar", None),
+        Item("Toggle Status Bar", "View: Toggle Status Bar", None),
+        Item("Notifications", "View: Notifications", None),
+        Item("Background Tasks", "View: Background Tasks", None),
         Item("Query Insights", "Query: Insights (Most Run / Slowest)", None),
         Item("Harness History…", "History: Harness History", None),
         Item("Merge Requests Assigned to Me", "Git: Merge Requests Assigned to Me", None),
@@ -257,6 +260,15 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "View: Toggle Auto-Hide Menu Bar",
         "Automatically hide the top menu bar until hovered",
+    ),
+    ("View: Toggle Status Bar", "Show or hide the status bar"),
+    (
+        "View: Notifications",
+        "Show the notifications of this session",
+    ),
+    (
+        "View: Background Tasks",
+        "Show running and finished background tasks",
     ),
     ("Help: Documentation", "Open the Tabular documentation"),
     (
@@ -699,7 +711,14 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         }
         "View: Toggle Sidebar" => {
             t.sidebar_visible = !t.sidebar_visible;
+            t.prefs_dirty = true;
         }
+        "View: Toggle Status Bar" => {
+            t.show_status_bar = !t.show_status_bar;
+            t.prefs_dirty = true;
+        }
+        "View: Notifications" => super::status_bar::toggle_notification_center(t),
+        "View: Background Tasks" => t.show_tasks_popup = !t.show_tasks_popup,
         "View: Toggle Auto-Hide Menu Bar" => {
             t.auto_hide_menu_bar = !t.auto_hide_menu_bar;
             t.prefs_dirty = true;

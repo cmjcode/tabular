@@ -71,6 +71,9 @@ impl super::Tabular {
         self.restore_session = prefs.restore_session;
         self.show_system_objects = prefs.show_system_objects;
         self.auto_hide_menu_bar = prefs.auto_hide_menu_bar;
+        self.show_status_bar = prefs.show_status_bar;
+        self.selected_menu = prefs.sidebar_menu.clone();
+        self.sidebar_visible = prefs.sidebar_visible;
         crate::schema_objects::set_show_system_objects(prefs.show_system_objects);
         self.redis_browser_auto_refresh_default_seconds =
             prefs.redis_browser_auto_refresh_seconds.max(1);
@@ -253,7 +256,7 @@ impl super::Tabular {
         let mut app = Self {
             editor: EditorBuffer::new(""),
             multi_selection: crate::editor_selection::MultiSelection::new(),
-            selected_menu: "Database".to_string(),
+            selected_menu: fast_prefs.sidebar_menu.clone(),
             selected_database_sub_menu: "Connections".to_string(),
             selected_collab_sub_menu: "Teams".to_string(),
             items_tree: Vec::new(),
@@ -644,8 +647,11 @@ impl super::Tabular {
             edit_view_original_name: None,
             custom_view_save_receiver: None,
             global_backspace_pressed: false,
-            sidebar_visible: true,
+            sidebar_visible: fast_prefs.sidebar_visible,
             auto_hide_menu_bar: fast_prefs.auto_hide_menu_bar,
+            show_status_bar: fast_prefs.show_status_bar,
+            show_notification_center: false,
+            show_tasks_popup: false,
             menu_bar_revealed: false,
             show_add_replication_dialog: false,
             replication_dialog: None,

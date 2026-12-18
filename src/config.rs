@@ -685,6 +685,19 @@ pub struct AppPreferences {
     /// Sembunyikan otomatis menu bar kecuali kursor berada di dekat tepi atas.
     #[serde(default = "default_true")]
     pub auto_hide_menu_bar: bool,
+    /// Tampilkan status bar di bawah window.
+    #[serde(default = "default_true")]
+    pub show_status_bar: bool,
+    /// Panel sidebar terakhir yang dipilih di activity bar.
+    #[serde(default = "default_sidebar_menu")]
+    pub sidebar_menu: String,
+    /// Sidebar terbuka atau disembunyikan.
+    #[serde(default = "default_true")]
+    pub sidebar_visible: bool,
+}
+
+fn default_sidebar_menu() -> String {
+    "Database".to_string()
 }
 
 fn default_notify_threshold_secs() -> u32 {
@@ -753,6 +766,9 @@ impl Default for AppPreferences {
             notify_long_queries: true,
             notify_threshold_secs: default_notify_threshold_secs(),
             auto_hide_menu_bar: true,
+            show_status_bar: true,
+            sidebar_menu: default_sidebar_menu(),
+            sidebar_visible: true,
         }
     }
 }
@@ -867,6 +883,9 @@ pub(crate) fn apply_kv_pair(
             prefs.notify_threshold_secs = v.parse().unwrap_or(default_notify_threshold_secs())
         }
         "auto_hide_menu_bar" => prefs.auto_hide_menu_bar = v != "0",
+        "show_status_bar" => prefs.show_status_bar = v != "0",
+        "sidebar_menu" if !v.is_empty() => prefs.sidebar_menu = v.to_string(),
+        "sidebar_visible" => prefs.sidebar_visible = v != "0",
         "ai_panel_width" => {
             prefs.ai_panel_width = v
                 .parse()
@@ -1040,6 +1059,9 @@ impl ConfigStore {
                 notify_long_queries: true,
                 notify_threshold_secs: default_notify_threshold_secs(),
                 auto_hide_menu_bar: true,
+                show_status_bar: true,
+                sidebar_menu: default_sidebar_menu(),
+                sidebar_visible: true,
             };
 
             // Set when a legacy plaintext AI key was migrated to the secret
@@ -1159,7 +1181,7 @@ impl ConfigStore {
             };
             let ai_panel_width_str = prefs.ai_panel_width.to_string();
             let notify_threshold_secs = prefs.notify_threshold_secs.to_string();
-            let entries: [(&str, &str); 40] = [
+            let entries: [(&str, &str); 43] = [
                 ("theme", prefs.theme.as_str()),
                 ("ui_mode", prefs.ui_mode.as_str()),
                 (
@@ -1278,6 +1300,15 @@ impl ConfigStore {
                 (
                     "auto_hide_menu_bar",
                     if prefs.auto_hide_menu_bar { "1" } else { "0" },
+                ),
+                (
+                    "show_status_bar",
+                    if prefs.show_status_bar { "1" } else { "0" },
+                ),
+                ("sidebar_menu", prefs.sidebar_menu.as_str()),
+                (
+                    "sidebar_visible",
+                    if prefs.sidebar_visible { "1" } else { "0" },
                 ),
             ];
 

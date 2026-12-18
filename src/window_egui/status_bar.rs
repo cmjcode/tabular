@@ -1,0 +1,193 @@
+//! Status bar di bawah window: konteks koneksi tab aktif, project aktif,
+//! jumlah task latar yang berjalan (membuka daftar task, juga saat sidebar
+//! disembunyikan) dan lonceng riwayat notifikasi.
+
+use eframe::egui;
+use egui_icons::icons;
+
+use super::Tabular;
+
+/// Label jumlah task yang berjalan; `None` bila tidak ada.
+pub(crate) fn status_tasks_label(running: usize) -> Option<String> {
+    match running {
+        0 => None,
+        1 => Some("1 task running".to_string()),
+        n => Some(format!("{n} tasks running")),
+    }
+}
+
+/// Label koneksi dan database tab aktif.
+pub(crate) fn status_context_label(conn: Option<&str>, db: Option<&str>) -> String {
+    match (conn, db.filter(|d| !d.is_empty())) {
+        (None, _) => "No connection".to_string(),
+        (Some(c), None) => c.to_string(),
+        (Some(c), Some(d)) => format!("{c} · {d}"),
+    }
+}
+
+pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
+    if !t.show_status_bar {
+        render_popups(t, root_ui.ctx());
+        return;
+    }
+    if !t.sidebar_visible {
+        // Dock task di sidebar tidak tampil; registry tetap diperbarui.
+        super::db_jobs::sync_db_jobs(t);
+    }
+    let (conn_name, db) = {
+        let tab = t.query_tabs.get(t.active_tab_index);
+        let conn_id = tab.and_then(|tab| tab.connection_id);
+        let name = conn_id.and_then(|id| {
+            t.connections
+                .iter()
+                .find(|c| c.id == Some(id))
+                .map(|c| c.name.clone())
+        });
+        (name, tab.and_then(|tab| tab.database_name.clone()))
+    };
+    let context = status_context_label(conn_name.as_deref(), db.as_deref());
+    let project = super::project_ui::active(t).map(|p| p.name.clone());
+    let running = t.background_tasks.running_count();
+    let unread = t.toasts.unread();
+
+    let mut toggle_tasks = false;
+    let mut toggle_notes = false;
+    egui::Panel::bottom("status_bar")
+        .resizable(false)
+        .exact_size(22.0)
+        .show(root_ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.small(format!("{} {}", icons::ICON_DATABASE.codepoint, context));
+                if let Some(project) = &project {
+                    ui.small(format!("{} {}", icons::ICON_FOLDER.codepoint, project));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let bell = if unread > 0 {
+                        format!("{} {}", icons::ICON_BELL_OUTLINE.codepoint, unread)
+                    } else {
+                        icons::ICON_BELL_OUTLINE.codepoint.to_string()
+                    };
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new(bell).small()).frame(false))
+                        .on_hover_text("Notifications")
+                        .clicked()
+                    {
+                        toggle_notes = true;
+                    }
+                    let tasks = status_tasks_label(running).unwrap_or_else(|| "No tasks".into());
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(format!(
+                                    "{} {}",
+                                    icons::ICON_PROGRESS_CLOCK.codepoint,
+                                    tasks
+                                ))
+                                .small(),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text("Background Tasks")
+                        .clicked()
+                    {
+                        toggle_tasks = true;
+                    }
+                });
+            });
+        });
+    if toggle_tasks {
+        t.show_tasks_popup = !t.show_tasks_popup;
+    }
+    if toggle_notes {
+        toggle_notification_center(t);
+    }
+    render_popups(t, root_ui.ctx());
+}
+
+/// Buka/tutup jendela Notifications; membukanya menandai semua terbaca.
+pub(crate) fn toggle_notification_center(t: &mut Tabular) {
+    t.show_notification_center = !t.show_notification_center;
+    if t.show_notification_center {
+        t.toasts.mark_all_read();
+    }
+}
+
+fn render_popups(t: &mut Tabular, ctx: &egui::Context) {
+    if t.show_notification_center {
+        let mut open = true;
+        egui::Window::new("Notifications")
+            .open(&mut open)
+            .default_width(420.0)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                t.toasts.mark_all_read();
+                super::notification_center::render_notification_center(t, ui);
+            });
+        t.show_notification_center = open;
+    }
+    if t.show_tasks_popup {
+        let mut open = true;
+        egui::Window::new("Background Tasks")
+            .open(&mut open)
+            .default_width(380.0)
+            .collapsible(false)
+            .show(ctx, |ui| render_task_list(t, ui));
+        t.show_tasks_popup = open;
+    }
+}
+
+fn render_task_list(t: &mut Tabular, ui: &mut egui::Ui) {
+    let now = std::time::Instant::now();
+    let mut show = None;
+    let mut cancel = None;
+    if t.background_tasks.is_empty() {
+        ui.weak("No background tasks.");
+    }
+    for task in t.background_tasks.tasks() {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(&task.title).strong());
+                ui.small(task.status_line(now));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if task.is_running()
+                    && task.owner.can_cancel()
+                    && ui.small_button("Cancel").clicked()
+                {
+                    cancel = Some(task.id);
+                }
+                if task.owner.can_show() && ui.small_button("Show").clicked() {
+                    show = Some(task.id);
+                }
+            });
+        });
+        ui.separator();
+    }
+    if let Some(id) = show {
+        t.background_tasks.request_show(id);
+    }
+    if let Some(id) = cancel {
+        t.background_tasks.request_cancel(id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_tasks_label_counts_running() {
+        assert_eq!(status_tasks_label(0), None);
+        assert_eq!(status_tasks_label(1).as_deref(), Some("1 task running"));
+        assert_eq!(status_tasks_label(3).as_deref(), Some("3 tasks running"));
+    }
+
+    #[test]
+    fn status_context_label_formats() {
+        assert_eq!(status_context_label(None, None), "No connection");
+        assert_eq!(status_context_label(Some("pg"), None), "pg");
+        assert_eq!(status_context_label(Some("pg"), Some("")), "pg");
+        assert_eq!(status_context_label(Some("pg"), Some("shop")), "pg · shop");
+    }
+}

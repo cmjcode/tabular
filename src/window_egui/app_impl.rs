@@ -4048,6 +4048,9 @@ impl Tabular {
                     notify_long_queries: self.notify_long_queries,
                     notify_threshold_secs: self.notify_threshold_secs,
                     auto_hide_menu_bar: self.auto_hide_menu_bar,
+                    show_status_bar: self.show_status_bar,
+                    sidebar_menu: self.selected_menu.clone(),
+                    sidebar_visible: self.sidebar_visible,
                 };
                 // Simpan beruntun: tulis yang lebih lama dilewati bila sudah ada
                 // permintaan yang lebih baru, sehingga urutan selesai task tidak
@@ -5467,6 +5470,7 @@ impl App for Tabular {
             crate::window_chrome::header_height(ctx),
         );
         self.render_app_menu_bar(root_ui);
+        crate::window_egui::status_bar::render_status_bar(self, root_ui);
         self.render_left_sidebar(root_ui);
 
         // Tangani file .sql yang di-drop ke jendela Tabular

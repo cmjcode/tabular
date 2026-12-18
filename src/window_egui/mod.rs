@@ -83,6 +83,7 @@ pub mod security_audit_ui;
 pub mod settings;
 pub(crate) mod shell_command_ui;
 pub mod sidebar_tree;
+mod status_bar;
 pub mod style;
 pub mod sync_tick;
 pub mod table_group_dialog;
@@ -766,6 +767,12 @@ pub struct Tabular {
     pub global_backspace_pressed: bool,
     pub sidebar_visible: bool,
     pub auto_hide_menu_bar: bool,
+    /// Status bar di bawah window (pref).
+    pub show_status_bar: bool,
+    /// Jendela Notifications (riwayat toast) terbuka.
+    pub show_notification_center: bool,
+    /// Jendela Background Tasks dari status bar terbuka.
+    pub show_tasks_popup: bool,
     pub menu_bar_revealed: bool,
 
     // Replication dialog state
