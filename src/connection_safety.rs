@@ -143,10 +143,15 @@ pub fn assess(db: &DatabaseType, sql: &str, mode: SafetyMode) -> Verdict {
         };
     }
 
-    // Padanan "UPDATE/DELETE tanpa WHERE" di MongoDB: filter `{}`.
+    // Padanan "UPDATE/DELETE tanpa WHERE" di MongoDB: filter `{}`, diperiksa
+    // per perintah (teks bisa berisi beberapa objek JSON).
     if matches!(db, DatabaseType::MongoDB)
-        && let Ok(cmd) = crate::data_transfer::mongo_source::parse_mongo_command(sql)
-        && cmd.has_empty_filter()
+        && let Some(cmd) = statements
+            .iter()
+            .filter_map(|(stmt, _)| {
+                crate::data_transfer::mongo_source::parse_mongo_command(stmt).ok()
+            })
+            .find(|cmd| cmd.has_empty_filter())
     {
         return Verdict::Confirm {
             title: "Write to every document".to_string(),
@@ -396,6 +401,30 @@ mod tests {
             r#"{"op":"updateMany","collection":"orders","filter":{},"update":{"$set":{"a":1}}}"#;
         assert!(matches!(
             assess(&MONGO, update, SafetyMode::Standard),
+            Verdict::Confirm { .. }
+        ));
+    }
+
+    #[test]
+    fn semicolon_batch_cannot_hide_empty_filter_delete() {
+        // Bypass dari review: teks gabungan tidak terbaca (Unknown) sehingga
+        // lolos di Standard, lalu dipecah dan deleteMany {} jalan tanpa tanya.
+        let text = r#"{"op":"deleteMany","collection":"orders","filter":{}}; {"op":"count","collection":"orders"}"#;
+        match assess(&MONGO, text, SafetyMode::Standard) {
+            Verdict::Confirm { reason, .. } => assert!(reason.contains("deleteMany"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            assess(&MONGO, text, SafetyMode::ReadOnly),
+            Verdict::Block { .. }
+        ));
+    }
+
+    #[test]
+    fn empty_filter_replace_needs_confirmation() {
+        let text = r#"{"op":"replaceOne","collection":"orders","filter":{},"replacement":{"a":1}}"#;
+        assert!(matches!(
+            assess(&MONGO, text, SafetyMode::Standard),
             Verdict::Confirm { .. }
         ));
     }

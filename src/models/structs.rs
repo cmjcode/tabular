@@ -2142,9 +2142,10 @@ pub struct QueryTab {
     /// agar filter tabel lain tidak ikut terbawa.
     pub sql_filter_text: String,
     pub visual_filter: VisualFilterState,
-    /// `_id` (Extended JSON kanonik) tiap baris hasil find MongoDB terakhir,
-    /// urut hasil asli; dipakai editor dokumen. `None` untuk hasil lain.
-    pub mongo_row_keys: Option<Vec<String>>,
+    /// Sumber hasil find MongoDB yang tampil (database, koleksi, teks find,
+    /// `_id` tiap baris), dari job yang sama; dipakai editor dokumen. `None`
+    /// untuk hasil lain, dan dikosongkan saat query baru dimulai atau gagal.
+    pub mongo_find: Option<crate::data_transfer::mongo_source::MongoFindSource>,
 }
 
 // ─── AI Assistant chat ──────────────────────────────────────────────────────
@@ -3306,7 +3307,7 @@ mod tests {
     #[test]
     fn test_query_tab_pinning() {
         let mut tab = QueryTab {
-            mongo_row_keys: None,
+            mongo_find: None,
             id: 1,
             title: "Test Tab".to_string(),
             content: "SELECT 1;".to_string(),

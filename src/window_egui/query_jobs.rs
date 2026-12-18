@@ -87,12 +87,20 @@ impl super::Tabular {
             return;
         }
 
-        // `_id` baris hasil find MongoDB ikut tab asal (hasil lain mengosongkannya).
-        if let Some(tab) = message
-            .tab_id
-            .and_then(|id| self.query_tabs.iter_mut().find(|t| t.id == id))
-        {
-            tab.mongo_row_keys = message.row_keys.take();
+        // Sumber hasil find MongoDB ikut tab yang menerima hasil ini (tab asal,
+        // atau tab aktif bila pesan tanpa tab). Hasil lain dan kegagalan
+        // mengosongkannya, agar kunci lama tidak dipakai untuk grid baru.
+        let find = if message.success {
+            message.mongo_find.take()
+        } else {
+            None
+        };
+        let receiving = match message.tab_id {
+            Some(id) => self.query_tabs.iter().position(|t| t.id == id),
+            None => Some(self.active_tab_index),
+        };
+        if let Some(tab) = receiving.and_then(|i| self.query_tabs.get_mut(i)) {
+            tab.mongo_find = find;
         }
 
         // User bisa saja pindah tab selama query berjalan. Hasil tab aktif
@@ -652,7 +660,7 @@ impl super::Tabular {
                 Err(e) => (false, None, Some(e.to_string())),
             };
             let message = connection::QueryResultMessage {
-                row_keys: None,
+                mongo_find: None,
                 job_id,
                 tab_id,
                 connection_id,
@@ -1178,7 +1186,7 @@ pub(crate) fn failed_query_message(
     error: String,
 ) -> connection::QueryResultMessage {
     connection::QueryResultMessage {
-        row_keys: None,
+        mongo_find: None,
         job_id,
         tab_id: None,
         connection_id,

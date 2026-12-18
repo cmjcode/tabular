@@ -58,7 +58,7 @@ pub(crate) fn create_new_tab(
     tabular.next_tab_id += 1;
 
     let new_tab = models::structs::QueryTab {
-        mongo_row_keys: None,
+        mongo_find: None,
         id: tab_id,
         title,
         content: content.clone(),
@@ -10465,6 +10465,8 @@ pub(crate) fn execute_query_bypass_checks(tabular: &mut window_egui::Tabular, qu
         if let Some(tab) = tabular.query_tabs.get_mut(tabular.active_tab_index) {
             tab.results.clear();
             tab.active_result_index = 0;
+            // Kunci dokumen hasil find lama tidak boleh dipakai untuk grid baru.
+            tab.mongo_find = None;
         }
 
         // Split the script into statements (quote/comment aware). '#' starts
@@ -10488,8 +10490,21 @@ pub(crate) fn execute_query_bypass_checks(tabular: &mut window_egui::Tabular, qu
         } else {
             None
         };
+        let is_mongo = tabular
+            .connections
+            .iter()
+            .find(|c| c.id == Some(connection_id))
+            .is_some_and(|c| {
+                matches!(
+                    c.connection_type,
+                    crate::models::enums::DatabaseType::MongoDB
+                )
+            });
+        // MongoDB: satu perintah per objek JSON, persis yang dinilai
+        // `connection_safety::assess` (pemecah SQL tidak dipakai).
         let mut statements = match go_batches {
             Some(batches) => batches,
+            None if is_mongo => crate::data_transfer::mongo_source::split_mongo_commands(&query),
             None => connection::split_sql_statements(&query, hash_is_comment),
         };
 

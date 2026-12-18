@@ -33,7 +33,9 @@ command is one undo step.
 
 Open a collection from the sidebar, or choose **Database > New MongoDB Query**,
 to get a tab on that MongoDB database. A command is a JSON document; Run (Cmd
-Enter) sends the JSON object under the cursor, or the selection. Extended JSON
+Enter) sends the JSON object under the cursor, or the selection. A selection
+with several objects (separated by spaces, `;` or `,`) runs them one by one,
+and the Safety mode checks each of them. Extended JSON
 works everywhere, for example `{"_id": {"$oid": "..."}}`,
 `{"$numberLong": "5"}` or `{"$date": "2026-01-01T00:00:00Z"}`.
 
@@ -52,23 +54,29 @@ works everywhere, for example `{"_id": {"$oid": "..."}}`,
 - Results show as a grid: nested fields become columns such as `customer.name`,
   arrays and other values show as JSON. A find without `limit` stops at
   **Max rows per result** (Settings > Performance) and says the result was
-  truncated. Stop cancels a running query.
+  truncated. Stop cancels a running query. An aggregate that ends in `$out` or
+  `$merge` writes its output collection and shows a one-line result.
 - `update` needs operators such as `$set` (or a pipeline array);
   `replacement` must be a whole document without operators. Update, replace
   and delete need a `filter`; write `{}` to match every document.
 - **Safety mode** applies as for SQL: find, aggregate, count and distinct are
   reads, so a Read-only connection runs them; inserts, updates, replaces,
-  deletes and an aggregate with `$out` or `$merge` are writes. An update or
-  delete with an empty filter `{}` asks first on every mode except Read-only,
-  which blocks it.
+  deletes and an aggregate with `$out` or `$merge` (also inside `$facet`,
+  `$lookup` or `$unionWith`) are writes. An update, replace or delete with an
+  empty filter `{}` asks first on every mode except Read-only, which blocks it.
 - **Document editor**: in the result of a find, right-click a cell for **Edit
   Document…**, **Duplicate Document…** or **Delete Document…**, and the grid
   background for **Insert Document…**. Edit loads the whole document by its
   `_id` (also when `_id` is a string, number or UUID) and shows it as Extended
-  JSON. **Canonical** keeps every type; **Relaxed** is easier to read but saves
-  small `NumberLong` values as Int32. Changing `_id` is not allowed; duplicate
-  the document instead. Every save and delete passes the Safety mode, and the
-  query runs again afterwards. Aggregate results cannot be edited.
+  JSON. **Canonical** keeps every type; **Relaxed** is easier to read, and
+  switching modes without editing keeps the loaded types, but edits made in
+  Relaxed save small `NumberLong` values as Int32. Changing `_id` is not
+  allowed; duplicate the document instead. The row is found by its `_id`
+  cells, so the grid needs the `_id` column; when two documents show the same
+  `_id` text (for example the string "5" and the number 5) the editor refuses
+  instead of guessing. Every save and delete passes the Safety mode, and the
+  find runs again afterwards. Aggregate results, and tabs with several
+  results, cannot be edited.
 
 ## Guides
 

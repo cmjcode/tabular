@@ -24,8 +24,8 @@
   Extended JSON. The editor targets the exact `_id`, also when it is a string,
   number or UUID.
 - Safety mode now understands MongoDB: reads run on Read-only connections,
-  writes are confirmed or blocked like SQL, and an update or delete with an
-  empty filter asks first (Read-only blocks it).
+  writes are confirmed or blocked like SQL, and an update, replace or delete
+  with an empty filter asks first (Read-only blocks it).
 - Agents can read MongoDB: MCP `run_query` runs find, aggregate, count and
   distinct commands. Writes from agents are refused, and `tabular query`
   does not run MongoDB yet.

@@ -613,3 +613,38 @@ async fn find_without_limit_uses_max_rows() {
     assert_eq!(find.row_keys.map(|k| k.len()), Some(100));
     mongo_drop(&client, &coll).await;
 }
+
+#[tokio::test]
+async fn aggregate_with_out_writes_the_target() {
+    let Some((client, coll)) = mongo_fixture("mongo_out").await else {
+        return;
+    };
+    let target = format!("{coll}_out");
+    mongo_run(
+        &client,
+        &format!(
+            r#"{{"op":"insertMany","collection":"{coll}","documents":[{{"s":"open"}},{{"s":"open"}},{{"s":"done"}}]}}"#
+        ),
+        100,
+    )
+    .await;
+    // Tanpa `$limit` tambahan: server menolak stage setelah `$out`.
+    let out = mongo_run(
+        &client,
+        &format!(
+            r#"{{"collection":"{coll}","pipeline":[{{"$match":{{"s":"open"}}}},{{"$out":"{target}"}}]}}"#
+        ),
+        1,
+    )
+    .await;
+    assert_eq!(out.table.headers, vec!["Result".to_string()]);
+    let count = mongo_run(
+        &client,
+        &format!(r#"{{"op":"count","collection":"{target}"}}"#),
+        100,
+    )
+    .await;
+    assert_eq!(count.table.value(0, 0), Some("2"));
+    mongo_drop(&client, &target).await;
+    mongo_drop(&client, &coll).await;
+}

@@ -529,9 +529,15 @@ pub fn classify_query(db_type: &DatabaseType, text: &str) -> Vec<(String, Statem
             .filter(|l| !l.is_empty())
             .map(|l| (l.to_string(), classify_redis_command(l)))
             .collect(),
-        DatabaseType::MongoDB => {
-            vec![(text.trim().to_string(), classify_mongo_command(text))]
-        }
+        // Satu entri per objek JSON tingkat atas, sama dengan yang dijalankan
+        // editor (`mongo_source::split_mongo_commands`).
+        DatabaseType::MongoDB => crate::data_transfer::mongo_source::split_mongo_commands(text)
+            .into_iter()
+            .map(|cmd| {
+                let kind = classify_mongo_command(&cmd);
+                (cmd, kind)
+            })
+            .collect(),
         DatabaseType::ApiHttp => {
             vec![(text.trim().to_string(), StatementKind::Unknown)]
         }
@@ -788,6 +794,16 @@ mod mongo_tests {
             classify_query(&DatabaseType::MongoDB, text),
             vec![(text.to_string(), StatementKind::Write)]
         );
+    }
+
+    #[test]
+    fn mongo_batch_is_classified_per_command() {
+        let text =
+            r#"{"op":"deleteMany","collection":"o","filter":{}}; {"op":"count","collection":"o"}"#;
+        let parts = classify_query(&DatabaseType::MongoDB, text);
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert_eq!(parts[0].1, StatementKind::Write);
+        assert_eq!(parts[1].1, StatementKind::Read);
     }
 
     #[test]

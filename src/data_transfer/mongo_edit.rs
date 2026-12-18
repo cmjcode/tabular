@@ -4,7 +4,7 @@
 
 use mongodb::bson::{Bson, Document, doc};
 
-use super::mongo_source::{MongoCommand, UpdateSpec, cell_text, parse_id_key};
+use super::mongo_source::{MongoCommand, UpdateSpec, id_cells, parse_id_key};
 
 /// Bentuk Extended JSON di editor. `Canonical` mempertahankan semua tipe
 /// (mis. `NumberLong` kecil); `Relaxed` lebih mudah dibaca.
@@ -60,13 +60,15 @@ pub async fn find_by_id(
 pub fn replace_command(
     collection: &str,
     row_key: &str,
-    edited: Document,
+    mut edited: Document,
 ) -> Result<MongoCommand, String> {
     let id = parse_id_key(row_key)?;
-    if let Some(new_id) = edited.get("_id")
-        && *new_id != id
-    {
-        return Err("Changing _id is not allowed; duplicate the document instead".to_string());
+    if let Some(new_id) = edited.get("_id") {
+        if !same_id(new_id, &id) {
+            return Err("Changing _id is not allowed; duplicate the document instead".to_string());
+        }
+        // Tipe asli dipertahankan (NumberLong tetap NumberLong).
+        edited.insert("_id", id.clone());
     }
     Ok(MongoCommand::Replace {
         collection: collection.to_string(),
@@ -170,41 +172,60 @@ pub fn command_text(cmd: &MongoCommand) -> String {
     Value::Object(m).to_string()
 }
 
-/// `row_key` untuk baris grid. Grid bisa diurutkan ulang di memori, jadi
-/// baris dicocokkan lewat teks kolom `_id` (bila ada) terhadap `row_keys`;
-/// `row_hint` (indeks baris di hasil asli) hanya dipakai bila teks itu
-/// cocok dengan lebih dari satu kunci atau kolom `_id` tidak ada dan grid
-/// belum diurutkan. `None` = tidak bisa dipastikan.
-pub fn row_key_for(
-    row_keys: &[String],
-    id_text: Option<&str>,
-    row_hint: usize,
-    reordered: bool,
-) -> Option<String> {
-    match id_text {
-        Some(text) => {
-            let matches: Vec<usize> = row_keys
+/// `row_key` untuk satu baris grid, dari sel `_id` / `_id.*` baris itu
+/// sendiri (grid bisa diurutkan di memori, jadi indeks baris tidak dipakai).
+/// `None` bila tidak ada kolom `_id`, tidak ada kunci yang cocok, atau lebih
+/// dari satu kunci cocok (mis. string "5" dan angka 5): menolak, bukan menebak.
+pub fn row_key_for(row_keys: &[String], headers: &[String], row: &[String]) -> Option<String> {
+    use crate::models::structs::is_null_cell;
+    let id_cols: Vec<usize> = headers
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| *h == "_id" || h.starts_with("_id."))
+        .map(|(i, _)| i)
+        .collect();
+    if id_cols.is_empty() {
+        return None;
+    }
+    let mut found: Option<&String> = None;
+    for key in row_keys {
+        let Ok(id) = parse_id_key(key) else {
+            continue;
+        };
+        let expected = id_cells(&id);
+        // Setiap sel _id yang diharapkan ada di grid…
+        let all_shown = expected
+            .iter()
+            .all(|(name, _)| headers.iter().any(|h| h == name));
+        // …dan setiap kolom _id di grid berisi nilai kunci ini (NULL bila
+        // kunci tidak punya field itu).
+        let same = id_cols.iter().all(|&c| {
+            let want = expected
                 .iter()
-                .enumerate()
-                .filter(|(_, key)| {
-                    parse_id_key(key)
-                        .ok()
-                        .and_then(|id| cell_text(&id))
-                        .as_deref()
-                        == Some(text)
-                })
-                .map(|(i, _)| i)
-                .collect();
-            match matches.as_slice() {
-                [] => None,
-                [one] => Some(row_keys[*one].clone()),
-                many => {
-                    (!reordered && many.contains(&row_hint)).then(|| row_keys[row_hint].clone())
-                }
+                .find(|(name, _)| *name == headers[c])
+                .and_then(|(_, v)| v.as_deref());
+            match (row.get(c).map(String::as_str), want) {
+                (Some(cell), Some(want)) => !is_null_cell(cell) && cell == want,
+                (Some(cell), None) => is_null_cell(cell),
+                (None, _) => false,
             }
+        });
+        if all_shown && same {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(key);
         }
-        None if reordered => None,
-        None => row_keys.get(row_hint).cloned(),
+    }
+    found.cloned()
+}
+
+/// `_id` sama secara nilai: Int32 dan Int64 dengan angka sama dianggap sama
+/// (mode Relaxed menulis NumberLong kecil sebagai angka biasa).
+fn same_id(a: &Bson, b: &Bson) -> bool {
+    match (a, b) {
+        (Bson::Int32(x), Bson::Int64(y)) | (Bson::Int64(y), Bson::Int32(x)) => i64::from(*x) == *y,
+        _ => a == b,
     }
 }
 
@@ -273,9 +294,9 @@ mod tests {
             e,
             "Changing _id is not allowed; duplicate the document instead"
         );
-        // Tipe berbeda (Int32 vs Int64) juga dianggap berubah.
+        // Nilai sama dengan tipe berbeda (string vs angka) tetap berubah.
         let key = id_key(&doc! {"_id": 5_i64}).unwrap();
-        assert!(replace_command("orders", &key, doc! {"_id": 5_i32}).is_err());
+        assert!(replace_command("orders", &key, doc! {"_id": "5"}).is_err());
     }
 
     #[test]
@@ -327,31 +348,74 @@ mod tests {
         assert!(ejson_to_document("[1, 2]").unwrap_err().contains("object"));
     }
 
+    fn keys(ids: Vec<Bson>) -> Vec<String> {
+        ids.into_iter()
+            .map(|id| id_key(&doc! {"_id": id}).unwrap())
+            .collect()
+    }
+
+    fn cells(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+
     #[test]
-    fn row_key_matches_sorted_grid() {
-        let keys: Vec<String> = [
-            Bson::String("b".into()),
-            Bson::String("a".into()),
-            Bson::Int32(5),
-            Bson::String("5".into()),
-        ]
-        .into_iter()
-        .map(|id| id_key(&doc! {"_id": id}).unwrap())
-        .collect();
-        // Grid diurutkan: baris pertama sekarang "a" (aslinya indeks 1).
+    fn row_key_comes_from_the_row_not_its_position() {
+        let keys = keys(vec![Bson::String("b".into()), Bson::String("a".into())]);
+        let headers = cells(&["_id", "n"]);
+        // Grid diurutkan ulang (dan status sort global sudah di-reset): baris
+        // 0 sekarang "a", padahal kunci 0 = "b".
         assert_eq!(
-            row_key_for(&keys, Some("a"), 0, true),
+            row_key_for(&keys, &headers, &cells(&["a", "1"])),
             Some(keys[1].clone())
         );
-        // "5" cocok dengan dua kunci: hint memutuskan bila belum diurutkan.
         assert_eq!(
-            row_key_for(&keys, Some("5"), 3, false),
-            Some(keys[3].clone())
+            row_key_for(&keys, &headers, &cells(&["b", "2"])),
+            Some(keys[0].clone())
         );
-        assert_eq!(row_key_for(&keys, Some("5"), 3, true), None);
-        // Tanpa kolom _id: hanya hint, dan hanya bila urutan asli.
-        assert_eq!(row_key_for(&keys, None, 2, false), Some(keys[2].clone()));
-        assert_eq!(row_key_for(&keys, None, 2, true), None);
-        assert_eq!(row_key_for(&keys, Some("zzz"), 0, false), None);
+        assert_eq!(row_key_for(&keys, &headers, &cells(&["zzz", "2"])), None);
+        // Tanpa kolom _id (projection): tidak bisa dipastikan.
+        assert_eq!(row_key_for(&keys, &cells(&["n"]), &cells(&["1"])), None);
+    }
+
+    #[test]
+    fn ambiguous_id_text_is_refused() {
+        let keys = keys(vec![Bson::Int32(5), Bson::String("5".into())]);
+        assert_eq!(row_key_for(&keys, &cells(&["_id"]), &cells(&["5"])), None);
+    }
+
+    #[test]
+    fn sub_document_id_matches_flattened_cells() {
+        let keys = keys(vec![
+            Bson::Document(doc! {"b": 1, "a": 2}),
+            Bson::Document(doc! {"b": 1, "a": 3}),
+            Bson::Document(doc! {"b": 1}),
+        ]);
+        let headers = cells(&["_id.b", "_id.a", "n"]);
+        assert_eq!(
+            row_key_for(&keys, &headers, &cells(&["1", "3", "x"])),
+            Some(keys[1].clone())
+        );
+        let null = crate::models::structs::NULL_CELL;
+        assert_eq!(
+            row_key_for(&keys, &headers, &cells(&["1", null, "x"])),
+            Some(keys[2].clone())
+        );
+    }
+
+    #[test]
+    fn relaxed_int32_id_is_not_a_changed_id() {
+        // Relaxed menulis NumberLong kecil sebagai angka biasa → Int32.
+        let key = id_key(&doc! {"_id": 5_i64}).unwrap();
+        let cmd = replace_command("orders", &key, doc! {"_id": 5_i32, "n": 1}).unwrap();
+        assert_eq!(
+            cmd,
+            MongoCommand::Replace {
+                collection: "orders".into(),
+                filter: doc! {"_id": 5_i64},
+                replacement: doc! {"_id": 5_i64, "n": 1},
+                upsert: false,
+            }
+        );
+        assert!(replace_command("orders", &key, doc! {"_id": 6_i32}).is_err());
     }
 }

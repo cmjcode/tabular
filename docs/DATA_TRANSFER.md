@@ -346,7 +346,8 @@ A MongoDB query is JSON with a `collection` and either a `find` part or a pipeli
 
 An `"op"` field is accepted when it is `"find"` or `"aggregate"`; comparisons are read-only,
 so any other op (insert, update, delete, count, distinct) is refused with "Only find and
-aggregate are allowed here". The editor accepts the same format plus those other commands
+aggregate are allowed here", and so is a pipeline with a `$out` or `$merge` stage at any
+depth. The editor accepts the same format plus those other commands
 (see the User Guide, "MongoDB queries").
 
 Extended JSON works in filters, for example `{"_id": {"$oid": "..."}}` or

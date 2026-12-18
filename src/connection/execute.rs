@@ -673,7 +673,7 @@ pub(crate) fn send_and_wake(
 fn skipped_statement_message(job: &QueryJob) -> QueryResultMessage {
     let message = "Skipped: a previous statement in this batch failed".to_string();
     QueryResultMessage {
-        row_keys: None,
+        mongo_find: None,
         job_id: job.job_id,
         tab_id: job.tab_id,
         connection_id: job.options.connection_id,
@@ -728,7 +728,7 @@ async fn execute_query_job_all_in(
     )
     .await;
     let message_for = |headers: Vec<String>, rows: Vec<Vec<String>>| QueryResultMessage {
-        row_keys: None,
+        mongo_find: None,
         job_id: job.job_id,
         tab_id: job.tab_id,
         connection_id: job.options.connection_id,
@@ -851,7 +851,7 @@ async fn execute_query_job_in(
 
     match outcome {
         Ok(output) => QueryResultMessage {
-            row_keys: output.row_keys,
+            mongo_find: output.mongo_find,
             job_id: job.job_id,
             tab_id,
             connection_id,
@@ -883,7 +883,7 @@ async fn execute_query_job_in(
             }
             let (message, error_location) = describe_execution_error(err, &job.options);
             QueryResultMessage {
-                row_keys: None,
+                mongo_find: None,
                 job_id: job.job_id,
                 tab_id,
                 connection_id,
@@ -1668,7 +1668,7 @@ async fn execute_mysql_query_job(
                 );
             }
             return Ok(QueryJobOutput {
-                row_keys: None,
+                mongo_find: None,
                 headers: final_headers,
                 rows: final_data,
                 ast_debug_sql,
@@ -1949,7 +1949,7 @@ async fn execute_postgres_query_job(
     batch_connection.postgres = Some(conn);
 
     Ok(QueryJobOutput {
-        row_keys: None,
+        mongo_find: None,
         headers: final_headers,
         rows: final_data,
         ast_debug_sql,
@@ -1984,7 +1984,7 @@ async fn execute_plugin_query_job(
     });
 
     let mut output = QueryJobOutput {
-        row_keys: None,
+        mongo_find: None,
         headers: Vec::new(),
         rows: Vec::new(),
         ast_debug_sql: None,
@@ -2257,7 +2257,7 @@ async fn execute_sqlite_query_job(
     batch_connection.sqlite = Some(conn);
 
     Ok(QueryJobOutput {
-        row_keys: None,
+        mongo_find: None,
         headers: final_headers,
         rows: final_data,
         ast_debug_sql,
@@ -2423,7 +2423,7 @@ async fn execute_redis_query_job(
             .await
             {
                 Ok(Ok(Some(value))) => Ok(QueryJobOutput {
-                    row_keys: None,
+                    mongo_find: None,
                     headers: vec!["Key".to_string(), "Value".to_string()],
                     rows: vec![vec![parts[1].to_string(), value]],
                     ast_debug_sql: None,
@@ -2433,7 +2433,7 @@ async fn execute_redis_query_job(
                     truncated: false,
                 }),
                 Ok(Ok(None)) => Ok(QueryJobOutput {
-                    row_keys: None,
+                    mongo_find: None,
                     headers: vec!["Key".to_string(), "Value".to_string()],
                     rows: vec![vec![
                         parts[1].to_string(),
@@ -2468,7 +2468,7 @@ async fn execute_redis_query_job(
                 Ok(Ok((keys, truncated))) => {
                     let table_data: Vec<Vec<String>> = keys.into_iter().map(|k| vec![k]).collect();
                     Ok(QueryJobOutput {
-                        row_keys: None,
+                        mongo_find: None,
                         headers: vec!["Key".to_string()],
                         rows: table_data,
                         ast_debug_sql: None,
@@ -2576,7 +2576,7 @@ async fn execute_redis_query_job(
                         }
                     }
                     Ok(QueryJobOutput {
-                        row_keys: None,
+                        mongo_find: None,
                         headers: vec!["Type".to_string(), "Value".to_string()],
                         rows: table_data,
                         ast_debug_sql: None,
@@ -2611,7 +2611,7 @@ async fn execute_redis_query_job(
                         }
                     }
                     Ok(QueryJobOutput {
-                        row_keys: None,
+                        mongo_find: None,
                         headers: vec!["Property".to_string(), "Value".to_string()],
                         rows: table_data,
                         ast_debug_sql: None,
@@ -2653,7 +2653,7 @@ async fn execute_redis_query_job(
                         ]);
                     }
                     Ok(QueryJobOutput {
-                        row_keys: None,
+                        mongo_find: None,
                         headers: vec!["Field".to_string(), "Value".to_string()],
                         rows: table_data,
                         ast_debug_sql: None,
@@ -2724,7 +2724,7 @@ async fn execute_mssql_query_job(
         .await
         {
             Ok(affected) => Ok(QueryJobOutput {
-                row_keys: None,
+                mongo_find: None,
                 headers: Vec::new(),
                 rows: Vec::new(),
                 ast_debug_sql: None,
@@ -2749,7 +2749,7 @@ async fn execute_mssql_query_job(
     .await
     {
         Ok((headers, rows, truncated)) => Ok(QueryJobOutput {
-            row_keys: None,
+            mongo_find: None,
             headers,
             rows,
             ast_debug_sql: None,
@@ -2827,7 +2827,12 @@ async fn execute_mongodb_query_job(
         column_metadata: None,
         affected_rows: out.affected,
         truncated: out.truncated,
-        row_keys: out.row_keys,
+        mongo_find: out.row_keys.map(|keys| mongo_source::MongoFindSource {
+            database: database.clone(),
+            collection: cmd.collection().to_string(),
+            find_text: options.query.trim().to_string(),
+            keys,
+        }),
     })
 }
 

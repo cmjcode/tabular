@@ -533,7 +533,7 @@ pub(crate) fn open_query_file(
     let tab_id = tabular.next_tab_id;
     tabular.next_tab_id += 1;
     let new_tab = models::structs::QueryTab {
-        mongo_row_keys: None,
+        mongo_find: None,
         id: tab_id,
         title: filename,
         content: content.clone(),

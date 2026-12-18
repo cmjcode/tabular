@@ -149,7 +149,13 @@ pub fn parse_mongo_query(text: &str) -> Result<MongoQuery, String> {
         return Err("Only find and aggregate are allowed here".to_string());
     }
     let collection = take_collection(&mut map)?;
-    query_from_map(collection, &mut map)
+    let query = query_from_map(collection, &mut map)?;
+    // Perbandingan hanya membaca: pipeline yang menulis (`$out`/`$merge`,
+    // juga di dalam `$facet`/`$lookup`/`$unionWith`) ditolak.
+    if pipeline_writes(query.pipeline.as_deref().unwrap_or_default()) {
+        return Err("Only find and aggregate are allowed here".to_string());
+    }
+    Ok(query)
 }
 
 /// Bentuk `update`: dokumen operator (`$set`, …) atau pipeline update.
@@ -229,21 +235,19 @@ impl MongoCommand {
             MongoCommand::Find { .. }
             | MongoCommand::Count { .. }
             | MongoCommand::Distinct { .. } => false,
-            MongoCommand::Aggregate { query } => query
-                .pipeline
-                .iter()
-                .flatten()
-                .any(|stage| stage.keys().any(|k| k == "$out" || k == "$merge")),
+            MongoCommand::Aggregate { query } => {
+                pipeline_writes(query.pipeline.as_deref().unwrap_or_default())
+            }
             _ => true,
         }
     }
 
-    /// Update/delete dengan filter `{}`: kena semua dokumen.
+    /// Update/replace/delete dengan filter `{}`: kena semua (atau sembarang) dokumen.
     pub fn has_empty_filter(&self) -> bool {
         match self {
-            MongoCommand::Update { filter, .. } | MongoCommand::Delete { filter, .. } => {
-                filter.is_empty()
-            }
+            MongoCommand::Update { filter, .. }
+            | MongoCommand::Replace { filter, .. }
+            | MongoCommand::Delete { filter, .. } => filter.is_empty(),
             _ => false,
         }
     }
@@ -263,6 +267,35 @@ impl MongoCommand {
             MongoCommand::Delete { many: true, .. } => "deleteMany",
         }
     }
+}
+
+/// Pipeline menulis data bila ada stage `$out`/`$merge` di level mana pun
+/// (termasuk di dalam `$facet`, `$lookup` dan `$unionWith`).
+pub fn pipeline_writes(pipeline: &[Document]) -> bool {
+    fn doc_writes(d: &Document) -> bool {
+        d.iter()
+            .any(|(k, v)| k == "$out" || k == "$merge" || value_writes(v))
+    }
+    fn value_writes(v: &Bson) -> bool {
+        match v {
+            Bson::Document(d) => doc_writes(d),
+            Bson::Array(items) => items.iter().any(value_writes),
+            _ => false,
+        }
+    }
+    pipeline.iter().any(doc_writes)
+}
+
+/// Sumber hasil find di grid: semua dari job yang menghasilkannya, agar
+/// editor dokumen tidak mencampur kunci satu query dengan koleksi query lain.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MongoFindSource {
+    pub database: String,
+    pub collection: String,
+    /// Teks find yang menghasilkan grid (dijalankan ulang setelah simpan).
+    pub find_text: String,
+    /// `_id` tiap dokumen sebagai Extended JSON kanonik (lihat [`id_key`]).
+    pub keys: Vec<String>,
 }
 
 /// Baca perintah editor (semua op). Extended JSON didukung di semua dokumen.
@@ -495,6 +528,18 @@ pub async fn fetch(
     Ok((flatten_documents(&docs), truncated))
 }
 
+/// Stage yang dikirim untuk aggregate: pipeline user plus `$limit` baris.
+pub(crate) fn aggregate_pipeline(query: &MongoQuery, effective: Option<u64>) -> Vec<Document> {
+    let mut stages = query.pipeline.clone().unwrap_or_default();
+    // `$out`/`$merge` wajib stage terakhir: `$limit` sesudahnya ditolak server.
+    if let Some(n) = effective
+        && !pipeline_writes(&stages)
+    {
+        stages.push(doc! { "$limit": i64::try_from(n).unwrap_or(i64::MAX) });
+    }
+    stages
+}
+
 /// Dokumen hasil query (find dengan `skip` opsional, atau pipeline).
 async fn fetch_documents(
     client: &mongodb::Client,
@@ -519,13 +564,7 @@ async fn fetch_documents(
     };
     let as_i64 = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
     let mut cursor = match &query.pipeline {
-        Some(pipeline) => {
-            let mut stages = pipeline.clone();
-            if let Some(n) = effective {
-                stages.push(doc! { "$limit": as_i64(n) });
-            }
-            coll.aggregate(stages).await
-        }
+        Some(_) => coll.aggregate(aggregate_pipeline(query, effective)).await,
         None => {
             let mut find = coll.find(query.filter.clone());
             if let Some(p) = &query.projection {
@@ -579,8 +618,49 @@ pub struct CommandOutput {
 /// kursor), untuk Run tanpa seleksi di tab MongoDB yang berisi beberapa
 /// perintah. `None` bila teks tidak berisi objek.
 pub fn command_at_cursor(text: &str, cursor: usize) -> Option<&str> {
-    // Rentang objek tingkat atas; string JSON dilewati agar `{`/`}` di
-    // dalamnya tidak terhitung.
+    let spans = object_spans(text);
+    let cursor = cursor.min(text.len());
+    spans
+        .iter()
+        .find(|(s, e)| cursor >= *s && cursor <= *e)
+        .or_else(|| spans.iter().rev().find(|(_, e)| *e <= cursor))
+        .or_else(|| spans.first())
+        .map(|(s, e)| &text[*s..*e])
+}
+
+/// Pecah teks tab MongoDB menjadi perintah: satu per objek JSON tingkat
+/// atas. Pemecah SQL tidak dipakai (`;` di dalam string JSON bukan batas).
+/// Bila di luar objek ada teks selain spasi, `;` atau `,`, seluruh teks
+/// menjadi satu perintah (yang lalu gagal dibaca, bukan dijalankan sebagian).
+pub fn split_mongo_commands(text: &str) -> Vec<String> {
+    let whole = text.trim();
+    if whole.is_empty() {
+        return Vec::new();
+    }
+    let spans = object_spans(text);
+    let separator = |gap: &str| {
+        gap.chars()
+            .all(|c| c.is_whitespace() || c == ';' || c == ',')
+    };
+    let mut last = 0;
+    let mut clean = !spans.is_empty();
+    for (start, end) in &spans {
+        clean &= separator(&text[last..*start]);
+        last = *end;
+    }
+    clean &= separator(&text[last..]);
+    if !clean {
+        return vec![whole.to_string()];
+    }
+    spans
+        .iter()
+        .map(|(s, e)| text[*s..*e].to_string())
+        .collect()
+}
+
+/// Rentang objek JSON tingkat atas; string JSON dilewati agar `{`/`}` di
+/// dalamnya tidak terhitung. Objek yang belum ditutup berakhir di akhir teks.
+fn object_spans(text: &str) -> Vec<(usize, usize)> {
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut depth = 0usize;
     let mut start = 0usize;
@@ -617,19 +697,21 @@ pub fn command_at_cursor(text: &str, cursor: usize) -> Option<&str> {
     if depth > 0 {
         spans.push((start, text.len()));
     }
-    let cursor = cursor.min(text.len());
     spans
-        .iter()
-        .find(|(s, e)| cursor >= *s && cursor <= *e)
-        .or_else(|| spans.iter().rev().find(|(_, e)| *e <= cursor))
-        .or_else(|| spans.first())
-        .map(|(s, e)| &text[*s..*e])
 }
 
 /// `_id` dokumen sebagai Extended JSON kanonik.
 pub fn id_key(doc: &Document) -> Option<String> {
     doc.get("_id")
         .map(|id| id.clone().into_canonical_extjson().to_string())
+}
+
+/// Sel grid untuk sebuah `_id`: kolom `_id`, atau `_id.<field>` untuk
+/// `_id` berupa sub-dokumen (sama dengan [`flatten_documents`]).
+pub fn id_cells(id: &Bson) -> Vec<(String, Option<String>)> {
+    let mut out = Vec::new();
+    walk("", &doc! {"_id": id.clone()}, &mut out);
+    out
 }
 
 /// Kebalikan [`id_key`].
@@ -684,6 +766,28 @@ pub async fn run_command(
                 row_keys,
                 truncated,
                 affected: None,
+            })
+        }
+        MongoCommand::Aggregate { query } if cmd.is_write() => {
+            // `$out`/`$merge`: hasilnya ditulis server; kursor dihabiskan
+            // tanpa `$limit` (lihat [`aggregate_pipeline`]).
+            let mut cursor = coll
+                .aggregate(aggregate_pipeline(query, None))
+                .await
+                .map_err(err)?;
+            while cursor.try_next().await.map_err(err)?.is_some() {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Cancelled".to_string());
+                }
+            }
+            Ok(CommandOutput {
+                table: TableData::from_cells(
+                    vec!["Result".to_string()],
+                    vec![vec![Some(
+                        "Aggregate finished; its $out/$merge stage wrote the output".to_string(),
+                    )]],
+                ),
+                ..Default::default()
             })
         }
         MongoCommand::Aggregate { query } => {
@@ -916,6 +1020,8 @@ mod tests {
             Bson::Double(1.5),
             Bson::Binary(mongodb::bson::Binary::from_uuid(uuid)),
             Bson::Document(doc! {"a": 1, "b": "x"}),
+            // Urutan field _id majemuk harus tetap (MongoDB membandingkan urutan).
+            Bson::Document(doc! {"b": 1, "a": 2}),
         ];
         for id in ids {
             let d = doc! {"_id": id.clone(), "x": 1};
@@ -926,6 +1032,11 @@ mod tests {
         assert_ne!(id_key(&doc! {"_id": 5_i64}), id_key(&doc! {"_id": 5_i32}));
         assert_eq!(id_key(&doc! {"x": 1}), None);
         assert!(parse_id_key("not json").is_err());
+        let key = id_key(&doc! {"_id": {"b": 1, "a": 2}}).unwrap();
+        assert!(
+            key.find("\"b\"").unwrap() < key.find("\"a\"").unwrap(),
+            "{key}"
+        );
     }
 
     #[test]
@@ -1104,5 +1215,79 @@ mod tests {
                 .unwrap();
         assert!(merge.is_write());
         assert!(!merge.has_empty_filter());
+    }
+
+    #[test]
+    fn nested_out_and_merge_are_writes() {
+        for text in [
+            r#"{"collection":"o","pipeline":[{"$facet":{"a":[{"$out":"x"}]}}]}"#,
+            r#"{"collection":"o","pipeline":[{"$lookup":{"from":"p","as":"j","pipeline":[{"$merge":{"into":"x"}}]}}]}"#,
+            r#"{"collection":"o","pipeline":[{"$unionWith":{"coll":"p","pipeline":[{"$out":"x"}]}}]}"#,
+        ] {
+            assert!(parse_mongo_command(text).unwrap().is_write(), "{text}");
+        }
+        let read = parse_mongo_command(
+            r#"{"collection":"o","pipeline":[{"$lookup":{"from":"p","as":"j","pipeline":[{"$match":{}}]}}]}"#,
+        )
+        .unwrap();
+        assert!(!read.is_write());
+    }
+
+    #[test]
+    fn compare_queries_reject_out_and_merge() {
+        for text in [
+            r#"{"collection":"o","pipeline":[{"$out":"x"}]}"#,
+            r#"{"op":"aggregate","collection":"o","pipeline":[{"$merge":{"into":"x"}}]}"#,
+            r#"{"collection":"o","pipeline":[{"$facet":{"a":[{"$out":"x"}]}}]}"#,
+        ] {
+            assert_eq!(
+                parse_mongo_query(text).unwrap_err(),
+                "Only find and aggregate are allowed here",
+                "{text}"
+            );
+        }
+        assert!(parse_mongo_query(r#"{"collection":"o","pipeline":[{"$match":{}}]}"#).is_ok());
+    }
+
+    #[test]
+    fn write_aggregate_gets_no_row_limit() {
+        let MongoCommand::Aggregate { query } =
+            parse_mongo_command(r#"{"collection":"o","pipeline":[{"$match":{}},{"$out":"x"}]}"#)
+                .unwrap()
+        else {
+            panic!("aggregate");
+        };
+        let stages = aggregate_pipeline(&query, Some(101));
+        assert_eq!(stages.last().unwrap(), &doc! {"$out": "x"});
+        assert_eq!(stages.len(), 2);
+        let MongoCommand::Aggregate { query } =
+            parse_mongo_command(r#"{"collection":"o","pipeline":[{"$match":{}}]}"#).unwrap()
+        else {
+            panic!("aggregate");
+        };
+        let stages = aggregate_pipeline(&query, Some(101));
+        assert_eq!(stages.last().unwrap(), &doc! {"$limit": 101_i64});
+    }
+
+    #[test]
+    fn replace_with_empty_filter_is_flagged() {
+        let cmd = parse_mongo_command(
+            r#"{"op":"replaceOne","collection":"o","filter":{},"replacement":{"a":1}}"#,
+        )
+        .unwrap();
+        assert!(cmd.has_empty_filter());
+    }
+
+    #[test]
+    fn split_mongo_commands_by_top_level_object() {
+        let text = r#"{"op":"deleteMany","collection":"o","filter":{}}; {"op":"count","collection":"o","filter":{"s":"a;b"}}"#;
+        let parts = split_mongo_commands(text);
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert!(parts[0].contains("deleteMany"));
+        assert!(parts[1].contains("a;b"), "semicolon inside a string stays");
+        assert_eq!(split_mongo_commands("  \n ").len(), 0);
+        // Teks asing di antara objek: satu perintah utuh, gagal dibaca.
+        let odd = r#"{"collection":"o"} db.x {"collection":"p"}"#;
+        assert_eq!(split_mongo_commands(odd), vec![odd.to_string()]);
     }
 }

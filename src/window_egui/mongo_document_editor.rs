@@ -3,7 +3,7 @@
 //! (bukan dari teks grid yang diratakan), setiap tulisan dinilai
 //! `connection_safety::assess`, lalu query tab dijalankan ulang.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use eframe::egui;
 
@@ -14,6 +14,7 @@ use crate::data_transfer::mongo_edit::{self, EjsonMode};
 use crate::data_transfer::mongo_source::{self, MongoCommand};
 use crate::models::enums::{DatabasePool, DatabaseType};
 use egui_icons::icons as i;
+use mongodb::bson::Document;
 
 /// Tindakan dari menu grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +34,13 @@ pub(crate) struct MongoTabTarget {
     pub collection: String,
 }
 
+/// Nomor editor berikutnya: hasil muat/simpan hanya berlaku untuk editor
+/// yang memulainya.
+static NEXT_EDITOR_ID: AtomicU64 = AtomicU64::new(1);
+
 pub(crate) struct MongoDocEditor {
+    /// Identitas editor ini (lihat [`NEXT_EDITOR_ID`]).
+    pub id: u64,
     pub tab_id: usize,
     pub connection_id: i64,
     pub database: String,
@@ -41,6 +48,11 @@ pub(crate) struct MongoDocEditor {
     /// `_id` dokumen yang diedit; `None` = dokumen baru (insert/duplicate).
     pub row_key: Option<String>,
     pub text: String,
+    /// Dokumen yang dimuat dari server: sumber kebenaran selama teks belum
+    /// diubah (ganti mode tidak boleh menurunkan NumberLong jadi Int32).
+    pub loaded: Option<Document>,
+    /// Teks terakhir yang dirender dari `loaded`; sama dengan `text` = belum diubah.
+    pub rendered: String,
     pub mode: EjsonMode,
     pub error: Option<String>,
     pub saving: bool,
@@ -71,61 +83,34 @@ pub(crate) fn mongo_tab_target(t: &Tabular) -> Result<MongoTabTarget, String> {
     if conn.connection_type != DatabaseType::MongoDB {
         return Err("Documents can only be edited on a MongoDB connection".to_string());
     }
-    let database = tab
-        .database_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|d| !d.is_empty())
-        .unwrap_or(conn.database.trim())
-        .to_string();
-    if database.is_empty() {
-        return Err("Select a database for this MongoDB tab".to_string());
+    let find = tab
+        .mongo_find
+        .as_ref()
+        .ok_or("Documents can only be edited from a find result, not an aggregate or command")?;
+    // Beberapa hasil di tab (beberapa perintah): grid yang tampil belum tentu
+    // hasil find yang kuncinya tersimpan.
+    if tab.results.len() > 1 {
+        return Err("Run a single find to edit its documents".to_string());
     }
-    let source = if tab.last_executed_sql.trim().is_empty() {
-        tab.content.as_str()
-    } else {
-        tab.last_executed_sql.as_str()
-    };
-    let collection = match mongo_source::parse_mongo_command(source) {
-        Ok(cmd @ MongoCommand::Find { .. }) => cmd.collection().to_string(),
-        Ok(_) => {
-            return Err(
-                "Documents can only be edited from a find result, not an aggregate or command"
-                    .to_string(),
-            );
-        }
-        Err(e) => return Err(e),
-    };
     Ok(MongoTabTarget {
         tab_id: tab.id,
         connection_id,
-        database,
-        collection,
+        database: find.database.clone(),
+        collection: find.collection.clone(),
     })
 }
 
-/// `_id` baris `row` (indeks halaman grid) tab aktif.
+/// `_id` baris `row` (indeks halaman grid) tab aktif, dari sel `_id` baris
+/// itu sendiri.
 pub(crate) fn row_key_at(t: &Tabular, row: usize) -> Option<String> {
-    let keys = t
-        .query_tabs
-        .get(t.active_tab_index)?
-        .mongo_row_keys
-        .as_ref()?;
-    let id_col = t.current_table_headers.iter().position(|h| h == "_id");
-    let id_text = id_col
-        .and_then(|c| t.current_table_data.get(row)?.get(c))
-        .map(String::as_str)
-        .filter(|v| !crate::data_table::grid_model::is_null_cell(v));
-    let hint = t.current_page.saturating_mul(t.page_size) + row;
-    mongo_edit::row_key_for(keys, id_text, hint, t.sort_column.is_some())
+    let find = t.query_tabs.get(t.active_tab_index)?.mongo_find.as_ref()?;
+    let cells = t.current_table_data.get(row)?;
+    mongo_edit::row_key_for(&find.keys, &t.current_table_headers, cells)
 }
 
 /// Bisakah menu dokumen ditampilkan untuk tab aktif?
 pub(crate) fn menu_available(t: &Tabular) -> bool {
-    t.query_tabs
-        .get(t.active_tab_index)
-        .is_some_and(|tab| tab.mongo_row_keys.is_some())
-        && mongo_tab_target(t).is_ok()
+    mongo_tab_target(t).is_ok()
 }
 
 /// Mulai tindakan dari menu grid. `row` = indeks baris halaman grid.
@@ -179,6 +164,7 @@ pub(crate) fn start(t: &mut Tabular, action: MongoDocAction, row: Option<usize>)
         String::new(),
     );
     editor.loading = true;
+    let editor_id = editor.id;
     t.mongo_doc_editor = Some(editor);
     let source = t.pool_source(target.connection_id);
     let (database, collection) = (target.database.clone(), target.collection.clone());
@@ -188,35 +174,49 @@ pub(crate) fn start(t: &mut Tabular, action: MongoDocAction, row: Option<usize>)
             let client = mongo_client(source).await?;
             mongo_edit::find_by_id(&client, &database, &collection, &key).await
         },
-        move |t, result| {
-            let Some(editor) = t.mongo_doc_editor.as_mut() else {
-                return;
-            };
-            if editor.tab_id != target.tab_id || !editor.loading {
-                return;
-            }
-            editor.loading = false;
-            match result {
-                Ok(mut doc) => {
-                    if duplicate {
-                        doc.remove("_id");
-                    }
-                    editor.text = mongo_edit::document_to_ejson(&doc, editor.mode);
-                }
-                Err(e) => editor.error = Some(e),
-            }
-        },
+        move |t, result| apply_loaded(t, editor_id, duplicate, result),
     );
+}
+
+/// Pasang dokumen yang selesai dimuat ke editor yang memintanya.
+fn apply_loaded(
+    t: &mut Tabular,
+    editor_id: u64,
+    duplicate: bool,
+    result: Result<Document, String>,
+) {
+    // Hasil untuk editor yang sudah ditutup/diganti dibuang.
+    let Some(editor) = own_editor(t, editor_id) else {
+        return;
+    };
+    if !editor.loading {
+        return;
+    }
+    editor.loading = false;
+    match result {
+        Ok(mut doc) => {
+            if duplicate {
+                doc.remove("_id");
+            }
+            editor.text = mongo_edit::document_to_ejson(&doc, editor.mode);
+            editor.rendered = editor.text.clone();
+            editor.loaded = Some(doc);
+        }
+        Err(e) => editor.error = Some(e),
+    }
 }
 
 fn new_editor(target: &MongoTabTarget, row_key: Option<String>, text: String) -> MongoDocEditor {
     MongoDocEditor {
+        id: NEXT_EDITOR_ID.fetch_add(1, Ordering::Relaxed),
         tab_id: target.tab_id,
         connection_id: target.connection_id,
         database: target.database.clone(),
         collection: target.collection.clone(),
         row_key,
         text,
+        loaded: None,
+        rendered: String::new(),
         // Canonical menjaga tipe (NumberLong kecil tidak berubah jadi Int32).
         mode: EjsonMode::Canonical,
         error: None,
@@ -255,9 +255,33 @@ async fn mongo_client(
     }
 }
 
+/// Ganti mode Extended JSON editor.
+fn switch_mode(editor: &mut MongoDocEditor, mode: EjsonMode) {
+    editor.mode = mode;
+    // Teks belum diubah: render ulang dari dokumen asli, tanpa melewati
+    // teks Relaxed yang kehilangan tipe.
+    if let Some(doc) = unmodified_document(editor) {
+        editor.text = mongo_edit::document_to_ejson(doc, mode);
+        editor.rendered = editor.text.clone();
+    } else if let Ok(doc) = mongo_edit::ejson_to_document(&editor.text) {
+        editor.text = mongo_edit::document_to_ejson(&doc, mode);
+    }
+}
+
+/// Dokumen yang dimuat bila teks editor belum diubah sejak dirender.
+fn unmodified_document(editor: &MongoDocEditor) -> Option<&Document> {
+    editor
+        .loaded
+        .as_ref()
+        .filter(|_| editor.text == editor.rendered)
+}
+
 /// Perintah simpan dari teks editor.
 fn save_command(editor: &MongoDocEditor) -> Result<MongoCommand, String> {
-    let doc = mongo_edit::ejson_to_document(&editor.text)?;
+    let doc = match unmodified_document(editor) {
+        Some(doc) => doc.clone(),
+        None => mongo_edit::ejson_to_document(&editor.text)?,
+    };
     match &editor.row_key {
         Some(key) => mongo_edit::replace_command(&editor.collection, key, doc),
         None => Ok(mongo_edit::insert_command(&editor.collection, doc)),
@@ -296,13 +320,18 @@ fn request_save(t: &mut Tabular) {
 
 /// Jalankan perintah tulis di latar; `from_editor` = tutup editor bila berhasil.
 fn run_write(t: &mut Tabular, cmd: MongoCommand, from_editor: bool) {
-    let (tab_id, connection_id, database) = if from_editor {
+    let (tab_id, connection_id, database, editor_id) = if from_editor {
         let Some(editor) = t.mongo_doc_editor.as_mut() else {
             return;
         };
         editor.saving = true;
         editor.error = None;
-        (editor.tab_id, editor.connection_id, editor.database.clone())
+        (
+            editor.tab_id,
+            editor.connection_id,
+            editor.database.clone(),
+            Some(editor.id),
+        )
     } else {
         let Some(pending) = t.mongo_doc_delete.take() else {
             return;
@@ -311,6 +340,7 @@ fn run_write(t: &mut Tabular, cmd: MongoCommand, from_editor: bool) {
             pending.target.tab_id,
             pending.target.connection_id,
             pending.target.database,
+            None,
         )
     };
     let source = t.pool_source(connection_id);
@@ -329,33 +359,44 @@ fn run_write(t: &mut Tabular, cmd: MongoCommand, from_editor: bool) {
                     .cloned()
                     .unwrap_or_else(|| "Saved".to_string());
                 t.toasts.success(summary);
-                if from_editor {
-                    t.mongo_doc_editor = None;
+                if let Some(id) = editor_id {
+                    close_editor(t, id);
                 }
-                rerun_tab(t, tab_id);
+                if let Some(query) = rerun_text(t, tab_id) {
+                    crate::editor::execute_query_with_safety(t, query);
+                }
             }
-            Err(e) => {
-                if from_editor && let Some(editor) = t.mongo_doc_editor.as_mut() {
+            Err(e) => match editor_id.and_then(|id| own_editor(t, id)) {
+                Some(editor) => {
                     editor.saving = false;
                     editor.error = Some(e);
-                } else {
-                    t.toasts.error(e);
                 }
-            }
+                None => t.toasts.error(e),
+            },
         },
     );
 }
 
-/// Jalankan ulang query tab asal bila tab itu masih aktif.
-fn rerun_tab(t: &mut Tabular, tab_id: usize) {
-    let Some(tab) = t.query_tabs.get(t.active_tab_index) else {
-        return;
-    };
-    if tab.id != tab_id || tab.last_executed_sql.trim().is_empty() {
-        return;
+/// Editor yang terbuka bila identitasnya `editor_id`.
+fn own_editor(t: &mut Tabular, editor_id: u64) -> Option<&mut MongoDocEditor> {
+    t.mongo_doc_editor.as_mut().filter(|e| e.id == editor_id)
+}
+
+/// Tutup editor `editor_id` setelah simpan berhasil (bukan editor lain).
+fn close_editor(t: &mut Tabular, editor_id: u64) {
+    if own_editor(t, editor_id).is_some() {
+        t.mongo_doc_editor = None;
     }
-    let query = tab.last_executed_sql.clone();
-    crate::editor::execute_query_with_safety(t, query);
+}
+
+/// Teks yang dijalankan ulang setelah simpan: find yang menghasilkan grid
+/// tab asal, hanya bila tab itu masih aktif.
+fn rerun_text(t: &Tabular, tab_id: usize) -> Option<String> {
+    let tab = t.query_tabs.get(t.active_tab_index)?;
+    if tab.id != tab_id {
+        return None;
+    }
+    tab.mongo_find.as_ref().map(|f| f.find_text.clone())
 }
 
 /// Gambar jendela editor dan dialog konfirmasi. Dipanggil setiap frame.
@@ -395,19 +436,17 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
                 }
             });
             ui.horizontal(|ui| {
-                let before = editor.mode;
-                ui.selectable_value(&mut editor.mode, EjsonMode::Canonical, "Canonical");
-                ui.selectable_value(&mut editor.mode, EjsonMode::Relaxed, "Relaxed");
-                if editor.mode != before
-                    && let Ok(doc) = mongo_edit::ejson_to_document(&editor.text)
-                {
-                    editor.text = mongo_edit::document_to_ejson(&doc, editor.mode);
+                let mut mode = editor.mode;
+                ui.selectable_value(&mut mode, EjsonMode::Canonical, "Canonical");
+                ui.selectable_value(&mut mode, EjsonMode::Relaxed, "Relaxed");
+                if mode != editor.mode {
+                    switch_mode(editor, mode);
                 }
             });
             if editor.mode == EjsonMode::Relaxed {
                 ui.label(
                     egui::RichText::new(
-                        "Relaxed saves small NumberLong values as Int32. Use Canonical to keep every type.",
+                        "Edits made in Relaxed save small NumberLong values as Int32. Use Canonical to keep every type.",
                     )
                     .size(tokens::TEXT_SMALL)
                     .weak(),
@@ -534,9 +573,18 @@ fn render_delete_dialog(t: &mut Tabular, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data_transfer::mongo_source::MongoFindSource;
     use crate::models::structs::ConnectionConfig;
+    use mongodb::bson::{Bson, doc};
 
-    fn mongo_tab(t: &mut Tabular, sql: &str) {
+    const FIND: &str = r#"{"collection":"orders","filter":{}}"#;
+
+    fn key(id: impl Into<Bson>) -> String {
+        mongo_source::id_key(&doc! {"_id": id.into()}).unwrap()
+    }
+
+    /// Tab MongoDB dengan hasil find `orders` berkunci `ids`.
+    fn mongo_tab(t: &mut Tabular, ids: &[&str]) {
         t.connections.push(ConnectionConfig {
             id: Some(501),
             name: "m".into(),
@@ -547,46 +595,129 @@ mod tests {
         crate::editor::create_new_tab_with_connection_and_database(
             t,
             "Collection: shop.orders".into(),
-            sql.to_string(),
+            FIND.to_string(),
             Some(501),
             None,
         );
+        let tab = &mut t.query_tabs[t.active_tab_index];
+        tab.last_executed_sql = FIND.into();
+        tab.mongo_find = Some(MongoFindSource {
+            database: "shop".into(),
+            collection: "orders".into(),
+            find_text: FIND.into(),
+            keys: ids.iter().map(|id| key(*id)).collect(),
+        });
     }
 
     #[test]
-    fn target_needs_a_find_result() {
+    fn target_comes_from_the_find_result() {
         let mut t = Tabular::new();
-        mongo_tab(&mut t, r#"{"collection":"orders","filter":{}}"#);
+        mongo_tab(&mut t, &["x"]);
+        // Teks terakhir di tab tidak dipakai: koleksi ikut hasil find.
+        t.query_tabs[t.active_tab_index].last_executed_sql = r#"{"collection":"customers"}"#.into();
         let target = mongo_tab_target(&t).unwrap();
         assert_eq!(target.database, "shop");
         assert_eq!(target.collection, "orders");
-        let tab = &mut t.query_tabs[t.active_tab_index];
-        tab.last_executed_sql = r#"{"collection":"orders","pipeline":[]}"#.into();
+        t.query_tabs[t.active_tab_index].mongo_find = None;
         assert!(mongo_tab_target(&t).unwrap_err().contains("find result"));
+        assert!(!menu_available(&t));
     }
 
     #[test]
-    fn row_key_follows_the_id_column() {
+    fn sorted_grid_after_tab_switch_targets_the_shown_row() {
         let mut t = Tabular::new();
-        mongo_tab(&mut t, r#"{"collection":"orders"}"#);
-        let keys: Vec<String> = ["x", "y"]
-            .iter()
-            .map(|id| mongo_source::id_key(&mongodb::bson::doc! {"_id": *id}).unwrap())
-            .collect();
-        t.query_tabs[t.active_tab_index].mongo_row_keys = Some(keys.clone());
+        mongo_tab(&mut t, &["x", "y"]);
         t.current_table_headers = vec!["_id".into(), "n".into()];
-        // Grid diurutkan terbalik: baris 0 = "y".
+        // Grid diurutkan terbalik, lalu status sort global di-reset oleh query
+        // di tab lain: baris 0 tetap "y".
         t.current_table_data = vec![vec!["y".into(), "2".into()], vec!["x".into(), "1".into()]];
-        t.sort_column = Some(1);
-        assert_eq!(row_key_at(&t, 0), Some(keys[1].clone()));
-        assert_eq!(row_key_at(&t, 1), Some(keys[0].clone()));
+        t.sort_column = None;
+        assert_eq!(row_key_at(&t, 0), Some(key("y")));
+        assert_eq!(row_key_at(&t, 1), Some(key("x")));
         assert!(menu_available(&t));
+    }
+
+    #[test]
+    fn failed_find_clears_stale_keys() {
+        let mut t = Tabular::new();
+        mongo_tab(&mut t, &["x"]);
+        // Find gagal di koleksi lain; pesan tanpa tab_id jatuh ke tab aktif.
+        let failed = crate::window_egui::query_jobs::failed_query_message(
+            9,
+            501,
+            r#"{"collection":"customers","filter":{"$bad":1}}"#,
+            "unknown operator: $bad".into(),
+        );
+        t.handle_query_result_message(failed);
+        assert_eq!(t.query_tabs[t.active_tab_index].mongo_find, None);
+        assert!(!menu_available(&t));
+    }
+
+    #[test]
+    fn save_reruns_the_find_not_the_last_command() {
+        let mut t = Tabular::new();
+        mongo_tab(&mut t, &["x"]);
+        let tab_id = t.query_tabs[t.active_tab_index].id;
+        t.query_tabs[t.active_tab_index].last_executed_sql =
+            r#"{"op":"deleteMany","collection":"orders","filter":{"a":1}}"#.into();
+        assert_eq!(rerun_text(&t, tab_id), Some(FIND.to_string()));
+        assert_eq!(rerun_text(&t, tab_id + 1000), None);
+    }
+
+    #[test]
+    fn mode_round_trip_keeps_number_long() {
+        let mut t = Tabular::new();
+        mongo_tab(&mut t, &["x"]);
+        let target = mongo_tab_target(&t).unwrap();
+        let mut editor = new_editor(&target, Some(key("x")), String::new());
+        editor.loading = true;
+        let id = editor.id;
+        t.mongo_doc_editor = Some(editor);
+        apply_loaded(&mut t, id, false, Ok(doc! {"_id": "x", "n": 5_i64}));
+        let editor = t.mongo_doc_editor.as_mut().unwrap();
+        switch_mode(editor, EjsonMode::Relaxed);
+        // Belum diubah di Relaxed: simpan tetap memakai dokumen asli.
+        let MongoCommand::Replace { replacement, .. } = save_command(editor).unwrap() else {
+            panic!("replace");
+        };
+        assert_eq!(replacement.get("n"), Some(&Bson::Int64(5)));
+        switch_mode(editor, EjsonMode::Canonical);
+        assert!(editor.text.contains("$numberLong"), "{}", editor.text);
+        let MongoCommand::Replace { replacement, .. } = save_command(editor).unwrap() else {
+            panic!("replace");
+        };
+        assert_eq!(replacement.get("n"), Some(&Bson::Int64(5)));
+    }
+
+    #[test]
+    fn late_load_and_save_results_only_touch_their_own_editor() {
+        let mut t = Tabular::new();
+        mongo_tab(&mut t, &["x", "y"]);
+        let target = mongo_tab_target(&t).unwrap();
+        let mut first = new_editor(&target, Some(key("x")), String::new());
+        first.loading = true;
+        let first_id = first.id;
+        let mut second = new_editor(&target, Some(key("y")), String::new());
+        second.loading = true;
+        let second_id = second.id;
+        drop(first);
+        t.mongo_doc_editor = Some(second);
+        // Dokumen "x" selesai dimuat setelah user membuka "y".
+        apply_loaded(&mut t, first_id, false, Ok(doc! {"_id": "x"}));
+        let editor = t.mongo_doc_editor.as_ref().unwrap();
+        assert!(editor.loading, "x must not fill the editor of y");
+        assert!(editor.text.is_empty());
+        // Simpan editor lama yang selesai belakangan tidak menutup editor baru.
+        close_editor(&mut t, first_id);
+        assert_eq!(t.mongo_doc_editor.as_ref().map(|e| e.id), Some(second_id));
+        close_editor(&mut t, second_id);
+        assert!(t.mongo_doc_editor.is_none());
     }
 
     #[test]
     fn read_only_blocks_save_before_running() {
         let mut t = Tabular::new();
-        mongo_tab(&mut t, r#"{"collection":"orders"}"#);
+        mongo_tab(&mut t, &["x"]);
         t.platform_ui
             .connection_safety
             .insert(501, crate::connection_safety::SafetyMode::ReadOnly);
