@@ -260,7 +260,7 @@ Diurutkan menurut seberapa kuat fitur itu memperkuat posisi "satu alat untuk pro
 | 3 | **Dokumentasi API otomatis** (koleksi + contoh response + proses bisnis → HTML/Markdown) | Bahan sudah ada; tinggal renderer | M |
 | 4 | **Panel Docker / Compose** (container, log, start/stop, buka koneksi ke DB di container) | `repo_setup` sudah membaca compose; langkah alami berikutnya | M |
 | 5 | **Log viewer** (tail file dan log container, filter level, lompat dari stack trace ke file) | Debugging harian | M |
-| 6 | **Kotak alat dev** (JWT decode, Base64, hash, UUID, timestamp, regex tester, JSON↔YAML, cron) | Murah, dipakai tiap hari, semua lokal | S |
+| 6 | **Kotak alat dev** (JWT decode, Base64, hash, UUID, timestamp, regex tester, JSON↔YAML, cron) | Murah, dipakai tiap hari, semua lokal. *Selesai (Wave 7A).* | S |
 | 7 | **Generator data uji** (isi tabel dengan data palsu sadar FK dan tipe) | Melengkapi integration test dan Blueprint | M |
 | 8 | **Env/secret manager per project** (bandingkan `.env` antar environment, deteksi key hilang) | Menyatukan variabel SQL, API, test | M |
 | 9 | **Browser antrean/stream** (Kafka, RabbitMQ) sebagai plugin | Sistem backend modern jarang hanya DB + REST | L |

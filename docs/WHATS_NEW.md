@@ -14,6 +14,16 @@
   to disk. See them with the Variables button in the URL bar or Tools > Show
   HTTP Variables.
 
+### Dev Toolbox
+
+- **Tools > Dev Toolbox** opens one tab with small offline tools: decode a JWT
+  (and check an HS256/384/512 signature), Base64 and URL encode/decode, MD5 /
+  SHA hashes and HMAC, UUID v4/v7 generate and inspect, Unix timestamp
+  convert, a regex tester with highlighted matches, JSON to YAML and back, and
+  a cron explainer with the next run times.
+- Everything runs on your machine. The tab remembers which tool was open, never
+  what you pasted into it.
+
 ### HTTP client settings, cookies and timing
 
 - **Preferences > HTTP Client** (also Tools > HTTP Client Settings…): request

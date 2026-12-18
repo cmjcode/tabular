@@ -142,6 +142,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Agent Access (MCP Server)…", "Tools: Agent Access", None),
         Item("Engram Memory…", "Tools: Engram Memory", None),
         Item("Decrypt Exported File…", "Data: Decrypt Exported File", None),
+        Item("Dev Toolbox", "Tools: Dev Toolbox", None),
         Separator,
         Item("Git: Fetch", "Git: Fetch", None),
         Item("Git: Pull", "Git: Pull", None),
@@ -352,6 +353,18 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Project: Home",
         "Overview of the active project: connections, repositories, tests, audit and data health",
+    ),
+    (
+        "Tools: Dev Toolbox",
+        "JWT, Base64, hash, UUID, timestamp, regex, JSON/YAML and cron tools, all offline",
+    ),
+    (
+        "Tools: Decode JWT",
+        "Open the Dev Toolbox on the JWT decoder (header, payload, expiry, HMAC check)",
+    ),
+    (
+        "Tools: Explain Cron Expression",
+        "Open the Dev Toolbox on the cron explainer with the next run times",
     ),
     (
         "Project: Table Trail",
@@ -948,6 +961,13 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             }
         }
         "Project: Home" => super::project_home_ui::open_for_active_project(t),
+        "Tools: Dev Toolbox" => super::dev_toolbox_ui::open(t, None),
+        "Tools: Decode JWT" => {
+            super::dev_toolbox_ui::open(t, Some(super::dev_toolbox_ui::Tool::Jwt))
+        }
+        "Tools: Explain Cron Expression" => {
+            super::dev_toolbox_ui::open(t, Some(super::dev_toolbox_ui::Tool::Cron))
+        }
         // `ui_scale::tick` menerapkan nilai baru ke egui di frame berikutnya.
         "Help: What's New" => super::welcome_ui::open_guide(t, &crate::in_app_docs::WHATS_NEW),
         "Help: Welcome" => super::welcome_ui::open_welcome(t),
@@ -1207,6 +1227,28 @@ mod tests {
         t.projects.ui.active_id = None;
         assert!(run_extra_command(&mut t, "Project: Home"));
         assert!(command_keys().any(|k| k == "Project: Home"));
+    }
+
+    #[test]
+    fn dev_toolbox_command_is_handled() {
+        let mut t = Tabular::new();
+        assert!(run_extra_command(&mut t, "Tools: Dev Toolbox"));
+        assert!(command_keys().any(|k| k == "Tools: Dev Toolbox"));
+        assert_eq!(
+            t.query_tabs
+                .iter()
+                .filter(|q| q.dev_toolbox_state.is_some())
+                .count(),
+            1
+        );
+        assert!(run_extra_command(&mut t, "Tools: Explain Cron Expression"));
+        let tool = t
+            .query_tabs
+            .iter()
+            .find_map(|q| q.dev_toolbox_state.as_ref())
+            .map(|s| s.tool);
+        assert_eq!(tool, Some(crate::window_egui::dev_toolbox_ui::Tool::Cron));
+        assert!(run_extra_command(&mut t, "Tools: Decode JWT"));
     }
 
     #[test]

@@ -114,6 +114,11 @@ pub enum SessionTabKind {
         #[serde(default)]
         script_opts: crate::schema_compare::ScriptOptions,
     },
+    /// Tab Dev Toolbox: hanya alat yang terbuka, tidak pernah inputnya
+    /// (token, kunci HMAC, password).
+    DevToolbox {
+        tool: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -375,6 +380,12 @@ fn tab_kind(tab: &crate::models::structs::QueryTab) -> Result<Option<SessionTabK
             project_id: m.project_id.clone(),
             connection_id: m.connection_id,
             database: m.database.clone(),
+        }));
+    }
+    // Hanya alat yang terbuka; input (token, kunci) tidak pernah ke sesi.
+    if let Some(toolbox) = &tab.dev_toolbox_state {
+        return Ok(Some(SessionTabKind::DevToolbox {
+            tool: toolbox.tool.key().to_string(),
         }));
     }
     if tab.is_table_browse_mode {
@@ -1013,6 +1024,13 @@ fn restore_tab(
             open_with_state(t, state);
             opened_as(t, before, kind)
         }
+        SessionTabKind::DevToolbox { tool } => {
+            crate::window_egui::dev_toolbox_ui::open(
+                t,
+                crate::window_egui::dev_toolbox_ui::Tool::from_key(tool),
+            );
+            opened_as(t, before, kind)
+        }
     };
     if !opened {
         skipped.push(saved.title.clone());
@@ -1472,6 +1490,9 @@ mod tests {
                 options: Default::default(),
                 script_opts: Default::default(),
             },
+            SessionTabKind::DevToolbox {
+                tool: "cron".into(),
+            },
         ];
         for kind in kinds {
             let tab = SessionTab {
@@ -1482,6 +1503,38 @@ mod tests {
                 serde_json::from_str(&serde_json::to_string(&tab).unwrap()).unwrap();
             assert_eq!(back, tab);
         }
+    }
+
+    #[test]
+    fn toolbox_session_kind_has_no_inputs() {
+        use crate::window_egui::dev_toolbox_ui;
+        let mut t = Tabular::new();
+        dev_toolbox_ui::open(&mut t, None);
+        let idx = t.active_tab_index;
+        let state = t.query_tabs[idx]
+            .dev_toolbox_state
+            .as_mut()
+            .expect("toolbox tab");
+        state.jwt_token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c".into();
+        state.jwt_secret = "hmac-secret-42".into();
+        let json = serde_json::to_string(&snapshot(&t, None)).unwrap();
+        assert!(!json.contains("eyJ"), "token leaked: {json}");
+        assert!(!json.contains("hmac-secret-42"), "secret leaked: {json}");
+        assert!(json.contains(r#""type":"dev_toolbox""#), "{json}");
+        assert!(json.contains(r#""tool":"jwt""#), "{json}");
+
+        // Dibuka ulang dari sesi dengan alat yang sama, tanpa input.
+        let snap = snapshot(&t, None);
+        let mut fresh = Tabular::new();
+        fresh.query_tabs.clear();
+        restore_tabs(&mut fresh, &egui::Context::default(), &snap);
+        let restored = fresh
+            .query_tabs
+            .iter()
+            .find_map(|q| q.dev_toolbox_state.as_ref())
+            .expect("toolbox restored");
+        assert_eq!(restored.tool, dev_toolbox_ui::Tool::Jwt);
+        assert!(restored.jwt_token.is_empty());
     }
 
     #[test]
