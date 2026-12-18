@@ -235,11 +235,11 @@ pub fn btn_primary_ctx<'a>(ctx: &egui::Context, text: impl Into<String>) -> egui
             .strong(),
     )
     .fill(accent)
-    .corner_radius(6.0)
+    .corner_radius(tokens::RADIUS_MD)
 }
 
 pub fn btn_secondary<'a>(text: impl Into<String>) -> egui::Button<'a> {
-    egui::Button::new(text.into()).corner_radius(6.0)
+    egui::Button::new(text.into()).corner_radius(tokens::RADIUS_MD)
 }
 
 /// Tombol aksi pendamping text field (mis. Apply, Detect, Default, Browse).
@@ -250,7 +250,7 @@ pub fn btn_field_action<'a>(ui: &egui::Ui, text: impl Into<String>) -> egui::But
     let font_size = if is_touch { 14.5 } else { 12.5 };
     egui::Button::new(egui::RichText::new(text.into()).size(font_size))
         .min_size(egui::vec2(0.0, height))
-        .corner_radius(6.0)
+        .corner_radius(tokens::RADIUS_MD)
 }
 
 /// Tombol aksi utama pendamping text field dengan warna aksen (primary).
@@ -267,7 +267,7 @@ pub fn btn_field_action_primary<'a>(ui: &egui::Ui, text: impl Into<String>) -> e
     )
     .fill(accent)
     .min_size(egui::vec2(0.0, height))
-    .corner_radius(6.0)
+    .corner_radius(tokens::RADIUS_MD)
 }
 
 pub fn btn_danger_ctx<'a>(ctx: &egui::Context, text: impl Into<String>) -> egui::Button<'a> {
@@ -278,7 +278,7 @@ pub fn btn_danger_ctx<'a>(ctx: &egui::Context, text: impl Into<String>) -> egui:
             .strong(),
     )
     .fill(danger)
-    .corner_radius(6.0)
+    .corner_radius(tokens::RADIUS_MD)
 }
 
 pub fn btn_success_ctx<'a>(ctx: &egui::Context, text: impl Into<String>) -> egui::Button<'a> {
@@ -289,7 +289,7 @@ pub fn btn_success_ctx<'a>(ctx: &egui::Context, text: impl Into<String>) -> egui
             .strong(),
     )
     .fill(success)
-    .corner_radius(6.0)
+    .corner_radius(tokens::RADIUS_MD)
 }
 
 // ── Token warna navigasi sidebar ─────────────────────────────────────────────
@@ -734,6 +734,53 @@ pub fn render_segmented_nav<'a>(
     clicked
 }
 
+/// Token desain bersama. Nilai diambil dari literal yang paling sering dipakai
+/// di kode UI; kode UI baru memakai konstanta ini, bukan angka lepas.
+pub mod tokens {
+    pub const SPACE_2XS: f32 = 2.0;
+    pub const SPACE_XS: f32 = 4.0;
+    pub const SPACE_SM: f32 = 6.0;
+    pub const SPACE_MD: f32 = 8.0;
+    pub const SPACE_LG: f32 = 12.0;
+    pub const SPACE_XL: f32 = 16.0;
+    pub const SPACE_2XL: f32 = 24.0;
+    pub const TEXT_CAPTION: f32 = 11.0;
+    pub const TEXT_SMALL: f32 = 12.0;
+    pub const TEXT_BODY: f32 = 13.0;
+    pub const TEXT_TITLE: f32 = 14.0;
+    pub const TEXT_HEADING: f32 = 16.0;
+    /// Ukuran ikon `ai_icon_button` / `icon_toggle`.
+    pub const ICON_INLINE: f32 = 15.0;
+    pub const ICON_EMPTY_STATE: f32 = 36.0;
+    /// Badge, shortcut badge.
+    pub const RADIUS_SM: u8 = 4;
+    pub const RADIUS_MD: u8 = 6;
+    /// Kartu, toast.
+    pub const RADIUS_LG: u8 = 8;
+    pub const RADIUS_PILL: u8 = 10;
+}
+
+/// Nada status bersama (teks status, callout, toast).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Success,
+    Danger,
+    Warning,
+    Info,
+    Muted,
+}
+
+/// Warna tema untuk sebuah nada status.
+pub fn tone_color(ctx: &egui::Context, tone: Tone) -> egui::Color32 {
+    match tone {
+        Tone::Success => theme_success(ctx),
+        Tone::Danger => theme_danger(ctx),
+        Tone::Warning => theme_warning(ctx),
+        Tone::Info => theme_info(ctx),
+        Tone::Muted => theme_muted_text(ctx),
+    }
+}
+
 pub fn theme_danger(ctx: &egui::Context) -> egui::Color32 {
     if ctx.global_style().visuals.dark_mode {
         egui::Color32::from_rgb(220, 70, 70) // Soft ergonomic red
@@ -820,7 +867,7 @@ pub fn theme_card_frame(ctx: &egui::Context) -> egui::Frame {
     egui::Frame::group(&ctx.global_style())
         .fill(bg)
         .stroke(egui::Stroke::new(1.0, stroke_col))
-        .corner_radius(8.0)
+        .corner_radius(tokens::RADIUS_LG)
         .inner_margin(egui::Margin::same(10))
 }
 
@@ -854,7 +901,7 @@ pub fn theme_alert_frame(ctx: &egui::Context, is_danger: bool) -> egui::Frame {
     egui::Frame::group(&ctx.global_style())
         .fill(bg)
         .stroke(egui::Stroke::new(1.0, stroke_col))
-        .corner_radius(6.0)
+        .corner_radius(tokens::RADIUS_MD)
         .inner_margin(egui::Margin::same(8))
 }
 
@@ -905,7 +952,7 @@ pub fn ai_chip(ui: &mut egui::Ui, text: egui::RichText, sense: egui::Sense) -> e
         egui::Button::new(text.size(11.0))
             .fill(ai_surface(&ctx))
             .stroke(egui::Stroke::new(1.0, ai_border(&ctx)))
-            .corner_radius(10.0)
+            .corner_radius(tokens::RADIUS_PILL)
             .min_size(egui::vec2(0.0, 20.0))
             .sense(sense),
     )
@@ -947,7 +994,7 @@ pub fn ai_notice_frame(color: egui::Color32) -> egui::Frame {
     egui::Frame::new()
         .fill(color.gamma_multiply(0.12))
         .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.55)))
-        .corner_radius(6.0)
+        .corner_radius(tokens::RADIUS_MD)
         .inner_margin(egui::Margin::symmetric(8, 6))
 }
 
@@ -1018,7 +1065,7 @@ pub fn render_badge(
 ) {
     egui::Frame::new()
         .fill(bg_color)
-        .corner_radius(4.0)
+        .corner_radius(tokens::RADIUS_SM)
         .inner_margin(egui::Margin::symmetric(6, 2))
         .show(ui, |ui| {
             ui.label(
@@ -1901,6 +1948,38 @@ pub fn column_description_color(is_dark: bool) -> egui::Color32 {
 #[cfg(test)]
 mod theme_tests {
     use super::*;
+
+    #[test]
+    fn token_scales_increase() {
+        use tokens::*;
+        let space = [
+            SPACE_2XS, SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG, SPACE_XL, SPACE_2XL,
+        ];
+        let text = [
+            TEXT_CAPTION,
+            TEXT_SMALL,
+            TEXT_BODY,
+            TEXT_TITLE,
+            TEXT_HEADING,
+        ];
+        let radius = [RADIUS_SM, RADIUS_MD, RADIUS_LG, RADIUS_PILL];
+        assert!(space.windows(2).all(|w| w[0] < w[1]));
+        assert!(text.windows(2).all(|w| w[0] < w[1]));
+        assert!(radius.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn tone_color_matches_theme_helpers() {
+        let ctx = egui::Context::default();
+        for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+            ctx.set_visuals(visuals);
+            assert_eq!(tone_color(&ctx, Tone::Success), theme_success(&ctx));
+            assert_eq!(tone_color(&ctx, Tone::Danger), theme_danger(&ctx));
+            assert_eq!(tone_color(&ctx, Tone::Warning), theme_warning(&ctx));
+            assert_eq!(tone_color(&ctx, Tone::Info), theme_info(&ctx));
+            assert_eq!(tone_color(&ctx, Tone::Muted), theme_muted_text(&ctx));
+        }
+    }
 
     #[test]
     fn window_theme_defers_to_os_when_following() {

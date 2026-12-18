@@ -89,6 +89,7 @@ locally). Windows failures do not block yet.
   identifier quoting through `schema_objects::sql::{quote_ident, quote_qualified}`.
 - Destructive confirmations use `style::confirm_dialog`; overwrites of a whole database use
   `style::type_to_confirm`. New SQL execution paths must respect `connection_safety::assess`.
+- Design tokens: new UI code takes spacing, text size and radius from `style::tokens` (`SPACE_*`, `TEXT_*`, `ICON_*`, `RADIUS_*`) and status colours from `style::Tone` / `style::tone_color`, not literals.
 - UI strings stay English (`tests/ui_english_strings.rs`); use `egui_icons::icons::ICON_*`, not
   emoji, for icons (`tests/ui_glyph_coverage.rs`). New user-facing features get a menu bar entry
   (and so a palette command).

@@ -80,25 +80,8 @@ impl PrefTab {
 // Komponen UI bersama
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Jenis status untuk teks status dan callout.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Tone {
-    Success,
-    Warning,
-    Danger,
-    Info,
-    Muted,
-}
-
-pub(crate) fn tone_color(ctx: &egui::Context, tone: Tone) -> egui::Color32 {
-    match tone {
-        Tone::Success => style::theme_success(ctx),
-        Tone::Warning => style::theme_warning(ctx),
-        Tone::Danger => style::theme_danger(ctx),
-        Tone::Info => style::theme_info(ctx),
-        Tone::Muted => style::theme_muted_text(ctx),
-    }
-}
+/// Nada status untuk teks status dan callout (dari kit bersama di `style`).
+pub(crate) use style::{Tone, tone_color};
 
 /// Judul halaman beserta kalimat pengantar.
 pub(crate) fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
