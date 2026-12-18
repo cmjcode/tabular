@@ -170,6 +170,35 @@ pub(crate) fn table_menu_items(ui: &mut egui::Ui, node: &TreeNode, db_type: Opti
             },
         );
     }
+    for (icon, label, focus) in [
+        (
+            &egui_icons::icons::ICON_API,
+            "Show Endpoints Using This Table",
+            super::trail_ui::TrailFocus::Endpoints,
+        ),
+        (
+            &egui_icons::icons::ICON_FILE_CODE,
+            "Show Code",
+            super::trail_ui::TrailFocus::Code,
+        ),
+        (
+            &egui_icons::icons::ICON_TEST_TUBE,
+            "Show Tests",
+            super::trail_ui::TrailFocus::Tests,
+        ),
+    ] {
+        if ui.button(format!("{} {label}", icon.codepoint)).clicked() {
+            push(
+                ui,
+                SchemaAction::ShowTrail {
+                    conn_id,
+                    database: database.clone(),
+                    table: name.clone(),
+                    focus,
+                },
+            );
+        }
+    }
     if sql::supports_rename(db_type, RenameTarget::Table) && ui.button("✏️ Rename Table…").clicked()
     {
         push(

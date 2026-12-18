@@ -108,6 +108,13 @@ pub enum SchemaAction {
         database: Option<String>,
         table: String,
     },
+    /// Jejak tabel: endpoint, test, dan kode yang memakainya.
+    ShowTrail {
+        conn_id: i64,
+        database: Option<String>,
+        table: String,
+        focus: super::trail_ui::TrailFocus,
+    },
 }
 
 const QUEUE_ID: &str = "tabular_schema_object_actions";
@@ -716,6 +723,12 @@ impl Tabular {
                     Some(table),
                 );
             }
+            SchemaAction::ShowTrail {
+                conn_id,
+                database,
+                table,
+                focus,
+            } => super::trail_ui::open_table(self, conn_id, database, table, focus),
             SchemaAction::ToggleSystemObjects => {
                 let show = !self.show_system_objects;
                 self.apply_show_system_objects(show);
@@ -755,7 +768,9 @@ impl Tabular {
             | SchemaAction::RunSql {
                 conn_id, database, ..
             } => (*conn_id, database.clone()),
-            SchemaAction::ToggleSystemObjects | SchemaAction::RecommendQueries { .. } => return,
+            SchemaAction::ToggleSystemObjects
+            | SchemaAction::RecommendQueries { .. }
+            | SchemaAction::ShowTrail { .. } => return,
         };
         let Some(db_type) = self.connection_type_of(conn_id) else {
             return;
@@ -908,7 +923,8 @@ impl Tabular {
             SchemaAction::ViewSource { .. }
             | SchemaAction::ExecuteRoutine { .. }
             | SchemaAction::ToggleSystemObjects
-            | SchemaAction::RecommendQueries { .. } => return,
+            | SchemaAction::RecommendQueries { .. }
+            | SchemaAction::ShowTrail { .. } => return,
         };
 
         let prepare =
