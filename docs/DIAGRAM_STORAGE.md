@@ -25,6 +25,33 @@ Diagrams are no longer synced to Tabular Cloud.
 The Save menu shows the current state, for example
 `Saved in database · revision 12 · by alice · 2026-09-30 10:42`.
 
+## Undo and redo
+
+Press Cmd Z to undo the last change to a diagram and Cmd Shift Z (or Cmd Y) to
+redo it. The toolbar has Undo and Redo buttons, and the **Diagram** menu (and so
+the command palette) has **Undo** and **Redo**. Menu and palette commands act on
+the focused diagram, also when it is in the right pane of a split view. While a
+text field has focus (search, a note, a group name), Cmd Z undoes the typing in
+that field instead.
+
+What can be undone: moving tables and groups, creating, renaming, recolouring
+and deleting groups, adding tables to groups, virtual relations, notes, endpoint
+links, flow cards, the diagram title, Auto Arrange and other layouts, and
+importing a JSON diagram. A drag is one step; typing in a note is one step once
+the field loses focus.
+
+What is not undone:
+
+- The view: pan, zoom, open panels and display toggles such as grid or
+  relationship lines.
+- Linked databases: their containers show the source diagram and follow it.
+- Anything before a schema reload. Reloading the schema starts a new history, so
+  an undo can never bring back a column or table that was dropped.
+
+The history holds the last 100 steps (at most 64 MiB) per open diagram tab and
+is not saved: closing the tab or the app clears it. An undo is saved like any
+other change.
+
 ## Opening a diagram and merging
 
 Every save increases the row's `revision`. Tabular remembers the last revision

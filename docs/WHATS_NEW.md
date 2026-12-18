@@ -28,6 +28,14 @@
   the database name before anything is dropped. The Compare dialog's
   "Apply to Target" now follows the Safety mode too.
 
+### Undo and redo in diagrams
+
+- Every change to a database diagram (moving tables, groups, relations, notes,
+  imports, layouts) can be undone with Cmd Z and redone with Cmd Shift Z, from
+  the toolbar or from the new **Diagram** menu.
+- Moving a table or group is now always saved, also when "Prevent table & group
+  overlap" is off.
+
 ### A workspace that remembers where you were
 
 - Tabular reopens every kind of tab on startup: queries, HTTP requests, Redis
