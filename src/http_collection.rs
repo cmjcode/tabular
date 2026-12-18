@@ -76,6 +76,12 @@ pub struct SavedRequest {
     /// repository; `url` bisa berisi contoh nilai parameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
+    /// Script deklaratif (before send, simpan dari respons, checks).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::http_script::RequestScript::is_empty"
+    )]
+    pub script: crate::http_script::RequestScript,
 }
 
 fn is_default_auth(a: &crate::http_auth::HttpAuthExtra) -> bool {
@@ -932,6 +938,7 @@ pub fn apply_saved_request(saved: &SavedRequest, state: &mut HttpClientState) {
     state.api_key_value = saved.api_key_value.clone();
     state.api_key_in_header = saved.api_key_in_header;
     state.auth = saved.auth.clone();
+    state.script = saved.script.clone();
 
     // Track original saved request metadata for direct updates
     state.saved_request_id = Some(saved.id.clone());
@@ -985,6 +992,7 @@ pub fn update_request_from_state(req: &mut SavedRequest, state: &HttpClientState
     req.api_key_value = state.api_key_value.clone();
     req.api_key_in_header = state.api_key_in_header;
     req.auth = state.auth.clone();
+    req.script = state.script.clone();
 }
 
 // ─── Yaak Import ─────────────────────────────────────────────────────────────
@@ -1327,6 +1335,7 @@ fn parse_yaak_request(row: &sqlite_raw::Stmt, _warnings: &mut Vec<String>) -> Sa
         tables: Vec::new(),
         source: None,
         route: None,
+        script: Default::default(),
     }
 }
 
@@ -1721,6 +1730,7 @@ fn parse_postman_request(
             tables: Vec::new(),
             source: None,
             route: None,
+            script: Default::default(),
         };
     }
 
@@ -1793,6 +1803,7 @@ fn parse_postman_request(
         tables: Vec::new(),
         source: None,
         route: None,
+        script: Default::default(),
     }
 }
 
@@ -2238,6 +2249,61 @@ fn parse_postman_environment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_script() -> crate::http_script::RequestScript {
+        crate::http_script::RequestScript {
+            before: vec![crate::http_script::SetVar {
+                var: "id".into(),
+                value: "{{$uuid}}".into(),
+                enabled: true,
+            }],
+            extract: vec![crate::http_tests::Extract {
+                var: "tok".into(),
+                from: "json:$.token".into(),
+            }],
+            assertions: vec![crate::http_tests::Assertion {
+                target: "status".into(),
+                op: crate::http_tests::AssertOp::Equals,
+                value: "200".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn old_saved_request_json_parses_with_empty_script() {
+        let r: SavedRequest =
+            serde_json::from_str(r#"{"id":"r1","workspace_id":"w","url":"http://x"}"#).unwrap();
+        assert!(r.script.is_empty());
+    }
+
+    #[test]
+    fn empty_script_is_not_serialized() {
+        let json = serde_json::to_string(&SavedRequest::default()).unwrap();
+        assert!(!json.contains("\"script\""), "{json}");
+        let with = SavedRequest {
+            script: sample_script(),
+            ..Default::default()
+        };
+        let back: SavedRequest =
+            serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(back.script, sample_script());
+    }
+
+    #[test]
+    fn apply_and_update_copy_script() {
+        let saved = SavedRequest {
+            id: "r1".into(),
+            workspace_id: "w".into(),
+            script: sample_script(),
+            ..Default::default()
+        };
+        let mut state = HttpClientState::default();
+        apply_saved_request(&saved, &mut state);
+        assert_eq!(state.script, sample_script());
+        let mut out = SavedRequest::default();
+        update_request_from_state(&mut out, &state);
+        assert_eq!(out.script, sample_script());
+    }
 
     fn folder(id: &str, parent: Option<&str>, auth: Option<ParentAuth>) -> HttpFolder {
         HttpFolder {

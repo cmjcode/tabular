@@ -1680,6 +1680,7 @@ fn render_save_dialog(
             tables: Vec::new(),
             source: None,
             route: None,
+            script: state.script.clone(),
         };
 
         let mut workspaces = crate::http_collection::load_workspaces();

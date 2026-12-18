@@ -425,6 +425,7 @@ fn pack_request_details(
         "body_type": req.body_type,
         "body_text": req.body_text,
         "form_data": req.form_data,
+        "script": req.script,
     });
     let auth_data = serde_json::json!({
         "auth_type": req.auth_type,
@@ -492,6 +493,7 @@ fn unpack_remote_request_with(
         tables: Vec::new(),
         source: None,
         route: None,
+        script: Default::default(),
     };
 
     if let Some(h_json) = &remote.headers_json
@@ -527,6 +529,10 @@ fn unpack_remote_request_with(
             if let Ok(f) = serde_json::from_value(fd.clone()) {
                 req.form_data = f;
             }
+        }
+        // Blob lama tanpa "script" menghasilkan script kosong.
+        if let Some(sc) = val.get("script") {
+            req.script = serde_json::from_value(sc.clone()).unwrap_or_default();
         }
     }
 
@@ -711,4 +717,57 @@ fn navigate_or_create_folders<'a>(
     }
 
     &mut current_folders[target_idx]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn script_survives_sync_pack_roundtrip() {
+        let key = SymKey::generate();
+        let req = SavedRequest {
+            id: "r1".into(),
+            name: "Login".into(),
+            url: "http://h/login".into(),
+            body_text: "{}".into(),
+            script: crate::http_script::RequestScript {
+                before: vec![crate::http_script::SetVar {
+                    var: "id".into(),
+                    value: "{{$uuid}}".into(),
+                    enabled: true,
+                }],
+                extract: vec![crate::http_tests::Extract {
+                    var: "tok".into(),
+                    from: "json:$.token".into(),
+                }],
+                assertions: vec![crate::http_tests::Assertion {
+                    target: "status".into(),
+                    op: crate::http_tests::AssertOp::Equals,
+                    value: "200".into(),
+                }],
+            },
+            ..Default::default()
+        };
+        let (h, b, a) = pack_request_details(&key, &req).unwrap();
+        let remote = RemoteHttpRequest {
+            id: req.id.clone(),
+            user_id: "u".into(),
+            workspace_name: "W".into(),
+            folder_path: String::new(),
+            name: req.name.clone(),
+            method: "POST".into(),
+            url: req.url.clone(),
+            headers_json: Some(h),
+            body_json: Some(b),
+            auth_json: Some(a),
+            client_checksum: None,
+            updated_at: String::new(),
+            access: String::new(),
+            crypto_version: 1,
+        };
+        let back = unpack_remote_request(&key, &remote).unwrap();
+        assert_eq!(back.script, req.script);
+        assert_eq!(back.body_text, "{}");
+    }
 }

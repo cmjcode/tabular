@@ -103,6 +103,7 @@ pub mod http_collection;
 pub mod http_cookies;
 pub mod http_env;
 pub mod http_repo;
+pub mod http_script;
 pub mod http_send;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod http_test_cli;

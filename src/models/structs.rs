@@ -195,6 +195,9 @@ pub struct HttpClientState {
     /// Konfigurasi jenis auth lain (X-Internal-Token, Digest, OAuth, AWS, NTLM).
     #[serde(default)]
     pub auth: crate::http_auth::HttpAuthExtra,
+    /// Script deklaratif request (tab Scripts).
+    #[serde(default)]
+    pub script: crate::http_script::RequestScript,
 
     // Response
     pub response_status: Option<u16>,
@@ -335,6 +338,7 @@ impl Default for HttpClientState {
             api_key_value: String::new(),
             api_key_in_header: true,
             auth: Default::default(),
+            script: Default::default(),
             response_status: None,
             response_status_text: String::new(),
             response_body: String::new(),
