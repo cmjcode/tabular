@@ -3103,7 +3103,7 @@ impl Tabular {
                                         let conn_name = self.connections.iter().find(|c| c.id == Some(conn_id)).map(|c| c.name.clone()).unwrap_or_else(|| "DB".to_string());
                                         crate::editor::create_new_tab_with_connection_and_database(
                                             self,
-                                            crate::editor::user_manager_tab_title(&conn_name),
+                                            format!("Users: {}", conn_name),
                                             query,
                                             Some(conn_id),
                                             db_name,

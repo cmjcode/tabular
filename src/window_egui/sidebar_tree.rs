@@ -4676,15 +4676,7 @@ impl super::Tabular {
                                 ui.ctx().data_mut(|d| {
                                     d.insert_temp(
                                         egui::Id::new("open_dba_sql_tab_req"),
-                                        (
-                                            conn_id,
-                                            format!(
-                                                "{} {}",
-                                                egui_icons::icons::ICON_BOLT.codepoint,
-                                                node.name
-                                            ),
-                                            query.clone(),
-                                        ),
+                                        (conn_id, node.name.clone(), query.clone()),
                                     );
                                 });
                                 ui.close();

@@ -1512,6 +1512,10 @@ pub struct HighlightCache {
 /// Batas entri cache per baris; saat terlampaui cache dikosongkan.
 const LINE_CACHE_CAPACITY: usize = 16 * 1024;
 
+/// Baris placeholder yang disisipkan editor selama AI inline bekerja; dipakai
+/// juga untuk mengenali baris itu saat highlight.
+pub(crate) const AI_THINKING_LINE: &str = "-- AI: Thinking...";
+
 /// Jenis baris yang menentukan cara highlight-nya.
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 enum LineKind {
@@ -1523,7 +1527,7 @@ enum LineKind {
 fn line_kind(line: &str, ai_block: bool) -> LineKind {
     if ai_block {
         LineKind::AiBlock
-    } else if line.trim_start().starts_with("-- ✨ AI:") {
+    } else if line.trim_start().starts_with(AI_THINKING_LINE) {
         LineKind::AiPlaceholder
     } else {
         LineKind::Code
@@ -2048,6 +2052,16 @@ fn ai_block_color(dark: bool) -> Color32 {
 #[cfg(test)]
 mod highlight_cache_tests {
     use super::*;
+
+    #[test]
+    fn ai_thinking_placeholder_is_highlighted() {
+        let line = format!("  {}", AI_THINKING_LINE);
+        assert!(matches!(line_kind(&line, false), LineKind::AiPlaceholder));
+        assert!(matches!(
+            line_kind("-- a plain comment", false),
+            LineKind::Code
+        ));
+    }
 
     /// Regresi: editor SQL tampil dengan font proporsional karena section
     /// hasil highlight tidak membawa font monospace.

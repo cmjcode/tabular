@@ -205,6 +205,23 @@ pub(crate) fn user_manager_tab_title(conn_name: &str) -> String {
     )
 }
 
+/// Nama file awal untuk "Save as" dari judul tab: tanpa glyph ikon (Private
+/// Use Area), tanpa "Untitled Query", dan berakhiran `.sql`.
+pub(crate) fn save_filename_from_title(title: &str) -> String {
+    let cleaned: String = title
+        .chars()
+        .filter(|c| !matches!(*c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD))
+        .collect();
+    let mut name = cleaned.replace("Untitled Query", "").trim().to_string();
+    if name.is_empty() {
+        name = "new_query".to_string();
+    }
+    if !name.ends_with(".sql") {
+        name.push_str(".sql");
+    }
+    name
+}
+
 pub(crate) fn open_dba_monitor_tab(
     tabular: &mut window_egui::Tabular,
     conn_id: i64,
@@ -1191,13 +1208,7 @@ pub(crate) fn save_current_tab(tabular: &mut window_egui::Tabular) -> Result<(),
             Ok(())
         } else {
             // Show save dialog for new file
-            tabular.save_filename = tab.title.replace("Untitled Query", "").trim().to_string();
-            if tabular.save_filename.is_empty() {
-                tabular.save_filename = "new_query".to_string();
-            }
-            if !tabular.save_filename.ends_with(".sql") {
-                tabular.save_filename.push_str(".sql");
-            }
+            tabular.save_filename = save_filename_from_title(&tab.title);
 
             // Initialize save directory with config query directory
             if tabular.save_directory.is_empty() {
@@ -5021,9 +5032,9 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
             let system = crate::ai_assistant::sql_system_prompt_with_schema(&schema_context);
 
             // Insert a loading placeholder at the current cursor position (new empty line after --)
-            let placeholder = "-- AI: Thinking...\n";
+            let placeholder = format!("{}\n", crate::syntax_ts::AI_THINKING_LINE);
             let cursor_pos = tabular.cursor_position.min(tabular.editor.text.len());
-            tabular.editor.text.insert_str(cursor_pos, placeholder);
+            tabular.editor.text.insert_str(cursor_pos, &placeholder);
             let placeholder_start = cursor_pos;
             let placeholder_end = cursor_pos + placeholder.len();
             // Advance cursor past the placeholder
@@ -11381,6 +11392,17 @@ mod tests {
 
     fn is_pua(c: char) -> bool {
         matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
+    }
+
+    #[test]
+    fn save_filename_drops_icon_glyphs() {
+        let title = format!(
+            "{} Users: pg",
+            egui_icons::icons::ICON_ACCOUNT_GROUP.codepoint
+        );
+        assert_eq!(save_filename_from_title(&title), "Users: pg.sql");
+        assert_eq!(save_filename_from_title("Untitled Query"), "new_query.sql");
+        assert_eq!(save_filename_from_title("report.sql"), "report.sql");
     }
 
     #[test]
