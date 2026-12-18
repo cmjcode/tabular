@@ -149,6 +149,35 @@ pub fn worktree(repo: &Path, path: &str) -> Result<String, GitError> {
     )
 }
 
+/// Seperti [`worktree`], tetapi byte mentah (tanpa konversi UTF-8 lossy),
+/// untuk membangun patch parsial yang harus persis sama dengan isi file.
+pub fn worktree_bytes(repo: &Path, path: &str) -> Result<Vec<u8>, GitError> {
+    cli::run(
+        Some(repo),
+        &["diff", "--no-color", "--no-ext-diff", "-M", "--", path],
+        &cli::NEVER,
+        cli::DEFAULT_TIMEOUT,
+    )
+}
+
+/// Seperti [`staged`] tanpa path lama, sebagai byte mentah.
+pub fn staged_bytes(repo: &Path, path: &str) -> Result<Vec<u8>, GitError> {
+    cli::run(
+        Some(repo),
+        &[
+            "diff",
+            "--cached",
+            "--no-color",
+            "--no-ext-diff",
+            "-M",
+            "--",
+            path,
+        ],
+        &cli::NEVER,
+        cli::DEFAULT_TIMEOUT,
+    )
+}
+
 /// Diff index terhadap HEAD untuk `path` (termasuk path lama bila rename).
 pub fn staged(repo: &Path, path: &str, orig: Option<&str>) -> Result<String, GitError> {
     let mut args = vec![

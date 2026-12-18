@@ -4,7 +4,8 @@
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-use super::{GitError, cli};
+use super::patch::{Direction, FilePatch, PartialBlock, Pick};
+use super::{GitError, cli, diff};
 
 fn run(repo: &Path, args: &[&str]) -> Result<String, GitError> {
     cli::run_text(repo, args)
@@ -65,6 +66,72 @@ pub fn discard_tracked(repo: &Path, paths: &[String]) -> Result<(), GitError> {
 /// Hapus file untracked dari disk.
 pub fn discard_untracked(repo: &Path, paths: &[String]) -> Result<(), GitError> {
     run(repo, &with_paths(vec!["clean", "-f", "-q"], paths)).map(|_| ())
+}
+
+/// Jenis penerapan patch parsial dari tab diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartialOp {
+    Stage,
+    Unstage,
+    Discard,
+}
+
+/// Pesan saat diff di disk tidak sama lagi dengan yang dilihat pengguna.
+pub const STALE_DIFF: &str = "The file changed since the diff was shown. Reload and try again.";
+
+/// Stage/unstage/buang sebagian perubahan `path` (hunk atau baris terpilih).
+///
+/// `shown` = teks diff mentah yang dilihat pengguna. Diff dibaca ulang
+/// (Stage/Discard: working tree; Unstage: index) dan ditolak bila berbeda,
+/// karena indeks baris di `pick` lalu menunjuk baris yang lain. Patch dibangun
+/// dengan [`FilePatch::build`] lalu dikirim ke `git apply` lewat stdin.
+pub fn apply_partial(
+    repo: &Path,
+    path: &str,
+    op: PartialOp,
+    shown: &str,
+    pick: &Pick,
+) -> Result<(), GitError> {
+    let raw = match op {
+        PartialOp::Stage | PartialOp::Discard => diff::worktree_bytes(repo, path)?,
+        PartialOp::Unstage => diff::staged_bytes(repo, path)?,
+    };
+    let Ok(current) = String::from_utf8(raw) else {
+        return Err(GitError::Command {
+            action: "apply".into(),
+            detail: PartialBlock::NotUtf8.reason().into(),
+        });
+    };
+    if current != shown {
+        return Err(GitError::Command {
+            action: "apply".into(),
+            detail: STALE_DIFF.into(),
+        });
+    }
+    let dir = match op {
+        PartialOp::Stage => Direction::Forward,
+        PartialOp::Unstage | PartialOp::Discard => Direction::Reverse,
+    };
+    let files = FilePatch::parse(&current);
+    let [file] = files.as_slice() else {
+        return Err(GitError::Parse(format!(
+            "expected one file in the diff, found {}",
+            files.len()
+        )));
+    };
+    let Some(patch) = file.build(pick, dir) else {
+        return Err(GitError::Parse("Nothing selected".into()));
+    };
+    let args: &[&str] = match op {
+        PartialOp::Stage => &["apply", "--cached", "--whitespace=nowarn", "-"],
+        PartialOp::Unstage => &["apply", "--cached", "-R", "--whitespace=nowarn", "-"],
+        PartialOp::Discard => &["apply", "-R", "--whitespace=nowarn", "-"],
+    };
+    let opts = cli::RunOpts {
+        stdin: Some(patch.as_bytes()),
+        ..Default::default()
+    };
+    cli::run_opts(Some(repo), args, &cli::NEVER, cli::DEFAULT_TIMEOUT, &opts).map(|_| ())
 }
 
 pub fn commit(repo: &Path, message: &str, amend: bool) -> Result<String, GitError> {
@@ -371,5 +438,201 @@ mod tests {
                 .expect("no paths")
                 .is_empty()
         );
+    }
+
+    mod partial {
+        use super::super::*;
+        use crate::git::diff;
+        use crate::git::patch::{LineKind, LineSel, Pick};
+        use crate::git::test_support::{commit_file, git, temp_repo};
+        use std::collections::BTreeSet;
+
+        /// Pilih baris pertama di hunk 0 dengan jenis dan teks tertentu.
+        fn pick_line(raw: &str, kind: LineKind, text: &str) -> Pick {
+            let fp = &crate::git::patch::FilePatch::parse(raw)[0];
+            let mut set = BTreeSet::new();
+            for (h, hunk) in fp.hunks.iter().enumerate() {
+                for (i, l) in hunk.lines.iter().enumerate() {
+                    if l.kind == kind && l.text == text {
+                        set.insert(LineSel { hunk: h, line: i });
+                    }
+                }
+            }
+            assert!(!set.is_empty(), "line {text:?} not found in {raw}");
+            Pick::Lines(set)
+        }
+
+        fn twenty() -> String {
+            (1..=20).map(|i| format!("l{i}\n")).collect()
+        }
+
+        #[test]
+        fn stage_one_of_two_hunks() {
+            let Some(repo) = temp_repo("p-hunks") else {
+                return;
+            };
+            let r = &repo.0;
+            commit_file(r, "f.txt", &twenty(), "base");
+            let body = twenty().replace("l2\n", "L2\n").replace("l18\n", "L18\n");
+            std::fs::write(r.join("f.txt"), body).expect("write");
+            let shown = diff::worktree(r, "f.txt").expect("diff");
+            apply_partial(r, "f.txt", PartialOp::Stage, &shown, &Pick::Hunk(0)).expect("stage");
+            let cached = git(r, &["diff", "--cached"]);
+            assert!(
+                cached.contains("+L2") && !cached.contains("+L18"),
+                "{cached}"
+            );
+            let work = git(r, &["diff"]);
+            assert!(work.contains("+L18") && !work.contains("+L2\n"), "{work}");
+        }
+
+        #[test]
+        fn stage_single_line() {
+            let Some(repo) = temp_repo("p-line") else {
+                return;
+            };
+            let r = &repo.0;
+            commit_file(r, "f.txt", "a\nd\n", "base");
+            std::fs::write(r.join("f.txt"), "a\nB\nC\nd\n").expect("write");
+            let shown = diff::worktree(r, "f.txt").expect("diff");
+            let pick = pick_line(&shown, LineKind::Added, "C");
+            apply_partial(r, "f.txt", PartialOp::Stage, &shown, &pick).expect("stage");
+            let cached = git(r, &["diff", "--cached"]);
+            assert!(cached.contains("+C") && !cached.contains("+B"), "{cached}");
+            assert_eq!(git(r, &["show", ":f.txt"]), "a\nC\nd\n");
+        }
+
+        #[test]
+        fn unstage_hunk() {
+            let Some(repo) = temp_repo("p-unstage") else {
+                return;
+            };
+            let r = &repo.0;
+            commit_file(r, "f.txt", &twenty(), "base");
+            let body = twenty().replace("l2\n", "L2\n").replace("l18\n", "L18\n");
+            std::fs::write(r.join("f.txt"), body).expect("write");
+            git(r, &["add", "f.txt"]);
+            let shown = diff::staged(r, "f.txt", None).expect("diff");
+            apply_partial(r, "f.txt", PartialOp::Unstage, &shown, &Pick::Hunk(0)).expect("unstage");
+            let work = git(r, &["diff"]);
+            assert!(work.contains("+L2") && !work.contains("+L18"), "{work}");
+            let cached = git(r, &["diff", "--cached"]);
+            assert!(
+                cached.contains("+L18") && !cached.contains("+L2\n"),
+                "{cached}"
+            );
+        }
+
+        #[test]
+        fn discard_selected_line_keeps_the_rest() {
+            let Some(repo) = temp_repo("p-discard") else {
+                return;
+            };
+            let r = &repo.0;
+            commit_file(r, "f.txt", "a\nb\nc\n", "base");
+            std::fs::write(r.join("f.txt"), "a\nB\nc\n").expect("write");
+            let shown = diff::worktree(r, "f.txt").expect("diff");
+            let pick = pick_line(&shown, LineKind::Added, "B");
+            apply_partial(r, "f.txt", PartialOp::Discard, &shown, &pick).expect("discard");
+            assert_eq!(
+                std::fs::read_to_string(r.join("f.txt")).expect("read"),
+                "a\nc\n"
+            );
+            let work = git(r, &["diff"]);
+            assert!(work.contains("-b") && !work.contains("+B"), "{work}");
+            // Index tidak tersentuh.
+            assert_eq!(git(r, &["diff", "--cached"]), "");
+        }
+
+        #[test]
+        fn crlf_file_stages_one_line() {
+            let Some(repo) = temp_repo("p-crlf") else {
+                return;
+            };
+            let r = &repo.0;
+            commit_file(r, "f.txt", "a\r\nb\r\n", "base");
+            std::fs::write(r.join("f.txt"), "a\r\nB\r\nc\r\n").expect("write");
+            let shown = diff::worktree(r, "f.txt").expect("diff");
+            let pick = pick_line(&shown, LineKind::Added, "c\r");
+            apply_partial(r, "f.txt", PartialOp::Stage, &shown, &pick).expect("stage");
+            assert_eq!(git(r, &["show", ":f.txt"]), "a\r\nb\r\nc\r\n");
+        }
+
+        #[test]
+        fn no_newline_at_eof_line_stages() {
+            let Some(repo) = temp_repo("p-eof") else {
+                return;
+            };
+            let r = &repo.0;
+            commit_file(r, "f.txt", "a\nb", "base");
+            std::fs::write(r.join("f.txt"), "a\nc").expect("write");
+            let shown = diff::worktree(r, "f.txt").expect("diff");
+            apply_partial(r, "f.txt", PartialOp::Stage, &shown, &Pick::Hunk(0)).expect("stage");
+            assert_eq!(git(r, &["show", ":f.txt"]), "a\nc");
+        }
+
+        #[test]
+        fn stale_diff_is_refused() {
+            let Some(repo) = temp_repo("p-stale") else {
+                return;
+            };
+            let r = &repo.0;
+            commit_file(r, "f.txt", "a\nb\n", "base");
+            std::fs::write(r.join("f.txt"), "a\nB\n").expect("write");
+            let shown = diff::worktree(r, "f.txt").expect("diff");
+            std::fs::write(r.join("f.txt"), "a\nX\n").expect("write");
+            let err = apply_partial(r, "f.txt", PartialOp::Stage, &shown, &Pick::Hunk(0))
+                .expect_err("stale");
+            assert!(err.to_string().contains(STALE_DIFF), "{err}");
+            assert_eq!(git(r, &["diff", "--cached"]), "");
+        }
+
+        #[test]
+        fn path_with_space() {
+            let Some(repo) = temp_repo("p-space") else {
+                return;
+            };
+            let r = &repo.0;
+            commit_file(r, "my file.txt", "a\n", "base");
+            std::fs::write(r.join("my file.txt"), "b\n").expect("write");
+            let shown = diff::worktree(r, "my file.txt").expect("diff");
+            apply_partial(r, "my file.txt", PartialOp::Stage, &shown, &Pick::Hunk(0))
+                .expect("stage");
+            assert_eq!(git(r, &["show", ":my file.txt"]), "b\n");
+        }
+
+        #[test]
+        fn non_utf8_is_refused() {
+            let Some(repo) = temp_repo("p-latin1") else {
+                return;
+            };
+            let r = &repo.0;
+            commit_file(r, "f.txt", "a\n", "base");
+            std::fs::write(r.join("f.txt"), b"caf\xe9\n").expect("write");
+            let shown = diff::worktree(r, "f.txt").expect("diff");
+            let err = apply_partial(r, "f.txt", PartialOp::Stage, &shown, &Pick::Hunk(0))
+                .expect_err("not utf8");
+            assert!(err.to_string().contains("not UTF-8"), "{err}");
+        }
+
+        #[test]
+        fn empty_pick_is_refused() {
+            let Some(repo) = temp_repo("p-empty") else {
+                return;
+            };
+            let r = &repo.0;
+            commit_file(r, "f.txt", "a\n", "base");
+            std::fs::write(r.join("f.txt"), "b\n").expect("write");
+            let shown = diff::worktree(r, "f.txt").expect("diff");
+            let err = apply_partial(
+                r,
+                "f.txt",
+                PartialOp::Stage,
+                &shown,
+                &Pick::Lines(BTreeSet::new()),
+            )
+            .expect_err("empty");
+            assert!(matches!(err, GitError::Parse(_)), "{err}");
+        }
     }
 }
