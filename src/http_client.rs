@@ -1675,6 +1675,7 @@ fn render_save_dialog(
             ws.requests.push(new_req.clone());
         } else {
             let new_ws = crate::http_collection::HttpWorkspace {
+                auth: None,
                 id: ws_id.clone(),
                 name: "Collection".to_string(),
                 requests: vec![new_req.clone()],
@@ -2366,7 +2367,7 @@ fn auth_description(auth: &HttpAuthType) -> &'static str {
     match auth {
         HttpAuthType::NoAuth => "The request is sent without authentication.",
         HttpAuthType::InheritParent => {
-            "Auth settings will be inherited from the parent collection."
+            "Uses the auth of the nearest parent folder or collection that sets one."
         }
         HttpAuthType::BearerToken => "Sent as the header  Authorization: Bearer <token>",
         HttpAuthType::InternalToken => {
@@ -2490,7 +2491,62 @@ fn auth_combo<T: Copy + PartialEq>(
     ui.add_space(10.0);
 }
 
+/// Auth tab request: editor auth atas salinan field auth state, plus sumber
+/// auth yang diwarisi bila "Inherit from Parent" dipilih.
 fn render_auth_panel(ui: &mut egui::Ui, state: &mut HttpClientState) {
+    let mut draft = crate::http_collection::ParentAuth {
+        auth_type: state.auth_type.clone(),
+        bearer_token: state.bearer_token.clone(),
+        basic_user: state.basic_user.clone(),
+        basic_pass: state.basic_pass.clone(),
+        api_key_name: state.api_key_name.clone(),
+        api_key_value: state.api_key_value.clone(),
+        api_key_in_header: state.api_key_in_header,
+        auth: state.auth.clone(),
+    };
+    let hint = inherited_auth_hint(state);
+    render_auth_editor(ui, &mut draft, true, Some(&hint));
+    state.auth_type = draft.auth_type;
+    state.bearer_token = draft.bearer_token;
+    state.basic_user = draft.basic_user;
+    state.basic_pass = draft.basic_pass;
+    state.api_key_name = draft.api_key_name;
+    state.api_key_value = draft.api_key_value;
+    state.api_key_in_header = draft.api_key_in_header;
+    state.auth = draft.auth;
+}
+
+/// Kalimat sumber auth yang diwarisi request di tab ini.
+fn inherited_auth_hint(state: &HttpClientState) -> String {
+    let Some(ws) = state
+        .saved_workspace_id
+        .as_deref()
+        .and_then(|id| state.workspaces.iter().find(|w| w.id == id))
+    else {
+        return "Save this request in a collection to inherit the auth of its folder or collection."
+            .to_string();
+    };
+    match crate::http_collection::resolve_parent_auth_source(ws, state.saved_folder_id.as_deref()) {
+        Some((source, auth)) => format!(
+            "Inherits {} from \"{}\". Change it with Edit Auth… on that folder or collection.",
+            auth_label(&auth.auth_type),
+            source
+        ),
+        None => "No auth inherited: no parent folder or collection sets one. \
+                 Use Edit Auth… on a folder or collection to add it."
+            .to_string(),
+    }
+}
+
+/// Editor auth yang dipakai tab request dan dialog Edit Auth folder/collection.
+/// `allow_inherit` = tampilkan "Inherit from Parent"; `inherit_hint` = kalimat
+/// yang ditampilkan saat pilihan itu aktif.
+pub(crate) fn render_auth_editor(
+    ui: &mut egui::Ui,
+    state: &mut crate::http_collection::ParentAuth,
+    allow_inherit: bool,
+    inherit_hint: Option<&str>,
+) {
     use crate::http_auth::{JwtAlgorithm, OAuth1Method, OAuth2Grant};
     use crate::window_egui::style;
     let ctx = ui.ctx().clone();
@@ -2506,6 +2562,9 @@ fn render_auth_panel(ui: &mut egui::Ui, state: &mut HttpClientState) {
             .selected_text(auth_label(&state.auth_type))
             .show_ui(ui, |ui| {
                 for auth in AUTH_TYPES {
+                    if !allow_inherit && auth == HttpAuthType::InheritParent {
+                        continue;
+                    }
                     let text = auth_label(&auth);
                     ui.selectable_value(&mut state.auth_type, auth, text);
                 }
@@ -2513,6 +2572,12 @@ fn render_auth_panel(ui: &mut egui::Ui, state: &mut HttpClientState) {
     });
     ui.add_space(6.0);
     ui.label(label(auth_description(&state.auth_type)).size(11.5));
+    if state.auth_type == HttpAuthType::InheritParent
+        && let Some(hint) = inherit_hint
+    {
+        ui.add_space(4.0);
+        ui.label(label(hint).size(11.5));
+    }
     ui.add_space(12.0);
 
     let a = &mut state.auth;

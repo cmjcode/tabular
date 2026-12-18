@@ -66,6 +66,25 @@ fn enabled_pairs(rows: &[(String, String, bool)]) -> Vec<(String, String)> {
 }
 
 fn build_export(state: &HttpClientState) -> ReqExport {
+    // "Inherit from Parent": ekspor auth folder/collection yang benar-benar
+    // dikirim, bukan request tanpa auth.
+    let inherited;
+    let state = if state.auth_type == HttpAuthType::InheritParent {
+        let spec = crate::http_send::RequestSpec::from_state(state);
+        let mut s = state.clone();
+        s.auth_type = spec.auth_type;
+        s.bearer_token = spec.bearer_token;
+        s.basic_user = spec.basic_user;
+        s.basic_pass = spec.basic_pass;
+        s.api_key_name = spec.api_key_name;
+        s.api_key_value = spec.api_key_value;
+        s.api_key_in_header = spec.api_key_in_header;
+        s.auth = spec.auth;
+        inherited = s;
+        &inherited
+    } else {
+        state
+    };
     let mut headers = enabled_pairs(&state.headers);
     let mut query = enabled_pairs(&state.params);
     let mut basic_auth = None;
@@ -834,6 +853,25 @@ mod tests {
         let code = generate(&CodeLang::NodeJs, &s);
         assert!(code.contains("require(\"axios\")"));
         assert!(code.contains("auth: { username: \"alice\", password: \"secret\" }"));
+    }
+
+    #[test]
+    fn inherited_auth_is_exported() {
+        let mut s = fresh();
+        s.url = "https://api.example.com/x".to_string();
+        s.auth_type = HttpAuthType::InheritParent;
+        s.saved_workspace_id = Some("ws".into());
+        s.workspaces = vec![crate::http_collection::HttpWorkspace {
+            id: "ws".into(),
+            auth: Some(crate::http_collection::ParentAuth {
+                auth_type: HttpAuthType::BearerToken,
+                bearer_token: "T".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
+        let code = generate(&CodeLang::Curl, &s);
+        assert!(code.contains("Authorization: Bearer T"), "{code}");
     }
 
     #[test]

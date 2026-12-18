@@ -1948,6 +1948,7 @@ mod tests {
         tabular
             .yaak_workspaces
             .push(crate::http_collection::HttpWorkspace {
+                auth: None,
                 id: "ws_test_123".to_string(),
                 name: "Internal APIs".to_string(),
                 requests: Vec::new(),

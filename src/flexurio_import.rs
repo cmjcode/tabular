@@ -524,6 +524,7 @@ pub fn import_from_flexurio(path: &Path) -> Result<FlexurioImportResult, String>
                 folders.insert(
                     0,
                     HttpFolder {
+                        auth: None,
                         id: auth_folder_id,
                         name: "Authentication & Public".to_string(),
                         parent_folder_id: None,
@@ -537,6 +538,7 @@ pub fn import_from_flexurio(path: &Path) -> Result<FlexurioImportResult, String>
 
         let total_routes = folders.len();
         let workspace = HttpWorkspace {
+            auth: None,
             id: ws_id,
             name: format!("Flexurio - {project_name}"),
             requests: Vec::new(),
@@ -597,6 +599,7 @@ pub fn import_from_flexurio(path: &Path) -> Result<FlexurioImportResult, String>
         folders.sort_by(|a, b| a.name.cmp(&b.name));
         let total_routes = folders.len();
         let workspace = HttpWorkspace {
+            auth: None,
             id: ws_id,
             name: format!("Flexurio - {project_name}"),
             requests: Vec::new(),
@@ -643,6 +646,7 @@ pub fn import_from_flexurio(path: &Path) -> Result<FlexurioImportResult, String>
         );
 
         let workspace = HttpWorkspace {
+            auth: None,
             id: ws_id,
             name: format!("Flexurio - {route_name}"),
             requests: Vec::new(),
@@ -1205,6 +1209,7 @@ fn build_route_folder(
     let count = requests.len();
     (
         HttpFolder {
+            auth: None,
             id: folder_id.to_string(),
             name: route.to_string(),
             parent_folder_id: None,

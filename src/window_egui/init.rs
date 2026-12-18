@@ -499,6 +499,7 @@ impl super::Tabular {
             pending_rename_http_request: None,
             pending_delete_http_folder: None,
             pending_rename_http_folder: None,
+            pending_edit_http_auth: None,
             pending_create_http_folder: None,
             pending_create_http_workspace: None,
             pending_delete_http_workspace: None,

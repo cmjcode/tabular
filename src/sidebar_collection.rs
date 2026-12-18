@@ -246,6 +246,8 @@ pub fn render_collections_sidebar(app: &mut Tabular, ui: &mut egui::Ui) {
     let mut folder_to_create: Option<(String, Option<String>, String)> = None;
     let mut folder_to_rename: Option<(String, String, String)> = None;
     let mut new_req_target: Option<(String, Option<String>, String)> = None;
+    // (workspace_id, folder_id, nama) untuk dialog Edit Auth…
+    let mut auth_to_edit: Option<(String, Option<String>, String)> = None;
     let mut expanded_folders = std::mem::take(&mut app.collection_expanded_folders);
 
     for ws_id in &ws_ids {
@@ -348,6 +350,7 @@ pub fn render_collections_sidebar(app: &mut Tabular, ui: &mut egui::Ui) {
                     &mut folder_to_create,
                     &mut folder_to_rename,
                     &mut folder_to_delete,
+                    &mut auth_to_edit,
                 );
             }
         });
@@ -408,6 +411,16 @@ pub fn render_collections_sidebar(app: &mut Tabular, ui: &mut egui::Ui) {
             }
             if ui.button("✏️ Rename Collection…").clicked() {
                 ws_to_rename = Some((ws_id.clone(), ws_name.clone()));
+                ui.close();
+            }
+            if ui
+                .button(format!(
+                    "{} Edit Auth…",
+                    egui_icons::icons::ICON_KEY.codepoint
+                ))
+                .clicked()
+            {
+                auth_to_edit = Some((ws_id.clone(), None, ws_name.clone()));
                 ui.close();
             }
             if ui.button("Convert to Project…").clicked() {
@@ -484,6 +497,30 @@ pub fn render_collections_sidebar(app: &mut Tabular, ui: &mut egui::Ui) {
     }
     if let Some((ws_id, parent_id_opt, parent_name)) = folder_to_create {
         app.pending_create_http_folder = Some((ws_id, parent_id_opt, parent_name, String::new()));
+    }
+    if let Some((ws_id, folder_id, name)) = auth_to_edit {
+        let current = app
+            .yaak_workspaces
+            .iter()
+            .find(|w| w.id == ws_id)
+            .and_then(|ws| crate::http_collection::parent_auth_of(ws, folder_id.as_deref()))
+            .cloned();
+        // Folder tanpa auth sendiri = mewarisi induknya; collection = tanpa auth.
+        let draft = current.unwrap_or_else(|| crate::http_collection::ParentAuth {
+            auth_type: if folder_id.is_some() {
+                crate::models::structs::HttpAuthType::InheritParent
+            } else {
+                crate::models::structs::HttpAuthType::NoAuth
+            },
+            api_key_in_header: true,
+            ..Default::default()
+        });
+        app.pending_edit_http_auth = Some(crate::http_collection::ParentAuthEdit {
+            ws_id,
+            folder_id,
+            name,
+            draft,
+        });
     }
     if let Some((ws_id, folder_id, folder_name)) = folder_to_rename {
         app.pending_rename_http_folder = Some((ws_id, folder_id, folder_name.clone(), folder_name));
@@ -949,6 +986,7 @@ fn render_folder_node(
     folder_to_create: &mut Option<(String, Option<String>, String)>,
     folder_to_rename: &mut Option<(String, String, String)>,
     folder_to_delete: &mut Option<(String, String, String)>,
+    auth_to_edit: &mut Option<(String, Option<String>, String)>,
 ) {
     let folder_matches =
         parent_matched || (!filter.is_empty() && folder.name.to_lowercase().contains(filter));
@@ -1131,6 +1169,20 @@ fn render_folder_node(
             *folder_to_rename = Some((ws_id.to_string(), folder.id.clone(), folder.name.clone()));
             ui.close();
         }
+        if ui
+            .button(format!(
+                "{} Edit Auth…",
+                egui_icons::icons::ICON_KEY.codepoint
+            ))
+            .clicked()
+        {
+            *auth_to_edit = Some((
+                ws_id.to_string(),
+                Some(folder.id.clone()),
+                folder.name.clone(),
+            ));
+            ui.close();
+        }
         crate::http_repo::folder_menu_items(ui, folder);
         ui.separator();
         if ui
@@ -1177,6 +1229,7 @@ fn render_folder_node(
                     folder_to_create,
                     folder_to_rename,
                     folder_to_delete,
+                    auth_to_edit,
                 );
             }
         });

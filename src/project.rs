@@ -608,6 +608,7 @@ pub fn ensure_http_workspace(workspaces: &mut Vec<HttpWorkspace>, project: &mut 
         return false;
     }
     let ws = HttpWorkspace {
+        auth: None,
         id: crate::http_collection::unique_id("ws"),
         name: project.name.clone(),
         requests: Vec::new(),

@@ -2568,6 +2568,13 @@ pub fn run_with_session_as(
     abort: &AtomicBool,
     emit: &mut dyn FnMut(TestEvent),
 ) -> RunSummary {
+    let resolved;
+    let suite = if suite_needs_collection_auth(suite) {
+        resolved = with_collection_auth(suite, &crate::http_collection::load_workspaces());
+        &resolved
+    } else {
+        suite
+    };
     let send = crate::http_send::send_blocking;
     let executor = if scope.needs_db(suite) {
         match crate::http_test_db::SessionDbExecutor::open(scope.allow_production) {
@@ -2598,6 +2605,28 @@ pub fn run_with_session_as(
         db: executor.as_ref().map(|e| e as &dyn DbExecutor),
     };
     run_suite_with(suite, scope, vars, &io, cancel, abort, emit)
+}
+
+/// Ada langkah yang memilih "Inherit from Parent" sehingga auth folder atau
+/// collection harus dibaca dulu.
+pub fn suite_needs_collection_auth(suite: &HttpTestSuite) -> bool {
+    suite
+        .steps
+        .iter()
+        .any(|s| s.request.auth_type == HttpAuthType::InheritParent)
+}
+
+/// Salinan suite dengan auth induk (folder/collection) diterapkan ke setiap
+/// langkah "Inherit from Parent"; tanpa induk ber-auth menjadi `NoAuth`.
+pub fn with_collection_auth(
+    suite: &HttpTestSuite,
+    workspaces: &[crate::http_collection::HttpWorkspace],
+) -> HttpTestSuite {
+    let mut out = suite.clone();
+    for step in &mut out.steps {
+        step.request = crate::http_collection::with_inherited_auth(&step.request, workspaces);
+    }
+    out
 }
 
 /// Koneksi yang dirujuk langkah DB ada, boleh dibaca (Production), dan bisa
@@ -4050,6 +4079,44 @@ pub fn spawn_step_generate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn inherit_ws() -> crate::http_collection::HttpWorkspace {
+        crate::http_collection::HttpWorkspace {
+            id: "ws".into(),
+            auth: Some(crate::http_collection::ParentAuth {
+                auth_type: HttpAuthType::BearerToken,
+                bearer_token: "T".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn suite_inherit_steps_get_collection_auth() {
+        let step = |auth_type| HttpTestStep {
+            name: "s".into(),
+            request: SavedRequest {
+                workspace_id: "ws".into(),
+                auth_type,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let suite = HttpTestSuite {
+            steps: vec![
+                step(HttpAuthType::InheritParent),
+                step(HttpAuthType::NoAuth),
+            ],
+            ..Default::default()
+        };
+        assert!(suite_needs_collection_auth(&suite));
+        let out = with_collection_auth(&suite, &[inherit_ws()]);
+        assert_eq!(out.steps[0].request.auth_type, HttpAuthType::BearerToken);
+        assert_eq!(out.steps[0].request.bearer_token, "T");
+        assert_eq!(out.steps[1].request.auth_type, HttpAuthType::NoAuth);
+        assert!(!suite_needs_collection_auth(&out));
+    }
 
     fn resp(status: u16, body: &str) -> HttpClientResponse {
         HttpClientResponse {

@@ -594,6 +594,7 @@ fn merge_remote_request(
             rand_suffix()
         );
         workspaces.push(HttpWorkspace {
+            auth: None,
             id: ws_id,
             name: ws_name.clone(),
             requests: Vec::new(),
@@ -688,6 +689,7 @@ fn navigate_or_create_folders<'a>(
                 rand_suffix()
             );
             current_folders.push(HttpFolder {
+                auth: None,
                 id: new_id,
                 name: (*part).to_string(),
                 parent_folder_id: None,

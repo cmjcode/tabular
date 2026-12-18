@@ -3469,6 +3469,7 @@ impl Tabular {
                     self.render_delete_http_folder_confirmation(ui.ctx());
                     self.render_create_http_folder_dialog(ui.ctx());
                     self.render_rename_http_folder_dialog(ui.ctx());
+                    self.render_edit_http_auth_dialog(ui.ctx());
                     self.render_create_http_workspace_dialog(ui.ctx());
                     self.render_delete_http_workspace_confirmation(ui.ctx());
                     self.render_rename_http_workspace_dialog(ui.ctx());

@@ -105,7 +105,11 @@ pub fn project_requests(
             out.extend(f.all_requests().into_iter().cloned());
         }
     }
-    out
+    // "Inherit from Parent" memakai auth folder/collection, sama seperti saat
+    // request dikirim dari tab; tanpa ini cek dengan-auth terkirim tanpa auth.
+    out.iter()
+        .map(|r| crate::http_collection::with_inherited_auth(r, workspaces))
+        .collect()
 }
 
 pub fn is_safe_method(method: &str) -> bool {
@@ -892,6 +896,31 @@ mod tests {
     use crate::models::structs::{HttpAuthType, HttpMethod};
     use crate::security_audit::model::fingerprint;
     use std::cell::RefCell;
+
+    #[test]
+    fn project_requests_resolve_inherited_auth() {
+        let ws = HttpWorkspace {
+            id: "ws".into(),
+            requests: vec![SavedRequest {
+                workspace_id: "ws".into(),
+                auth_type: HttpAuthType::InheritParent,
+                ..Default::default()
+            }],
+            auth: Some(crate::http_collection::ParentAuth {
+                auth_type: HttpAuthType::BasicAuth,
+                basic_user: "u".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let project = crate::project::Project {
+            http_workspace_id: Some("ws".into()),
+            ..Default::default()
+        };
+        let reqs = project_requests(&project, &[ws]);
+        assert_eq!(reqs[0].auth_type, HttpAuthType::BasicAuth);
+        assert_eq!(reqs[0].basic_user, "u");
+    }
 
     fn req(id: &str, method: HttpMethod, url: &str) -> SavedRequest {
         SavedRequest {

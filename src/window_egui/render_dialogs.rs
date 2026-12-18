@@ -2626,6 +2626,90 @@ impl super::Tabular {
         }
     }
 
+    /// Dialog Edit Auth… untuk folder atau collection HTTP. Request di
+    /// dalamnya yang memilih "Inherit from Parent" memakai auth ini.
+    pub fn render_edit_http_auth_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut edit) = self.pending_edit_http_auth.take() else {
+            return;
+        };
+        let mut close_dialog = false;
+        let mut save = false;
+        let is_folder = edit.folder_id.is_some();
+
+        crate::window_egui::style::render_modal_backdrop(ctx, "modal_edit_http_auth", true);
+        egui::Window::new("Edit Auth")
+            .title_bar(false)
+            .frame(crate::window_egui::style::modal_window_frame(ctx))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                let title = if is_folder {
+                    format!("Folder Auth: {}", edit.name)
+                } else {
+                    format!("Collection Auth: {}", edit.name)
+                };
+                crate::window_egui::style::render_modal_header(ui, &title, &mut close_dialog);
+                crate::window_egui::style::modal_card_frame(ui.ctx()).show(ui, |ui| {
+                    ui.label(
+                        "Requests and sub-folders set to \"Inherit from Parent\" use this auth.",
+                    );
+                    ui.add_space(8.0);
+                    crate::http_client::render_auth_editor(
+                        ui,
+                        &mut edit.draft,
+                        is_folder,
+                        Some("This folder uses the auth of its parent folder or collection."),
+                    );
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Save").clicked() {
+                            save = true;
+                            close_dialog = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close_dialog = true;
+                        }
+                    });
+                });
+            });
+
+        if save {
+            // Folder dengan "Inherit" tidak perlu menyimpan auth sendiri.
+            let auth = (!(is_folder
+                && edit.draft.auth_type == crate::models::structs::HttpAuthType::InheritParent))
+                .then(|| edit.draft.clone());
+            if !crate::http_collection::set_parent_auth(
+                &mut self.yaak_workspaces,
+                &edit.ws_id,
+                edit.folder_id.as_deref(),
+                auth,
+            ) {
+                self.toasts.error(format!(
+                    "\"{}\" no longer exists; auth was not saved",
+                    edit.name
+                ));
+            } else if let Err(e) = crate::http_collection::save_workspaces(&self.yaak_workspaces) {
+                self.toasts.error(e);
+            } else {
+                // Tab request yang terbuka memakai salinan collection sendiri.
+                for tab in &mut self.query_tabs {
+                    if let Some(state) = &mut tab.http_client_state {
+                        state.workspaces = self.yaak_workspaces.clone();
+                    }
+                }
+                self.toasts
+                    .success(format!("Saved auth for \"{}\"", edit.name));
+            }
+        }
+        if !close_dialog {
+            self.pending_edit_http_auth = Some(edit);
+        }
+    }
+
     pub fn render_rename_http_workspace_dialog(&mut self, ctx: &egui::Context) {
         if let Some((ws_id, current_name, mut edit_name)) =
             self.pending_rename_http_workspace.clone()

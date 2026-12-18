@@ -177,6 +177,10 @@ pub struct HttpFolder {
     /// Folder project lokal disimpan personal di `diagram_repo_paths`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_url: Option<String>,
+    /// Auth yang diwarisi request dan sub-folder yang memilih "Inherit from
+    /// Parent". `None` = folder ini tidak mengatur auth (lanjut ke induknya).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<ParentAuth>,
 }
 
 impl HttpFolder {
@@ -325,6 +329,156 @@ pub struct HttpWorkspace {
     /// Environment variables for this workspace.
     #[serde(default)]
     pub environments: Vec<YaakEnvironment>,
+    /// Auth tingkat collection; induk terakhir untuk "Inherit from Parent".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<ParentAuth>,
+}
+
+/// Konfigurasi auth milik folder atau collection, diwarisi request yang
+/// memilih [`HttpAuthType::InheritParent`]. Field-nya sama dengan auth pada
+/// [`SavedRequest`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct ParentAuth {
+    #[serde(default)]
+    pub auth_type: HttpAuthType,
+    #[serde(default)]
+    pub bearer_token: String,
+    #[serde(default)]
+    pub basic_user: String,
+    #[serde(default)]
+    pub basic_pass: String,
+    #[serde(default)]
+    pub api_key_name: String,
+    #[serde(default)]
+    pub api_key_value: String,
+    #[serde(default)]
+    pub api_key_in_header: bool,
+    #[serde(default, skip_serializing_if = "is_default_auth")]
+    pub auth: crate::http_auth::HttpAuthExtra,
+}
+
+impl ParentAuth {
+    /// Auth ini menentukan hasil pewarisan (bukan "lanjut ke induk").
+    fn decides(&self) -> bool {
+        self.auth_type != HttpAuthType::InheritParent
+    }
+
+    /// Salin auth ini ke request.
+    pub fn apply_to(&self, req: &mut SavedRequest) {
+        req.auth_type = self.auth_type.clone();
+        req.bearer_token = self.bearer_token.clone();
+        req.basic_user = self.basic_user.clone();
+        req.basic_pass = self.basic_pass.clone();
+        req.api_key_name = self.api_key_name.clone();
+        req.api_key_value = self.api_key_value.clone();
+        req.api_key_in_header = self.api_key_in_header;
+        req.auth = self.auth.clone();
+    }
+}
+
+/// Auth yang diwarisi dari folder `folder_id` (atau collection bila `None`)
+/// beserta nama sumbernya. Naik dari folder terdalam ke collection; induk
+/// tanpa auth atau yang juga "Inherit" dilewati, induk dengan "No Auth"
+/// menghentikan pencarian. `None` = tidak ada auth yang diwarisi.
+pub fn resolve_parent_auth_source<'a>(
+    ws: &'a HttpWorkspace,
+    folder_id: Option<&str>,
+) -> Option<(String, &'a ParentAuth)> {
+    let decided = |name: &str, auth: &'a ParentAuth| {
+        (auth.auth_type != HttpAuthType::NoAuth).then(|| (name.to_string(), auth))
+    };
+    if let Some(fid) = folder_id {
+        let chain = folder_chain(&ws.folders, fid);
+        if chain.is_empty() {
+            // Folder sudah tidak ada: jangan menebak auth dari collection.
+            return None;
+        }
+        for (id, name) in chain {
+            if let Some(auth) = find_folder(&ws.folders, &id).and_then(|f| f.auth.as_ref())
+                && auth.decides()
+            {
+                return decided(&name, auth);
+            }
+        }
+    }
+    match ws.auth.as_ref() {
+        Some(auth) if auth.decides() => decided(&ws.name, auth),
+        _ => None,
+    }
+}
+
+/// Auth milik folder `folder_id` sendiri (atau collection bila `None`), tanpa
+/// menelusuri induk.
+pub fn parent_auth_of<'a>(
+    ws: &'a HttpWorkspace,
+    folder_id: Option<&str>,
+) -> Option<&'a ParentAuth> {
+    match folder_id {
+        Some(fid) => find_folder(&ws.folders, fid).and_then(|f| f.auth.as_ref()),
+        None => ws.auth.as_ref(),
+    }
+}
+
+/// Ganti auth folder `folder_id` (atau collection bila `None`). Mengembalikan
+/// `false` bila workspace atau folder tidak ditemukan. Tidak menyimpan ke disk.
+pub fn set_parent_auth(
+    workspaces: &mut [HttpWorkspace],
+    ws_id: &str,
+    folder_id: Option<&str>,
+    auth: Option<ParentAuth>,
+) -> bool {
+    let Some(ws) = workspaces.iter_mut().find(|w| w.id == ws_id) else {
+        return false;
+    };
+    match folder_id {
+        Some(fid) => match find_folder_mut(&mut ws.folders, fid) {
+            Some(f) => {
+                f.auth = auth;
+                true
+            }
+            None => false,
+        },
+        None => {
+            ws.auth = auth;
+            true
+        }
+    }
+}
+
+/// Draft dialog "Edit Auth…" untuk folder atau collection.
+#[derive(Clone, Debug)]
+pub struct ParentAuthEdit {
+    pub ws_id: String,
+    pub folder_id: Option<String>,
+    /// Nama folder/collection untuk judul dialog.
+    pub name: String,
+    pub draft: ParentAuth,
+}
+
+/// Seperti [`resolve_parent_auth_source`] tanpa nama sumber.
+pub fn resolve_parent_auth<'a>(
+    ws: &'a HttpWorkspace,
+    folder_id: Option<&str>,
+) -> Option<&'a ParentAuth> {
+    resolve_parent_auth_source(ws, folder_id).map(|(_, auth)| auth)
+}
+
+/// Salinan `req` dengan auth induk sudah diterapkan bila request memilih
+/// "Inherit from Parent"; tanpa induk ber-auth menjadi `NoAuth`.
+pub fn with_inherited_auth(req: &SavedRequest, workspaces: &[HttpWorkspace]) -> SavedRequest {
+    let mut out = req.clone();
+    if req.auth_type != HttpAuthType::InheritParent {
+        return out;
+    }
+    let parent = workspaces
+        .iter()
+        .find(|w| w.id == req.workspace_id)
+        .and_then(|ws| resolve_parent_auth(ws, req.folder_id.as_deref()));
+    match parent {
+        Some(auth) => auth.apply_to(&mut out),
+        None => out.auth_type = HttpAuthType::NoAuth,
+    }
+    out
 }
 
 /// An environment (set of key-value variables) from Yaak.
@@ -444,6 +598,7 @@ pub(crate) fn unique_id(prefix: &str) -> String {
 pub fn create_workspace(workspaces: &mut Vec<HttpWorkspace>, ws_name: &str) -> HttpWorkspace {
     let ws_id = unique_id("ws");
     let new_ws = HttpWorkspace {
+        auth: None,
         id: ws_id,
         name: ws_name.trim().to_string(),
         requests: Vec::new(),
@@ -465,6 +620,7 @@ pub fn create_folder_in_workspace(
 ) -> Option<HttpFolder> {
     let new_id = unique_id("fld");
     let new_folder = HttpFolder {
+        auth: None,
         id: new_id,
         name: folder_name.trim().to_string(),
         parent_folder_id: parent_folder_id.map(|s| s.to_string()),
@@ -939,6 +1095,7 @@ fn import_yaak_sqlite(db_path: &std::path::Path) -> Result<YaakImportResult, Str
         "SELECT id, name FROM workspaces WHERE deleted_at IS NULL ORDER BY name",
         |row, _| {
             workspaces.push(HttpWorkspace {
+                auth: None,
                 id: row.col_text(0),
                 name: row.col_text(1),
                 requests: Vec::new(),
@@ -988,6 +1145,7 @@ fn import_yaak_sqlite(db_path: &std::path::Path) -> Result<YaakImportResult, Str
             flat_folders.insert(
                 id.clone(),
                 HttpFolder {
+                    auth: None,
                     id,
                     name,
                     parent_folder_id,
@@ -1433,6 +1591,7 @@ fn parse_postman_collection(
     }
 
     let workspace = HttpWorkspace {
+        auth: None,
         id: ws_id,
         name,
         requests,
@@ -1481,6 +1640,7 @@ fn parse_postman_item(
         }
 
         parent_folders.push(HttpFolder {
+            auth: None,
             id: folder_id,
             name,
             parent_folder_id,
@@ -2036,6 +2196,7 @@ fn parse_postman_environment(
     };
 
     let workspace = HttpWorkspace {
+        auth: None,
         id: ws_id,
         name: format!("{} (Environment)", name),
         requests: Vec::new(),
@@ -2053,6 +2214,175 @@ fn parse_postman_environment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn folder(id: &str, parent: Option<&str>, auth: Option<ParentAuth>) -> HttpFolder {
+        HttpFolder {
+            id: id.into(),
+            name: format!("Folder {id}"),
+            parent_folder_id: parent.map(Into::into),
+            auth,
+            ..Default::default()
+        }
+    }
+
+    fn bearer(token: &str) -> ParentAuth {
+        ParentAuth {
+            auth_type: HttpAuthType::BearerToken,
+            bearer_token: token.into(),
+            ..Default::default()
+        }
+    }
+
+    /// ws(auth=Bearer "W") > a(auth=None) > b(auth=Basic u/p) > c(auth=None)
+    fn sample_workspace_with_auth() -> HttpWorkspace {
+        let mut c = folder("c", Some("b"), None);
+        c.requests.push(SavedRequest {
+            id: "r".into(),
+            workspace_id: "ws".into(),
+            folder_id: Some("c".into()),
+            auth_type: HttpAuthType::InheritParent,
+            ..Default::default()
+        });
+        let mut b = folder(
+            "b",
+            Some("a"),
+            Some(ParentAuth {
+                auth_type: HttpAuthType::BasicAuth,
+                basic_user: "u".into(),
+                basic_pass: "p".into(),
+                ..Default::default()
+            }),
+        );
+        b.children.push(c);
+        let mut a = folder("a", None, None);
+        a.children.push(b);
+        HttpWorkspace {
+            id: "ws".into(),
+            name: "WS".into(),
+            folders: vec![a],
+            auth: Some(bearer("W")),
+            ..Default::default()
+        }
+    }
+
+    fn set_folder_auth(ws: &mut HttpWorkspace, id: &str, auth: ParentAuth) {
+        find_folder_mut(&mut ws.folders, id).unwrap().auth = Some(auth);
+    }
+
+    #[test]
+    fn inherit_walks_to_nearest_ancestor_with_auth() {
+        let ws = sample_workspace_with_auth();
+        assert_eq!(
+            resolve_parent_auth(&ws, Some("c")).unwrap().auth_type,
+            HttpAuthType::BasicAuth
+        );
+        assert_eq!(resolve_parent_auth(&ws, Some("b")).unwrap().basic_user, "u");
+        assert_eq!(
+            resolve_parent_auth(&ws, Some("a")).unwrap().bearer_token,
+            "W"
+        );
+        assert_eq!(resolve_parent_auth(&ws, None).unwrap().bearer_token, "W");
+        let (source, _) = resolve_parent_auth_source(&ws, Some("c")).unwrap();
+        assert_eq!(source, "Folder b");
+    }
+
+    #[test]
+    fn inherit_skips_parents_that_inherit_themselves() {
+        let mut ws = sample_workspace_with_auth();
+        set_folder_auth(
+            &mut ws,
+            "b",
+            ParentAuth {
+                auth_type: HttpAuthType::InheritParent,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            resolve_parent_auth(&ws, Some("c")).unwrap().bearer_token,
+            "W"
+        );
+    }
+
+    #[test]
+    fn inherit_stops_at_explicit_no_auth_and_survives_missing_chain() {
+        let mut ws = sample_workspace_with_auth();
+        set_folder_auth(
+            &mut ws,
+            "b",
+            ParentAuth {
+                auth_type: HttpAuthType::NoAuth,
+                ..Default::default()
+            },
+        );
+        assert!(resolve_parent_auth(&ws, Some("c")).is_none());
+        ws.auth = None;
+        assert!(resolve_parent_auth(&ws, Some("a")).is_none());
+        assert!(resolve_parent_auth(&ws, Some("does-not-exist")).is_none());
+    }
+
+    #[test]
+    fn inherited_request_materializes_parent_auth() {
+        let ws = sample_workspace_with_auth();
+        let req = ws.folders[0].children[0].children[0].requests[0].clone();
+        let out = with_inherited_auth(&req, std::slice::from_ref(&ws));
+        assert_eq!(out.auth_type, HttpAuthType::BasicAuth);
+        assert_eq!(out.basic_pass, "p");
+
+        let orphan = SavedRequest {
+            workspace_id: "unknown".into(),
+            auth_type: HttpAuthType::InheritParent,
+            ..Default::default()
+        };
+        assert_eq!(
+            with_inherited_auth(&orphan, std::slice::from_ref(&ws)).auth_type,
+            HttpAuthType::NoAuth
+        );
+
+        let own = SavedRequest {
+            workspace_id: "ws".into(),
+            auth_type: HttpAuthType::ApiKey,
+            ..Default::default()
+        };
+        assert_eq!(
+            with_inherited_auth(&own, std::slice::from_ref(&ws)).auth_type,
+            HttpAuthType::ApiKey
+        );
+    }
+
+    #[test]
+    fn set_parent_auth_targets_folder_or_collection() {
+        let mut wss = vec![sample_workspace_with_auth()];
+        assert!(set_parent_auth(
+            &mut wss,
+            "ws",
+            Some("a"),
+            Some(bearer("A"))
+        ));
+        assert_eq!(
+            resolve_parent_auth(&wss[0], Some("a"))
+                .unwrap()
+                .bearer_token,
+            "A"
+        );
+        assert!(set_parent_auth(&mut wss, "ws", None, None));
+        assert!(wss[0].auth.is_none());
+        assert!(!set_parent_auth(&mut wss, "ws", Some("missing"), None));
+        assert!(!set_parent_auth(&mut wss, "other", None, None));
+        assert_eq!(
+            parent_auth_of(&wss[0], Some("b")).map(|a| a.basic_user.as_str()),
+            Some("u")
+        );
+    }
+
+    #[test]
+    fn old_folder_and_workspace_json_without_auth_still_parse() {
+        let f: HttpFolder = serde_json::from_str(r#"{"id":"f","name":"x"}"#).unwrap();
+        assert!(f.auth.is_none());
+        let w: HttpWorkspace = serde_json::from_str(r#"{"id":"w","name":"x"}"#).unwrap();
+        assert!(w.auth.is_none());
+        let json = serde_json::to_string(&HttpFolder::default()).unwrap();
+        assert!(!json.contains("\"auth\""));
+    }
 
     #[test]
     fn imports_workspaces_folders_and_requests_from_a_yaak_database() {
@@ -2271,6 +2601,7 @@ mod tests {
     #[test]
     fn test_create_and_rename_folder_and_subfolder() {
         let mut workspaces = vec![HttpWorkspace {
+            auth: None,
             id: "ws-test".to_string(),
             name: "Test Workspace".to_string(),
             requests: vec![],
@@ -2324,6 +2655,7 @@ mod tests {
     #[test]
     fn test_rename_workspace() {
         let mut workspaces = vec![HttpWorkspace {
+            auth: None,
             id: "ws-test".to_string(),
             name: "Initial Name".to_string(),
             requests: vec![],
@@ -2353,6 +2685,7 @@ mod tests {
     #[test]
     fn test_move_request() {
         let mut workspaces = vec![HttpWorkspace {
+            auth: None,
             id: "ws-test".to_string(),
             name: "Test Workspace".to_string(),
             requests: vec![SavedRequest {
@@ -2362,6 +2695,7 @@ mod tests {
                 ..Default::default()
             }],
             folders: vec![HttpFolder {
+                auth: None,
                 id: "fld-1".to_string(),
                 name: "Users".to_string(),
                 parent_folder_id: None,
@@ -2395,16 +2729,19 @@ mod tests {
     #[test]
     fn test_move_folder_and_prevent_cycles() {
         let mut workspaces = vec![HttpWorkspace {
+            auth: None,
             id: "ws-test".to_string(),
             name: "Test Workspace".to_string(),
             requests: vec![],
             folders: vec![
                 HttpFolder {
+                    auth: None,
                     id: "fld-parent".to_string(),
                     name: "Parent Folder".to_string(),
                     parent_folder_id: None,
                     requests: vec![],
                     children: vec![HttpFolder {
+                        auth: None,
                         id: "fld-child".to_string(),
                         name: "Child Folder".to_string(),
                         parent_folder_id: Some("fld-parent".to_string()),
@@ -2415,6 +2752,7 @@ mod tests {
                     repo_url: None,
                 },
                 HttpFolder {
+                    auth: None,
                     id: "fld-sibling".to_string(),
                     name: "Sibling Folder".to_string(),
                     parent_folder_id: None,

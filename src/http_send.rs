@@ -38,7 +38,42 @@ fn enabled(rows: &[(String, String, bool)]) -> Vec<(String, String)> {
 }
 
 impl RequestSpec {
+    /// Spec dari tab request. "Inherit from Parent" diselesaikan dengan
+    /// folder/collection tempat request ini tersimpan.
     pub fn from_state(state: &HttpClientState) -> Self {
+        let parent = state
+            .saved_workspace_id
+            .as_deref()
+            .and_then(|id| state.workspaces.iter().find(|w| w.id == id))
+            .and_then(|ws| {
+                crate::http_collection::resolve_parent_auth(ws, state.saved_folder_id.as_deref())
+            });
+        Self::from_state_raw(state).with_parent_auth(parent)
+    }
+
+    /// Terapkan auth induk bila spec memilih "Inherit from Parent"; tanpa
+    /// induk menjadi `NoAuth`. Auth milik spec sendiri tidak diubah.
+    pub fn with_parent_auth(mut self, parent: Option<&crate::http_collection::ParentAuth>) -> Self {
+        if self.auth_type != HttpAuthType::InheritParent {
+            return self;
+        }
+        match parent {
+            Some(p) => {
+                self.auth_type = p.auth_type.clone();
+                self.bearer_token = p.bearer_token.clone();
+                self.basic_user = p.basic_user.clone();
+                self.basic_pass = p.basic_pass.clone();
+                self.api_key_name = p.api_key_name.clone();
+                self.api_key_value = p.api_key_value.clone();
+                self.api_key_in_header = p.api_key_in_header;
+                self.auth = p.auth.clone();
+            }
+            None => self.auth_type = HttpAuthType::NoAuth,
+        }
+        self
+    }
+
+    fn from_state_raw(state: &HttpClientState) -> Self {
         Self {
             url: state.url.clone(),
             method: state.method.clone(),
@@ -266,6 +301,61 @@ mod tests {
     }
 
     use super::*;
+
+    fn spec(auth_type: HttpAuthType) -> RequestSpec {
+        RequestSpec {
+            url: "http://h/x".into(),
+            auth_type,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn inherit_spec_takes_parent_auth_and_falls_back_to_no_auth() {
+        let parent = crate::http_collection::ParentAuth {
+            auth_type: HttpAuthType::BearerToken,
+            bearer_token: "T".into(),
+            ..Default::default()
+        };
+        let inherited = spec(HttpAuthType::InheritParent).with_parent_auth(Some(&parent));
+        let headers = crate::http_auth::static_headers(&inherited).unwrap();
+        assert!(
+            headers
+                .iter()
+                .any(|(k, v)| k == "Authorization" && v == "Bearer T")
+        );
+
+        let none = spec(HttpAuthType::InheritParent).with_parent_auth(None);
+        assert_eq!(none.auth_type, HttpAuthType::NoAuth);
+
+        let own = spec(HttpAuthType::BasicAuth).with_parent_auth(Some(&parent));
+        assert_eq!(own.auth_type, HttpAuthType::BasicAuth);
+    }
+
+    #[test]
+    fn inherit_from_state_uses_saved_folder_of_the_tab() {
+        let ws = crate::http_collection::HttpWorkspace {
+            id: "ws".into(),
+            auth: Some(crate::http_collection::ParentAuth {
+                auth_type: HttpAuthType::ApiKey,
+                api_key_name: "X-Key".into(),
+                api_key_value: "k".into(),
+                api_key_in_header: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let state = HttpClientState {
+            url: "http://h".into(),
+            auth_type: HttpAuthType::InheritParent,
+            saved_workspace_id: Some("ws".into()),
+            workspaces: vec![ws],
+            ..Default::default()
+        };
+        let spec = RequestSpec::from_state(&state);
+        assert_eq!(spec.auth_type, HttpAuthType::ApiKey);
+        assert_eq!(spec.api_key_value, "k");
+    }
 
     #[test]
     fn full_url_appends_params_and_query_api_key() {
