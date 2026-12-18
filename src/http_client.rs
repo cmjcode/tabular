@@ -274,7 +274,7 @@ fn save_test_step(
     }
 }
 
-fn can_send(state: &HttpClientState) -> bool {
+pub(crate) fn can_send(state: &HttpClientState) -> bool {
     !state.is_loading && !state.url.trim().is_empty()
 }
 
@@ -1494,7 +1494,7 @@ fn render_prod_confirm_dialog(ui: &mut egui::Ui, state: &mut HttpClientState) {
 }
 
 /// Kirim request atau tampilkan konfirmasi dulu bila write request mengarah ke Production.
-fn trigger_send(state: &mut HttpClientState) {
+pub(crate) fn trigger_send(state: &mut HttpClientState) {
     let is_prod = state
         .resolved_env
         .as_ref()

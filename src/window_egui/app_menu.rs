@@ -114,6 +114,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         ),
         Item("Data Health", "Project: Data Health", None),
         Item("Security Audit", "Project: Security Audit", None),
+        Item("Run Test Suite", "Tests: Run Suite", None),
         Item("Set Up from Git Folder…", "Project: Set Up from Git Folder", None),
     ]),
     ("Tools", &[
@@ -121,6 +122,15 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Agent Access (MCP Server)…", "Tools: Agent Access", None),
         Item("Engram Memory…", "Tools: Engram Memory", None),
         Item("Decrypt Exported File…", "Data: Decrypt Exported File", None),
+        Separator,
+        Item("Git: Fetch", "Git: Fetch", None),
+        Item("Git: Pull", "Git: Pull", None),
+        Item("Git: Push", "Git: Push", None),
+        Item("Git: Commit", "Git: Commit", None),
+        Item("Git: Open Graph", "Git: Open Graph", None),
+        Separator,
+        Item("New HTTP Request", "HTTP: New Request", None),
+        Item("Send HTTP Request", "HTTP: Send Request", None),
         Separator,
         Item("Install 'tabular' Command in PATH", "Shell Command: Install 'tabular' Command in PATH", None),
         Item("Uninstall 'tabular' Command from PATH", "Shell Command: Uninstall 'tabular' Command from PATH", None),
@@ -262,6 +272,26 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
         "Automatically hide the top menu bar until hovered",
     ),
     ("View: Toggle Status Bar", "Show or hide the status bar"),
+    ("Git: Fetch", "Fetch the current repository"),
+    ("Git: Pull", "Pull the current branch"),
+    ("Git: Push", "Push the current branch"),
+    (
+        "Git: Commit",
+        "Commit with the message typed in the Git sidebar",
+    ),
+    (
+        "Git: Open Graph",
+        "Open the Git Graph of the current repository",
+    ),
+    ("HTTP: New Request", "Open a new HTTP request tab"),
+    (
+        "HTTP: Send Request",
+        "Send the request in the active HTTP tab",
+    ),
+    (
+        "Tests: Run Suite",
+        "Run the suite in the active integration test tab",
+    ),
     (
         "View: Notifications",
         "Show the notifications of this session",
@@ -719,6 +749,43 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         }
         "View: Notifications" => super::status_bar::toggle_notification_center(t),
         "View: Background Tasks" => t.show_tasks_popup = !t.show_tasks_popup,
+        "Git: Fetch" | "Git: Pull" | "Git: Push" | "Git: Commit" | "Git: Open Graph" => {
+            match super::git_jobs::command_repo_key(t) {
+                Ok(repo) => match key {
+                    "Git: Fetch" => super::git_jobs::fetch(t, &repo),
+                    "Git: Pull" => super::git_jobs::pull(t, &repo),
+                    "Git: Push" => super::git_jobs::push(t, &repo),
+                    "Git: Commit" => super::git_jobs::commit(t, &repo),
+                    _ => super::git_graph_jobs::open_graph(t, &repo),
+                },
+                Err(e) => t.toasts.error(e),
+            }
+        }
+        "HTTP: New Request" => {
+            crate::editor::create_new_http_tab(t, "New Request".to_string(), None);
+        }
+        "HTTP: Send Request" => {
+            let idx = t.active_tab_index;
+            match t
+                .query_tabs
+                .get_mut(idx)
+                .and_then(|tab| tab.http_client_state.as_mut())
+            {
+                Some(state) if crate::http_client::can_send(state) => {
+                    crate::http_client::trigger_send(state)
+                }
+                Some(state) if state.is_loading => {
+                    t.toasts.info("The request is already being sent")
+                }
+                Some(_) => t.toasts.error("Enter a URL before sending the request"),
+                None => t.toasts.error("Open an HTTP request tab first"),
+            }
+        }
+        "Tests: Run Suite" => {
+            if let Err(e) = super::integration_test_ui::run_active_suite(t) {
+                t.toasts.error(e);
+            }
+        }
         "View: Toggle Auto-Hide Menu Bar" => {
             t.auto_hide_menu_bar = !t.auto_hide_menu_bar;
             t.prefs_dirty = true;
@@ -794,6 +861,30 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NEW_COMMANDS: &[&str] = &[
+        "Git: Fetch",
+        "Git: Pull",
+        "Git: Push",
+        "Git: Commit",
+        "Git: Open Graph",
+        "HTTP: New Request",
+        "HTTP: Send Request",
+        "Tests: Run Suite",
+    ];
+
+    #[test]
+    fn new_palette_commands_are_handled() {
+        for key in NEW_COMMANDS {
+            let mut t = Tabular::new();
+            t.git.repos.clear();
+            assert!(run_extra_command(&mut t, key), "{key} has no handler");
+            assert!(
+                command_keys().any(|k| k == *key),
+                "{key} is not in a menu or the palette"
+            );
+        }
+    }
 
     #[test]
     fn header_shows_menus_cases() {

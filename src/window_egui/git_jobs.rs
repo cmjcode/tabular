@@ -694,6 +694,47 @@ pub fn collect_sources(t: &Tabular) -> Vec<LinkSource> {
 }
 
 /// Project yang dipilih di switcher (id, nama).
+/// Repository sasaran perintah Git dari palette/menu: repo tab Git aktif,
+/// lalu satu-satunya repo project aktif, lalu satu-satunya repo yang terbuka
+/// di sidebar. Tidak pernah menebak bila ada lebih dari satu kandidat.
+pub(crate) fn command_repo_key(t: &Tabular) -> Result<String, String> {
+    let local: Vec<&RepoEntry> = t.git.repos.iter().filter(|r| r.path.is_some()).collect();
+    if let Some(view) = t
+        .query_tabs
+        .get(t.active_tab_index)
+        .and_then(|tab| tab.git_state.as_ref())
+        .map(|s| &s.view)
+    {
+        let key = match view {
+            GitView::FileDiff { key, .. } | GitView::Graph { key, .. } => Some(key.clone()),
+            GitView::Commit { repo, .. } | GitView::RangeDiff { repo, .. } => local
+                .iter()
+                .find(|r| r.path.as_ref() == Some(repo))
+                .map(|r| r.key.clone()),
+            GitView::MergeRequest { .. } => None,
+        };
+        if let Some(key) = key {
+            return Ok(key);
+        }
+    }
+    let single = |repos: Vec<&&RepoEntry>| (repos.len() == 1).then(|| repos[0].key.clone());
+    if let Some((pid, _)) = active_project(t)
+        && let Some(key) = single(local.iter().filter(|r| r.in_project(&pid)).collect())
+    {
+        return Ok(key);
+    }
+    if local.len() == 1 {
+        return Ok(local[0].key.clone());
+    }
+    single(
+        local
+            .iter()
+            .filter(|r| t.git.ui(&r.key).is_some_and(|u| u.expanded))
+            .collect(),
+    )
+    .ok_or_else(|| "Choose a repository in the Git sidebar first".to_string())
+}
+
 pub fn active_project(t: &Tabular) -> Option<(String, String)> {
     super::project_ui::active(t).map(|p| (p.id.clone(), p.name.clone()))
 }
@@ -2503,6 +2544,29 @@ fn engram_git_note(t: &Tabular, key: &str, label: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn repo(key: &str) -> RepoEntry {
+        RepoEntry {
+            key: key.into(),
+            name: key.into(),
+            path: Some(PathBuf::from(format!("/tmp/{key}"))),
+            url: None,
+            links: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn git_command_repo_needs_one_clear_target() {
+        let mut t = Tabular::new();
+        t.git.repos.clear();
+        assert!(command_repo_key(&t).is_err());
+        t.git.repos = vec![repo("a"), repo("b")];
+        assert!(command_repo_key(&t).is_err());
+        t.git.ui_mut("b").expanded = true;
+        assert_eq!(command_repo_key(&t), Ok("b".to_string()));
+        t.git.repos = vec![repo("only")];
+        assert_eq!(command_repo_key(&t), Ok("only".to_string()));
+    }
 
     fn run_for_test() -> ReviewRun {
         let (_tx, rx) = mpsc::channel();

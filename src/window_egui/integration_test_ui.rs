@@ -190,6 +190,17 @@ pub fn open_suite(t: &mut Tabular, suite_id: &str) {
     }
 }
 
+/// Jalankan suite di tab Integration Test yang aktif (perintah "Tests: Run Suite").
+pub(crate) fn run_active_suite(t: &mut Tabular) -> Result<(), String> {
+    let suite = t
+        .query_tabs
+        .get(t.active_tab_index)
+        .and_then(|tab| tab.integration_test_state.as_ref())
+        .map(|s| s.suite.clone())
+        .ok_or_else(|| "Open an integration test suite first".to_string())?;
+    jobs::start_run(t, suite, RunScope::default())
+}
+
 /// Tombol header: buka suite project aktif, atau buat suite kosong bila belum ada.
 pub fn open_for_active_project(t: &mut Tabular) {
     super::project_ui::ensure_loaded(t);
