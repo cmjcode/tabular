@@ -149,6 +149,8 @@ const MENUS: &[(&str, &[Entry])] = &[
     ]),
     ("Help", &[
         Item("Keyboard Shortcuts", "Help: Keyboard Shortcuts", Some(Action::ShowShortcuts)),
+        Item("What's New", "Help: What's New", None),
+        Item("User Guide", "Help: User Guide", None),
         Item("Documentation", "Help: Documentation", None),
         Item("Check for Updates", "Help: Check for Updates", None),
         Separator,
@@ -305,6 +307,8 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
         "Follow the system light or dark appearance",
     ),
     ("Settings: Search", "Search all preferences by name"),
+    ("Help: What's New", "See what changed in this version"),
+    ("Help: User Guide", "Open the guides that ship with Tabular"),
     ("View: Zoom In", "Make the interface larger"),
     ("View: Zoom Out", "Make the interface smaller"),
     ("View: Actual Size", "Reset the interface scale to 100%"),
@@ -809,6 +813,8 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         }
         "Project: Home" => super::project_home_ui::open_for_active_project(t),
         // `ui_scale::tick` menerapkan nilai baru ke egui di frame berikutnya.
+        "Help: What's New" => super::welcome_ui::open_guide(t, &crate::in_app_docs::WHATS_NEW),
+        "Help: User Guide" => super::welcome_ui::open_guide(t, &crate::in_app_docs::USER_GUIDE),
         "Settings: Search" => {
             t.show_settings_window = true;
             t.settings_search_focus = true;

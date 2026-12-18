@@ -111,6 +111,7 @@ pub mod http_test_report;
 pub mod http_test_validate;
 pub mod http_tests;
 pub mod i18n;
+pub mod in_app_docs;
 pub mod index_check;
 pub mod keymap;
 pub mod managed_policy;
