@@ -16,6 +16,9 @@ use crate::{editor, window_egui::Tabular};
 
 /// Versi format file sesi; naikkan jika struktur berubah tidak kompatibel.
 /// Versi 2 menambah `SessionTab::kind`; file versi 1 tetap dibaca.
+/// `SessionSnapshot::split` ditambahkan tanpa menaikkan versi: field opsional
+/// itu diabaikan rilis lama, sedangkan versi 3 membuat rilis lama membuang
+/// seluruh sesi (`parse_session` hanya menerima `1..=SESSION_VERSION`).
 const SESSION_VERSION: u32 = 2;
 /// Jeda minimum antar pengecekan perubahan sesi.
 const SAVE_INTERVAL: Duration = Duration::from_secs(2);
@@ -109,6 +112,34 @@ pub struct SessionSnapshot {
     pub active_index: usize,
     pub tabs: Vec<SessionTab>,
     pub window: Option<WindowGeometry>,
+    /// Split view: tab panel kanan dirujuk lewat index di `tabs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<SessionSplit>,
+}
+
+/// Tata letak split yang disimpan di sesi.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SessionSplit {
+    pub secondary_index: usize,
+    #[serde(default)]
+    pub focus_secondary: bool,
+    #[serde(default = "default_split_ratio")]
+    pub ratio: f32,
+}
+
+fn default_split_ratio() -> f32 {
+    crate::window_egui::split_view::DEFAULT_RATIO
+}
+
+/// Id tab panel kanan yang masih valid (lihat `split_view::resolve_secondary`).
+fn live_secondary_id(tabular: &Tabular) -> Option<usize> {
+    let split = tabular.split.as_ref()?;
+    crate::window_egui::split_view::resolve_secondary(
+        &tabular.query_tabs,
+        tabular.active_tab_index,
+        split,
+    )
+    .map(|_| split.secondary_tab_id)
 }
 
 /// Aksi tutup tab yang menunggu konfirmasi user. Tab dirujuk lewat
@@ -369,12 +400,23 @@ fn session_tab(tabular: &Tabular, index: usize, with_content: bool) -> Option<Se
 fn snapshot(tabular: &Tabular, window: Option<WindowGeometry>) -> SessionSnapshot {
     let mut tabs = Vec::new();
     let mut active_index = 0;
+    let secondary_id = live_secondary_id(tabular);
+    let mut split = None;
     for index in 0..tabular.query_tabs.len() {
         let Some(tab) = session_tab(tabular, index, true) else {
             continue;
         };
         if index == tabular.active_tab_index {
             active_index = tabs.len();
+        }
+        if Some(tabular.query_tabs[index].id) == secondary_id
+            && let Some(view) = tabular.split.as_ref()
+        {
+            split = Some(SessionSplit {
+                secondary_index: tabs.len(),
+                focus_secondary: view.focus == crate::window_egui::split_view::SplitPane::Secondary,
+                ratio: view.ratio,
+            });
         }
         tabs.push(tab);
     }
@@ -383,6 +425,7 @@ fn snapshot(tabular: &Tabular, window: Option<WindowGeometry>) -> SessionSnapsho
         active_index,
         tabs,
         window,
+        split,
     }
 }
 
@@ -393,12 +436,23 @@ fn live_fingerprint(tabular: &Tabular, window: Option<WindowGeometry>) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let mut active_index = 0usize;
     let mut count = 0usize;
+    let secondary_id = live_secondary_id(tabular);
+    let mut split_key = None;
     for index in 0..tabular.query_tabs.len() {
         let Some(tab) = session_tab(tabular, index, false) else {
             continue;
         };
         if index == tabular.active_tab_index {
             active_index = count;
+        }
+        if Some(tabular.query_tabs[index].id) == secondary_id
+            && let Some(view) = tabular.split.as_ref()
+        {
+            split_key = Some((
+                count,
+                view.focus == crate::window_egui::split_view::SplitPane::Secondary,
+                (view.ratio * 100.0) as i32,
+            ));
         }
         count += 1;
         serde_json::to_string(&tab)
@@ -409,6 +463,7 @@ fn live_fingerprint(tabular: &Tabular, window: Option<WindowGeometry>) -> u64 {
         }
     }
     active_index.hash(&mut hasher);
+    split_key.hash(&mut hasher);
     if let Some(w) = window {
         (w.width as i32, w.height as i32, w.maximized).hash(&mut hasher);
     }
@@ -567,6 +622,36 @@ pub fn restore_on_startup(tabular: &mut Tabular, ctx: &egui::Context) {
     restore_tabs(tabular, ctx, &snap);
 }
 
+/// Pasang split hasil sesi hanya bila tab kanannya masih valid.
+fn restore_split(tabular: &mut Tabular, saved: Option<&SessionSplit>, target: Option<usize>) {
+    use crate::window_egui::split_view::{self, SplitPane, SplitView};
+    let Some(saved) = saved else {
+        return;
+    };
+    let view = target.map(|secondary_tab_id| SplitView {
+        secondary_tab_id,
+        focus: if saved.focus_secondary {
+            SplitPane::Secondary
+        } else {
+            SplitPane::Primary
+        },
+        ratio: split_view::clamp_ratio(saved.ratio),
+    });
+    match view {
+        Some(view)
+            if split_view::resolve_secondary(
+                &tabular.query_tabs,
+                tabular.active_tab_index,
+                &view,
+            )
+            .is_some() =>
+        {
+            tabular.split = Some(view);
+        }
+        _ => log::debug!("[SESSION] split target not restored"),
+    }
+}
+
 /// Hanya ada satu tab query kosong bawaan startup (belum disentuh pengguna).
 pub(crate) fn is_untouched_start(tabular: &Tabular) -> bool {
     tabular.query_tabs.len() == 1
@@ -582,6 +667,8 @@ fn restore_tabs(tabular: &mut Tabular, ctx: &egui::Context, snap: &SessionSnapsh
     let mut lost_credentials = false;
     // Index tab sesi -> index tab yang benar-benar dibuat, untuk tab aktif.
     let mut active_target = None;
+    // Id tab panel kanan bila tab sesi `split.secondary_index` berhasil dibuka.
+    let mut secondary_target = None;
     for (i, saved) in snap.tabs.iter().enumerate() {
         let before = tabular.query_tabs.len();
         let opened = match &saved.kind {
@@ -625,6 +712,12 @@ fn restore_tabs(tabular: &mut Tabular, ctx: &egui::Context, snap: &SessionSnapsh
             if i == snap.active_index {
                 active_target = Some(tabular.active_tab_index);
             }
+            if snap.split.as_ref().is_some_and(|s| s.secondary_index == i) {
+                secondary_target = tabular
+                    .query_tabs
+                    .get(tabular.active_tab_index)
+                    .map(|t| t.id);
+            }
         }
     }
     if tabular.query_tabs.is_empty() {
@@ -639,6 +732,7 @@ fn restore_tabs(tabular: &mut Tabular, ctx: &egui::Context, snap: &SessionSnapsh
             editor::switch_to_tab(tabular, target);
         }
     }
+    restore_split(tabular, snap.split.as_ref(), secondary_target);
     tabular.current_connection_id = tabular
         .query_tabs
         .get(tabular.active_tab_index)
@@ -1585,12 +1679,82 @@ mod tests {
                 height: 800.0,
                 maximized: false,
             }),
+            split: None,
         };
         let json = serde_json::to_string(&snap).unwrap();
         let back: SessionSnapshot = serde_json::from_str(&json).unwrap();
         assert_eq!(back.tabs, snap.tabs);
         assert_eq!(back.window, snap.window);
         assert_eq!(fingerprint(&back), fingerprint(&snap));
+    }
+
+    #[test]
+    fn version_2_session_without_split_parses() {
+        let json = r#"{"version":2,"active_index":0,"window":null,"tabs":[
+            {"title":"q","content":"SELECT 1","file_path":null,"connection_id":null,
+             "database_name":null,"is_pinned":false,"is_modified":true}]}"#;
+        let snap = parse_session(json).expect("sesi v2 terbaca");
+        assert_eq!(snap.split, None);
+        assert_eq!(snap.tabs.len(), 1);
+    }
+
+    #[test]
+    fn split_survives_snapshot_and_restore() {
+        use crate::window_egui::split_view::{SplitPane, SplitView, tests as sv};
+        let mut t = sv::fresh();
+        let sql = sv::add(&mut t, sv::Kind::Sql);
+        let http = sv::add(&mut t, sv::Kind::Http);
+        editor::switch_to_tab(&mut t, sql);
+        t.split = Some(SplitView {
+            secondary_tab_id: t.query_tabs[http].id,
+            focus: SplitPane::Secondary,
+            ratio: 0.6,
+        });
+        let before = live_fingerprint(&t, None);
+        let json = serde_json::to_string(&snapshot(&t, None)).unwrap();
+        let snap = parse_session(&json).expect("sesi terbaca");
+        assert_eq!(snap.split.as_ref().map(|s| s.secondary_index), Some(1));
+        if let Some(split) = t.split.as_mut() {
+            split.ratio = 0.4;
+        }
+        assert_ne!(before, live_fingerprint(&t, None), "rasio ikut sidik");
+
+        let mut r = sv::fresh();
+        restore_tabs(&mut r, &egui::Context::default(), &snap);
+        assert_eq!(r.query_tabs.len(), 2);
+        assert_eq!(r.active_tab_index, 0);
+        let split = r.split.clone().expect("split dipulihkan");
+        assert_eq!(split.secondary_tab_id, r.query_tabs[1].id);
+        assert!(r.query_tabs[1].http_client_state.is_some());
+        assert_eq!(split.focus, SplitPane::Secondary);
+        assert!((split.ratio - 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn split_to_skipped_tab_is_dropped() {
+        let mut t = Tabular::new();
+        t.query_tabs.clear();
+        let snap = SessionSnapshot {
+            version: SESSION_VERSION,
+            tabs: vec![
+                draft("SELECT 1"),
+                special(
+                    "Audit: gone",
+                    SessionTabKind::SecurityAudit {
+                        project_id: "no-such-project".into(),
+                    },
+                ),
+            ],
+            split: Some(SessionSplit {
+                secondary_index: 1,
+                focus_secondary: true,
+                ratio: 0.5,
+            }),
+            ..Default::default()
+        };
+        restore_tabs(&mut t, &egui::Context::default(), &snap);
+        assert_eq!(t.query_tabs.len(), 1);
+        assert_eq!(t.split, None);
     }
 
     #[test]
