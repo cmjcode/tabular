@@ -5,6 +5,7 @@ pub(crate) mod grid_prefs;
 pub(crate) mod grid_state;
 pub(crate) mod grid_ui;
 mod inspector;
+pub(crate) mod json_tree;
 mod pagination;
 mod render_data;
 mod render_structure;
