@@ -88,6 +88,18 @@
 - Moving a table or group is now always saved, also when "Prevent table & group
   overlap" is off.
 
+### Select, align and arrange diagram tables
+
+- Select several tables: click, Cmd-click to add or remove, Shift-drag on the
+  empty canvas to draw a selection rectangle, Cmd A for all. Dragging one
+  selected table moves them all.
+- A bar at the top of the canvas aligns the selected tables (left, centre,
+  right, top, middle, bottom) or spaces them evenly, without stacking them on
+  top of each other. The same commands are in the **Diagram** menu.
+- **Arrange by Relations** lays tables out in layers that follow foreign keys,
+  top to bottom or left to right, for the selection or the whole diagram.
+  Tables from a linked database stay where they are.
+
 ### A workspace that remembers where you were
 
 - Tabular reopens every kind of tab on startup: queries, HTTP requests, Redis

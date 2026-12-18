@@ -233,7 +233,7 @@ Gelombang 2 sampai 6 saling bebas dan bisa dikerjakan paralel di worktree terpis
 ### 3.5 Gelombang 5: Blueprint
 
 1. Undo/redo kanvas (prasyarat fitur lain). *Selesai (Wave 5A, `2026-12-18-wave-5a-diagram-undo-redo.md`): `diagram_history.rs` (snapshot dokumen, 100 langkah / 64 MiB), `diagram_commands.rs` (antrean perintah untuk 5B-5F), Cmd+Z / Cmd+Shift+Z, tombol toolbar, menu Diagram > Undo / Redo; reload skema, impor JSON, link/relink/unlink database dan merge dari database memulai riwayat baru.*
-2. Multi-select, align, distribute; layout hierarkis mengikuti arah FK.
+2. Multi-select, align, distribute; layout hierarkis mengikuti arah FK. *Selesai (Wave 5B, `2026-12-18-wave-5b-diagram-selection-and-layout.md`): `diagram_selection.rs` (seleksi, align, distribute), `diagram_layout.rs` (layout berlapis Sugiyama-lite mengikuti FK dan relasi virtual), klik / Cmd+klik / Shift+drag marquee / Cmd+A, geser seleksi bersama, bilah seleksi di kanvas, menu Diagram > Select All Tables / Align / Distribute / Arrange by Relations / Auto Arrange; tabel link database tidak pernah ikut bergeser dan tidak bisa dipilih.*
 3. Crow's-foot dan kardinalitas; sembunyikan kolom per tabel; minimap.
 4. Forward engineering: tabel rancangan di diagram → DDL, memakai mesin schema compare Gelombang 3.
 5. Ekspor PNG, PDF, DBML; impor DBML dan SQL DDL.

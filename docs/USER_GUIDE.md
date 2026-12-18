@@ -15,6 +15,20 @@ In a database diagram, Cmd Z undoes the last change and Cmd Shift Z redoes it
 (also in the **Diagram** menu). Cmd F searches the diagram, H toggles the hand
 tool and L shows or hides relationship lines.
 
+To work on several diagram tables at once, click a table to select it,
+Cmd-click to add or remove one, or hold Shift and drag on an empty part of the
+canvas to select every table the rectangle touches. Cmd A selects all tables
+and Esc (or a click on the empty canvas) clears the selection. Dragging one
+selected table moves the whole selection. With two or more tables selected, a
+bar at the top of the canvas aligns them (left, centre, right, top, middle,
+bottom) and, with three or more, spaces them evenly; tables that would end up
+on top of each other are pushed apart. **Arrange by Relations** (Diagram menu,
+the Layout button or the canvas right-click menu) lays the tables out in layers
+that follow foreign keys and virtual relations, parents above (or left of)
+their children; with two or more tables selected it arranges only those.
+Tables from a linked database never move with any of these commands, and each
+command is one undo step.
+
 ## Guides
 
 - **Projects**: group connections, repositories, HTTP folders and tests into a
