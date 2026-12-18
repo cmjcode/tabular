@@ -37,6 +37,7 @@ mod engram_settings;
 pub mod file_viewer_jobs;
 pub mod file_viewer_ui;
 mod folder_fetch_jobs;
+pub(crate) mod ui_tasks;
 pub mod git_avatar;
 pub mod git_diff_view;
 pub(crate) mod git_graph_dialogs;
@@ -198,6 +199,8 @@ pub struct Tabular {
     pub items_tree: Vec<models::structs::TreeNode>,
     /// Pengambilan isi folder sidebar yang berjalan di latar.
     pub(crate) folder_fetch_state: folder_fetch_jobs::FolderFetchState,
+    /// Hasil kerja latar yang menunggu diterapkan di thread UI.
+    pub(crate) ui_tasks: ui_tasks::UiTasks,
     /// Pencarian key Redis di latar (sidebar search).
     pub(crate) redis_key_search: search::RedisKeySearch,
     pub queries_tree: Vec<models::structs::TreeNode>,

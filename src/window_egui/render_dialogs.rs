@@ -2103,69 +2103,64 @@ impl super::Tabular {
                     }
                 });
             }
-            models::enums::DatabaseType::PostgreSQL => {
-                let conn_config = self
+            models::enums::DatabaseType::PostgreSQL | models::enums::DatabaseType::MongoDB => {
+                let Some(source) = self.pool_source(conn_id) else {
+                    self.toasts
+                        .error(format!("Connection config not found for conn {}", conn_id));
+                    return;
+                };
+                let config = self
                     .connections
                     .iter()
                     .find(|c| c.id == Some(conn_id))
                     .cloned();
-                if let Some(config) = conn_config {
-                    let rt = self.get_runtime();
-                    let db_name_clone = db_name.clone();
-                    let res = rt.block_on(async {
-                        crate::driver_postgres::drop_database(&config, &db_name_clone).await
-                    });
-                    match res {
-                        Ok(_) => {
-                            debug!("✅ DROP DATABASE (PostgreSQL) succeeded for '{}'", db_name);
-                            self.remove_database_from_tree(conn_id, &db_name);
-                            self.clear_database_cache(conn_id, &db_name);
-                            self.cleanup_dropped_database(conn_id, &db_name);
-                            self.toasts
-                                .success(format!("Database '{}' dropped successfully", db_name));
-                        }
-                        Err(err) => {
-                            error!(
-                                "❌ DROP DATABASE (PostgreSQL) failed for '{}': {}",
-                                db_name, err
-                            );
-                            self.toasts
-                                .error(format!("Failed to drop database '{}': {}", db_name, err));
-                        }
+                let db_for_task = db_name.clone();
+                let is_postgres = db_type == models::enums::DatabaseType::PostgreSQL;
+                let work = async move {
+                    if is_postgres {
+                        let config = config.ok_or_else(|| "Connection not found".to_string())?;
+                        crate::driver_postgres::drop_database(&config, &db_for_task).await
+                    } else {
+                        let pool = source.pool().await?;
+                        crate::driver_mongodb::drop_database_with_pool(pool, &db_for_task).await
                     }
+                };
+                let db_for_result = db_name.clone();
+                let started = self.spawn_then_once(
+                    format!("drop-db:{conn_id}:{db_name}"),
+                    work,
+                    move |t, res| t.finish_drop_database(conn_id, &db_for_result, res),
+                );
+                if started {
+                    self.toasts
+                        .info(format!("Dropping database '{}'…", db_name));
                 } else {
                     self.toasts
-                        .error(format!("Connection config not found for conn {}", conn_id));
-                }
-            }
-            models::enums::DatabaseType::MongoDB => {
-                let db_name_clone = db_name.clone();
-                let rt = self.get_runtime();
-                let res = rt.block_on(async {
-                    crate::driver_mongodb::drop_database(self, conn_id, &db_name_clone).await
-                });
-                match res {
-                    Ok(_) => {
-                        debug!("✅ DROP DATABASE (MongoDB) succeeded for '{}'", db_name);
-                        self.remove_database_from_tree(conn_id, &db_name);
-                        self.clear_database_cache(conn_id, &db_name);
-                        self.cleanup_dropped_database(conn_id, &db_name);
-                        self.toasts
-                            .success(format!("Database '{}' dropped successfully", db_name));
-                    }
-                    Err(err) => {
-                        error!(
-                            "❌ DROP DATABASE (MongoDB) failed for '{}': {}",
-                            db_name, err
-                        );
-                        self.toasts
-                            .error(format!("Failed to drop database '{}': {}", db_name, err));
-                    }
+                        .info(format!("Database '{}' is already being dropped.", db_name));
                 }
             }
             _ => {
                 self.toasts
                     .error(format!("Drop database not supported for {:?}", db_type));
+            }
+        }
+    }
+
+    /// Terapkan hasil DROP DATABASE (PostgreSQL/MongoDB) yang berjalan di latar.
+    fn finish_drop_database(&mut self, conn_id: i64, db_name: &str, res: Result<(), String>) {
+        match res {
+            Ok(()) => {
+                log::debug!("DROP DATABASE succeeded for '{}'", db_name);
+                self.remove_database_from_tree(conn_id, db_name);
+                self.clear_database_cache(conn_id, db_name);
+                self.cleanup_dropped_database(conn_id, db_name);
+                self.toasts
+                    .success(format!("Database '{}' dropped successfully", db_name));
+            }
+            Err(err) => {
+                log::error!("DROP DATABASE failed for '{}': {}", db_name, err);
+                self.toasts
+                    .error(format!("Failed to drop database '{}': {}", db_name, err));
             }
         }
     }

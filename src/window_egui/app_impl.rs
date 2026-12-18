@@ -916,6 +916,7 @@ impl Tabular {
         self.sync_job_tabs();
         self.sync_tab_tx_state();
         self.poll_folder_fetches();
+        self.poll_ui_tasks();
         self.poll_redis_key_search();
         self.poll_view_ddl();
         self.cancel_jobs_of_closed_tabs();
