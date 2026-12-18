@@ -282,7 +282,7 @@ const EXPLANATIONS: &[Explanation] = &[
         code: DiagCode::InvalidQuery,
         id: "MDB5002",
         title: "Unknown query field",
-        explanation: "Tabular runs MongoDB queries written as a document with the fields collection, filter, projection, sort, limit, skip and pipeline. A field outside that list is ignored by the runner, so it is marked here.",
+        explanation: "A MongoDB command is JSON: collection plus filter, projection, sort, skip and limit (find) or pipeline (aggregate), or an op such as count, distinct, insertOne, updateMany or deleteOne. The runner refuses an unknown field or a value of the wrong shape, such as an update without $ operators.",
         example: Some((
             "{\"collection\": \"users\", \"where\": {}}",
             "{\"collection\": \"users\", \"filter\": {}}",

@@ -1235,7 +1235,7 @@ impl super::Tabular {
                                 let tab_id = editor::create_new_tab_with_connection_and_database(
                                     self,
                                     tab_title.clone(),
-                                    String::new(),
+                                    super::mongo_sample_jobs::mongo_query_template(&table_name),
                                     Some(connection_id),
                                     database_name.clone(),
                                 );

@@ -1,6 +1,6 @@
-//! Diagnostik query MongoDB berformat JSON
-//! (`{"collection": "orders", "filter": {...}}`, lihat
-//! `data_transfer::mongo_source::parse_mongo_query`): JSON tidak valid,
+//! Diagnostik perintah MongoDB berformat JSON
+//! (`{"collection": "orders", "filter": {...}}` atau dengan `"op"`, lihat
+//! `data_transfer::mongo_source::parse_mongo_command`): JSON tidak valid,
 //! field query yang salah, operator `$...` yang tidak dikenal, dan collection
 //! yang tidak ada.
 
@@ -413,19 +413,20 @@ pub fn check(text: &str, schema: &SchemaSnapshot) -> Vec<LintMessage> {
             .collect();
         out.push(m);
     }
-    match crate::data_transfer::mongo_source::parse_mongo_query(text) {
-        Ok(q) => {
+    match crate::data_transfer::mongo_source::parse_mongo_command(text) {
+        Ok(cmd) => {
+            let collection = cmd.collection().to_string();
             if let Some(collections) = &schema.collections
-                && !collections.contains(&q.collection)
+                && !collections.contains(&collection)
                 && let Some(span) = top_level_value_span(text, "collection")
             {
-                let suggestions = words::suggest(&q.collection, collections, 3);
+                let suggestions = words::suggest(&collection, collections, 3);
                 let mut m = diag(
                     LintSeverity::Error,
                     DiagCode::UnknownCollection,
                     DiagSource::Schema,
                     span,
-                    format!("Collection \"{}\" does not exist", q.collection),
+                    format!("Collection \"{collection}\" does not exist"),
                 );
                 m.hint = suggestions.first().map(|s| format!("Did you mean {s}?"));
                 m.suggestions = suggestions
@@ -436,11 +437,15 @@ pub fn check(text: &str, schema: &SchemaSnapshot) -> Vec<LintMessage> {
             }
         }
         Err(message) => {
-            // Field top-level yang disebut pesan, kalau ada; selain itu awal query.
+            // Field top-level yang disebut pesan (dikutip, atau kata pertama
+            // seperti "update must use …"); selain itu awal query.
             let named = keys
                 .iter()
                 .filter(|(_, _, d)| *d == 1)
-                .find(|(k, _, _)| message.contains(&format!("\"{k}\"")))
+                .find(|(k, _, _)| {
+                    message.contains(&format!("\"{k}\""))
+                        || message.split_whitespace().next() == Some(k.as_str())
+                })
                 .map(|(_, s, _)| s.clone());
             let lead = text.len() - text.trim_start().len();
             let span = named.unwrap_or(lead..lead + 1);
@@ -452,7 +457,8 @@ pub fn check(text: &str, schema: &SchemaSnapshot) -> Vec<LintMessage> {
                 message,
             );
             m.hint = Some(
-                "Fields: collection, filter, projection, sort, limit, or pipeline.".to_string(),
+                "Fields: op, collection, filter, projection, sort, skip, limit, pipeline, key, document, documents, update, replacement or upsert."
+                    .to_string(),
             );
             out.push(m);
         }
@@ -479,6 +485,36 @@ mod tests {
                 .is_empty()
         );
         assert!(run(r#"{"collection": "orders", "pipeline": [{"$match": {"a": 1}}, {"$group": {"_id": "$a", "n": {"$sum": 1}}}]}"#).is_empty());
+    }
+
+    #[test]
+    fn diagnostics_accept_write_ops() {
+        for text in [
+            r#"{"op": "deleteOne", "collection": "orders", "filter": {"_id": {"$oid": "65a1b2c3d4e5f60718293a4b"}}}"#,
+            r#"{"op": "updateMany", "collection": "orders", "filter": {}, "update": {"$set": {"a": 1}}, "upsert": true}"#,
+            r#"{"op": "insertMany", "collection": "orders", "documents": [{"a": 1}]}"#,
+            r#"{"op": "distinct", "collection": "orders", "key": "status"}"#,
+            r#"{"collection": "orders", "filter": {}, "skip": 10, "limit": 5}"#,
+        ] {
+            assert!(run(text).is_empty(), "{text}: {:?}", run(text));
+        }
+        let out = run(r#"{"op": "count", "collection": "ordres"}"#);
+        assert_eq!(out[0].code, Some(DiagCode::UnknownCollection));
+    }
+
+    #[test]
+    fn diagnostics_flag_update_without_operators() {
+        let text =
+            r#"{"op": "updateOne", "collection": "orders", "filter": {}, "update": {"a": 1}}"#;
+        let out = run(text);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].code, Some(DiagCode::InvalidQuery));
+        assert!(
+            out[0]
+                .message
+                .contains("update must use operators like $set")
+        );
+        assert_eq!(&text[out[0].span.clone().unwrap()], "\"update\"");
     }
 
     #[test]

@@ -83,9 +83,27 @@ pub(crate) fn apply_mongo_sample(
     }
 }
 
+/// Teks awal tab koleksi: perintah find yang sama dengan sampel, jadi Run
+/// memberi tampilan yang sama (dengan kolom datar).
+pub(crate) fn mongo_query_template(collection: &str) -> String {
+    let name = serde_json::Value::String(collection.to_string());
+    format!("{{\"collection\": {name}, \"filter\": {{}}, \"limit\": 100}}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_parses() {
+        for name in ["orders", "weird \"name\""] {
+            let text = mongo_query_template(name);
+            let cmd = crate::data_transfer::mongo_source::parse_mongo_command(&text)
+                .expect("template parses");
+            assert_eq!(cmd.collection(), name);
+            assert_eq!(cmd.op_name(), "find");
+        }
+    }
 
     fn sample() -> Sample {
         Some((vec!["_json".into()], vec![vec!["{\"a\":1}".into()]]))

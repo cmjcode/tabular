@@ -97,6 +97,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Add Sample Database", "Database: Add Sample Database", None),
         Item("Edit Connection…", "Database: Edit Connection", None),
         Item("Refresh Connection", "Database: Refresh Connection", None),
+        Item("New MongoDB Query", "Database: New MongoDB Query", None),
         Separator,
         Item("Run Query", "Query: Run", Some(Action::RunQuery)),
         Item("Explain Query", "Query: Explain", Some(Action::ExplainQuery)),
@@ -294,6 +295,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Project: Migrations",
         "Show and apply the project's numbered SQL migrations",
+    ),
+    (
+        "Database: New MongoDB Query",
+        "Open a MongoDB query tab with a find template on the selected database",
     ),
     (
         "Project: Set Up from Git Folder",
@@ -821,6 +826,36 @@ pub(crate) fn header_shows_menus(auto_hide: bool, revealed: bool) -> bool {
 
 /// Jalankan perintah yang tidak dikenal eksekutor palette lama. `true` bila
 /// perintah dikenali.
+/// Tab baru berisi template find pada koneksi/database MongoDB yang dipilih.
+/// Koleksi diambil dari tab koleksi aktif ("Collection: db.nama"), bila ada.
+fn new_mongo_query(t: &mut Tabular) {
+    let target = t.menu_target().filter(|(id, db)| {
+        !db.trim().is_empty()
+            && t.connections.iter().any(|c| {
+                c.id == Some(*id)
+                    && c.connection_type == crate::models::enums::DatabaseType::MongoDB
+            })
+    });
+    let Some((conn_id, database)) = target else {
+        t.toasts
+            .info("Select a MongoDB database in the sidebar first");
+        return;
+    };
+    let collection = t
+        .query_tabs
+        .get(t.active_tab_index)
+        .and_then(|tab| tab.title.strip_prefix(&format!("Collection: {database}.")))
+        .map(str::to_string)
+        .unwrap_or_else(|| "collection".to_string());
+    crate::editor::create_new_tab_with_connection_and_database(
+        t,
+        format!("MongoDB: {database}"),
+        super::mongo_sample_jobs::mongo_query_template(&collection),
+        Some(conn_id),
+        Some(database),
+    );
+}
+
 pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
     match key {
         "Tabs: Reopen Closed Tab" => crate::editor::reopen_closed_tab(t),
@@ -842,6 +877,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             #[cfg(not(target_os = "ios"))]
             t.import_dbeaver_connections();
         }
+        "Database: New MongoDB Query" => new_mongo_query(t),
         "Database: New Connection" => {
             t.new_connection.folder = Some("Default".to_string());
             t.show_add_connection = true;
@@ -1310,7 +1346,40 @@ mod tests {
         "Diagram: Arrange by Relations (Top to Bottom)",
         "Diagram: Arrange by Relations (Left to Right)",
         "Diagram: Auto Arrange",
+        "Database: New MongoDB Query",
     ];
+
+    #[test]
+    fn new_mongo_query_opens_template_tab() {
+        let mut t = Tabular::new();
+        let tabs = t.query_tabs.len();
+        assert!(run_extra_command(&mut t, "Database: New MongoDB Query"));
+        assert_eq!(t.query_tabs.len(), tabs, "no Mongo target: no tab");
+
+        t.connections
+            .push(crate::models::structs::ConnectionConfig {
+                id: Some(77),
+                name: "mongo".into(),
+                connection_type: crate::models::enums::DatabaseType::MongoDB,
+                database: "shop".into(),
+                ..Default::default()
+            });
+        t.current_connection_id = Some(77);
+        crate::editor::create_new_tab_with_connection_and_database(
+            &mut t,
+            "Collection: shop.orders".into(),
+            String::new(),
+            Some(77),
+            Some("shop".into()),
+        );
+        assert!(run_extra_command(&mut t, "Database: New MongoDB Query"));
+        let tab = &t.query_tabs[t.active_tab_index];
+        assert_eq!(tab.connection_id, Some(77));
+        assert_eq!(tab.database_name.as_deref(), Some("shop"));
+        let cmd = crate::data_transfer::mongo_source::parse_mongo_command(&tab.content)
+            .expect("template");
+        assert_eq!(cmd.collection(), "orders");
+    }
 
     #[test]
     fn schema_diff_alias_opens_schema_compare() {

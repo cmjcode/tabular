@@ -532,7 +532,7 @@ The query must be a JSON document. The message points at the first character the
 
 **Unknown query field**
 
-Tabular runs MongoDB queries written as a document with the fields collection, filter, projection, sort, limit, skip and pipeline. A field outside that list is ignored by the runner, so it is marked here.
+A MongoDB command is JSON: collection plus filter, projection, sort, skip and limit (find) or pipeline (aggregate), or an op such as count, distinct, insertOne, updateMany or deleteOne. The runner refuses an unknown field or a value of the wrong shape, such as an update without $ operators.
 
 ```json
 // Wrong
