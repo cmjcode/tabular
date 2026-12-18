@@ -89,6 +89,7 @@ const MENUS: &[(&str, &[Entry])] = &[
     ("Database", &[
         Item("New Connection…", "Database: New Connection", None),
         Item("Import Connections from DBeaver…", "Database: Import from DBeaver", None),
+        Item("Add Sample Database", "Database: Add Sample Database", None),
         Item("Edit Connection…", "Database: Edit Connection", None),
         Item("Refresh Connection", "Database: Refresh Connection", None),
         Separator,
@@ -148,6 +149,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Copy Diagnostics", "Tools: Copy Diagnostics", None),
     ]),
     ("Help", &[
+        Item("Welcome", "Help: Welcome", None),
         Item("Keyboard Shortcuts", "Help: Keyboard Shortcuts", Some(Action::ShowShortcuts)),
         Item("What's New", "Help: What's New", None),
         Item("User Guide", "Help: User Guide", None),
@@ -307,6 +309,11 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
         "Follow the system light or dark appearance",
     ),
     ("Settings: Search", "Search all preferences by name"),
+    ("Help: Welcome", "Open the Welcome tab"),
+    (
+        "Database: Add Sample Database",
+        "Add a local SQLite database to explore",
+    ),
     ("Help: What's New", "See what changed in this version"),
     ("Help: User Guide", "Open the guides that ship with Tabular"),
     ("View: Zoom In", "Make the interface larger"),
@@ -814,6 +821,8 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "Project: Home" => super::project_home_ui::open_for_active_project(t),
         // `ui_scale::tick` menerapkan nilai baru ke egui di frame berikutnya.
         "Help: What's New" => super::welcome_ui::open_guide(t, &crate::in_app_docs::WHATS_NEW),
+        "Help: Welcome" => super::welcome_ui::open_welcome(t),
+        "Database: Add Sample Database" => t.add_sample_database(),
         "Help: User Guide" => super::welcome_ui::open_guide(t, &crate::in_app_docs::USER_GUIDE),
         "Settings: Search" => {
             t.show_settings_window = true;

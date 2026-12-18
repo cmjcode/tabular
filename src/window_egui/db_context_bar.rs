@@ -29,6 +29,7 @@ fn tab_uses_db_context(t: &Tabular) -> bool {
             && tab.file_viewer_state.is_none()
             && tab.security_audit_state.is_none()
             && tab.project_home_state.is_none()
+            && tab.welcome_state.is_none()
     })
 }
 

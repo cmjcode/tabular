@@ -137,6 +137,7 @@ fn is_plain_query_tab(tab: &crate::models::structs::QueryTab) -> bool {
         && tab.file_viewer_state.is_none()
         && tab.security_audit_state.is_none()
         && tab.project_home_state.is_none()
+        && tab.welcome_state.is_none()
         && !tab.is_table_browse_mode
 }
 
@@ -214,6 +215,10 @@ pub(crate) fn redact_http_state(
 /// (browse tabel, diff/commit/MR Git, compare yang belum disimpan).
 fn tab_kind(tab: &crate::models::structs::QueryTab) -> Result<Option<SessionTabKind>, ()> {
     use crate::window_egui::git_jobs::GitView;
+    // Tab Welcome dibuka ulang oleh aturan startup, bukan dari sesi.
+    if tab.welcome_state.is_some() {
+        return Err(());
+    }
     if let Some(state) = &tab.http_client_state {
         return Ok(Some(match tab.connection_id {
             Some(connection_id) => SessionTabKind::HttpConnection { connection_id },
@@ -554,16 +559,20 @@ pub fn restore_on_startup(tabular: &mut Tabular, ctx: &egui::Context) {
     if snap.tabs.is_empty() {
         return;
     }
-    let untouched_start = tabular.query_tabs.len() == 1
-        && tabular.editor.text.trim().is_empty()
-        && is_plain_query_tab(&tabular.query_tabs[0])
-        && tabular.query_tabs[0].file_path.is_none();
-    if !untouched_start {
+    if !is_untouched_start(tabular) {
         return;
     }
     tabular.query_tabs.clear();
     tabular.active_tab_index = 0;
     restore_tabs(tabular, ctx, &snap);
+}
+
+/// Hanya ada satu tab query kosong bawaan startup (belum disentuh pengguna).
+pub(crate) fn is_untouched_start(tabular: &Tabular) -> bool {
+    tabular.query_tabs.len() == 1
+        && tabular.editor.text.trim().is_empty()
+        && is_plain_query_tab(&tabular.query_tabs[0])
+        && tabular.query_tabs[0].file_path.is_none()
 }
 
 /// Buka ulang semua tab `snap` (dipanggil dengan daftar tab kosong).
@@ -1156,6 +1165,15 @@ pub fn render_quit_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn welcome_tab_is_not_a_session_or_plain_tab() {
+        let mut t = Tabular::new();
+        let tab = &mut t.query_tabs[0];
+        tab.welcome_state = Some(crate::window_egui::welcome_ui::WelcomeTabState);
+        assert!(tab_kind(tab).is_err());
+        assert!(!is_plain_query_tab(tab));
+    }
 
     fn draft(content: &str) -> SessionTab {
         SessionTab {

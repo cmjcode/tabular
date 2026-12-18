@@ -64,6 +64,12 @@ pub(crate) const SETTINGS: &[SettingEntry] = &[
         "Auto-hide menu bar",
         "hide menubar",
     ),
+    e(
+        PrefTab::ApplicationTheme,
+        "Interface",
+        "Show Welcome on startup",
+        "start page home getting started",
+    ),
     e(PrefTab::ApplicationTheme, "Language", "", ""),
     e(
         PrefTab::ApplicationTheme,

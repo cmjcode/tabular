@@ -703,6 +703,8 @@ pub struct Tabular {
     pub quit_confirmed: bool,
     /// Pemulihan sesi sudah dijalankan (sekali per proses).
     pub session_restore_done: bool,
+    /// Halaman startup (Welcome / What's New) sudah diputuskan untuk sesi ini.
+    pub startup_page_done: bool,
     pub session_last_check: Option<std::time::Instant>,
     pub session_last_fingerprint: Option<u64>,
     // Auto updater instance

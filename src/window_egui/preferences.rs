@@ -1044,6 +1044,14 @@ impl Tabular {
             ) {
                 self.save_prefs_now();
             }
+            if toggle_row(
+                ui,
+                &mut self.show_welcome_on_startup,
+                "Show Welcome on startup",
+                Some("Open the Welcome tab when there is no previous session to restore."),
+            ) {
+                self.save_prefs_now();
+            }
         });
 
         self.render_pref_language(ui);

@@ -812,6 +812,7 @@ pub fn is_sql_tab(tab: &QueryTab) -> bool {
         && tab.file_viewer_state.is_none()
         && tab.security_audit_state.is_none()
         && tab.project_home_state.is_none()
+        && tab.welcome_state.is_none()
 }
 
 fn truncate_utf8(s: &str, max: usize) -> (&str, bool) {

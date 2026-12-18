@@ -1,10 +1,3 @@
-<!--
-Release checklist: add a "## <version>" section at the top for every release,
-newest first. A test checks that the top heading is a valid version that is not
-newer than the app (Cargo.toml), so bump the app version together with it.
-Tabular shows this page once after an upgrade (Help > What's New any time).
--->
-
 # What's New in Tabular
 
 ## 1.18.0
