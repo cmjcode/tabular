@@ -1036,7 +1036,7 @@ fn render_review_window(t: &mut Tabular, ctx: &egui::Context) {
             ui.label(egui::RichText::new(&review.summary).strong());
             for warning in &review.warnings {
                 ui.label(
-                    egui::RichText::new(format!("⚠ {}", warning))
+                    egui::RichText::new(format!("{} {}", egui_icons::icons::ICON_WARNING.codepoint, warning))
                         .color(style::theme_warning(ui.ctx())),
                 );
             }
@@ -1122,7 +1122,7 @@ fn render_rewind_window(t: &mut Tabular, ctx: &egui::Context) {
                         });
                         for note in &entry.notes {
                             ui.label(
-                                egui::RichText::new(format!("⚠ {}", note))
+                                egui::RichText::new(format!("{} {}", egui_icons::icons::ICON_WARNING.codepoint, note))
                                     .small()
                                     .color(style::theme_warning(ui.ctx())),
                             );

@@ -57,9 +57,13 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                         // Visual Filter toggle button
                         let cond_count = tabular.visual_filter.conditions.len();
                         let filter_btn_text = if cond_count > 0 {
-                            format!("⊞ Filter ({})", cond_count)
+                            format!(
+                                "{} Filter ({})",
+                                egui_icons::icons::ICON_FILTER_LIST.codepoint,
+                                cond_count
+                            )
                         } else {
-                            "⊞ Filter".to_string()
+                            format!("{} Filter", egui_icons::icons::ICON_FILTER_LIST.codepoint)
                         };
                         let is_filter_open = tabular.visual_filter.is_open;
                         if ui
@@ -76,7 +80,13 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                         // Cell Value Inspector button
                         let has_sel_cell = tabular.selected_cell.is_some();
                         if ui
-                            .add_enabled(has_sel_cell, egui::Button::new("🔍 Inspect"))
+                            .add_enabled(
+                                has_sel_cell,
+                                egui::Button::new(format!(
+                                    "{} Inspect",
+                                    egui_icons::icons::ICON_SEARCH.codepoint
+                                )),
+                            )
                             .on_hover_text(
                                 "Inspect selected cell (JSON, Hex, Image, Raw Text) — Shortcut: ⌘I",
                             )
@@ -104,9 +114,16 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                         ui.separator();
 
                         ui.label(
-                            egui::RichText::new("🔍 WHERE:")
-                                .strong()
-                                .size(if metrics.is_touch { 14.5 } else { 13.0 }),
+                            egui::RichText::new(format!(
+                                "{} WHERE:",
+                                egui_icons::icons::ICON_SEARCH.codepoint
+                            ))
+                            .strong()
+                            .size(if metrics.is_touch {
+                                14.5
+                            } else {
+                                13.0
+                            }),
                         );
                         let filter_width = (ui.available_width()
                             - if metrics.is_touch { 270.0 } else { 220.0 })
@@ -149,7 +166,9 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                         if ui
                             .add_sized(
                                 clear_btn_size,
-                                crate::window_egui::style::btn_secondary("✖"),
+                                crate::window_egui::style::btn_secondary(
+                                    egui_icons::icons::ICON_CLOSE.codepoint,
+                                ),
                             )
                             .on_hover_text("Clear filter")
                             .clicked()
@@ -421,7 +440,7 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                             let invisible_count =
                                 grid_marks.invisible_cols.get(&col_index).copied();
                             if invisible_count.is_some() {
-                                header_display_title = format!("⚠ {}", header_display_title);
+                                header_display_title = format!("{} {}", egui_icons::icons::ICON_WARNING.codepoint, header_display_title);
                             }
                             if fk_info.is_some() {
                                 header_display_title = format!(
@@ -490,7 +509,7 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                             ui.painter().text(
                                 pin_rect.center(),
                                 egui::Align2::CENTER_CENTER,
-                                "📌",
+                                egui_icons::icons::ICON_PUSH_PIN.codepoint,
                                 egui::FontId::proportional(11.0),
                                 pin_icon_color,
                             );
@@ -602,7 +621,8 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                             }
                             if let Some(count) = invisible_count {
                                 header_click_resp.clone().on_hover_text(format!(
-                                    "⚠ {} loaded value(s) contain invisible characters (tab, CR, NBSP or zero-width)",
+                                    "{} {} loaded value(s) contain invisible characters (tab, CR, NBSP or zero-width)",
+                                    egui_icons::icons::ICON_WARNING.codepoint,
                                     count
                                 ));
                             }
@@ -616,16 +636,16 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                 ui.set_min_width(160.0);
                                 ui.vertical(|ui| {
                                     let pin_text = if is_pinned {
-                                        format!("📌 Unpin Column '{}'", header)
+                                        format!("{} Unpin Column '{}'", egui_icons::icons::ICON_PUSH_PIN.codepoint, header)
                                     } else {
-                                        format!("📌 Pin Column '{}' to Left", header)
+                                        format!("{} Pin Column '{}' to Left", egui_icons::icons::ICON_PUSH_PIN.codepoint, header)
                                     };
                                     if ui.button(pin_text).clicked() {
                                         pin_toggle_requests.push((header.clone(), !is_pinned));
                                         ui.close();
                                     }
                                     if !tabular.pinned_columns.is_empty()
-                                        && ui.button("📌 Unpin All Columns").clicked()
+                                        && ui.button(format!("{} Unpin All Columns", egui_icons::icons::ICON_PUSH_PIN.codepoint)).clicked()
                                     {
                                         clear_all_pins_request = true;
                                         ui.close();
@@ -636,9 +656,9 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                             if current_sort_column == Some(col_index)
                                                 && current_sort_ascending
                                             {
-                                                "🔽 Sort Descending"
+                                                format!("{} Sort Descending", egui_icons::icons::ICON_ARROW_DROP_DOWN.codepoint)
                                             } else {
-                                                "🔼 Sort Ascending"
+                                                format!("{} Sort Ascending", egui_icons::icons::ICON_ARROW_DROP_UP.codepoint)
                                             },
                                         )
                                         .clicked()
@@ -663,7 +683,8 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                         ui.separator();
                                         ui.label(
                                             egui::RichText::new(format!(
-                                                "🔗 FK -> {}.{}",
+                                                "{} FK -> {}.{}",
+                                                egui_icons::icons::ICON_LINK.codepoint,
                                                 fk.referenced_table_name, fk.referenced_column_name
                                             ))
                                             .italics()
@@ -1482,42 +1503,42 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                                     }
                                                     let col_name = headers.get(col_index).cloned().unwrap_or_default();
                                                     if tab.pinned_columns.contains(&col_name) {
-                                                        if ui.button(format!("📌 Unpin Column '{}'", col_name)).clicked() {
+                                                        if ui.button(format!("{} Unpin Column '{}'", egui_icons::icons::ICON_PUSH_PIN.codepoint, col_name)).clicked() {
                                                             pin_toggle_requests.push((col_name.clone(), false));
                                                             ui.close();
                                                         }
                                                     } else {
-                                                        if ui.button(format!("📌 Pin Column '{}' to Left", col_name)).clicked() {
+                                                        if ui.button(format!("{} Pin Column '{}' to Left", egui_icons::icons::ICON_PUSH_PIN.codepoint, col_name)).clicked() {
                                                             pin_toggle_requests.push((col_name.clone(), true));
                                                             ui.close();
                                                         }
                                                     }
                                                     ui.separator();
-                                                    if ui.button("🔄 Refresh Data").clicked() {
+                                                    if ui.button(format!("{} Refresh Data", egui_icons::icons::ICON_REFRESH.codepoint)).clicked() {
                                                         refresh_request_data = true;
                                                         ui.close();
                                                     }
                                                     ui.separator();
                                                     if tab.is_table_browse_mode
-                                                        && ui.button("📋 Add New Row").clicked()
+                                                        && ui.button(format!("{} Add New Row", egui_icons::icons::ICON_ADD.codepoint)).clicked()
                                                     {
                                                         add_row_request = Some(0);
                                                         ui.close();
                                                     }
                                                     ui.separator();
-                                                    if ui.button("🔍 Inspect Value (JSON / Hex / Image)…").clicked() {
+                                                    if ui.button(format!("{} Inspect Value (JSON / Hex / Image)…", egui_icons::icons::ICON_SEARCH.codepoint)).clicked() {
                                                         let col_title = tab.current_table_headers.get(col_index).cloned().unwrap_or_else(|| format!("Col {}", col_index + 1));
                                                         inspect_value_request = Some((cell.to_string(), col_title, row_index, col_index));
                                                         ui.close();
                                                     }
-                                                    if ui.button("📋 Copy Cell Value").clicked() {
+                                                    if ui.button(format!("{} Copy Cell Value", egui_icons::icons::ICON_CONTENT_COPY.codepoint)).clicked() {
                                                         ui.ctx().copy_text(shown.to_string());
                                                         ui.close();
                                                     }
                                                     if table_sel_anchor.is_some()
                                                         && selected_cell.is_some()
                                                         && ui
-                                                            .button("📄 Copy Selection as CSV")
+                                                            .button(format!("{} Copy Selection as CSV", egui_icons::icons::ICON_DESCRIPTION.codepoint))
                                                             .clicked()
                                                     {
                                                         if let (Some(a), Some(b)) = (
@@ -1544,7 +1565,7 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                                         }
                                                         ui.close();
                                                     }
-                                                    if ui.button("📝 Copy Selection as Markdown Table").clicked() {
+                                                    if ui.button(format!("{} Copy Selection as Markdown Table", egui_icons::icons::ICON_EDIT_NOTE.codepoint)).clicked() {
                                                         if let Some(md) = copy_selected_as_markdown(tab) {
                                                             ui.ctx().copy_text(md);
                                                         }
@@ -1554,13 +1575,13 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                                         export_selected_to_sql_inserts(tab, db_type.as_ref());
                                                         ui.close();
                                                     }
-                                                    if ui.button("📝 Export Selection as Markdown Table…").clicked() {
+                                                    if ui.button(format!("{} Export Selection as Markdown Table…", egui_icons::icons::ICON_EDIT_NOTE.codepoint)).clicked() {
                                                         export_selected_to_markdown(tab);
                                                         ui.close();
                                                     }
                                                     if let Some(selected_row_idx) =
                                                         tab.selected_row
-                                                        && ui.button("📄 Copy Row as CSV").clicked()
+                                                        && ui.button(format!("{} Copy Row as CSV", egui_icons::icons::ICON_DESCRIPTION.codepoint)).clicked()
                                                     {
                                                         if let Some(row_data) = tab
                                                             .current_table_data
@@ -1600,7 +1621,7 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                                             .weak(),
                                                         );
                                                     }
-                                                    if ui.button("📄 Export to CSV").clicked() {
+                                                    if ui.button(format!("{} Export to CSV", egui_icons::icons::ICON_DESCRIPTION.codepoint)).clicked() {
                                                         export::export_to_csv(
                                                             &tab.all_table_data,
                                                             &tab.current_table_headers,
@@ -1608,7 +1629,7 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                                         );
                                                         ui.close();
                                                     }
-                                                    if ui.button("📊 Export to XLSX").clicked() {
+                                                    if ui.button(format!("{} Export to XLSX", egui_icons::icons::ICON_TABLE_CHART.codepoint)).clicked() {
                                                         export::export_to_xlsx(
                                                             &tab.all_table_data,
                                                             &tab.current_table_headers,
@@ -1624,7 +1645,7 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                                         );
                                                         ui.close();
                                                     }
-                                                    if ui.button("📝 Export to Markdown").clicked()
+                                                    if ui.button(format!("{} Export to Markdown", egui_icons::icons::ICON_EDIT_NOTE.codepoint)).clicked()
                                                     {
                                                         export::export_to_markdown(
                                                             &tab.all_table_data,
@@ -1654,7 +1675,7 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                                         );
                                                         ui.close();
                                                     }
-                                                    if ui.button("💾 Export SQL Dump").clicked() {
+                                                    if ui.button(format!("{} Export SQL Dump", egui_icons::icons::ICON_SAVE.codepoint)).clicked() {
                                                         let db_type = tab
                                                             .current_connection_id
                                                             .and_then(|cid| {
@@ -1681,7 +1702,7 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                                         ui.close();
                                                     }
                                                     if tabular.is_table_browse_mode
-                                                        && ui.button("📥 Import Data (CSV, JSON, Excel)…").clicked()
+                                                        && ui.button(format!("{} Import Data (CSV, JSON, Excel)…", egui_icons::icons::ICON_DOWNLOAD.codepoint)).clicked()
                                                     {
                                                         open_csv_import = true;
                                                         ui.close();
@@ -1710,13 +1731,13 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                     bg_resp.context_menu(|ui| {
                         ui.set_min_width(150.0);
                         ui.vertical(|ui| {
-                            if ui.button("🔄 Refresh Data").clicked() {
+                            if ui.button(format!("{} Refresh Data", egui_icons::icons::ICON_REFRESH.codepoint)).clicked() {
                                 refresh_request_data = true;
                                 ui.close();
                             }
                             if table_sel_anchor.is_some()
                                 && selected_cell.is_some()
-                                && ui.button("📋 Copy Selection as CSV").clicked()
+                                && ui.button(format!("{} Copy Selection as CSV", egui_icons::icons::ICON_CONTENT_COPY.codepoint)).clicked()
                             {
                                 if let (Some(a), Some(b)) =
                                     (table_sel_anchor, selected_cell)
@@ -1738,7 +1759,7 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                 }
                                 ui.close();
                             }
-                            if ui.button("📝 Copy Selection as Markdown Table").clicked() {
+                            if ui.button(format!("{} Copy Selection as Markdown Table", egui_icons::icons::ICON_EDIT_NOTE.codepoint)).clicked() {
                                 if let Some(md) = copy_selected_as_markdown(tab) {
                                     ui.ctx().copy_text(md);
                                 }
@@ -1748,11 +1769,11 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                 export_selected_to_sql_inserts(tab, db_type_bg.as_ref());
                                 ui.close();
                             }
-                            if ui.button("📝 Export Selection as Markdown Table…").clicked() {
+                            if ui.button(format!("{} Export Selection as Markdown Table…", egui_icons::icons::ICON_EDIT_NOTE.codepoint)).clicked() {
                                 export_selected_to_markdown(tab);
                                 ui.close();
                             }
-                            if ui.button("📄 Export to CSV").clicked() {
+                            if ui.button(format!("{} Export to CSV", egui_icons::icons::ICON_DESCRIPTION.codepoint)).clicked() {
                                 export::export_to_csv(
                                     &tab.all_table_data,
                                     &tab.current_table_headers,
@@ -1760,7 +1781,7 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                 );
                                 ui.close();
                             }
-                            if ui.button("📊 Export to XLSX").clicked() {
+                            if ui.button(format!("{} Export to XLSX", egui_icons::icons::ICON_TABLE_CHART.codepoint)).clicked() {
                                 export::export_to_xlsx(
                                     &tab.all_table_data,
                                     &tab.current_table_headers,
@@ -1776,7 +1797,7 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                 );
                                 ui.close();
                             }
-                            if ui.button("📝 Export to Markdown").clicked() {
+                            if ui.button(format!("{} Export to Markdown", egui_icons::icons::ICON_EDIT_NOTE.codepoint)).clicked() {
                                 export::export_to_markdown(
                                     &tab.all_table_data,
                                     &tab.current_table_headers,
@@ -1799,7 +1820,7 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                 );
                                 ui.close();
                             }
-                            if ui.button("💾 Export SQL Dump").clicked() {
+                            if ui.button(format!("{} Export SQL Dump", egui_icons::icons::ICON_SAVE.codepoint)).clicked() {
                                 let db_type = tab
                                     .current_connection_id
                                     .and_then(|cid| {
@@ -1823,14 +1844,14 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                 ui.close();
                             }
                             if tab.is_table_browse_mode
-                                && ui.button("📥 Import Data (CSV, JSON, Excel)…").clicked()
+                                && ui.button(format!("{} Import Data (CSV, JSON, Excel)…", egui_icons::icons::ICON_DOWNLOAD.codepoint)).clicked()
                             {
                                 open_csv_import = true;
                                 ui.close();
                             }
                             ui.separator();
                             if !tab.selected_rows.is_empty()
-                                && ui.button("📋 Copy Selected Rows as CSV").clicked()
+                                && ui.button(format!("{} Copy Selected Rows as CSV", egui_icons::icons::ICON_CONTENT_COPY.codepoint)).clicked()
                             {
                                 if let Some(csv) = copy_selected_rows_as_csv(tab) {
                                     ui.ctx().copy_text(csv);
@@ -1838,7 +1859,7 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                 ui.close();
                             }
                             if !tab.selected_columns.is_empty()
-                                && ui.button("📋 Copy Selected Columns as CSV").clicked()
+                                && ui.button(format!("{} Copy Selected Columns as CSV", egui_icons::icons::ICON_CONTENT_COPY.codepoint)).clicked()
                             {
                                 if let Some(csv) = copy_selected_columns_as_csv(tab) {
                                     ui.ctx().copy_text(csv);
@@ -2499,7 +2520,7 @@ fn render_empty_select_result_state(tabular: &mut window_egui::Tabular, ui: &mut
     render_flat_state_body(ui, "empty_select_scroll", |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(egui::RichText::new("🔍").size(15.0));
+            ui.label(egui::RichText::new(egui_icons::icons::ICON_SEARCH.codepoint).size(15.0));
             ui.label(egui::RichText::new("0 rows returned").strong().size(14.0));
             ui.add_space(4.0);
             render_badge(
@@ -2509,7 +2530,8 @@ fn render_empty_select_result_state(tabular: &mut window_egui::Tabular, ui: &mut
             );
             if tabular.last_execution_duration_ms > 0 {
                 let dur_str = format!(
-                    "⏱ {}",
+                    "{} {}",
+                    egui_icons::icons::ICON_TIMER.codepoint,
                     crate::window_egui::query_jobs::format_duration_human(
                         tabular.last_execution_duration_ms
                     )
@@ -2531,7 +2553,10 @@ fn render_empty_select_result_state(tabular: &mut window_egui::Tabular, ui: &mut
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !tabular.last_executed_sql.is_empty()
                     && ui
-                        .add(crate::window_egui::style::btn_secondary("📋 Copy SQL"))
+                        .add(crate::window_egui::style::btn_secondary(format!(
+                            "{} Copy SQL",
+                            egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                        )))
                         .clicked()
                 {
                     ui.ctx().copy_text(tabular.last_executed_sql.clone());
@@ -2590,7 +2615,7 @@ fn render_error_card(tabular: &mut window_egui::Tabular, ui: &mut egui::Ui) {
         let danger = crate::window_egui::style::theme_danger(ui.ctx());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(egui::RichText::new("❌").size(15.0));
+            ui.label(egui::RichText::new(egui_icons::icons::ICON_ERROR.codepoint).size(15.0));
             ui.label(
                 egui::RichText::new("Query Execution Error")
                     .strong()
@@ -2600,7 +2625,7 @@ fn render_error_card(tabular: &mut window_egui::Tabular, ui: &mut egui::Ui) {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add(crate::window_egui::style::btn_secondary("📋 Copy Error"))
+                    .add(crate::window_egui::style::btn_secondary(format!("{} Copy Error", egui_icons::icons::ICON_CONTENT_COPY.codepoint)))
                     .clicked()
                 {
                     ui.ctx().copy_text(tabular.query_message.clone());
@@ -2661,8 +2686,15 @@ fn render_error_card(tabular: &mut window_egui::Tabular, ui: &mut egui::Ui) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(
-                            egui::Button::new(egui::RichText::new("📋 Copy SQL").size(11.0).weak())
-                                .frame(false),
+                            egui::Button::new(
+                                egui::RichText::new(format!(
+                                    "{} Copy SQL",
+                                    egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                                ))
+                                .size(11.0)
+                                .weak(),
+                            )
+                            .frame(false),
                         )
                         .clicked()
                     {
@@ -2705,7 +2737,8 @@ fn render_mutation_success_card(tabular: &mut window_egui::Tabular, ui: &mut egu
             );
             if tabular.last_execution_duration_ms > 0 {
                 let dur_str = format!(
-                    "⏱ {}",
+                    "{} {}",
+                    egui_icons::icons::ICON_TIMER.codepoint,
                     crate::window_egui::query_jobs::format_duration_human(
                         tabular.last_execution_duration_ms
                     )
@@ -2724,7 +2757,10 @@ fn render_mutation_success_card(tabular: &mut window_egui::Tabular, ui: &mut egu
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !tabular.last_executed_sql.is_empty()
                     && ui
-                        .add(crate::window_egui::style::btn_secondary("📋 Copy SQL"))
+                        .add(crate::window_egui::style::btn_secondary(format!(
+                            "{} Copy SQL",
+                            egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                        )))
                         .clicked()
                 {
                     ui.ctx().copy_text(tabular.last_executed_sql.clone());
@@ -2757,7 +2793,7 @@ fn render_idle_state(_tabular: &mut window_egui::Tabular, ui: &mut egui::Ui) {
         ui.add_space(12.0);
         ui.vertical_centered(|ui| {
             ui.label(
-                egui::RichText::new("⚡")
+                egui::RichText::new(egui_icons::icons::ICON_BOLT.codepoint)
                     .size(22.0)
                     .color(crate::window_egui::style::theme_accent(ui.ctx())),
             );

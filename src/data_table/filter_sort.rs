@@ -531,7 +531,7 @@ pub(crate) fn render_visual_filter_panel(
             // Header Row: Controls, Match Mode, Add/Clear/Apply buttons
             ui.horizontal(|ui| {
                 ui.label(
-                    eframe::egui::RichText::new("⊞ Filter Builder")
+                    eframe::egui::RichText::new(format!("{} Filter Builder", egui_icons::icons::ICON_FILTER_LIST.codepoint))
                         .strong()
                         .color(accent),
                 );
@@ -731,7 +731,7 @@ pub(crate) fn render_visual_filter_panel(
 
                                 ui.add_space(4.0);
                                 // Remove condition button
-                                if ui.button("✖").on_hover_text("Remove this condition").clicked() {
+                                if ui.button(egui_icons::icons::ICON_CLOSE.codepoint).on_hover_text("Remove this condition").clicked() {
                                     remove_idx = Some(idx);
                                 }
                             });
@@ -754,7 +754,7 @@ pub(crate) fn render_visual_filter_panel(
                                 .small()
                                 .color(if is_dark { eframe::egui::Color32::from_rgb(180, 220, 255) } else { eframe::egui::Color32::from_rgb(20, 70, 160) }),
                         );
-                        if ui.small_button("📋").on_hover_text("Copy generated WHERE clause").clicked() {
+                        if ui.small_button(egui_icons::icons::ICON_CONTENT_COPY.codepoint).on_hover_text("Copy generated WHERE clause").clicked() {
                             ui.ctx().copy_text(generated_sql);
                         }
                     });

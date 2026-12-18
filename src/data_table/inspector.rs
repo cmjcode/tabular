@@ -13,21 +13,23 @@ pub enum InspectorTab {
 }
 
 impl InspectorTab {
-    pub fn label(&self) -> &'static str {
-        match self {
-            InspectorTab::Json => "{} JSON Tree",
-            InspectorTab::Hex => "0x Hex / Binary",
-            InspectorTab::Image => "🖼 Image Preview",
-            InspectorTab::RawText => "📄 Raw Virtual Text",
-        }
+    /// Label tab: ikon (dari [`Self::icon`]) + nama.
+    pub fn label(&self) -> String {
+        let name = match self {
+            InspectorTab::Json => "JSON Tree",
+            InspectorTab::Hex => "Hex / Binary",
+            InspectorTab::Image => "Image Preview",
+            InspectorTab::RawText => "Raw Virtual Text",
+        };
+        format!("{} {}", self.icon(), name)
     }
 
     pub fn icon(&self) -> &'static str {
         match self {
             InspectorTab::Json => "{}",
             InspectorTab::Hex => "0x",
-            InspectorTab::Image => "🖼",
-            InspectorTab::RawText => "📄",
+            InspectorTab::Image => egui_icons::icons::ICON_IMAGE.codepoint,
+            InspectorTab::RawText => egui_icons::icons::ICON_DESCRIPTION.codepoint,
         }
     }
 }
@@ -459,14 +461,16 @@ pub fn render_cell_inspector(tabular: &mut crate::window_egui::Tabular, ctx: &eg
         tabular.cell_inspector.col_idx,
     ) {
         format!(
-            "🔍 Value Inspector — {} [Row {}, Col {}]",
+            "{} Value Inspector — {} [Row {}, Col {}]",
+            egui_icons::icons::ICON_SEARCH.codepoint,
             tabular.cell_inspector.column_name,
             r + 1,
             c + 1
         )
     } else {
         format!(
-            "🔍 Value Inspector — {}",
+            "{} Value Inspector — {}",
+            egui_icons::icons::ICON_SEARCH.codepoint,
             tabular.cell_inspector.column_name
         )
     };
@@ -526,7 +530,10 @@ pub fn render_cell_inspector(tabular: &mut crate::window_egui::Tabular, ctx: &eg
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .button("📋 Copy Raw")
+                            .button(format!(
+                                "{} Copy Raw",
+                                egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                            ))
                             .on_hover_text("Copy original cell value to clipboard")
                             .clicked()
                         {
@@ -638,10 +645,13 @@ fn render_tab_json(
         ui.vertical_centered(|ui| {
             ui.add_space(20.0);
             ui.label(
-                egui::RichText::new("⚠️ Unable to Parse JSON")
-                    .size(15.0)
-                    .color(crate::window_egui::style::theme_warning(ctx))
-                    .strong(),
+                egui::RichText::new(format!(
+                    "{} Unable to Parse JSON",
+                    egui_icons::icons::ICON_WARNING.codepoint
+                ))
+                .size(15.0)
+                .color(crate::window_egui::style::theme_warning(ctx))
+                .strong(),
             );
             ui.add_space(6.0);
             ui.label(
@@ -666,26 +676,41 @@ fn render_tab_json(
         ui.selectable_value(
             &mut state.json_view_mode,
             JsonViewMode::Tree,
-            "🌳 Tree View",
+            format!(
+                "{} Tree View",
+                egui_icons::icons::ICON_ACCOUNT_TREE.codepoint
+            ),
         );
         ui.selectable_value(
             &mut state.json_view_mode,
             JsonViewMode::Formatted,
-            "📝 Formatted",
+            format!("{} Formatted", egui_icons::icons::ICON_EDIT_NOTE.codepoint),
         );
         ui.selectable_value(
             &mut state.json_view_mode,
             JsonViewMode::Minified,
-            "📦 Minified",
+            format!("{} Minified", egui_icons::icons::ICON_COMPRESS.codepoint),
         );
 
         ui.separator();
 
         if state.json_view_mode == JsonViewMode::Tree {
-            if ui.button("⊞ Expand All").clicked() {
+            if ui
+                .button(format!(
+                    "{} Expand All",
+                    egui_icons::icons::ICON_ADD_BOX.codepoint
+                ))
+                .clicked()
+            {
                 state.json_collapsed_paths.clear();
             }
-            if ui.button("⊟ Collapse All").clicked() {
+            if ui
+                .button(format!(
+                    "{} Collapse All",
+                    egui_icons::icons::ICON_INDETERMINATE_CHECK_BOX.codepoint
+                ))
+                .clicked()
+            {
                 if let Some(json_val) = &state.json_parsed {
                     collect_all_expandable_paths(json_val, "$", &mut state.json_collapsed_paths);
                 }
@@ -698,18 +723,32 @@ fn render_tab_json(
                 "Search keys / values…",
                 180.0,
             );
-            if !state.json_search_query.is_empty() && ui.button("✖").clicked() {
+            if !state.json_search_query.is_empty()
+                && ui.button(egui_icons::icons::ICON_CLOSE.codepoint).clicked()
+            {
                 state.json_search_query.clear();
             }
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("📋 Copy Formatted").clicked() {
+            if ui
+                .button(format!(
+                    "{} Copy Formatted",
+                    egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                ))
+                .clicked()
+            {
                 if let Some(formatted) = &state.json_formatted_cache {
                     *action_copy_text = Some(formatted.clone());
                 }
             }
-            if ui.button("📋 Copy Minified").clicked() {
+            if ui
+                .button(format!(
+                    "{} Copy Minified",
+                    egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                ))
+                .clicked()
+            {
                 if let Some(min) = &state.json_minified_cache {
                     *action_copy_text = Some(min.clone());
                 }
@@ -802,7 +841,15 @@ fn render_json_node(
     match value {
         JsonValue::Object(map) => {
             let is_collapsed = collapsed_paths.contains(path);
-            let icon = if is_collapsed { "▶ 📁" } else { "▼ 📂" };
+            let icon = format!(
+                "{} {}",
+                if is_collapsed {
+                    egui_icons::icons::ICON_CHEVRON_RIGHT.codepoint
+                } else {
+                    egui_icons::icons::ICON_EXPAND_MORE.codepoint
+                },
+                egui_icons::icons::ICON_DATA_OBJECT.codepoint
+            );
             let count_label = format!("{{ {} keys }}", map.len());
 
             ui.horizontal(|ui| {
@@ -839,7 +886,7 @@ fn render_json_node(
 
                 // Copy sub-tree button on hover
                 if ui
-                    .small_button("📋")
+                    .small_button(egui_icons::icons::ICON_CONTENT_COPY.codepoint)
                     .on_hover_text("Copy sub-tree JSON")
                     .clicked()
                 {
@@ -867,7 +914,15 @@ fn render_json_node(
         }
         JsonValue::Array(arr) => {
             let is_collapsed = collapsed_paths.contains(path);
-            let icon = if is_collapsed { "▶ 📋" } else { "▼ 📑" };
+            let icon = format!(
+                "{} {}",
+                if is_collapsed {
+                    egui_icons::icons::ICON_CHEVRON_RIGHT.codepoint
+                } else {
+                    egui_icons::icons::ICON_EXPAND_MORE.codepoint
+                },
+                egui_icons::icons::ICON_DATA_ARRAY.codepoint
+            );
             let count_label = format!("[ {} items ]", arr.len());
 
             ui.horizontal(|ui| {
@@ -903,7 +958,7 @@ fn render_json_node(
                 );
 
                 if ui
-                    .small_button("📋")
+                    .small_button(egui_icons::icons::ICON_CONTENT_COPY.codepoint)
                     .on_hover_text("Copy array JSON")
                     .clicked()
                 {
@@ -1072,20 +1127,32 @@ fn render_tab_hex(
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .button("📋 Copy Hex String")
+                .button(format!(
+                    "{} Copy Hex String",
+                    egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                ))
                 .on_hover_text("Copy as '0x...' hex string")
                 .clicked()
             {
                 let hex_str = format!("0x{}", hex::encode(&state.hex_bytes));
                 *action_copy_text = Some(hex_str);
             }
-            if ui.button("📋 Copy Base64").clicked() {
+            if ui
+                .button(format!(
+                    "{} Copy Base64",
+                    egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                ))
+                .clicked()
+            {
                 use base64::Engine;
                 let b64 = base64::engine::general_purpose::STANDARD.encode(&state.hex_bytes);
                 *action_copy_text = Some(b64);
             }
             if ui
-                .button("📋 Copy C/Rust Array")
+                .button(format!(
+                    "{} Copy C/Rust Array",
+                    egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                ))
                 .on_hover_text("Copy as &[0x00, 0x01, ...] byte array")
                 .clicked()
             {
@@ -1234,9 +1301,12 @@ fn render_tab_image(
         ui.vertical_centered(|ui| {
             ui.add_space(30.0);
             ui.label(
-                egui::RichText::new("🖼 No Image Detected")
-                    .size(15.0)
-                    .strong(),
+                egui::RichText::new(format!(
+                    "{} No Image Detected",
+                    egui_icons::icons::ICON_IMAGE.codepoint
+                ))
+                .size(15.0)
+                .strong(),
             );
             ui.add_space(6.0);
             ui.label(
@@ -1285,7 +1355,11 @@ fn render_tab_image(
 
         ui.separator();
 
-        if ui.button("🔍-").on_hover_text("Zoom out").clicked() {
+        if ui
+            .button(egui_icons::icons::ICON_ZOOM_OUT.codepoint)
+            .on_hover_text("Zoom out")
+            .clicked()
+        {
             state.image_zoom = (state.image_zoom - 0.25).max(0.25);
             state.image_fit_window = false;
         }
@@ -1293,21 +1367,44 @@ fn render_tab_image(
             state.image_zoom = 1.0;
             state.image_fit_window = false;
         }
-        if ui.button("🔍+").on_hover_text("Zoom in").clicked() {
+        if ui
+            .button(egui_icons::icons::ICON_ZOOM_IN.codepoint)
+            .on_hover_text("Zoom in")
+            .clicked()
+        {
             state.image_zoom = (state.image_zoom + 0.25).min(5.0);
             state.image_fit_window = false;
         }
-        ui.selectable_value(&mut state.image_fit_window, true, "📐 Fit Window");
+        ui.selectable_value(
+            &mut state.image_fit_window,
+            true,
+            format!(
+                "{} Fit Window",
+                egui_icons::icons::ICON_FIT_SCREEN.codepoint
+            ),
+        );
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if meta.is_svg {
-                if ui.button("📋 Copy SVG XML").clicked() {
+                if ui
+                    .button(format!(
+                        "{} Copy SVG XML",
+                        egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                    ))
+                    .clicked()
+                {
                     if let Some(xml) = &meta.svg_xml {
                         *action_copy_text = Some(xml.clone());
                     }
                 }
             } else {
-                if ui.button("📋 Copy Data URI").clicked() {
+                if ui
+                    .button(format!(
+                        "{} Copy Data URI",
+                        egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                    ))
+                    .clicked()
+                {
                     use base64::Engine;
                     let b64 = base64::engine::general_purpose::STANDARD.encode(&state.hex_bytes);
                     let uri = format!("data:image/png;base64,{}", b64);
@@ -1408,7 +1505,9 @@ fn render_tab_raw_text(
             "Find in text…",
             200.0,
         );
-        if !state.text_search_query.is_empty() && ui.button("✖").clicked() {
+        if !state.text_search_query.is_empty()
+            && ui.button(egui_icons::icons::ICON_CLOSE.codepoint).clicked()
+        {
             state.text_search_query.clear();
         }
 
@@ -1417,7 +1516,13 @@ fn render_tab_raw_text(
         ui.checkbox(&mut state.text_word_wrap, "Word Wrap");
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("📋 Copy All Text").clicked() {
+            if ui
+                .button(format!(
+                    "{} Copy All Text",
+                    egui_icons::icons::ICON_CONTENT_COPY.codepoint
+                ))
+                .clicked()
+            {
                 *action_copy_text = Some(state.raw_value.clone());
             }
         });

@@ -81,11 +81,11 @@ pub(crate) fn render_pagination_bar(tabular: &mut window_egui::Tabular, ui: &mut
                         {
                             tabular.request_total_row_count();
                         }
-                        ui.colored_label(crate::window_egui::style::theme_success(ui.ctx()), "📡 Server pagination");
+                        ui.colored_label(crate::window_egui::style::theme_success(ui.ctx()), format!("{} Server pagination", egui_icons::icons::ICON_DNS.codepoint));
                     } else {
                         ui.label(format!("Total rows: {}", tabular.total_rows));
                         if !tabular.use_server_pagination {
-                            ui.colored_label(crate::window_egui::style::theme_warning(ui.ctx()), "💾 Client pagination");
+                            ui.colored_label(crate::window_egui::style::theme_warning(ui.ctx()), format!("{} Client pagination", egui_icons::icons::ICON_SAVE.codepoint));
                         }
                     }
 
@@ -109,11 +109,14 @@ pub(crate) fn render_pagination_bar(tabular: &mut window_egui::Tabular, ui: &mut
 
                         if summary.numeric_count > 0 {
                             let summary_text = format!(
-                                "∑ Sum: {}  |  x̅ Avg: {}  |  🔢 Count: {}  |  ⬇ Min: {}  |  ⬆ Max: {}",
+                                "{} Sum: {}  |  Avg: {}  |  Count: {}  |  {} Min: {}  |  {} Max: {}",
+                                egui_icons::icons::ICON_FUNCTIONS.codepoint,
                                 format_num(summary.sum),
                                 format_num(summary.avg),
                                 summary.numeric_count,
+                                egui_icons::icons::ICON_ARROW_DOWNWARD.codepoint,
                                 format_num(summary.min),
+                                egui_icons::icons::ICON_ARROW_UPWARD.codepoint,
                                 format_num(summary.max)
                             );
                             ui.colored_label(
@@ -249,9 +252,12 @@ fn render_compact_footer_bar(
                     ui.label(egui::RichText::new("Executing query...").size(12.0).weak());
                 } else if tabular.query_message_is_error {
                     ui.label(
-                        egui::RichText::new("❌ Query failed")
-                            .size(12.0)
-                            .color(crate::window_egui::style::theme_danger(ui.ctx())),
+                        egui::RichText::new(format!(
+                            "{} Query failed",
+                            egui_icons::icons::ICON_ERROR.codepoint
+                        ))
+                        .size(12.0)
+                        .color(crate::window_egui::style::theme_danger(ui.ctx())),
                     );
                 } else {
                     let display_ms = exec_ms.or(if tabular.last_execution_duration_ms > 0 {
