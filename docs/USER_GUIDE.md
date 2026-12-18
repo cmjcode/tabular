@@ -29,6 +29,18 @@ their children; with two or more tables selected it arranges only those.
 Tables from a linked database never move with any of these commands, and each
 command is one undo step.
 
+**Crow's Foot Notation** (Diagram menu, the Relations button or the canvas
+right-click menu) draws relation ends as cardinality symbols instead of dots: a
+crow's foot marks the many side, a bar marks one and a circle marks optional.
+To keep large tables readable, right-click a column and choose **Hide Column**,
+or right-click a table for **Show Keys Only**, **Show All Columns** and the
+**Hidden** list. A table with hidden columns ends with "+n hidden columns";
+click it to show them again. The Diagram menu applies Show Keys Only and Show
+All Columns to the selected tables, or to every table when nothing is selected.
+Hiding is for the picture only: search, exports and DDL keep every column. The
+minimap in the bottom-right corner shows the whole diagram; click or drag in it
+to move the view, and press M to show or hide it.
+
 ## MongoDB queries
 
 Open a collection from the sidebar, or choose **Database > New MongoDB Query**,

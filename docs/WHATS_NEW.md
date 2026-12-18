@@ -139,6 +139,26 @@
   top to bottom or left to right, for the selection or the whole diagram.
   Tables from a linked database stay where they are.
 
+### Crow's foot, hidden columns and a minimap in diagrams
+
+- **Crow's Foot Notation** (Diagram menu, the Relations button or the canvas
+  right-click menu) draws relation ends as cardinality symbols: a crow's foot
+  on the many side, a bar for one and a circle for optional. The cardinality
+  comes from the column metadata (a unique child column means one to one, a
+  nullable foreign key means optional). SVG export uses the same symbols, and
+  hovering a relation names it, for example "many to one (optional)".
+- Hide columns per table: right-click a column and choose **Hide Column**, or
+  right-click a table for **Show Keys Only** (primary and foreign keys only),
+  **Show All Columns** and a **Hidden** list to bring one column back. A table
+  shows "+n hidden columns" at the bottom; click it to show them all. The
+  Diagram menu applies Show Keys Only and Show All Columns to the selected
+  tables, or to every table when nothing is selected. Relations to a hidden
+  column attach to the table header. Search, text exports and DDL still see
+  every column.
+- A minimap in the bottom-right corner shows the whole diagram and the part
+  you are looking at; click or drag in it to move there. Press M (or use
+  Diagram > Minimap, or the Layout button) to show or hide it.
+
 ### A workspace that remembers where you were
 
 - Tabular reopens every kind of tab on startup: queries, HTTP requests, Redis
