@@ -89,7 +89,7 @@ Tabular is a lightweight, native database client built with the `eframe`/`egui` 
 - **1-Click Foreign Key Navigation**: Hyperlinked FK cells to jump immediately to referenced rows or parent tables
 - **Multi-Tab Cell Inspector**: Dedicated modal with JSON Tree Formatter, Hex / Binary viewer, Image preview (PNG, JPEG, WebP, SVG), and Raw virtual scrolling text viewer
 - **Native Backup & Restore Wizard**: Dump & restore databases with progress streaming, compression (`.sql.gz`, `.tar`, `.dump`), and SQLite pure-Rust backup support
-- **Schema Structure Compare**: Structural diffing of columns and primary keys with generated forward `ALTER TABLE` / `CREATE TABLE` scripts (indexes, foreign keys, views and rollback scripts are not compared yet)
+- **Schema Compare**: tables, columns, primary keys, indexes, foreign keys, check constraints, views, routines and triggers, with a forward script and a rollback script (data in dropped columns is not restored; the rollback says so). Scripts run in dependency order, respect the connection's Safety mode, and ask you to type the database name before anything is dropped
 - **DBA Processlist & Deadlock Tree Monitor**: Real-time session monitoring with lock hierarchy graphs and 1-click `Kill Process / Cancel Query`
 - **User, Role & Privileges Management GUI**: Visual user creation, password updates, and granular database/table permission matrices
 - **Enterprise Security**: Custom CA & Client Certificates (mTLS), passphrase-protected Private Keys, and Multi-Hop Bastion Jump (SSH Tunneling)
@@ -436,7 +436,7 @@ Contributions are welcome (bug fixes, new drivers, UI, performance). Suggested w
 - **Foreign Key Hyperlink Navigation**: 1-click jump to referenced parent/child rows (v0.13)
 - **Dedicated Multi-Tab Inspector Modal**: JSON Tree, Hex Editor, Image Renderer, Virtual Text (v0.13)
 - **Native Backup & Restore Wizard**: Full dump and restore with async stream tracking (v0.13)
-- **Schema Structure Compare**: Column and primary-key diff with forward ALTER DDL generation (v0.13)
+- **Schema Compare**: Full schema diff (columns, keys, indexes, checks, views, routines, triggers) with forward and rollback scripts (v1.18; column and primary-key diff since v0.13)
 - **DBA Processlist & Deadlock Tree**: Live query monitoring and session termination (v0.13)
 - **User & Privileges Management GUI**: Account creation, password update, and permission matrix (v0.13)
 - **WebAssembly Plugin Runtime**: Sandboxed Wasm extensions, Parquet/DuckDB export, and ORM generator (v0.13)
@@ -502,7 +502,7 @@ This project is dual‑licensed:
 - **Foreign Key Navigation**: 1-click hyperlink jump on FK columns directly to referenced rows.
 - **Multi-Tab Value Inspector**: Dedicated inspector modal featuring JSON Tree Formatter, Hex/Binary viewer, Image preview (PNG, JPEG, WebP, SVG), and Raw virtual text.
 - **Native Backup & Restore Wizard**: Visual dump/restore manager supporting `pg_dump`, `mysqldump`, and SQLite backup APIs with compression and live log monitoring.
-- **Schema Structure Compare**: Column and primary-key diff engine that generates forward `ALTER TABLE` and `CREATE TABLE` scripts.
+- **Schema Compare**: Compares two databases object by object and generates a forward script and a rollback script per target dialect.
 - **DBA Process Monitor**: Real-time processlist, lock dependency tree, and 1-click query termination (`KILL PID`).
 - **User & Permissions GUI**: User account management and granular database/table permission matrices.
 - **Enterprise Security**: mTLS support with custom CA, Client Certificate, and encrypted Private Keys, plus Multi-Hop SSH Bastion Tunneling.

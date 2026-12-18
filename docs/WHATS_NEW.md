@@ -17,6 +17,17 @@
 - Responses over 50 MB are cut at 50 MB and say so; images and PDFs keep their
   raw bytes.
 
+### Schema Compare
+
+- **Database > Schema Compare…** compares two databases on tables, columns,
+  primary keys, indexes, foreign keys, check constraints, views, routines and
+  triggers, and replaces the old Schema Diff dialog.
+- Every comparison comes with a forward script and a rollback script, in
+  dependency order. The rollback warns when it cannot bring back data.
+- Applying a script follows the connection's Safety mode, and asks you to type
+  the database name before anything is dropped. The Compare dialog's
+  "Apply to Target" now follows the Safety mode too.
+
 ### A workspace that remembers where you were
 
 - Tabular reopens every kind of tab on startup: queries, HTTP requests, Redis

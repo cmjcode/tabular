@@ -231,6 +231,50 @@ instead of table data:
 6. Engine-specific limitations (such as SQLite lacking support for altering column types) are emitted
    as `-- manual:` comment hints and skipped during execution.
 
+## Schema Compare
+
+**Database > Schema Compare…** (or **Schema Compare…** on a database in the sidebar) opens a tab
+that compares two whole databases: the **source** is the shape you want, the **target** is the
+database to change. On PostgreSQL and SQL Server you can limit each side to one schema.
+
+What is compared: tables, columns (type, nullability, default), primary keys, indexes (unique,
+method), foreign keys (matched by columns and referenced table, so a renamed constraint is not a
+change), check constraints, views, routines (procedures and functions) and triggers. View,
+routine and trigger definitions are normalized first (whitespace, a trailing `;`, MySQL
+`DEFINER=` and `SQL SECURITY`, `CREATE OR REPLACE`, keyword case), so comparing a database with
+itself shows no differences.
+
+The left list groups the changes by object kind with Create / Drop / Alter badges; select one to
+see its details, or a side-by-side text diff for definitions. Below it, **Up (forward)** is the
+script that makes the target match the source and **Down (rollback)** is the script that turns
+the migrated target back into its original shape.
+
+- **Dependency order.** Statements run as: drop triggers, drop views, drop routines, drop foreign
+  keys and checks, drop indexes, create / alter / drop tables, indexes, foreign keys, checks,
+  views, routines, triggers. A view that reads a table whose columns change is dropped and
+  re-created around the change.
+- **Drops are off by default.** Objects that exist only in the target are listed as
+  `-- skipped drop:` lines. Tick **Include drops** to put them in the script.
+- **Rollback and data.** The rollback re-creates a dropped column or table but not its data. Both
+  scripts carry a warning (`-- warning: Data in orders.note is not restored by the rollback`), and
+  so does a column whose type was narrowed.
+- **Across engines** (for example MySQL to PostgreSQL), tables, columns, indexes and foreign keys
+  are translated. Views, routines, triggers and check constraints are not: they appear as
+  `-- manual:` lines with the object name, never as source-dialect SQL run on the target.
+- **SQLite** cannot change foreign keys or checks of an existing table; those changes become
+  `-- manual: rebuild table ...` lines.
+- **Apply to Target…** checks every statement against the target connection's Safety mode first.
+  Read-only refuses before anything runs; Confirm all writes asks once with the statement count;
+  a script that drops anything also asks you to type the database name. PostgreSQL, SQLite and
+  SQL Server run the whole script in one transaction (a failure applies nothing). MySQL commits
+  each DDL statement, so it runs them one by one and reports how many were applied before a
+  failure.
+- **Copy**, **Open in Editor** (a new SQL tab on the target, run through the normal editor safety
+  checks) and **Save Script…** work on the script that is shown.
+
+The **Apply to Target…** button of the Compare dialog (data and structure modes) goes through the
+same Safety checks.
+
 ## Multi-source Comparison
 
 Compares the results of two or more queries that run on different connections, for example an

@@ -23,7 +23,8 @@ menu command in one place. Help > What's New lists recent changes.
   integration test suites and Quick Test from a repository.
 - **Git client**: status, commits, branches, the Git Graph and Merge Review.
 - **Import, export and transfer**: file formats, encrypted exports, table
-  transfer, data compare and multi-source comparison.
+  transfer, data compare, schema compare (forward and rollback scripts) and
+  multi-source comparison.
 - **Security Audit**: read-only checks of a project's databases, REST API and
   source code, with reports in PDF, Markdown and HTML.
 - **Set up from a Git folder**: create a project, connections and HTTP folders
