@@ -197,7 +197,7 @@ Gelombang 2 sampai 6 saling bebas dan bisa dikerjakan paralel di worktree terpis
 ### 3.2 Gelombang 2: REST client
 
 1. Pengaturan klien: timeout (bawaan 30 dtk), proxy, redirect, verifikasi TLS per host, sertifikat klien; cookie jar per workspace dengan tab Cookies. *Selesai (Wave 2A): `http_client_config.rs`, `http_cookies.rs`, `http_timing.rs`, Preferences › HTTP Client, tab Cookies, jendela Cookie Jar; rincian waktu dari butir 5 juga selesai.*
-2. OpenAPI 3 / Swagger 2: impor menjadi koleksi, ekspor koleksi, sinkron ulang saat spec berubah. Impor Insomnia dan HAR; ekspor Postman v2.1.
+2. OpenAPI 3 / Swagger 2: impor menjadi koleksi, ekspor koleksi, sinkron ulang saat spec berubah. Impor Insomnia dan HAR; ekspor Postman v2.1. *Selesai (Wave 2D): `src/http_import/` (deteksi format, OpenAPI/Swagger, Insomnia v4/v5, HAR, re-sync, ekspor Postman v2.1 dan OpenAPI 3), `window_egui/http_import_ui.rs` (menu +, Tools › Import API Collection…, menu konteks Export / Re-sync from OpenAPI).*
 3. OAuth 2.0 authorization code + PKCE dengan callback loopback, refresh otomatis; JWT RS256/ES256.
 4. Variabel dinamis dan ekstraksi variabel dari response di klien ad-hoc (pakai ulang `Extract` milik suite). *Selesai (Wave 2B): `http_vars.rs` (variabel dinamis), tab Scripts › Save from response, variabel sesi per collection (`http_script::RuntimeVars`), popover Variables.*
 5. Response: riwayat per request, diff dua response, preview HTML dan gambar, folding JSON, rincian waktu (DNS, connect, TLS, TTFB).

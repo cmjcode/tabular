@@ -1486,15 +1486,38 @@ impl Tabular {
                                                 ui.close();
                                             }
                                             ui.separator();
-                                            if ui.button("⬇ Import Yaak").clicked() {
+                                            let download = egui_icons::icons::ICON_DOWNLOAD.codepoint;
+                                            if ui.button(format!("{download} Import OpenAPI / Swagger…")).clicked() {
+                                                super::http_import_ui::request_pick(self, super::http_import_ui::PickKind::OpenApi);
+                                                ui.close();
+                                            }
+                                            if ui
+                                                .button(format!(
+                                                    "{} Import OpenAPI from URL…",
+                                                    egui_icons::icons::ICON_LINK.codepoint
+                                                ))
+                                                .clicked()
+                                            {
+                                                super::http_import_ui::open_url_dialog(self);
+                                                ui.close();
+                                            }
+                                            if ui.button(format!("{download} Import Insomnia…")).clicked() {
+                                                super::http_import_ui::request_pick(self, super::http_import_ui::PickKind::Insomnia);
+                                                ui.close();
+                                            }
+                                            if ui.button(format!("{download} Import HAR…")).clicked() {
+                                                super::http_import_ui::request_pick(self, super::http_import_ui::PickKind::Har);
+                                                ui.close();
+                                            }
+                                            if ui.button(format!("{download} Import Yaak")).clicked() {
                                                 self.show_yaak_import_dialog = true;
                                                 ui.close();
                                             }
-                                            if ui.button("⬇ Import Postman").clicked() {
+                                            if ui.button(format!("{download} Import Postman")).clicked() {
                                                 self.show_postman_import_dialog = true;
                                                 ui.close();
                                             }
-                                            if ui.button("⬇ Import Flexurio NoCode").clicked() {
+                                            if ui.button(format!("{download} Import Flexurio NoCode")).clicked() {
                                                 self.show_flexurio_import_dialog = true;
                                                 ui.close();
                                             }
@@ -5865,6 +5888,7 @@ impl App for Tabular {
         super::ai_fix::render_ai_fix_window(self, ctx);
         super::history_harness_ui::render(self, ctx);
         super::http_cookies_ui::render(self, ctx);
+        super::http_import_ui::render(self, ctx);
 
         // Centralized, non-blocking toast notifications. Rendered last so they
         // stack above all panels and dialogs.

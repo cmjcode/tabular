@@ -2,6 +2,18 @@
 
 ## 1.18.0
 
+### Import and export API collections
+
+- **Import OpenAPI 3 and Swagger 2** specs (JSON or YAML, from a file or a URL),
+  **Insomnia** exports and **HAR** recordings from the APIs sidebar **+** menu,
+  or from Tools > Import API Collection…, which detects the format.
+- **Re-sync from OpenAPI** updates a collection when its spec changes and keeps
+  your edits; operations removed from the spec move to "Removed from spec".
+- **Export a collection** as Postman v2.1 or OpenAPI 3 from its context menu.
+  Credentials stay out unless you ask for them.
+- Imports never write tokens or passwords from the file, and never replace an
+  existing collection with the same name.
+
 ### Variables and checks in the REST client
 
 - **Dynamic variables**: `{{$uuid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`,

@@ -182,6 +182,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Send HTTP Request", "HTTP: Send Request", None),
         Item("HTTP Client Settings…", "HTTP: Client Settings", None),
         Item("Manage Cookies…", "HTTP: Manage Cookies", None),
+        Item("Import API Collection…", "HTTP: Import Collection", None),
         Item("Show HTTP Variables", "HTTP: Show Variables", None),
         Item("Clear HTTP Session Variables", "HTTP: Clear Session Variables", None),
         Separator,
@@ -473,6 +474,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "HTTP: Show Variables",
         "Show session, environment and dynamic variables of the active HTTP tab",
+    ),
+    (
+        "HTTP: Import Collection",
+        "Import an OpenAPI, Swagger, Insomnia, HAR or Postman file as an HTTP collection",
     ),
     (
         "HTTP: Clear Session Variables",
@@ -921,6 +926,9 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "HTTP: Manage Cookies" => {
             super::http_cookies_ui::open(t, None);
         }
+        "HTTP: Import Collection" => {
+            super::http_import_ui::request_pick(t, super::http_import_ui::PickKind::Any);
+        }
         "HTTP: Show Variables" => {
             let idx = super::split_view::focused_tab_index(t);
             match t
@@ -1268,6 +1276,7 @@ mod tests {
     }
 
     const NEW_COMMANDS: &[&str] = &[
+        "HTTP: Import Collection",
         "HTTP: Show Variables",
         "HTTP: Clear Session Variables",
         "HTTP: Client Settings",
@@ -1351,6 +1360,18 @@ mod tests {
         assert!(run_extra_command(&mut t, "Project: Table Trail"));
         assert!(command_keys().any(|k| k == "Project: Table Trail"));
         assert!(!t.trail.open);
+    }
+
+    #[test]
+    fn import_collection_command_is_registered() {
+        let mut t = Tabular::new();
+        assert!(run_extra_command(&mut t, "HTTP: Import Collection"));
+        // Picker dibuka pada frame berikutnya, bukan di dalam handler.
+        assert_eq!(
+            t.http_import.pick,
+            Some(super::super::http_import_ui::PickKind::Any)
+        );
+        assert!(command_keys().any(|k| k == "HTTP: Import Collection"));
     }
 
     #[test]

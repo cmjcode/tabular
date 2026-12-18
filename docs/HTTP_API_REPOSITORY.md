@@ -969,3 +969,73 @@ Variables** (also **Tools > Clear HTTP Session Variables**).
 
 Integration-test suites ignore request scripts. A step keeps its own extracts
 and checks, so a request copied into a suite does not run its script twice.
+
+## Import and export
+
+The **+** menu of the APIs sidebar imports a file as a new collection:
+
+- **Import OpenAPI / Swagger…**: an OpenAPI 3 or Swagger 2 spec, JSON or YAML.
+  Each tag becomes a folder, each operation a request with its path template,
+  query and header parameters, and a JSON body sampled from the schema. The
+  first server is the base URL; a spec without a server, or with a relative one
+  such as `/v1`, uses `{{base_url}}` (set it in the project environment). The
+  security schemes become the collection auth, with empty values: specs never
+  hold secrets.
+- **Import OpenAPI from URL…**: the same, downloaded with your HTTP client
+  settings (proxy, TLS).
+- **Import Insomnia…**: Insomnia v4 JSON exports and v5 YAML collections,
+  with folders, bodies, auth and environments. `{{ _.name }}` becomes
+  `{{name}}`.
+- **Import HAR…**: requests recorded by a browser or a proxy, one folder per
+  host. Identical requests are imported once and at most 5,000 are read.
+- **Import Postman**, **Import Yaak** and **Import Flexurio NoCode** work as
+  before. A Postman collection now keeps its collection and folder auth, and a
+  request without its own auth inherits it.
+
+**Tools > Import API Collection…** opens one picker for every format and
+detects which one the file is.
+
+An import never replaces a collection: when the name is taken, the new one is
+called "Pets (2)", "Pets (3)" and so on. Files are read, parsed and saved in the
+background.
+
+### What is not imported
+
+- **Secrets.** Tokens, passwords, API key values and client secrets in the
+  file are left empty, and a notice says how many; references such as
+  `{{token}}` stay. Enter the values in the collection auth or a project
+  environment.
+- OpenAPI cookie parameters (use the cookie jar) and `TRACE` operations.
+- `$ref` to other files or URLs: bundle the spec first (`redocly bundle` or
+  `swagger-cli bundle`).
+- YAML that the built-in reader cannot parse (multi-line plain scalars, tags):
+  export the spec as JSON.
+- Insomnia template tags (`{% ... %}`) stay as text; cookie jars, specs, unit
+  tests, gRPC and WebSocket requests are skipped and counted.
+- HAR `Cookie` and `Authorization` headers, HTTP/2 pseudo-headers
+  (`:authority`), `Host`, `Content-Length`, and non-HTTP URLs such as `data:`.
+
+### Re-sync from OpenAPI
+
+A collection imported from an OpenAPI spec remembers the file or URL. Its
+context menu has **Re-sync from OpenAPI**: Tabular reads the spec again and, if
+it changed, shows a summary such as `Add 3, update 5, move 1 to "Removed from
+spec"` before writing anything. Operations are matched by method and path.
+Your request names, auth, scripts, header and parameter values, bodies and a
+changed host are kept; parameters the spec adds are appended. Operations no
+longer in the spec move to the folder **Removed from spec** and are never
+deleted. Requests you added yourself are not touched.
+
+### Export
+
+The collection context menu has **Export as Postman v2.1…** and **Export as
+OpenAPI 3…**.
+
+- Postman export writes folders, requests, headers, parameters, bodies and auth
+  in the keys Postman reads. Credentials are left empty unless you tick
+  **Include credentials (tokens, passwords, keys)**.
+- OpenAPI export writes one operation per method and path (the request's path
+  template, or the URL path with `{{id}}` as `{id}`), the request's folder as
+  its tag, query and header parameters, the body as an example, and the auth
+  types as security schemes. It never writes credentials. A second request with
+  the same method and path is left out and listed in `info.x-tabular-skipped`.

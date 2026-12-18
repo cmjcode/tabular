@@ -117,6 +117,12 @@ pub fn detect(doc: &Value) -> ImportFormat {
     {
         return ImportFormat::Postman;
     }
+    // Environment Postman: `values` berisi {key, value}.
+    if doc.get("values").is_some_and(Value::is_array)
+        && (doc.get("_postman_variable_scope").is_some() || doc.get("name").is_some())
+    {
+        return ImportFormat::Postman;
+    }
     ImportFormat::Unknown
 }
 
@@ -416,5 +422,16 @@ paths:
             "{:?}",
             r.warnings
         );
+    }
+
+    #[test]
+    fn postman_environment_is_detected() {
+        let env = r#"{"name": "Staging", "_postman_variable_scope": "environment",
+          "values": [{"key": "host", "value": "h.test", "enabled": true},
+                     {"key": "api_token", "value": "LIT", "enabled": true}]}"#;
+        let (format, r) = import_any_detected(env, "env.json").expect("env");
+        assert_eq!(format, ImportFormat::Postman);
+        let json = serde_json::to_string(&r.workspaces).expect("json");
+        assert!(json.contains("h.test") && !json.contains("LIT"), "{json}");
     }
 }

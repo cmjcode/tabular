@@ -1,5 +1,5 @@
 use crate::http_collection::{
-    SavedRequest, import_from_flexurio, import_from_postman, import_from_yaak, save_workspaces,
+    SavedRequest, import_from_flexurio, import_from_yaak, save_workspaces,
 };
 use crate::rfd;
 use crate::window_egui::Tabular;
@@ -242,6 +242,9 @@ pub fn render_collections_sidebar(app: &mut Tabular, ui: &mut egui::Ui) {
     let mut ws_to_delete: Option<String> = None;
     let mut ws_to_rename: Option<(String, String)> = None;
     let mut ws_to_convert: Option<String> = None;
+    // Ekspor / re-sync collection dari menu konteks.
+    let mut ws_to_export: Option<(String, crate::window_egui::http_import_ui::ExportKind)> = None;
+    let mut ws_to_resync: Option<String> = None;
     let mut folder_to_delete: Option<(String, String, String)> = None;
     let mut folder_to_create: Option<(String, Option<String>, String)> = None;
     let mut folder_to_rename: Option<(String, String, String)> = None;
@@ -257,6 +260,7 @@ pub fn render_collections_sidebar(app: &mut Tabular, ui: &mut egui::Ui) {
         };
 
         let ws_name = app.yaak_workspaces[ws_idx].name.clone();
+        let from_openapi = app.yaak_workspaces[ws_idx].openapi_source.is_some();
         let request_count: usize = count_workspace_requests(&app.yaak_workspaces[ws_idx]);
 
         // Check if workspace has any matching requests when filtering
@@ -427,6 +431,39 @@ pub fn render_collections_sidebar(app: &mut Tabular, ui: &mut egui::Ui) {
                 ws_to_convert = Some(ws_id.clone());
                 ui.close();
             }
+            ui.separator();
+            let upload = egui_icons::icons::ICON_UPLOAD_FILE.codepoint;
+            if ui
+                .button(format!("{upload} Export as Postman v2.1…"))
+                .clicked()
+            {
+                ws_to_export = Some((
+                    ws_id.clone(),
+                    crate::window_egui::http_import_ui::ExportKind::PostmanV21,
+                ));
+                ui.close();
+            }
+            if ui
+                .button(format!("{upload} Export as OpenAPI 3…"))
+                .clicked()
+            {
+                ws_to_export = Some((
+                    ws_id.clone(),
+                    crate::window_egui::http_import_ui::ExportKind::OpenApi3,
+                ));
+                ui.close();
+            }
+            if from_openapi
+                && ui
+                    .button(format!(
+                        "{} Re-sync from OpenAPI",
+                        egui_icons::icons::ICON_SYNC.codepoint
+                    ))
+                    .clicked()
+            {
+                ws_to_resync = Some(ws_id.clone());
+                ui.close();
+            }
             crate::http_repo::workspace_menu_items(ui);
             ui.separator();
             if ui
@@ -447,6 +484,12 @@ pub fn render_collections_sidebar(app: &mut Tabular, ui: &mut egui::Ui) {
 
     if let Some(ws_id) = ws_to_convert {
         crate::window_egui::project_ui::convert_folder(app, "http", &ws_id);
+    }
+    if let Some((ws_id, kind)) = ws_to_export {
+        crate::window_egui::http_import_ui::open_export_dialog(app, ws_id, kind);
+    }
+    if let Some(ws_id) = ws_to_resync {
+        crate::window_egui::http_import_ui::start_resync(app, ws_id);
     }
 
     // Apply deferred actions after rendering loop
@@ -817,39 +860,9 @@ fn render_postman_import_dialog(app: &mut Tabular, _ui: &mut egui::Ui) {
         .add_filter("Postman JSON", &["json"])
         .pick_file()
     {
-        match import_from_postman(&path) {
-            Ok(result) => {
-                let imported_ids: std::collections::HashSet<String> =
-                    result.workspaces.iter().map(|w| w.id.clone()).collect();
-
-                app.yaak_workspaces
-                    .retain(|w| !imported_ids.contains(&w.id));
-                app.yaak_workspaces.extend(result.workspaces.clone());
-                app.yaak_workspaces.sort_by(|a, b| a.name.cmp(&b.name));
-                if let Err(e) = save_workspaces(&result.workspaces) {
-                    app.toasts.error(e);
-                }
-
-                let msg = format!(
-                    "Imported {} requests from Postman ({})",
-                    result.total_requests,
-                    result
-                        .workspaces
-                        .first()
-                        .map(|w| w.name.as_str())
-                        .unwrap_or("Collection")
-                );
-                app.toasts.success(msg);
-                for w in result.warnings {
-                    app.toasts.warning(w);
-                }
-
-                app.selected_menu = "APIs".to_string();
-            }
-            Err(e) => {
-                app.toasts.error(format!("Postman import failed: {e}"));
-            }
-        }
+        // Baca + parse di background; hasil ditambahkan tanpa mengganti
+        // collection yang sudah ada (lihat `http_import_ui::merge_imported`).
+        crate::window_egui::http_import_ui::start_import_file(app, path);
     }
 }
 
