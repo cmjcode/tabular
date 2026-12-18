@@ -38,6 +38,7 @@ pub mod data_table;
 pub mod data_transfer;
 pub mod dba_monitor;
 pub mod deeplink;
+pub mod dev_tools;
 pub mod diagram_api_rail;
 pub mod diagram_api_rail_view;
 pub mod diagram_commands;
