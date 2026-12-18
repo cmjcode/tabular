@@ -1482,7 +1482,7 @@ pub struct StepResult {
     /// Alasan dilewati/diblokir.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// Jumlah percobaan ulang (hanya cleanup).
+    /// Jumlah percobaan ulang yang dipakai.
     #[serde(default)]
     pub retries: u8,
     #[serde(default, skip_serializing_if = "StepKind::is_http")]
@@ -2158,7 +2158,10 @@ fn exec_step(
     if let Some(c) = step.concurrent() {
         return run_concurrent_step(i, step, c, vars, io, cancel);
     }
-    (run_step(i, step, vars, io.send), Vec::new())
+    let r = crate::http_test_control::run_with_retry(step.retry.as_ref(), cancel, || {
+        run_step(i, step, vars, io.send)
+    });
+    (r, Vec::new())
 }
 
 /// Variabel awal satu run: variabel environment (`base`), ditimpa variabel
@@ -2491,6 +2494,10 @@ pub fn run_suite_with(
                 let per_instance = target.and_then(|t| overlays.get(&t)).cloned();
                 let no_retry_cancel = AtomicBool::new(false);
                 let run_once = |vars: &mut HashMap<String, String>| {
+                    if sent.retry.is_some() && sent.kind.is_http() && sent.concurrent().is_none() {
+                        // Kebijakan retry langkah; jeda berhenti saat abort.
+                        return exec_step(i, &sent, vars, io, abort).0;
+                    }
                     let mut r = exec_step(i, &sent, vars, io, &no_retry_cancel).0;
                     // Satu kali coba ulang untuk gangguan jaringan sesaat.
                     if r.error.is_some() && !abort.load(Ordering::SeqCst) {
