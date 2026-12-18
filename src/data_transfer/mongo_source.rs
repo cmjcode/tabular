@@ -44,53 +44,376 @@ fn optional_document(
     }
 }
 
-/// Baca teks query (setelah variabel diganti). Extended JSON didukung, mis.
-/// `{"_id": {"$oid": "..."}}` atau `{"$date": "2026-01-01T00:00:00Z"}`.
-pub fn parse_mongo_query(text: &str) -> Result<MongoQuery, String> {
+type JsonMap = serde_json::Map<String, serde_json::Value>;
+
+/// Teks → objek JSON tingkat atas.
+fn parse_object(text: &str) -> Result<JsonMap, String> {
     use serde_json::Value;
     let value: Value =
         serde_json::from_str(text.trim()).map_err(|e| format!("{QUERY_HINT}: {e}"))?;
-    let Value::Object(mut map) = value else {
-        return Err(QUERY_HINT.to_string());
-    };
-    let collection = match map.remove("collection") {
-        Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_string(),
-        _ => return Err("MongoDB query needs a \"collection\" name".to_string()),
-    };
+    match value {
+        Value::Object(map) => Ok(map),
+        _ => Err(QUERY_HINT.to_string()),
+    }
+}
+
+fn take_collection(map: &mut JsonMap) -> Result<String, String> {
+    match map.remove("collection") {
+        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Ok(s.trim().to_string()),
+        _ => Err("MongoDB query needs a \"collection\" name".to_string()),
+    }
+}
+
+/// Field `op`, bila ada.
+fn take_op(map: &mut JsonMap) -> Result<Option<String>, String> {
+    match map.remove("op") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(s)) => Ok(Some(s.trim().to_string())),
+        Some(_) => Err("\"op\" must be a string such as \"find\"".to_string()),
+    }
+}
+
+/// Field yang tersisa = salah ketik atau tidak berlaku untuk op ini.
+fn reject_rest(map: &JsonMap, allowed: &str) -> Result<(), String> {
+    match map.keys().next() {
+        Some(field) => Err(format!("Unknown field \"{field}\"; use {allowed}")),
+        None => Ok(()),
+    }
+}
+
+fn take_u64(map: &mut JsonMap, field: &str) -> Result<Option<u64>, String> {
+    match map.remove(field) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(n)) => Ok(n.as_u64()),
+        Some(_) => Err(format!("\"{field}\" must be a number")),
+    }
+}
+
+fn take_bool(map: &mut JsonMap, field: &str) -> Result<bool, String> {
+    match map.remove(field) {
+        None | Some(serde_json::Value::Null) => Ok(false),
+        Some(serde_json::Value::Bool(b)) => Ok(b),
+        Some(_) => Err(format!("\"{field}\" must be true or false")),
+    }
+}
+
+fn take_pipeline(map: &mut JsonMap, field: &str) -> Result<Option<Vec<Document>>, String> {
+    match map.remove(field) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Array(items)) => items
+            .into_iter()
+            .map(|stage| to_document(stage, field))
+            .collect::<Result<_, _>>()
+            .map(Some),
+        Some(_) => Err(format!("\"{field}\" must be an array of stages")),
+    }
+}
+
+/// Filter wajib untuk update/replace/delete: `{}` harus ditulis eksplisit.
+fn required_filter(map: &mut JsonMap, op: &str) -> Result<Document, String> {
+    optional_document(map, "filter")?
+        .ok_or_else(|| format!("{op} needs a \"filter\"; use {{}} to match every document"))
+}
+
+/// Bagian find/aggregate dari objek (collection sudah diambil).
+fn query_from_map(collection: String, map: &mut JsonMap) -> Result<MongoQuery, String> {
     let mut q = MongoQuery {
         collection,
-        filter: optional_document(&mut map, "filter")?.unwrap_or_default(),
-        projection: optional_document(&mut map, "projection")?,
-        sort: optional_document(&mut map, "sort")?,
+        filter: optional_document(map, "filter")?.unwrap_or_default(),
+        projection: optional_document(map, "projection")?,
+        sort: optional_document(map, "sort")?,
         ..Default::default()
     };
-    match map.remove("pipeline") {
-        None | Some(Value::Null) => {}
-        Some(Value::Array(items)) => {
-            q.pipeline = Some(
-                items
-                    .into_iter()
-                    .map(|stage| to_document(stage, "pipeline"))
-                    .collect::<Result<_, _>>()?,
-            );
-        }
-        Some(_) => return Err("\"pipeline\" must be an array of stages".to_string()),
-    }
-    match map.remove("limit") {
-        None | Some(Value::Null) => {}
-        Some(Value::Number(n)) => q.limit = n.as_u64().filter(|n| *n > 0),
-        Some(_) => return Err("\"limit\" must be a number".to_string()),
-    }
-    if let Some(field) = map.keys().next() {
-        return Err(format!(
-            "Unknown field \"{field}\"; use collection, filter, projection, sort, limit or pipeline"
-        ));
-    }
+    q.pipeline = take_pipeline(map, "pipeline")?;
+    q.limit = take_u64(map, "limit")?.filter(|n| *n > 0);
+    reject_rest(
+        map,
+        "collection, filter, projection, sort, limit or pipeline",
+    )?;
     if q.pipeline.is_some() && (!q.filter.is_empty() || q.projection.is_some() || q.sort.is_some())
     {
         return Err("Use either \"pipeline\" or filter/projection/sort, not both".to_string());
     }
     Ok(q)
+}
+
+/// Baca teks query (setelah variabel diganti). Extended JSON didukung, mis.
+/// `{"_id": {"$oid": "..."}}` atau `{"$date": "2026-01-01T00:00:00Z"}`.
+/// Hanya baca: `"op"` boleh ada bila `find` atau `aggregate`.
+pub fn parse_mongo_query(text: &str) -> Result<MongoQuery, String> {
+    let mut map = parse_object(text)?;
+    if let Some(op) = take_op(&mut map)?
+        && op != "find"
+        && op != "aggregate"
+    {
+        return Err("Only find and aggregate are allowed here".to_string());
+    }
+    let collection = take_collection(&mut map)?;
+    query_from_map(collection, &mut map)
+}
+
+/// Bentuk `update`: dokumen operator (`$set`, …) atau pipeline update.
+#[derive(Clone, Debug, PartialEq)]
+pub enum UpdateSpec {
+    Document(Document),
+    Pipeline(Vec<Document>),
+}
+
+/// Perintah MongoDB dari editor: superset [`MongoQuery`] dengan field
+/// `"op"`. Lihat `docs/USER_GUIDE.md` "MongoDB queries".
+#[derive(Clone, Debug, PartialEq)]
+pub enum MongoCommand {
+    Find {
+        query: MongoQuery,
+        skip: Option<u64>,
+    },
+    /// `query.pipeline` selalu `Some`.
+    Aggregate { query: MongoQuery },
+    Count {
+        collection: String,
+        filter: Document,
+    },
+    Distinct {
+        collection: String,
+        key: String,
+        filter: Document,
+    },
+    InsertOne {
+        collection: String,
+        document: Document,
+    },
+    InsertMany {
+        collection: String,
+        documents: Vec<Document>,
+    },
+    Update {
+        collection: String,
+        filter: Document,
+        update: UpdateSpec,
+        many: bool,
+        upsert: bool,
+    },
+    Replace {
+        collection: String,
+        filter: Document,
+        replacement: Document,
+        upsert: bool,
+    },
+    Delete {
+        collection: String,
+        filter: Document,
+        many: bool,
+    },
+}
+
+impl MongoCommand {
+    pub fn collection(&self) -> &str {
+        match self {
+            MongoCommand::Find { query, .. } | MongoCommand::Aggregate { query } => {
+                &query.collection
+            }
+            MongoCommand::Count { collection, .. }
+            | MongoCommand::Distinct { collection, .. }
+            | MongoCommand::InsertOne { collection, .. }
+            | MongoCommand::InsertMany { collection, .. }
+            | MongoCommand::Update { collection, .. }
+            | MongoCommand::Replace { collection, .. }
+            | MongoCommand::Delete { collection, .. } => collection,
+        }
+    }
+
+    /// Menulis data: insert/update/replace/delete, atau aggregate dengan
+    /// stage `$out`/`$merge`.
+    pub fn is_write(&self) -> bool {
+        match self {
+            MongoCommand::Find { .. }
+            | MongoCommand::Count { .. }
+            | MongoCommand::Distinct { .. } => false,
+            MongoCommand::Aggregate { query } => query
+                .pipeline
+                .iter()
+                .flatten()
+                .any(|stage| stage.keys().any(|k| k == "$out" || k == "$merge")),
+            _ => true,
+        }
+    }
+
+    /// Update/delete dengan filter `{}`: kena semua dokumen.
+    pub fn has_empty_filter(&self) -> bool {
+        match self {
+            MongoCommand::Update { filter, .. } | MongoCommand::Delete { filter, .. } => {
+                filter.is_empty()
+            }
+            _ => false,
+        }
+    }
+
+    pub fn op_name(&self) -> &'static str {
+        match self {
+            MongoCommand::Find { .. } => "find",
+            MongoCommand::Aggregate { .. } => "aggregate",
+            MongoCommand::Count { .. } => "count",
+            MongoCommand::Distinct { .. } => "distinct",
+            MongoCommand::InsertOne { .. } => "insertOne",
+            MongoCommand::InsertMany { .. } => "insertMany",
+            MongoCommand::Update { many: false, .. } => "updateOne",
+            MongoCommand::Update { many: true, .. } => "updateMany",
+            MongoCommand::Replace { .. } => "replaceOne",
+            MongoCommand::Delete { many: false, .. } => "deleteOne",
+            MongoCommand::Delete { many: true, .. } => "deleteMany",
+        }
+    }
+}
+
+/// Baca perintah editor (semua op). Extended JSON didukung di semua dokumen.
+pub fn parse_mongo_command(text: &str) -> Result<MongoCommand, String> {
+    use serde_json::Value;
+    let mut map = parse_object(text)?;
+    let op = take_op(&mut map)?;
+    let collection = take_collection(&mut map)?;
+    let op = op.unwrap_or_else(|| {
+        if map.contains_key("pipeline") {
+            "aggregate".to_string()
+        } else {
+            "find".to_string()
+        }
+    });
+    let cmd = match op.as_str() {
+        "find" => {
+            let skip = take_u64(&mut map, "skip")?;
+            if map.contains_key("pipeline") {
+                return Err(
+                    "find does not take a \"pipeline\"; use \"op\": \"aggregate\"".to_string(),
+                );
+            }
+            MongoCommand::Find {
+                query: query_from_map(collection, &mut map)?,
+                skip,
+            }
+        }
+        "aggregate" => {
+            if map.contains_key("skip") {
+                return Err("\"skip\" only works with find; use a $skip stage".to_string());
+            }
+            let query = query_from_map(collection, &mut map)?;
+            if query.pipeline.is_none() {
+                return Err("aggregate needs a \"pipeline\" array".to_string());
+            }
+            MongoCommand::Aggregate { query }
+        }
+        "count" => {
+            let filter = optional_document(&mut map, "filter")?.unwrap_or_default();
+            reject_rest(&map, "op, collection or filter")?;
+            MongoCommand::Count { collection, filter }
+        }
+        "distinct" => {
+            let key = match map.remove("key") {
+                Some(Value::String(k)) if !k.trim().is_empty() => k.trim().to_string(),
+                _ => return Err("distinct needs a \"key\" field name".to_string()),
+            };
+            let filter = optional_document(&mut map, "filter")?.unwrap_or_default();
+            reject_rest(&map, "op, collection, key or filter")?;
+            MongoCommand::Distinct {
+                collection,
+                key,
+                filter,
+            }
+        }
+        "insertOne" => {
+            let document = optional_document(&mut map, "document")?
+                .ok_or("insertOne needs a \"document\" object")?;
+            reject_rest(&map, "op, collection or document")?;
+            MongoCommand::InsertOne {
+                collection,
+                document,
+            }
+        }
+        "insertMany" => {
+            let documents = match map.remove("documents") {
+                Some(Value::Array(items)) if !items.is_empty() => items
+                    .into_iter()
+                    .map(|d| to_document(d, "documents"))
+                    .collect::<Result<Vec<_>, _>>()?,
+                _ => {
+                    return Err(
+                        "insertMany needs \"documents\": a non-empty array of objects".to_string(),
+                    );
+                }
+            };
+            reject_rest(&map, "op, collection or documents")?;
+            MongoCommand::InsertMany {
+                collection,
+                documents,
+            }
+        }
+        "updateOne" | "updateMany" => {
+            let filter = required_filter(&mut map, &op)?;
+            let update = match map.remove("update") {
+                Some(Value::Array(stages)) => UpdateSpec::Pipeline(
+                    stages
+                        .into_iter()
+                        .map(|stage| to_document(stage, "update"))
+                        .collect::<Result<_, _>>()?,
+                ),
+                Some(Value::Object(obj)) => {
+                    let d = to_document(Value::Object(obj), "update")?;
+                    if d.is_empty() || d.keys().any(|k| !k.starts_with('$')) {
+                        return Err("update must use operators like $set".to_string());
+                    }
+                    UpdateSpec::Document(d)
+                }
+                _ => {
+                    return Err(format!(
+                        "{op} needs \"update\": an object with operators like $set, or a pipeline array"
+                    ));
+                }
+            };
+            let upsert = take_bool(&mut map, "upsert")?;
+            reject_rest(&map, "op, collection, filter, update or upsert")?;
+            MongoCommand::Update {
+                collection,
+                filter,
+                update,
+                many: op == "updateMany",
+                upsert,
+            }
+        }
+        "replaceOne" => {
+            let filter = required_filter(&mut map, &op)?;
+            let replacement = optional_document(&mut map, "replacement")?
+                .ok_or("replaceOne needs a \"replacement\" object")?;
+            if replacement.keys().any(|k| k.starts_with('$')) {
+                return Err(
+                    "replacement must be a whole document without operators like $set; use updateOne for operators"
+                        .to_string(),
+                );
+            }
+            let upsert = take_bool(&mut map, "upsert")?;
+            reject_rest(&map, "op, collection, filter, replacement or upsert")?;
+            MongoCommand::Replace {
+                collection,
+                filter,
+                replacement,
+                upsert,
+            }
+        }
+        "deleteOne" | "deleteMany" => {
+            let filter = required_filter(&mut map, &op)?;
+            reject_rest(&map, "op, collection or filter")?;
+            MongoCommand::Delete {
+                collection,
+                filter,
+                many: op == "deleteMany",
+            }
+        }
+        other => {
+            return Err(format!(
+                "Unknown op \"{other}\"; use find, aggregate, count, distinct, insertOne, \
+                 insertMany, updateOne, updateMany, replaceOne, deleteOne or deleteMany"
+            ));
+        }
+    };
+    Ok(cmd)
 }
 
 fn format_datetime(dt: mongodb::bson::DateTime) -> String {
@@ -291,5 +614,185 @@ mod tests {
         assert_eq!(t.value(1, 0), Some("2"));
         assert_eq!(t.value(1, 1), None);
         assert_eq!(t.value(1, 7), Some("true"));
+    }
+
+    const OID: &str = "65a1b2c3d4e5f60718293a4b";
+
+    #[test]
+    fn find_with_skip_parses() {
+        let c = parse_mongo_command(r#"{"collection":"o","filter":{"a":1},"skip":10,"limit":5}"#)
+            .unwrap();
+        match c {
+            MongoCommand::Find { query, skip } => {
+                assert_eq!(query.collection, "o");
+                assert_eq!(query.limit, Some(5));
+                assert_eq!(skip, Some(10));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            parse_mongo_command(r#"{"collection":"o","pipeline":[],"skip":1}"#)
+                .unwrap_err()
+                .contains("skip")
+        );
+    }
+
+    #[test]
+    fn op_defaults_to_aggregate_with_pipeline() {
+        let c = parse_mongo_command(r#"{"collection":"o","pipeline":[{"$match":{}}]}"#).unwrap();
+        assert_eq!(c.op_name(), "aggregate");
+        assert!(!c.is_write());
+        let f = parse_mongo_command(r#"{"collection":"o"}"#).unwrap();
+        assert_eq!(f.op_name(), "find");
+        let explicit = parse_mongo_command(r#"{"op":"aggregate","collection":"o"}"#);
+        assert!(explicit.unwrap_err().contains("pipeline"));
+    }
+
+    #[test]
+    fn count_and_distinct_parse() {
+        let c =
+            parse_mongo_command(r#"{"op":"count","collection":"o","filter":{"s":"x"}}"#).unwrap();
+        assert_eq!(
+            c,
+            MongoCommand::Count {
+                collection: "o".into(),
+                filter: doc! {"s": "x"}
+            }
+        );
+        let d = parse_mongo_command(r#"{"op":"distinct","collection":"o","key":"s"}"#).unwrap();
+        assert_eq!(
+            d,
+            MongoCommand::Distinct {
+                collection: "o".into(),
+                key: "s".into(),
+                filter: Document::new()
+            }
+        );
+        assert_eq!(d.collection(), "o");
+        assert!(!d.is_write());
+    }
+
+    #[test]
+    fn distinct_requires_key() {
+        let e = parse_mongo_command(r#"{"op":"distinct","collection":"o"}"#).unwrap_err();
+        assert!(e.contains("key"), "{e}");
+    }
+
+    #[test]
+    fn update_requires_operators() {
+        let e = parse_mongo_command(
+            r#"{"op":"updateOne","collection":"o","filter":{"a":1},"update":{"a":2}}"#,
+        )
+        .unwrap_err();
+        assert!(e.contains("update must use operators like $set"), "{e}");
+        let ok = parse_mongo_command(
+            r#"{"op":"updateMany","collection":"o","filter":{"a":1},"update":{"$set":{"a":2}},"upsert":true}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ok,
+            MongoCommand::Update {
+                collection: "o".into(),
+                filter: doc! {"a": 1},
+                update: UpdateSpec::Document(doc! {"$set": {"a": 2}}),
+                many: true,
+                upsert: true,
+            }
+        );
+        assert_eq!(ok.op_name(), "updateMany");
+        let pipe = parse_mongo_command(
+            r#"{"op":"updateOne","collection":"o","filter":{},"update":[{"$set":{"a":1}}]}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            pipe,
+            MongoCommand::Update {
+                update: UpdateSpec::Pipeline(_),
+                ..
+            }
+        ));
+        assert!(pipe.has_empty_filter());
+        assert!(pipe.is_write());
+    }
+
+    #[test]
+    fn replacement_rejects_operators() {
+        let e = parse_mongo_command(
+            r#"{"op":"replaceOne","collection":"o","filter":{"_id":1},"replacement":{"$set":{"a":1}}}"#,
+        )
+        .unwrap_err();
+        assert!(e.contains("replacement"), "{e}");
+        let ok = parse_mongo_command(
+            r#"{"op":"replaceOne","collection":"o","filter":{"_id":1},"replacement":{"a":1}}"#,
+        )
+        .unwrap();
+        assert_eq!(ok.op_name(), "replaceOne");
+        assert!(ok.is_write());
+        assert!(!ok.has_empty_filter());
+    }
+
+    #[test]
+    fn insert_many_requires_array() {
+        let e = parse_mongo_command(r#"{"op":"insertMany","collection":"o","documents":{"a":1}}"#)
+            .unwrap_err();
+        assert!(e.contains("documents"), "{e}");
+        let ok = parse_mongo_command(
+            r#"{"op":"insertMany","collection":"o","documents":[{"a":1},{"a":2}]}"#,
+        )
+        .unwrap();
+        assert!(matches!(&ok, MongoCommand::InsertMany { documents, .. } if documents.len() == 2));
+        let one = parse_mongo_command(r#"{"op":"insertOne","collection":"o","document":{"a":1}}"#)
+            .unwrap();
+        assert_eq!(one.op_name(), "insertOne");
+        assert!(one.is_write());
+        assert!(
+            parse_mongo_command(r#"{"op":"deleteMany","collection":"o"}"#)
+                .unwrap_err()
+                .contains("filter")
+        );
+        let del =
+            parse_mongo_command(r#"{"op":"deleteMany","collection":"o","filter":{}}"#).unwrap();
+        assert!(del.has_empty_filter());
+        assert_eq!(del.op_name(), "deleteMany");
+        assert!(parse_mongo_command(r#"{"op":"drop","collection":"o"}"#).is_err());
+    }
+
+    #[test]
+    fn extended_json_ids_parse() {
+        let text = format!(
+            r#"{{"op":"deleteOne","collection":"o","filter":{{"$or":[{{"_id":{{"$oid":"{OID}"}}}},{{"_id":{{"$numberLong":"5"}}}},{{"_id":{{"$uuid":"00112233-4455-6677-8899-aabbccddeeff"}}}}]}}}}"#
+        );
+        let c = parse_mongo_command(&text).unwrap();
+        let MongoCommand::Delete { filter, many, .. } = c else {
+            panic!("not a delete")
+        };
+        assert!(!many);
+        let ors = filter.get_array("$or").unwrap();
+        let id = |i: usize| ors[i].as_document().unwrap().get("_id").unwrap().clone();
+        assert!(matches!(id(0), Bson::ObjectId(_)));
+        assert_eq!(id(1), Bson::Int64(5));
+        assert!(matches!(id(2), Bson::Binary(_)));
+    }
+
+    #[test]
+    fn parse_mongo_query_still_rejects_writes() {
+        let e =
+            parse_mongo_query(r#"{"op":"deleteMany","collection":"o","filter":{}}"#).unwrap_err();
+        assert_eq!(e, "Only find and aggregate are allowed here");
+        assert!(parse_mongo_query(r#"{"op":"find","collection":"o"}"#).is_ok());
+        assert!(parse_mongo_query(r#"{"op":"aggregate","collection":"o","pipeline":[]}"#).is_ok());
+    }
+
+    #[test]
+    fn aggregate_with_out_is_write_command() {
+        let out =
+            parse_mongo_command(r#"{"collection":"o","pipeline":[{"$match":{}},{"$out":"x"}]}"#)
+                .unwrap();
+        assert!(out.is_write());
+        let merge =
+            parse_mongo_command(r#"{"collection":"o","pipeline":[{"$merge":{"into":"x"}}]}"#)
+                .unwrap();
+        assert!(merge.is_write());
+        assert!(!merge.has_empty_filter());
     }
 }
