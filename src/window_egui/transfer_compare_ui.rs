@@ -80,6 +80,8 @@ pub(super) struct CompareDialog {
     saved_selected: Option<String>,
     save_name: String,
     confirm_apply: bool,
+    /// Hasil `schema_compare::apply::preflight` untuk konfirmasi "Apply to Target".
+    apply_preflight: Option<crate::schema_compare::apply::Preflight>,
     apply_slot: Option<Slot<Result<usize, String>>>,
     apply_message: Option<Result<String, String>>,
     /// Form sumber/tujuan/opsi terlihat. Diciutkan setelah hasil keluar supaya
@@ -141,6 +143,7 @@ impl CompareDialog {
             saved_selected: None,
             save_name: String::new(),
             confirm_apply: false,
+            apply_preflight: None,
             apply_slot: None,
             apply_message: None,
             setup_open: true,
@@ -1123,6 +1126,7 @@ impl Tabular {
         let mut open_script = false;
         let mut copy_script = false;
         let mut apply = false;
+        let mut request_apply = false;
 
         let close = modal(
             ctx,
@@ -1585,7 +1589,7 @@ impl Tabular {
                                             if !dialog.confirm_apply
                                                 && ui.button("Apply to Target…").clicked()
                                             {
-                                                dialog.confirm_apply = true;
+                                                request_apply = true;
                                             }
                                         });
                                         muted_label(
@@ -1609,6 +1613,11 @@ impl Tabular {
                                                 target_name,
                                             ),
                                         );
+                                        if let Some(pf) = &dialog.apply_preflight {
+                                            for (title, reason) in &pf.confirmations {
+                                                muted_label(ui, format!("{title}: {reason}"));
+                                            }
+                                        }
                                         ui.horizontal(|ui| {
                                             if ui
                                                 .add_enabled(
@@ -1745,18 +1754,48 @@ impl Tabular {
             ctx.copy_text(statements.join("\n"));
             self.toasts.info("Sync script copied to clipboard");
         }
+        if request_apply
+            && let Some(statements) = &dialog.script
+            && let Some(conn_id) = dialog.target.conn_id
+            && let Some(db) = self
+                .connections
+                .iter()
+                .find(|c| c.id == Some(conn_id))
+                .map(|c| c.connection_type.clone())
+        {
+            // Mode Safety koneksi tujuan diperiksa sebelum dialog konfirmasi dibuka.
+            let mode = self.connection_safety_mode(conn_id);
+            let pf = crate::schema_compare::apply::preflight(&db, statements, mode);
+            if let Some(reason) = &pf.blocked {
+                self.toasts.error(reason.clone());
+            } else {
+                dialog.apply_preflight = Some(pf);
+                dialog.confirm_apply = true;
+            }
+        }
         if apply
             && let Some(statements) = dialog.script.clone()
+            && let Some(conn_id) = dialog.target.conn_id
             && let Some(target) = dialog.target.endpoint(self)
         {
             dialog.confirm_apply = false;
+            dialog.apply_preflight = None;
             dialog.apply_message = None;
+            let mode = self.connection_safety_mode(conn_id);
             dialog.apply_slot = Some(self.spawn_slot(ctx, async move {
                 let target = target.connect().await?;
                 let exec_statements: Vec<String> = statements
                     .into_iter()
                     .filter(|s| !s.trim_start().starts_with("--"))
                     .collect();
+                // Diperiksa ulang di job: tombol "Run" adalah konfirmasi user,
+                // mode Read-only tetap menolak.
+                crate::schema_compare::apply::check(
+                    target.db_type(),
+                    &exec_statements,
+                    mode,
+                    true,
+                )?;
                 // Satu transaksi: skrip sinkronisasi diterapkan seluruhnya
                 // atau tidak sama sekali.
                 target.execute_atomic(&exec_statements).await?;

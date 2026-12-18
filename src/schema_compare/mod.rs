@@ -3,6 +3,7 @@
 //! maju dan skrip rollback. Headless: tidak bergantung pada `window_egui`.
 //! Lihat `docs/DATA_TRANSFER.md` bagian "Schema Compare".
 
+pub mod apply;
 pub mod catalog_sql;
 pub mod diff;
 pub mod fetch;
