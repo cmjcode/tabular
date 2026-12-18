@@ -471,26 +471,7 @@ pub fn render_collections_sidebar(app: &mut Tabular, ui: &mut egui::Ui) {
         app.pending_delete_connection = Some((id, conn_name));
     }
     if let Some((req, act)) = req_action {
-        match act {
-            RequestAction::Open => {
-                apply_collection_request_to_active_tab(app, &req);
-            }
-            RequestAction::Rename => {
-                let name = req.display_name();
-                app.pending_rename_http_request = Some((req.id.clone(), name.clone(), name));
-            }
-            RequestAction::Duplicate => {
-                duplicate_request_in_workspaces(&mut app.yaak_workspaces, &req);
-                if let Err(e) = save_workspaces(&app.yaak_workspaces) {
-                    app.toasts.error(e);
-                }
-                app.toasts
-                    .info(format!("Duplicated request '{}'", req.display_name()));
-            }
-            RequestAction::Delete => {
-                app.pending_delete_http_request = Some((req.id.clone(), req.display_name()));
-            }
-        }
+        apply_request_action(app, req, act);
     }
     if let Some((ws_id, folder_id, folder_name)) = folder_to_delete {
         app.pending_delete_http_folder = Some((ws_id, folder_id, folder_name));
@@ -961,6 +942,40 @@ pub enum RequestAction {
     Rename,
     Delete,
     Duplicate,
+    /// Jejak endpoint: tabel, test, dan sumber route.
+    ShowTrail,
+}
+
+/// Jalankan aksi menu konteks satu request.
+fn apply_request_action(app: &mut Tabular, req: SavedRequest, act: RequestAction) {
+    match act {
+        RequestAction::Open => {
+            apply_collection_request_to_active_tab(app, &req);
+        }
+        RequestAction::Rename => {
+            let name = req.display_name();
+            app.pending_rename_http_request = Some((req.id.clone(), name.clone(), name));
+        }
+        RequestAction::Duplicate => {
+            duplicate_request_in_workspaces(&mut app.yaak_workspaces, &req);
+            if let Err(e) = save_workspaces(&app.yaak_workspaces) {
+                app.toasts.error(e);
+            }
+            app.toasts
+                .info(format!("Duplicated request '{}'", req.display_name()));
+        }
+        RequestAction::Delete => {
+            app.pending_delete_http_request = Some((req.id.clone(), req.display_name()));
+        }
+        RequestAction::ShowTrail => {
+            let label = format!(
+                "{} {}",
+                req.method.label(),
+                crate::repo_links::endpoint_path(&req.url)
+            );
+            crate::window_egui::trail_ui::open_endpoint(app, req.id.clone(), label);
+        }
+    }
 }
 
 fn is_descendant_folder(folder: &crate::http_collection::HttpFolder, target_id: &str) -> bool {
@@ -1356,6 +1371,10 @@ fn render_request_row(
             action = Some(RequestAction::Open);
             ui.close();
         }
+        if ui.button("Show Tables and Tests").clicked() {
+            action = Some(RequestAction::ShowTrail);
+            ui.close();
+        }
         if ui.button("Rename Request").clicked() {
             action = Some(RequestAction::Rename);
             ui.close();
@@ -1373,6 +1392,10 @@ fn render_request_row(
     row_interact.context_menu(|ui| {
         if ui.button("Open Request").clicked() {
             action = Some(RequestAction::Open);
+            ui.close();
+        }
+        if ui.button("Show Tables and Tests").clicked() {
+            action = Some(RequestAction::ShowTrail);
             ui.close();
         }
         if ui.button("Rename Request").clicked() {
@@ -1695,5 +1718,26 @@ mod tests {
         // Non-matching
         assert!(!folder_has_match(&parent_folder, "billing"));
         assert!(!workspace_has_match(&ws, "billing"));
+    }
+}
+
+#[cfg(test)]
+mod trail_menu_tests {
+    use super::*;
+
+    /// "Show Tables and Tests" pada request yang sudah tidak ada: satu toast
+    /// error, tanpa jendela jejak.
+    #[test]
+    fn request_menu_offers_trail() {
+        let mut t = Tabular::new();
+        t.yaak_workspaces.clear();
+        let before = t.toasts.history().count();
+        let req = SavedRequest {
+            id: "missing-request".into(),
+            ..Default::default()
+        };
+        apply_request_action(&mut t, req, RequestAction::ShowTrail);
+        assert_eq!(t.toasts.history().count(), before + 1);
+        assert!(!t.trail.open);
     }
 }
