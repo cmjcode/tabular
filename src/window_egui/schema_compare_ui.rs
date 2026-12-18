@@ -382,6 +382,9 @@ fn definition_rows(old: &str, new: &str) -> Vec<crate::git::diff::DiffRow> {
                     left: Some(line.text.clone()),
                     right_num: Some(r),
                     right: Some(line.text),
+                    hunk: None,
+                    left_line: None,
+                    right_line: None,
                 }
             }
             DiffKind::Removed => {
@@ -393,6 +396,9 @@ fn definition_rows(old: &str, new: &str) -> Vec<crate::git::diff::DiffRow> {
                     left: Some(line.text),
                     right_num: None,
                     right: None,
+                    hunk: None,
+                    left_line: None,
+                    right_line: None,
                 }
             }
             DiffKind::Added => {
@@ -404,6 +410,9 @@ fn definition_rows(old: &str, new: &str) -> Vec<crate::git::diff::DiffRow> {
                     left: None,
                     right_num: Some(r),
                     right: Some(line.text),
+                    hunk: None,
+                    left_line: None,
+                    right_line: None,
                 }
             }
         })
