@@ -1324,21 +1324,48 @@ pub enum ConfirmChoice {
     Cancelled,
 }
 
-/// Dialog konfirmasi bersama: judul berbentuk pertanyaan ("Delete X?"), isi
-/// satu-dua kalimat, lalu tombol "Cancel" dan tombol aksi merah. Esc dan
-/// tombol tutup sama dengan Cancel. Semua konfirmasi destruktif memakai pola
-/// ini agar urutan dan label tombol selalu sama.
-pub fn confirm_dialog(
+/// Nada dialog konfirmasi: menentukan warna tombol aksi.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmTone {
+    /// Menghapus atau menimpa: tombol aksi merah.
+    Destructive,
+    /// Tindakan biasa (mis. checkout): tombol aksi utama.
+    Neutral,
+}
+
+/// Isi [`confirm_dialog_with`].
+pub struct ConfirmSpec<'a> {
+    /// Pertanyaan, mis. "Delete suite?".
+    pub title: &'a str,
+    pub body: &'a str,
+    pub action_label: &'a str,
+    pub tone: ConfirmTone,
+    /// Tampilkan "This cannot be undone." di bawah isi.
+    pub irreversible: bool,
+}
+
+/// Catatan di bawah isi dialog (hanya untuk tindakan yang tidak bisa dibatalkan).
+pub fn confirm_note(spec: &ConfirmSpec) -> Option<&'static str> {
+    spec.irreversible.then_some("This cannot be undone.")
+}
+
+/// Tombol aksi merah hanya untuk tindakan destruktif.
+pub fn confirm_is_danger(tone: ConfirmTone) -> bool {
+    tone == ConfirmTone::Destructive
+}
+
+/// Dialog konfirmasi bersama: judul berbentuk pertanyaan, isi satu-dua
+/// kalimat, lalu tombol "Cancel" (sekunder) di kiri tombol aksi. Esc dan tombol
+/// tutup di header berarti `Cancelled`.
+pub fn confirm_dialog_with(
     ctx: &egui::Context,
     id_salt: &str,
-    title: &str,
-    body: &str,
-    danger_label: &str,
+    spec: &ConfirmSpec,
 ) -> ConfirmChoice {
     let mut choice = ConfirmChoice::Pending;
     let mut close = false;
     render_modal_backdrop(ctx, id_salt, true);
-    egui::Window::new(title)
+    egui::Window::new(spec.title)
         .id(egui::Id::new(("confirm_dialog", id_salt)))
         .title_bar(false)
         .frame(modal_window_frame(ctx))
@@ -1347,29 +1374,58 @@ pub fn confirm_dialog(
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(380.0)
         .show(ctx, |ui| {
-            render_modal_header(ui, title, &mut close);
+            render_modal_header(ui, spec.title, &mut close);
             modal_card_frame(ui.ctx()).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(body);
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new("This cannot be undone.").small().weak());
+                ui.label(spec.body);
+                if let Some(note) = confirm_note(spec) {
+                    ui.add_space(tokens::SPACE_XS);
+                    ui.label(egui::RichText::new(note).small().weak());
+                }
             });
-            ui.add_space(8.0);
+            ui.add_space(tokens::SPACE_MD);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(btn_danger_ctx(ctx, danger_label)).clicked() {
+                let action = if confirm_is_danger(spec.tone) {
+                    btn_danger_ctx(ctx, spec.action_label)
+                } else {
+                    btn_primary_ctx(ctx, spec.action_label)
+                };
+                if ui.add(action).clicked() {
                     choice = ConfirmChoice::Confirmed;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.add(btn_secondary("Cancel")).clicked() {
                     close = true;
                 }
             });
         });
-    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        if choice == ConfirmChoice::Pending {
-            choice = ConfirmChoice::Cancelled;
-        }
+    if (close || ctx.input(|i| i.key_pressed(egui::Key::Escape)))
+        && choice == ConfirmChoice::Pending
+    {
+        choice = ConfirmChoice::Cancelled;
     }
     choice
+}
+
+/// Konfirmasi destruktif yang tidak bisa dibatalkan (pembungkus
+/// [`confirm_dialog_with`]).
+pub fn confirm_dialog(
+    ctx: &egui::Context,
+    id_salt: &str,
+    title: &str,
+    body: &str,
+    danger_label: &str,
+) -> ConfirmChoice {
+    confirm_dialog_with(
+        ctx,
+        id_salt,
+        &ConfirmSpec {
+            title,
+            body,
+            action_label: danger_label,
+            tone: ConfirmTone::Destructive,
+            irreversible: true,
+        },
+    )
 }
 
 /// Kotak "ketik nama untuk konfirmasi" untuk operasi yang menimpa atau
@@ -2054,6 +2110,52 @@ pub fn column_description_color(is_dark: bool) -> egui::Color32 {
 #[cfg(test)]
 mod theme_tests {
     use super::*;
+
+    #[test]
+    fn confirm_dialog_escape_cancels_and_tone_controls_note() {
+        let spec = ConfirmSpec {
+            title: "Check out branch?",
+            body: "Switch to main.",
+            action_label: "Check Out",
+            tone: ConfirmTone::Neutral,
+            irreversible: false,
+        };
+        let ctx = egui::Context::default();
+        // Header modal memakai family font ikon; daftarkan seperti aplikasi.
+        ctx.add_font(egui_icons::font_insert());
+        ctx.add_font(egui_icons::font_insert_mdi());
+        let mut choice = ConfirmChoice::Confirmed;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            choice = confirm_dialog_with(ui.ctx(), "t", &spec);
+        });
+        out.textures_delta.clear();
+        assert_eq!(choice, ConfirmChoice::Pending);
+        let esc = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(esc, |ui| {
+            choice = confirm_dialog_with(ui.ctx(), "t", &spec);
+        });
+        out.textures_delta.clear();
+        assert_eq!(choice, ConfirmChoice::Cancelled);
+
+        assert_eq!(confirm_note(&spec), None);
+        let destructive = ConfirmSpec {
+            tone: ConfirmTone::Destructive,
+            irreversible: true,
+            ..spec
+        };
+        assert_eq!(confirm_note(&destructive), Some("This cannot be undone."));
+        assert!(confirm_is_danger(ConfirmTone::Destructive));
+        assert!(!confirm_is_danger(ConfirmTone::Neutral));
+    }
 
     #[test]
     fn token_scales_increase() {

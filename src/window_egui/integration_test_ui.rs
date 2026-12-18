@@ -5389,28 +5389,29 @@ fn confirm_delete_modal(
     if !st.confirm_delete_suite {
         return;
     }
-    style::render_modal_backdrop(ctx, "it_confirm_delete", true);
-    egui::Window::new("Delete suite?")
-        .id(egui::Id::new("it_confirm_delete_window"))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
-            ui.label(format!(
-                "Delete '{}' with its {} step(s) and run history? This cannot be undone.",
-                st.suite.name,
-                st.suite.steps.len()
-            ));
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    st.confirm_delete_suite = false;
-                }
-                if ui.add(style::btn_danger_ctx(ui.ctx(), "Delete")).clicked() {
-                    st.confirm_delete_suite = false;
-                    acts.push(Act::DeleteSuite);
-                }
-            });
-        });
+    let body = format!(
+        "'{}' and its {} step(s) and run history will be deleted.",
+        st.suite.name,
+        st.suite.steps.len()
+    );
+    match style::confirm_dialog_with(
+        ctx,
+        "it_confirm_delete",
+        &style::ConfirmSpec {
+            title: "Delete suite?",
+            body: &body,
+            action_label: "Delete",
+            tone: style::ConfirmTone::Destructive,
+            irreversible: true,
+        },
+    ) {
+        style::ConfirmChoice::Pending => {}
+        style::ConfirmChoice::Cancelled => st.confirm_delete_suite = false,
+        style::ConfirmChoice::Confirmed => {
+            st.confirm_delete_suite = false;
+            acts.push(Act::DeleteSuite);
+        }
+    }
 }
 
 /// Pemilih request dari collection API project.

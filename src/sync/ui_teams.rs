@@ -1401,67 +1401,27 @@ pub fn render_delete_team_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         return;
     };
 
-    crate::window_egui::style::render_modal_backdrop(
-        ctx,
-        "delete_team_dialog_backdrop",
-        tabular.team_to_delete.is_some(),
+    use crate::window_egui::style;
+    let body = format!(
+        "\"{team_name}\" and all its rooms, shared folders and member data will be deleted."
     );
-
-    let mut do_delete = false;
-    let mut close = false;
-
-    egui::Window::new("Delete Team")
-        .title_bar(false)
-        .frame(crate::window_egui::style::modal_window_frame(ctx))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .default_width(360.0)
-        .show(ctx, |ui| {
-            crate::window_egui::style::render_modal_header(ui, "Delete Team", &mut close);
-            ui.add_space(8.0);
-
-            crate::window_egui::style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        egui::RichText::new("Are you sure you want to delete this team?")
-                            .strong()
-                            .size(14.0),
-                    );
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(format!("\"{}\"", team_name))
-                            .strong()
-                            .color(crate::window_egui::style::theme_accent(ui.ctx())),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new("All rooms, shared folders and member data in this team will be deleted.")
-                            .weak()
-                            .small(),
-                    );
-                });
-            });
-
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(
-                        egui::Button::new(egui::RichText::new("🗑 Delete Team").color(egui::Color32::WHITE))
-                            .fill(egui::Color32::from_rgb(200, 50, 50)),
-                    ).clicked() {
-                        do_delete = true;
-                        close = true;
-                    }
-                });
-            });
-        });
-
-    if do_delete {
-        delete_team(tabular, &team_id);
-    }
-    if close {
-        tabular.team_to_delete = None;
+    match style::confirm_dialog_with(
+        ctx,
+        "delete_team_dialog",
+        &style::ConfirmSpec {
+            title: "Delete team?",
+            body: &body,
+            action_label: "Delete Team",
+            tone: style::ConfirmTone::Destructive,
+            irreversible: true,
+        },
+    ) {
+        style::ConfirmChoice::Pending => {}
+        style::ConfirmChoice::Cancelled => tabular.team_to_delete = None,
+        style::ConfirmChoice::Confirmed => {
+            tabular.team_to_delete = None;
+            delete_team(tabular, &team_id);
+        }
     }
 }
 

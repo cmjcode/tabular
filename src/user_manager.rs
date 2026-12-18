@@ -3380,80 +3380,29 @@ fn render_modals(
         }
     }
 
-    if let Some((target_user, target_host)) = &state.drop_confirm_user {
-        let mut close_drop = false;
-        let mut confirm_drop = false;
-
-        crate::window_egui::style::render_modal_backdrop(
-            ctx,
-            "drop_user_backdrop",
-            state.drop_confirm_user.is_some(),
+    if let Some((target_user, target_host)) = state.drop_confirm_user.clone() {
+        use crate::window_egui::style;
+        let sql_preview = generate_drop_user_sql(&target_user, &target_host, &active_db_type);
+        let body = format!(
+            "User '{target_user}'@'{target_host}' will be deleted. This revokes all granted permissions and removes access.\n\nDDL: {sql_preview}"
         );
-
-        egui::Window::new("Confirm Drop User")
-            .title_bar(false)
-            .frame(crate::window_egui::style::modal_window_frame(ctx))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(400.0)
-            .show(ctx, |ui| {
-                crate::window_egui::style::render_modal_header(
-                    ui,
-                    "Confirm Drop User",
-                    &mut close_drop,
-                );
-                ui.add_space(8.0);
-
-                crate::window_egui::style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "Are you sure you want to permanently delete user '{}'@'{}'?",
-                            target_user, target_host
-                        ))
-                        .strong(),
-                    );
-                    ui.label(
-                        egui::RichText::new(
-                            "This will revoke all granted permissions and remove access.",
-                        )
-                        .weak(),
-                    );
-                    ui.add_space(8.0);
-
-                    let sql_preview =
-                        generate_drop_user_sql(target_user, target_host, &active_db_type);
-                    ui.label(
-                        egui::RichText::new(format!("DDL: {}", sql_preview))
-                            .monospace()
-                            .size(11.0),
-                    );
-                });
-
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let del_btn = egui::Button::new(
-                            egui::RichText::new("🗑️ Permanently Delete")
-                                .color(egui::Color32::WHITE),
-                        )
-                        .fill(egui::Color32::from_rgb(180, 30, 30));
-
-                        if ui.add(del_btn).clicked() {
-                            confirm_drop = true;
-                        }
-                    });
-                });
-            });
-
-        if confirm_drop {
-            *out_action = Some(UserManagerAction::DropUser(
-                target_user.clone(),
-                target_host.clone(),
-            ));
-            state.drop_confirm_user = None;
-        } else if close_drop {
-            state.drop_confirm_user = None;
+        match style::confirm_dialog_with(
+            ctx,
+            "drop_user",
+            &style::ConfirmSpec {
+                title: "Drop user?",
+                body: &body,
+                action_label: "Drop User",
+                tone: style::ConfirmTone::Destructive,
+                irreversible: true,
+            },
+        ) {
+            style::ConfirmChoice::Pending => {}
+            style::ConfirmChoice::Cancelled => state.drop_confirm_user = None,
+            style::ConfirmChoice::Confirmed => {
+                *out_action = Some(UserManagerAction::DropUser(target_user, target_host));
+                state.drop_confirm_user = None;
+            }
         }
     }
 }

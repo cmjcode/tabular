@@ -418,63 +418,6 @@ pub fn file_row(
     resp.on_hover_text(path)
 }
 
-/// Hasil dialog konfirmasi.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConfirmOutcome {
-    Pending,
-    Confirmed,
-    Cancelled,
-}
-
-/// Dialog konfirmasi modal bergaya aplikasi (backdrop + kartu).
-pub fn confirm_dialog(
-    ctx: &egui::Context,
-    id: &str,
-    title: &str,
-    message: &str,
-    confirm_label: &str,
-    danger: bool,
-) -> ConfirmOutcome {
-    let mut out = ConfirmOutcome::Pending;
-    let mut close = false;
-    style::render_modal_backdrop(ctx, id, true);
-    egui::Window::new(title)
-        .id(egui::Id::new(id))
-        .title_bar(false)
-        .frame(style::modal_window_frame(ctx))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .default_width(380.0)
-        .show(ctx, |ui| {
-            style::render_modal_header(ui, title, &mut close);
-            style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                ui.set_min_width(340.0);
-                ui.label(message);
-            });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let btn = if danger {
-                        style::btn_danger_ctx(ui.ctx(), confirm_label)
-                    } else {
-                        style::btn_primary_ctx(ui.ctx(), confirm_label)
-                    };
-                    if ui.add(btn).clicked() {
-                        out = ConfirmOutcome::Confirmed;
-                    }
-                    if ui.add(style::btn_secondary("Cancel")).clicked() {
-                        out = ConfirmOutcome::Cancelled;
-                    }
-                });
-            });
-        });
-    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        out = ConfirmOutcome::Cancelled;
-    }
-    out
-}
-
 /// Kolom filter yang langsung berlaku saat mengetik.
 pub fn filter_field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Response {
     let muted = style::nav_text_muted(ui.ctx());

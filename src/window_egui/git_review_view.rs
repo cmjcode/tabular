@@ -6,7 +6,7 @@ use eframe::egui;
 use egui_icons::icons as i;
 
 use super::git_jobs::{self, GitTabState, GitView, MrConfirm};
-use super::git_view::{self, ConfirmOutcome};
+use super::git_view;
 use crate::git::review::{MergeMethod, MergeRequest, MrState, Provider, Recommendation};
 use crate::window_egui::{PrefTab, Tabular, style};
 
@@ -627,17 +627,14 @@ fn render_confirm(
             false,
         ),
     };
-    match git_view::confirm_dialog(
+    match style::confirm_dialog_with(
         ctx,
         &format!("git_mr_confirm_{tab_id}"),
-        title,
-        &msg,
-        label,
-        danger,
+        &super::git_sidebar::git_confirm_spec(title, &msg, label, danger),
     ) {
-        ConfirmOutcome::Pending => {}
-        ConfirmOutcome::Cancelled => st.confirm = None,
-        ConfirmOutcome::Confirmed => {
+        style::ConfirmChoice::Pending => {}
+        style::ConfirmChoice::Cancelled => st.confirm = None,
+        style::ConfirmChoice::Confirmed => {
             st.confirm = None;
             git_jobs::mr_action(t, tab_id, st, action);
         }

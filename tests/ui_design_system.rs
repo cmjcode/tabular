@@ -64,3 +64,43 @@ fn kit_widgets_are_defined_once() {
     }
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
+
+/// File yang masih boleh memuat "Are you sure" (dengan alasannya). Konfirmasi
+/// baru memakai `style::confirm_dialog_with` dengan judul berbentuk pertanyaan.
+const ARE_YOU_SURE_ALLOWED: &[&str] = &[
+    // Kill/Cancel PID menampilkan rincian proses; dimigrasi di gelombang DBA.
+    "dba_monitor.rs",
+    // Drop database memakai type_to_confirm dan tetap seperti sekarang.
+    "window_egui/render_dialogs.rs",
+];
+
+#[test]
+fn no_new_are_you_sure_dialogs() {
+    let mut problems = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (rel, text) in src_files() {
+        let prod = text.split("#[cfg(test)]\nmod ").next().unwrap_or(&text);
+        let hit = prod
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .any(|l| l.contains("\"Are you sure"));
+        if !hit {
+            continue;
+        }
+        if ARE_YOU_SURE_ALLOWED.contains(&rel.as_str()) {
+            seen.insert(rel);
+        } else {
+            problems.push(format!(
+                "{rel}: ad hoc \"Are you sure\" confirmation; use style::confirm_dialog_with"
+            ));
+        }
+    }
+    for allowed in ARE_YOU_SURE_ALLOWED {
+        if !seen.contains(*allowed) {
+            problems.push(format!(
+                "{allowed}: no \"Are you sure\" left; remove it from ARE_YOU_SURE_ALLOWED"
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}

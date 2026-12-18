@@ -12,7 +12,7 @@ use egui_icons::icons as i;
 
 use super::git_graph_paint::{self as paint, Geometry, NodeKind};
 use super::git_jobs::{self, CloneDialog, DiffSource, GitSubMenu, SidebarConfirm};
-use super::git_view::{self, ConfirmOutcome};
+use super::git_view;
 use crate::git::history_ops::RepoState;
 use crate::git::repos::{LinkKind, RepoEntry};
 use crate::git::review::{MergeRequest, Provider};
@@ -1489,10 +1489,14 @@ pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
             ),
         };
         let danger = !matches!(c, SidebarConfirm::Checkout { .. });
-        match git_view::confirm_dialog(ctx, "git_sidebar_confirm", title, &msg, label, danger) {
-            ConfirmOutcome::Pending => {}
-            ConfirmOutcome::Cancelled => t.git.confirm = None,
-            ConfirmOutcome::Confirmed => {
+        match style::confirm_dialog_with(
+            ctx,
+            "git_sidebar_confirm",
+            &git_confirm_spec(title, &msg, label, danger),
+        ) {
+            style::ConfirmChoice::Pending => {}
+            style::ConfirmChoice::Cancelled => t.git.confirm = None,
+            style::ConfirmChoice::Confirmed => {
                 t.git.confirm = None;
                 git_jobs::confirm_sidebar(t, &key, c);
             }
@@ -1788,5 +1792,26 @@ fn describe_paths(p: &[String]) -> String {
     match p {
         [one] => format!("\"{one}\""),
         many => format!("{} files", many.len()),
+    }
+}
+
+/// Konfirmasi Git: `danger` → destruktif (isi pesan Git sudah menyebut bila
+/// tidak bisa dibatalkan), selain itu netral.
+pub(crate) fn git_confirm_spec<'a>(
+    title: &'a str,
+    body: &'a str,
+    action_label: &'a str,
+    danger: bool,
+) -> style::ConfirmSpec<'a> {
+    style::ConfirmSpec {
+        title,
+        body,
+        action_label,
+        tone: if danger {
+            style::ConfirmTone::Destructive
+        } else {
+            style::ConfirmTone::Neutral
+        },
+        irreversible: false,
     }
 }

@@ -2216,71 +2216,32 @@ impl super::Tabular {
 
     /// Render the confirmation popup dialog when attempting to clear all query history.
     pub fn render_clear_history_confirmation(&mut self, ctx: &egui::Context) {
-        if self.show_clear_history_confirm {
-            let mut close_dialog = false;
-            let mut confirm_clear = false;
-
-            crate::window_egui::style::render_modal_backdrop(ctx, "modal_clear_history", true);
-
-            egui::Window::new("Confirm Clear History")
-                .title_bar(false)
-                .frame(crate::window_egui::style::modal_window_frame(ctx))
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .default_width(360.0)
-                .show(ctx, |ui| {
-                    crate::window_egui::style::render_modal_header(
-                        ui,
-                        "Confirm Clear History",
-                        &mut close_dialog,
-                    );
-
-                    crate::window_egui::style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new("⚠️ Warning")
-                                .strong()
-                                .color(super::style::theme_danger(ctx)),
-                        );
-                        ui.add_space(4.0);
-                        let clear_msg = match super::project_ui::active(self) {
-                            Some(p) => format!(
-                                "Are you sure you want to clear all query history for project \"{}\"?",
-                                p.name
-                            ),
-                            None => "Are you sure you want to clear all query history?".to_string(),
-                        };
-                        ui.label(clear_msg);
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new("This action cannot be undone.")
-                                .small()
-                                .weak(),
-                        );
-                    });
-
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let clear_btn = egui::Button::new(
-                                egui::RichText::new("Clear History")
-                                    .color(egui::Color32::WHITE)
-                                    .strong(),
-                            )
-                            .fill(super::style::theme_danger(ctx));
-                            if ui.add(clear_btn).clicked() {
-                                confirm_clear = true;
-                                close_dialog = true;
-                            }
-                        });
-                    });
-                });
-
-            if confirm_clear {
-                crate::sidebar_history::clear_query_history(self);
-            }
-            if close_dialog {
+        if !self.show_clear_history_confirm {
+            return;
+        }
+        let body = match super::project_ui::active(self) {
+            Some(p) => format!(
+                "All query history for project \"{}\" will be deleted.",
+                p.name
+            ),
+            None => "All query history will be deleted.".to_string(),
+        };
+        match super::style::confirm_dialog_with(
+            ctx,
+            "modal_clear_history",
+            &super::style::ConfirmSpec {
+                title: "Clear query history?",
+                body: &body,
+                action_label: "Clear History",
+                tone: super::style::ConfirmTone::Destructive,
+                irreversible: true,
+            },
+        ) {
+            super::style::ConfirmChoice::Pending => {}
+            super::style::ConfirmChoice::Cancelled => self.show_clear_history_confirm = false,
+            super::style::ConfirmChoice::Confirmed => {
                 self.show_clear_history_confirm = false;
+                crate::sidebar_history::clear_query_history(self);
             }
         }
     }
