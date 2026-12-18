@@ -4868,7 +4868,9 @@ impl App for Tabular {
         let mut save_shortcut = false;
 
         // Check if current tab is a diagram tab. If so, let diagram handle save.
-        let is_diagram_active = if let Some(tab) = self.query_tabs.get(self.active_tab_index) {
+        // Panel yang fokus (bisa panel kanan split view) menerima Cmd+S / Cmd+W.
+        let focused_idx = crate::window_egui::split_view::focused_tab_index(self);
+        let is_diagram_active = if let Some(tab) = self.query_tabs.get(focused_idx) {
             tab.diagram_state.is_some()
         } else {
             false
@@ -4883,7 +4885,7 @@ impl App for Tabular {
             }
             let overlay_open = self.show_command_palette || self.quick_open_state.is_open;
             if consume(ctx, &self.keymap, Action::CloseTab) && !self.query_tabs.is_empty() {
-                crate::session_restore::request_close_tab(self, self.active_tab_index);
+                crate::session_restore::request_close_tab(self, focused_idx);
             }
             if consume(ctx, &self.keymap, Action::Quit) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -5259,7 +5261,12 @@ impl App for Tabular {
         });
 
         // Execute Save action if shortcut was pressed
-        if save_shortcut {
+        if save_shortcut && focused_idx != self.active_tab_index {
+            // Tab panel kanan: HTTP atau File Viewer.
+            if let Err(error) = editor::save_tab_at(self, focused_idx) {
+                self.toasts.error(format!("Save failed: {}", error));
+            }
+        } else if save_shortcut {
             debug!(
                 "🔥 Save shortcut pressed! pending_operations: {}, is_dirty: {}",
                 self.spreadsheet_state.pending_operations.len(),

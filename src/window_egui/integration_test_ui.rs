@@ -202,9 +202,10 @@ pub fn open_suite(t: &mut Tabular, suite_id: &str) {
 /// Suite"). Run sebenarnya dimulai oleh render tab lewat `ask_run`, sama
 /// dengan tombol Run: simpan dulu, konfirmasi bila Production atau lint.
 pub(crate) fn run_active_suite(t: &mut Tabular) -> Result<(), String> {
+    let idx = super::split_view::focused_tab_index(t);
     let st = t
         .query_tabs
-        .get_mut(t.active_tab_index)
+        .get_mut(idx)
         .and_then(|tab| tab.integration_test_state.as_mut())
         .ok_or_else(|| "Open an integration test suite first".to_string())?;
     st.run_requested = true;

@@ -802,7 +802,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             crate::editor::create_new_http_tab(t, "New Request".to_string(), None);
         }
         "HTTP: Send Request" => {
-            let idx = t.active_tab_index;
+            let idx = super::split_view::focused_tab_index(t);
             match t
                 .query_tabs
                 .get_mut(idx)
@@ -926,6 +926,35 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn send_request_targets_focused_http_tab() {
+        use crate::window_egui::split_view::tests::{Kind, add, fresh};
+        use crate::window_egui::split_view::{SplitPane, SplitView};
+        let mut t = fresh();
+        let left = add(&mut t, Kind::Http);
+        let right = add(&mut t, Kind::Http);
+        for i in [left, right] {
+            if let Some(s) = t.query_tabs[i].http_client_state.as_mut() {
+                s.url = "http://127.0.0.1:9/".into();
+            }
+        }
+        crate::editor::switch_to_tab(&mut t, left);
+        t.split = Some(SplitView {
+            secondary_tab_id: t.query_tabs[right].id,
+            focus: SplitPane::Secondary,
+            ratio: 0.5,
+        });
+        assert!(run_extra_command(&mut t, "HTTP: Send Request"));
+        let loading = |t: &Tabular, i: usize| {
+            t.query_tabs[i]
+                .http_client_state
+                .as_ref()
+                .is_some_and(|s| s.is_loading)
+        };
+        assert!(!loading(&t, left));
+        assert!(loading(&t, right));
+    }
 
     const NEW_COMMANDS: &[&str] = &[
         "Git: Fetch",

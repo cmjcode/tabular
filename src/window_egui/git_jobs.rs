@@ -701,7 +701,7 @@ pub(crate) fn command_repo_key(t: &Tabular) -> Result<String, String> {
     let local: Vec<&RepoEntry> = t.git.repos.iter().filter(|r| r.path.is_some()).collect();
     if let Some(view) = t
         .query_tabs
-        .get(t.active_tab_index)
+        .get(super::split_view::focused_tab_index(t))
         .and_then(|tab| tab.git_state.as_ref())
         .map(|s| &s.view)
     {
@@ -2569,6 +2569,29 @@ mod tests {
             url: None,
             links: Vec::new(),
         }
+    }
+
+    #[test]
+    fn command_repo_key_uses_focused_git_tab() {
+        let mut t = Tabular::new();
+        t.git.repos = vec![repo("a"), repo("b")];
+        t.query_tabs.clear();
+        for key in ["a", "b"] {
+            crate::editor::create_new_tab(&mut t, key.into(), String::new());
+            let idx = t.active_tab_index;
+            t.query_tabs[idx].git_state = Some(GitTabState::new(GitView::Graph {
+                key: key.into(),
+                repo: format!("/tmp/{key}").into(),
+            }));
+        }
+        crate::editor::switch_to_tab(&mut t, 0);
+        assert_eq!(command_repo_key(&t), Ok("a".to_string()));
+        t.split = Some(crate::window_egui::split_view::SplitView {
+            secondary_tab_id: t.query_tabs[1].id,
+            focus: crate::window_egui::split_view::SplitPane::Secondary,
+            ratio: 0.5,
+        });
+        assert_eq!(command_repo_key(&t), Ok("b".to_string()));
     }
 
     #[test]

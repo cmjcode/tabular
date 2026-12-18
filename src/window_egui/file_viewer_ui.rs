@@ -351,7 +351,11 @@ pub fn open_dialog(t: &mut Tabular) {
 
 /// Simpan tab File Viewer yang aktif (Cmd+S). `Err` berisi pesan untuk user.
 pub fn save_active(t: &mut Tabular) -> Result<(), String> {
-    let idx = t.active_tab_index;
+    save_at(t, t.active_tab_index)
+}
+
+/// Simpan tab File Viewer pada index `idx` (panel utama atau panel kanan).
+pub fn save_at(t: &mut Tabular, idx: usize) -> Result<(), String> {
     let Some(tab) = t.query_tabs.get_mut(idx) else {
         return Err("No active tab".to_string());
     };

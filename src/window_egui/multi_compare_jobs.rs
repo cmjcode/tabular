@@ -308,7 +308,13 @@ fn deliver(
     }
 
     let mut visible = false;
-    let active_id = t.query_tabs.get(t.active_tab_index).map(|tab| tab.id);
+    // Tab terlihat: panel utama atau panel kanan split view.
+    let shown: Vec<usize> = t
+        .query_tabs
+        .iter()
+        .map(|tab| tab.id)
+        .filter(|id| super::split_view::is_tab_visible(t, *id))
+        .collect();
     for tab in t.query_tabs.iter_mut() {
         let Some(state) = tab.compare_state.as_mut() else {
             continue;
@@ -318,7 +324,7 @@ fn deliver(
             continue;
         }
         state.set_result(shared.clone());
-        visible |= active_id == Some(tab.id);
+        visible |= shown.contains(&tab.id);
     }
     if !visible {
         match &shared {

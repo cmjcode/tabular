@@ -1065,17 +1065,19 @@ fn load_tab_state_into_view(tabular: &mut window_egui::Tabular, tab_index: usize
     need_connect
 }
 
-pub(crate) fn save_current_tab(tabular: &mut window_egui::Tabular) -> Result<(), String> {
+/// Simpan tab File Viewer atau HTTP pada index `idx` (dipakai juga untuk tab
+/// di panel kanan split view). Tab SQL disimpan lewat `save_current_tab`.
+pub(crate) fn save_tab_at(tabular: &mut window_egui::Tabular, idx: usize) -> Result<(), String> {
     // Tab File Viewer menyimpan file aslinya apa adanya (tanpa header `-- tabular:`).
     if tabular
         .query_tabs
-        .get(tabular.active_tab_index)
+        .get(idx)
         .is_some_and(|t| t.file_viewer_state.is_some())
     {
-        return window_egui::file_viewer_ui::save_active(tabular);
+        return window_egui::file_viewer_ui::save_at(tabular, idx);
     }
     // HTTP API tabs: save or update state directly, or trigger save dialog if brand new request
-    if let Some(tab) = tabular.query_tabs.get_mut(tabular.active_tab_index)
+    if let Some(tab) = tabular.query_tabs.get_mut(idx)
         && tab.http_client_state.is_some()
     {
         let conn_id = tab.connection_id;
@@ -1114,6 +1116,18 @@ pub(crate) fn save_current_tab(tabular: &mut window_egui::Tabular) -> Result<(),
             }
         }
         return Ok(());
+    }
+    Err("This tab cannot be saved".to_string())
+}
+
+pub(crate) fn save_current_tab(tabular: &mut window_egui::Tabular) -> Result<(), String> {
+    let idx = tabular.active_tab_index;
+    if tabular
+        .query_tabs
+        .get(idx)
+        .is_some_and(|t| t.file_viewer_state.is_some() || t.http_client_state.is_some())
+    {
+        return save_tab_at(tabular, idx);
     }
     if let Some(tab) = tabular.query_tabs.get_mut(tabular.active_tab_index) {
         // Ensure content holds editor text plus metadata header (id + optional db)
@@ -9425,12 +9439,18 @@ pub(crate) fn execute_command(tabular: &mut window_egui::Tabular, command: &str)
         }
         "Query: Close Tab" => {
             if !tabular.query_tabs.is_empty() {
-                let idx = tabular.active_tab_index;
+                // Tab panel yang fokus (bisa panel kanan split view).
+                let idx = window_egui::split_view::focused_tab_index(tabular);
                 crate::session_restore::request_close_tab(tabular, idx);
             }
         }
         "Query: Save Tab" => {
-            let _ = save_current_tab(tabular);
+            let focused = window_egui::split_view::focused_tab_index(tabular);
+            if focused == tabular.active_tab_index {
+                let _ = save_current_tab(tabular);
+            } else if let Err(e) = save_tab_at(tabular, focused) {
+                tabular.toasts.error(e);
+            }
         }
         "Query: Open SQL File..." => {
             crate::sidebar_query::prompt_open_sql_file(tabular, None);
@@ -11465,6 +11485,22 @@ mod tests {
             cycle_tab(&mut t, true);
             assert_eq!(t.active_tab_index, sql);
             assert!(t.split.is_some());
+        }
+
+        #[test]
+        fn close_command_closes_focused_pane_tab() {
+            let mut t = fresh();
+            let sql = add(&mut t, Kind::Sql);
+            let http = add(&mut t, Kind::Http);
+            switch_to_tab(&mut t, sql);
+            let sql_id = t.query_tabs[sql].id;
+            let http_id = t.query_tabs[http].id;
+            split_on(&mut t, http);
+            execute_command(&mut t, "Query: Close Tab");
+            assert!(t.query_tabs.iter().all(|q| q.id != http_id));
+            window_egui::split_view::prune(&mut t);
+            assert!(t.split.is_none());
+            assert_eq!(t.query_tabs[t.active_tab_index].id, sql_id);
         }
 
         #[test]

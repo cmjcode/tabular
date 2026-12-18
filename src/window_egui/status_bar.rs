@@ -35,7 +35,8 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
         super::db_jobs::sync_db_jobs(t);
     }
     let (conn_name, db) = {
-        let tab = t.query_tabs.get(t.active_tab_index);
+        // Konteks mengikuti panel yang fokus (split view).
+        let tab = t.query_tabs.get(super::split_view::focused_tab_index(t));
         let conn_id = tab.and_then(|tab| tab.connection_id);
         let name = conn_id.and_then(|id| {
             t.connections
