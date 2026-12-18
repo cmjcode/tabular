@@ -4,6 +4,7 @@
 //! Headless: tidak memakai `window_egui`, tidak menyentuh jaringan. Setiap
 //! importer menghasilkan [`HttpWorkspace`] dari model yang sudah ada.
 
+pub mod har;
 pub mod insomnia;
 pub mod openapi;
 pub mod resync;
@@ -136,6 +137,7 @@ pub fn import_any_detected(
         ImportFormat::Swagger2 => openapi::import_swagger2(&doc, source_name)?,
         ImportFormat::InsomniaV4 => insomnia::import_insomnia_v4(&doc)?,
         ImportFormat::InsomniaV5 => insomnia::import_insomnia_v5(&doc, source_name)?,
+        ImportFormat::Har => har::import_har(&doc, source_name)?,
         ImportFormat::Postman => {
             // Lewat teks JSON dari dokumen agar Postman berformat YAML juga terbaca.
             let r = crate::http_collection::import_postman_json(&doc.to_string())?;
@@ -150,7 +152,6 @@ pub fn import_any_detected(
                 "This file was not recognized as OpenAPI, Swagger, Insomnia, HAR or Postman".into(),
             );
         }
-        other => return Err(format!("{} import is not available yet", other.label())),
     };
     let stripped: usize = result.workspaces.iter_mut().map(strip_secrets).sum();
     if stripped > 0 {
