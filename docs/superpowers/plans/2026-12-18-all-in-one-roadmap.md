@@ -191,7 +191,7 @@ Gelombang 2 sampai 6 saling bebas dan bisa dikerjakan paralel di worktree terpis
 8. **Project Home.** Tab ringkasan project: koneksi, repo dan branch, suite dan hasil run terakhir, skor audit terakhir, data check gagal, endpoint tanpa test. *Selesai (Wave 1C): `project_home.rs`, `project_home_ui.rs`, `docs/PROJECT_HOME.md`.*
 9. **Jejak lintas alat.** Menu konteks tabel: "Show endpoints using this table", "Show code", "Show tests"; dari endpoint ke tabel, test, dan file kode. Datanya sudah ada di `agent/knowledge.rs` dan `repo_links.rs`. *Selesai (Wave 1C): `agent/trail.rs`, `trail_ui.rs`; lompat ke baris di File Viewer menyusul.*
 10. **Settings tunggal dengan pencarian**, tema ikut sistem, skala UI tersimpan. *Selesai (Wave 1D): `settings_index.rs` (indeks + tes cakupan label), toggle Match system appearance, `ui_scale.rs` + View > Zoom.*
-11. **Design system.** Token warna dan spasi di `style.rs`; satu kit widget (lebur `http_client_widgets.rs`); semua konfirmasi lewat `style::confirm_dialog`; emoji tersisa diganti `ICON_*`. Dikerjakan bertahap per file, bukan satu refactor besar.
+11. **Design system.** Token warna dan spasi di `style.rs`; satu kit widget (lebur `http_client_widgets.rs`); semua konfirmasi lewat `style::confirm_dialog`; emoji tersisa diganti `ICON_*`. Dikerjakan bertahap per file, bukan satu refactor besar. *Sebagian (Wave 1E): token, satu kit widget, satu dialog konfirmasi, toast/tab/sidebar/DBA/grid tanpa emoji; sisa emoji dijaga ratchet `tests/emoji_icon_baseline.txt`.*
 12. **Welcome tab dan What's New**; dokumentasi dalam aplikasi lewat File Viewer Markdown yang sudah ada. *Selesai (Wave 1D): `welcome_ui.rs`, `in_app_docs.rs`, `docs/WHATS_NEW.md`, `docs/USER_GUIDE.md`.*
 
 ### 3.2 Gelombang 2: REST client
