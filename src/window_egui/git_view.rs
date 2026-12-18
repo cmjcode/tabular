@@ -53,7 +53,11 @@ pub fn kind_color(ctx: &egui::Context, kind: ChangeKind) -> egui::Color32 {
 /// Render tab Git aktif. State diambil sementara dari tab supaya fungsi
 /// render boleh memakai `&mut Tabular` (toast, job, AI).
 pub fn render_active_git_tab(t: &mut Tabular, ui: &mut egui::Ui) {
-    let idx = t.active_tab_index;
+    render_git_tab(t, ui, t.active_tab_index);
+}
+
+/// Render tab Git pada index `idx` (panel utama atau panel kanan split view).
+pub fn render_git_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     let Some(tab) = t.query_tabs.get_mut(idx) else {
         return;
     };

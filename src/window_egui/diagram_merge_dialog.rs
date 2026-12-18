@@ -15,7 +15,11 @@ enum MergeDecision {
 
 impl super::Tabular {
     pub fn render_diagram_merge_dialog(&mut self, ctx: &egui::Context) {
-        let tab_idx = self.active_tab_index;
+        let Some(tab_idx) = crate::window_egui::split_view::dialog_tab(self, |st| {
+            st.pending_merge.as_ref().is_some_and(|m| m.visible)
+        }) else {
+            return;
+        };
         let Some(merge) = self
             .query_tabs
             .get_mut(tab_idx)

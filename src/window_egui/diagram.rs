@@ -238,6 +238,7 @@ impl super::Tabular {
         conn_id: Option<i64>,
         db_name: Option<String>,
         state: &models::structs::DiagramState,
+        tab_idx: usize,
     ) {
         use crate::diagram_view::DiagramAction;
         // Tab subset hanya tampilan: aksi yang menyimpan, memuat, atau
@@ -297,13 +298,17 @@ impl super::Tabular {
                     self.sync_diagram_with_database(cid, db);
                 }
             }
-            DiagramAction::OpenLinkDatabaseModal => self.open_link_database_modal(None),
-            DiagramAction::RelinkDatabase(link_id) => self.open_link_database_modal(Some(link_id)),
-            DiagramAction::OpenLinkedDiagram(link_id) => self.open_linked_source_diagram(&link_id),
+            DiagramAction::OpenLinkDatabaseModal => self.open_link_database_modal(tab_idx, None),
+            DiagramAction::RelinkDatabase(link_id) => {
+                self.open_link_database_modal(tab_idx, Some(link_id))
+            }
+            DiagramAction::OpenLinkedDiagram(link_id) => {
+                self.open_linked_source_diagram(tab_idx, &link_id)
+            }
             DiagramAction::RefreshLinks(only) => {
                 // Hasil datang dari background; kegagalan dilaporkan oleh
                 // `fail_diagram_links` saat tiba.
-                self.refresh_diagram_links(self.active_tab_index, only.as_deref());
+                self.refresh_diagram_links(tab_idx, only.as_deref());
                 self.toasts.info("Refreshing linked databases…");
             }
             DiagramAction::SuggestGroupTables(group_id) => {
@@ -1418,11 +1423,11 @@ impl super::Tabular {
     }
 
     /// Buka dialog Link Database; `relink` = ganti koneksi link yang ada.
-    fn open_link_database_modal(&mut self, relink: Option<String>) {
+    fn open_link_database_modal(&mut self, tab_idx: usize, relink: Option<String>) {
         let preset = relink.as_deref().and_then(|id| {
             let link = self
                 .query_tabs
-                .get(self.active_tab_index)?
+                .get(tab_idx)?
                 .diagram_state
                 .as_ref()?
                 .linked_databases
@@ -1437,7 +1442,7 @@ impl super::Tabular {
         });
         let Some(st) = self
             .query_tabs
-            .get_mut(self.active_tab_index)
+            .get_mut(tab_idx)
             .and_then(|t| t.diagram_state.as_mut())
         else {
             return;
@@ -1459,10 +1464,10 @@ impl super::Tabular {
     }
 
     /// Buka (atau pindah ke) tab diagram sumber sebuah link.
-    fn open_linked_source_diagram(&mut self, link_id: &str) {
+    fn open_linked_source_diagram(&mut self, tab_idx: usize, link_id: &str) {
         let Some(link) = self
             .query_tabs
-            .get(self.active_tab_index)
+            .get(tab_idx)
             .and_then(|t| t.diagram_state.as_ref())
             .and_then(|st| st.linked_databases.iter().find(|l| l.link_id == link_id))
             .cloned()
@@ -1568,16 +1573,18 @@ impl super::Tabular {
     pub fn render_link_database_dialog(&mut self, ctx: &egui::Context) {
         use models::enums::DatabaseType;
 
-        let tab_idx = self.active_tab_index;
+        // Diagram yang meminta dialog bisa ada di panel kanan split view.
+        let Some(tab_idx) =
+            crate::window_egui::split_view::dialog_tab(self, |st| st.show_link_modal)
+        else {
+            return;
+        };
         let Some(tab) = self.query_tabs.get(tab_idx) else {
             return;
         };
         let Some(st) = tab.diagram_state.as_ref() else {
             return;
         };
-        if !st.show_link_modal {
-            return;
-        }
         let host = (tab.connection_id, tab.database_name.clone());
         let relink = st.link_modal_relink.clone();
         let existing: Vec<(Option<i64>, String, String)> = st
@@ -2027,6 +2034,38 @@ mod link_dialog_fetch_tests {
             ..Default::default()
         });
         id
+    }
+
+    /// Dialog Link Database terbuka di diagram yang memintanya, termasuk
+    /// diagram di panel kanan split view.
+    #[test]
+    fn link_modal_opens_on_given_tab() {
+        let mut t = Tabular::new();
+        t.query_tabs.clear();
+        for _ in 0..2 {
+            crate::editor::create_new_tab(&mut t, "Diagram".into(), String::new());
+            let idx = t.active_tab_index;
+            t.query_tabs[idx].diagram_state = Some(models::structs::DiagramState::default());
+        }
+        crate::editor::switch_to_tab(&mut t, 0);
+        t.open_link_database_modal(1, None);
+        let shown = |t: &Tabular, i: usize| {
+            t.query_tabs[i]
+                .diagram_state
+                .as_ref()
+                .is_some_and(|s| s.show_link_modal)
+        };
+        assert!(!shown(&t, 0));
+        assert!(shown(&t, 1));
+        t.split = Some(crate::window_egui::split_view::SplitView {
+            secondary_tab_id: t.query_tabs[1].id,
+            focus: crate::window_egui::split_view::SplitPane::Secondary,
+            ratio: 0.5,
+        });
+        assert_eq!(
+            crate::window_egui::split_view::dialog_tab(&t, |st| st.show_link_modal),
+            Some(1)
+        );
     }
 
     fn options_for(t: &Tabular) -> Option<i64> {

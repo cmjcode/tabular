@@ -1557,6 +1557,156 @@ impl Tabular {
 
     /// Render the central panel (editor / data grid / structure).
     /// Extracted verbatim from `update()`.
+    /// Render tab HTTP client pada index `idx` (panel utama atau panel kanan).
+    /// Mengembalikan true bila tab itu tab HTTP.
+    pub(crate) fn render_http_tab(&mut self, ui: &mut egui::Ui, idx: usize) -> bool {
+        let mut rendered = false;
+        // Snapshot backend AI untuk bantuan AI di REST client. Diambil
+        // sebelum `query_tabs` dipinjam mutable; hanya clone konfigurasi.
+        let http_ai_backend: crate::http_client::AiBackend = if self
+            .query_tabs
+            .get(idx)
+            .is_some_and(|t| t.http_client_state.is_some())
+        {
+            let target = self.effective_default_target();
+            crate::ai_assistant::backend_ready_for(self, target)
+                .map(|()| crate::ai_assistant::chat_backend_for(self, target))
+        } else {
+            Err(String::new())
+        };
+
+        // Variabel environment project dan scope host environment untuk tab HTTP aktif.
+        let (http_env_vars, http_env_scope) = {
+            let (ws_id, folder_id) = self
+                .query_tabs
+                .get(idx)
+                .and_then(|t| t.http_client_state.as_ref())
+                .map(|s| (s.saved_workspace_id.clone(), s.saved_folder_id.clone()))
+                .unwrap_or((None, None));
+            let vars =
+                crate::window_egui::project_ui::http_vars_for_workspace(self, ws_id.as_deref());
+            let ws = ws_id
+                .as_deref()
+                .and_then(|id| self.yaak_workspaces.iter().find(|w| w.id == id));
+            let folder_chain = match (ws, folder_id.as_deref()) {
+                (Some(w), Some(fid)) => crate::http_collection::folder_chain(&w.folders, fid),
+                _ => Vec::new(),
+            };
+            let scope = crate::http_env::HttpEnvScopeInfo {
+                workspace_id: ws_id,
+                workspace_name: ws.map(|w| w.name.clone()),
+                folder_chain,
+            };
+            (vars, scope)
+        };
+
+        // Check for HTTP client tab
+        if let Some(tab) = self.query_tabs.get_mut(idx)
+            && tab.http_client_state.is_some()
+        {
+            let conn_id = tab.connection_id;
+            let mut new_tab_title = None;
+            let mut saved_ws_id = None;
+            let mut saved_folder_id = None;
+            let mut workspaces_saved = false;
+            if let Some(state) = &mut tab.http_client_state {
+                state.env_vars = http_env_vars;
+                workspaces_saved = crate::http_client::render_http_client(
+                    ui,
+                    state,
+                    &mut self.toasts,
+                    conn_id,
+                    &http_ai_backend,
+                    &mut self.http_env_store,
+                    &http_env_scope,
+                    &self.yaak_workspaces,
+                );
+                if workspaces_saved {
+                    saved_ws_id = state.saved_workspace_id.clone();
+                    saved_folder_id = state.saved_folder_id.clone();
+                    if !state.save_dialog_name.trim().is_empty() {
+                        new_tab_title = Some(state.save_dialog_name.trim().to_string());
+                    }
+                }
+            }
+            if workspaces_saved {
+                // Reload in-memory collection so sidebar reflects the newly saved request
+                self.yaak_workspaces = crate::http_collection::load_workspaces();
+                self.selected_menu = "APIs".to_string();
+                if let Some(ws_id) = saved_ws_id {
+                    self.collection_just_saved_workspace = Some(ws_id);
+                }
+                if let Some(f_id) = saved_folder_id {
+                    self.collection_expanded_folders.insert(f_id);
+                }
+                if let Some(title) = new_tab_title {
+                    tab.title = title;
+                }
+                if self.sync_account.is_some() {
+                    self.sync_trigger_http = true;
+                }
+            }
+            rendered = true;
+        }
+        rendered
+    }
+
+    /// Render tab diagram pada index `idx` (panel utama atau panel kanan),
+    /// termasuk simpan otomatis dan aksi diagram. True bila tab itu diagram.
+    pub(crate) fn render_diagram_tab(&mut self, ui: &mut egui::Ui, idx: usize) -> bool {
+        let mut rendered = false;
+        let mut diagram_action = None;
+        let mut diagram_to_save = None;
+        if let Some(tab) = self.query_tabs.get_mut(idx)
+            && let Some(diagram_state) = &mut tab.diagram_state
+        {
+            if let Some(action) = crate::diagram_view::render_diagram(ui, diagram_state) {
+                diagram_action = Some((
+                    action,
+                    tab.connection_id,
+                    tab.database_name.clone(),
+                    diagram_state.clone(),
+                ));
+            }
+            rendered = true;
+
+            // Tab subset (`scoped_to`) tidak pernah disimpan:
+            // isinya akan menimpa layout diagram database.
+            // Auto save mati: perubahan hanya ditandai belum
+            // tersimpan, kecuali ada permintaan simpan paksa.
+            let force = std::mem::take(&mut diagram_state.force_save);
+            if std::mem::take(&mut diagram_state.save_requested)
+                && diagram_state.scoped_to.is_none()
+            {
+                if diagram_state.auto_save || force {
+                    if force {
+                        diagram_state.unsaved_changes = false;
+                    }
+                    // Autosave ke database menunggu jeda tanpa perubahan.
+                    diagram_state.db_dirty_since = Some(std::time::Instant::now());
+                    diagram_to_save = Some((
+                        tab.connection_id,
+                        tab.database_name.clone(),
+                        diagram_state.clone(),
+                    ));
+                } else {
+                    diagram_state.unsaved_changes = true;
+                }
+            }
+        }
+
+        if let Some((conn_id_opt, db_name_opt, state)) = diagram_to_save
+            && let Some(cid) = conn_id_opt
+        {
+            let db = db_name_opt.unwrap_or_else(|| "default".to_string());
+            self.save_diagram_and_propagate(cid, &db, &state);
+        }
+        if let Some((action, conn_id, db_name, state)) = diagram_action {
+            self.handle_diagram_action(action, conn_id, db_name, &state, idx);
+        }
+        rendered
+    }
+
     fn render_central_panel(&mut self, root_ui: &mut egui::Ui) {
         let ctx = &root_ui.ctx().clone();
         egui::CentralPanel::default()
@@ -2633,8 +2783,6 @@ impl Tabular {
                         let mut rendered_user_manager = false;
                         let mut rendered_git = false;
                         let mut rendered_compare = false;
-                        let mut diagram_to_save = None;
-                        let mut diagram_action = None;
                         let mut redis_action = None;
                         let mut redis_connection_id = None;
                         let mut dba_action = None;
@@ -2710,97 +2858,10 @@ impl Tabular {
                             rendered_user_manager = true;
                         }
 
-                        // Snapshot backend AI untuk bantuan AI di REST client. Diambil
-                        // sebelum `query_tabs` dipinjam mutable; hanya clone konfigurasi.
-                        let http_ai_backend: crate::http_client::AiBackend = if self
-                            .query_tabs
-                            .get(self.active_tab_index)
-                            .is_some_and(|t| t.http_client_state.is_some())
-                        {
-                            let target = self.effective_default_target();
-                            crate::ai_assistant::backend_ready_for(self, target)
-                                .map(|()| crate::ai_assistant::chat_backend_for(self, target))
-                        } else {
-                            Err(String::new())
-                        };
-
-                        // Variabel environment project dan scope host environment untuk tab HTTP aktif.
-                        let (http_env_vars, http_env_scope) = {
-                            let (ws_id, folder_id) = self
-                                .query_tabs
-                                .get(self.active_tab_index)
-                                .and_then(|t| t.http_client_state.as_ref())
-                                .map(|s| (s.saved_workspace_id.clone(), s.saved_folder_id.clone()))
-                                .unwrap_or((None, None));
-                            let vars = crate::window_egui::project_ui::http_vars_for_workspace(
-                                self,
-                                ws_id.as_deref(),
-                            );
-                            let ws = ws_id
-                                .as_deref()
-                                .and_then(|id| self.yaak_workspaces.iter().find(|w| w.id == id));
-                            let folder_chain = match (ws, folder_id.as_deref()) {
-                                (Some(w), Some(fid)) => {
-                                    crate::http_collection::folder_chain(&w.folders, fid)
-                                }
-                                _ => Vec::new(),
-                            };
-                            let scope = crate::http_env::HttpEnvScopeInfo {
-                                workspace_id: ws_id,
-                                workspace_name: ws.map(|w| w.name.clone()),
-                                folder_chain,
-                            };
-                            (vars, scope)
-                        };
-
-                        // Check for HTTP client tab
-                        if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index)
-                            && tab.http_client_state.is_some()
-                        {
-                            let conn_id = tab.connection_id;
-                            let mut new_tab_title = None;
-                            let mut saved_ws_id = None;
-                            let mut saved_folder_id = None;
-                            let mut workspaces_saved = false;
-                            if let Some(state) = &mut tab.http_client_state {
-                                state.env_vars = http_env_vars;
-                                workspaces_saved = crate::http_client::render_http_client(
-                                    ui,
-                                    state,
-                                    &mut self.toasts,
-                                    conn_id,
-                                    &http_ai_backend,
-                                    &mut self.http_env_store,
-                                    &http_env_scope,
-                                    &self.yaak_workspaces,
-                                );
-                                if workspaces_saved {
-                                    saved_ws_id = state.saved_workspace_id.clone();
-                                    saved_folder_id = state.saved_folder_id.clone();
-                                    if !state.save_dialog_name.trim().is_empty() {
-                                        new_tab_title = Some(state.save_dialog_name.trim().to_string());
-                                    }
-                                }
-                            }
-                            if workspaces_saved {
-                                // Reload in-memory collection so sidebar reflects the newly saved request
-                                self.yaak_workspaces = crate::http_collection::load_workspaces();
-                                self.selected_menu = "APIs".to_string();
-                                if let Some(ws_id) = saved_ws_id {
-                                    self.collection_just_saved_workspace = Some(ws_id);
-                                }
-                                if let Some(f_id) = saved_folder_id {
-                                    self.collection_expanded_folders.insert(f_id);
-                                }
-                                if let Some(title) = new_tab_title {
-                                    tab.title = title;
-                                }
-                                if self.sync_account.is_some() {
-                                    self.sync_trigger_http = true;
-                                }
-                            }
+                        if self.render_http_tab(ui, self.active_tab_index) {
                             rendered_http = true;
                         }
+
 
                         if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index)
                             && tab.redis_browser_state.is_some()
@@ -2812,41 +2873,8 @@ impl Tabular {
                             rendered_redis_browser = true;
                         }
 
-                        if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index)
-                            && let Some(diagram_state) = &mut tab.diagram_state {
-                               if let Some(action) = crate::diagram_view::render_diagram(ui, diagram_state) {
-                                   diagram_action = Some((action, tab.connection_id, tab.database_name.clone(), diagram_state.clone()));
-                               }
-                               rendered_diagram = true;
-
-                               // Tab subset (`scoped_to`) tidak pernah disimpan:
-                               // isinya akan menimpa layout diagram database.
-                               // Auto save mati: perubahan hanya ditandai belum
-                               // tersimpan, kecuali ada permintaan simpan paksa.
-                               let force = std::mem::take(&mut diagram_state.force_save);
-                               if std::mem::take(&mut diagram_state.save_requested)
-                                   && diagram_state.scoped_to.is_none()
-                               {
-                                   if diagram_state.auto_save || force {
-                                       if force {
-                                           diagram_state.unsaved_changes = false;
-                                       }
-                                       // Autosave ke database menunggu jeda tanpa perubahan.
-                                       diagram_state.db_dirty_since = Some(std::time::Instant::now());
-                                       diagram_to_save = Some((tab.connection_id, tab.database_name.clone(), diagram_state.clone()));
-                                   } else {
-                                       diagram_state.unsaved_changes = true;
-                                   }
-                               }
-                            }
-
-                        if let Some((conn_id_opt, db_name_opt, state)) = diagram_to_save
-                             && let Some(cid) = conn_id_opt {
-                                 let db = db_name_opt.unwrap_or_else(|| "default".to_string());
-                                 self.save_diagram_and_propagate(cid, &db, &state);
-                             }
-                        if let Some((action, conn_id, db_name, state)) = diagram_action {
-                            self.handle_diagram_action(action, conn_id, db_name, &state);
+                        if self.render_diagram_tab(ui, self.active_tab_index) {
+                            rendered_diagram = true;
                         }
 
                         if let Some(conn_id) = redis_connection_id

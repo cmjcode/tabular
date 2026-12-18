@@ -581,9 +581,14 @@ pub fn poll(t: &mut Tabular, ctx: &egui::Context) {
 // ─── Render tab ─────────────────────────────────────────────────────────────
 
 pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
+    render_tab(t, ui, t.active_tab_index);
+}
+
+/// Render tab Security Audit pada index `idx` (panel utama atau panel kanan).
+pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     let Some(id) = t
         .query_tabs
-        .get(t.active_tab_index)
+        .get(idx)
         .and_then(|tab| tab.security_audit_state.as_ref())
         .map(|s| s.project_id.clone())
     else {

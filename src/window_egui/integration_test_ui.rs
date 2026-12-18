@@ -503,12 +503,16 @@ enum Act {
 // ─── Render ─────────────────────────────────────────────────────────────────
 
 pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
-    let idx = t.active_tab_index;
-    let Some(mut st) = t
-        .query_tabs
-        .get_mut(idx)
-        .and_then(|tab| tab.integration_test_state.take())
-    else {
+    render_tab(t, ui, t.active_tab_index);
+}
+
+/// Render tab Integration Test pada index `idx` (panel utama atau panel kanan).
+/// State dikembalikan lewat id tab, bukan index.
+pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
+    let Some((tab_id, mut st)) = t.query_tabs.get_mut(idx).and_then(|tab| {
+        let id = tab.id;
+        tab.integration_test_state.take().map(|st| (id, st))
+    }) else {
         return;
     };
     sync_from_app(t, &mut st);
@@ -577,6 +581,9 @@ pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
     let title = st.title();
     let suite_snapshot = st.suite.clone();
     let last_run = st.last_run.clone();
+    let Some(idx) = t.query_tabs.iter().position(|q| q.id == tab_id) else {
+        return;
+    };
     if let Some(tab) = t.query_tabs.get_mut(idx) {
         tab.title = title;
         tab.integration_test_state = Some(st);

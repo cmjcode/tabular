@@ -169,6 +169,25 @@ pub(crate) fn secondary_index(t: &Tabular) -> Option<usize> {
         .and_then(|s| resolve_secondary(&t.query_tabs, t.active_tab_index, s))
 }
 
+/// Tab diagram yang dialognya (ditandai `flag`) harus tampil: tab panel yang
+/// fokus dulu, lalu tab lain yang terlihat.
+pub(crate) fn dialog_tab(
+    t: &Tabular,
+    flag: impl Fn(&crate::models::structs::DiagramState) -> bool,
+) -> Option<usize> {
+    let focused = focused_tab_index(t);
+    let mut order = vec![focused, t.active_tab_index];
+    if let Some(i) = secondary_index(t) {
+        order.push(i);
+    }
+    order.into_iter().find(|&i| {
+        t.query_tabs
+            .get(i)
+            .and_then(|q| q.diagram_state.as_ref())
+            .is_some_and(&flag)
+    })
+}
+
 /// Buang split yang tidak valid lagi; rasio dijaga dalam batas.
 pub(crate) fn prune(t: &mut Tabular) {
     let valid = t

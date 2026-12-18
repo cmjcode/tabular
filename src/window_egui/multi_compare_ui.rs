@@ -900,7 +900,11 @@ fn on_connection_changed(t: &mut Tabular, e: &mut EntryForm) {
 
 /// Gambar tab Comparison yang aktif: toolbar tetap di atas, isi bergulir.
 pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
-    let idx = t.active_tab_index;
+    render_tab(t, ui, t.active_tab_index);
+}
+
+/// Render tab perbandingan pada index `idx` (panel utama atau panel kanan).
+pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     let Some(tab) = t.query_tabs.get_mut(idx) else {
         return;
     };

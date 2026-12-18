@@ -374,7 +374,11 @@ pub fn save_active(t: &mut Tabular) -> Result<(), String> {
 
 /// Render tab File Viewer yang aktif.
 pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
-    let idx = t.active_tab_index;
+    render_tab(t, ui, t.active_tab_index);
+}
+
+/// Render tab File Viewer pada index `idx` (panel utama atau panel kanan).
+pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     let Some(tab) = t.query_tabs.get_mut(idx) else {
         return;
     };
