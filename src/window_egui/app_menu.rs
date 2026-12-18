@@ -132,6 +132,10 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Run Test Suite", "Tests: Run Suite", None),
         Item("Set Up from Git Folder…", "Project: Set Up from Git Folder", None),
     ]),
+    ("Diagram", &[
+        Item("Undo", "Diagram: Undo", None),
+        Item("Redo", "Diagram: Redo", None),
+    ]),
     ("Tools", &[
         Item("Plugins…", "Plugins: Open Plugins Manager", None),
         Item("Agent Access (MCP Server)…", "Tools: Agent Access", None),
@@ -261,6 +265,8 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
         "Project: Set Up from Git Folder",
         "Create connections and API folders from a repository",
     ),
+    ("Diagram: Undo", "Undo the last diagram change"),
+    ("Diagram: Redo", "Redo the last undone diagram change"),
     (
         "Tools: Agent Access",
         "Control what AI agents may do through the MCP server",
@@ -989,6 +995,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "Help: About Tabular" => {
             t.show_about_dialog = true;
         }
+        k if k.starts_with("Diagram: ") => return super::diagram_command_route::run(t, k),
         _ => return false,
     }
     true
@@ -1078,6 +1085,8 @@ mod tests {
         "HTTP: Send Request",
         "Tests: Run Suite",
         "Database: Schema Compare",
+        "Diagram: Undo",
+        "Diagram: Redo",
     ];
 
     #[test]
