@@ -725,6 +725,7 @@ impl super::Tabular {
             repo_setup: Default::default(),
             multi_compare: Default::default(),
             integration_tests: Default::default(),
+            project_home: Default::default(),
             visual_filter: crate::models::structs::VisualFilterState::default(),
             cell_inspector: crate::data_table::CellInspectorState::default(),
             grid_ext: crate::data_table::GridExtState::default(),

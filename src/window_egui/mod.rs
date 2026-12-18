@@ -69,6 +69,7 @@ pub mod platform_ui;
 pub(crate) mod plugin_connection_form;
 pub(crate) mod plugin_tree;
 pub(crate) mod preferences;
+pub mod project_home_ui;
 pub mod project_ui;
 pub mod query_insight;
 pub mod query_jobs;
@@ -908,6 +909,8 @@ pub struct Tabular {
     pub multi_compare: multi_compare_jobs::MultiCompareUi,
     /// Integration Testing: run suite, generate AI, hasil terakhir per suite.
     pub integration_tests: integration_test_jobs::IntegrationTestUi,
+    /// Ringkasan Project Home per project id.
+    pub project_home: project_home_ui::HomeCache,
     /// State integrasi platform: deep link, Handoff, environment koneksi, Touch ID.
     pub platform_ui: platform_ui::PlatformUiState,
     // Visual data filter state for table browsing

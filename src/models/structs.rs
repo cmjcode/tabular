@@ -2022,6 +2022,8 @@ pub struct QueryTab {
     pub file_viewer_state: Option<crate::window_egui::file_viewer_ui::FileViewerTabState>,
     /// Tab Security Audit satu project.
     pub security_audit_state: Option<crate::window_egui::security_audit_ui::SecurityAuditTabState>,
+    /// Tab Project Home satu project.
+    pub project_home_state: Option<crate::window_egui::project_home_ui::ProjectHomeTabState>,
 
     // Manual-commit (transaction) mode — see connection/session.rs
     pub tx_mode: bool,
@@ -3314,6 +3316,7 @@ mod tests {
             integration_test_state: None,
             file_viewer_state: None,
             security_audit_state: None,
+            project_home_state: None,
             tx_mode: false,
             tx_active: false,
             session: None,
