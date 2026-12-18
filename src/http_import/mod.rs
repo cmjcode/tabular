@@ -4,6 +4,7 @@
 //! Headless: tidak memakai `window_egui`, tidak menyentuh jaringan. Setiap
 //! importer menghasilkan [`HttpWorkspace`] dari model yang sudah ada.
 
+pub mod insomnia;
 pub mod openapi;
 pub mod resync;
 
@@ -130,9 +131,11 @@ pub fn import_any_detected(
 ) -> Result<(ImportFormat, ImportResult), String> {
     let doc = parse_document(text)?;
     let format = detect(&doc);
-    let result = match format {
+    let mut result = match format {
         ImportFormat::OpenApi3 => openapi::import_openapi3(&doc, source_name)?,
         ImportFormat::Swagger2 => openapi::import_swagger2(&doc, source_name)?,
+        ImportFormat::InsomniaV4 => insomnia::import_insomnia_v4(&doc)?,
+        ImportFormat::InsomniaV5 => insomnia::import_insomnia_v5(&doc, source_name)?,
         ImportFormat::Postman => {
             // Lewat teks JSON dari dokumen agar Postman berformat YAML juga terbaca.
             let r = crate::http_collection::import_postman_json(&doc.to_string())?;
@@ -149,7 +152,103 @@ pub fn import_any_detected(
         }
         other => return Err(format!("{} import is not available yet", other.label())),
     };
+    let stripped: usize = result.workspaces.iter_mut().map(strip_secrets).sum();
+    if stripped > 0 {
+        result.warnings.push(secrets_warning(stripped));
+    }
     Ok((format, result))
+}
+
+/// Peringatan saat nilai rahasia dibuang dari hasil import.
+pub(crate) fn secrets_warning(n: usize) -> String {
+    format!(
+        "{n} secret values (tokens, passwords, keys) were not imported; enter them in the collection auth or a project environment"
+    )
+}
+
+/// Kosongkan nilai rahasia literal di hasil import; kembalikan jumlahnya.
+///
+/// File collection disimpan sebagai JSON biasa, jadi import tidak boleh
+/// menulis token/password/kunci di sana. Rujukan variabel (`{{token}}`)
+/// tetap, karena bukan rahasia itu sendiri.
+pub(crate) fn strip_secrets(ws: &mut HttpWorkspace) -> usize {
+    fn blank(v: &mut String) -> usize {
+        if v.trim().is_empty() || v.contains("{{") {
+            0
+        } else {
+            v.clear();
+            1
+        }
+    }
+    fn auth_parts(
+        bearer: &mut String,
+        pass: &mut String,
+        key: &mut String,
+        extra: &mut crate::http_auth::HttpAuthExtra,
+    ) -> usize {
+        let mut n = blank(bearer) + blank(pass) + blank(key);
+        for (_, v) in extra.secret_fields_mut() {
+            n += blank(v);
+        }
+        n
+    }
+    fn parent(a: &mut Option<crate::http_collection::ParentAuth>) -> usize {
+        match a {
+            Some(a) => auth_parts(
+                &mut a.bearer_token,
+                &mut a.basic_pass,
+                &mut a.api_key_value,
+                &mut a.auth,
+            ),
+            None => 0,
+        }
+    }
+    fn request(r: &mut crate::http_collection::SavedRequest) -> usize {
+        let mut n = auth_parts(
+            &mut r.bearer_token,
+            &mut r.basic_pass,
+            &mut r.api_key_value,
+            &mut r.auth,
+        );
+        for (k, v, _) in &mut r.headers {
+            let lower = k.trim().to_ascii_lowercase();
+            if lower == "authorization"
+                || lower == "cookie"
+                || crate::http_tests::is_sensitive_var(k)
+            {
+                n += blank(v);
+            }
+        }
+        for (k, v, _) in &mut r.params {
+            if crate::http_tests::is_sensitive_var(k) {
+                n += blank(v);
+            }
+        }
+        n
+    }
+    fn folder(f: &mut crate::http_collection::HttpFolder, depth: usize) -> usize {
+        let mut n = parent(&mut f.auth);
+        n += f.requests.iter_mut().map(request).sum::<usize>();
+        if depth < 64 {
+            n += f
+                .children
+                .iter_mut()
+                .map(|c| folder(c, depth + 1))
+                .sum::<usize>();
+        }
+        n
+    }
+    let mut n = parent(&mut ws.auth);
+    n += ws.requests.iter_mut().map(request).sum::<usize>();
+    n += ws.folders.iter_mut().map(|f| folder(f, 0)).sum::<usize>();
+    for env in &mut ws.environments {
+        for (k, v) in &mut env.variables {
+            if crate::http_tests::is_sensitive_var(k) {
+                n += blank(v);
+            }
+        }
+    }
+    n
 }
 
 impl ImportFormat {
@@ -286,5 +385,33 @@ paths:
         assert_eq!(str_at(&v, &["a", "b"]), Some("x"));
         assert_eq!(str_at(&v, &["a", "c"]), None);
         assert!(as_bool(&v["t"]) && as_bool(&v["s"]) && !as_bool(&v["f"]));
+    }
+
+    #[test]
+    fn imports_never_keep_literal_secrets() {
+        let pm = r#"{
+          "info": {"name": "P", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+          "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "LIT-1"}]},
+          "variable": [{"key": "api_token", "value": "LIT-2"}, {"key": "host", "value": "h.test"}],
+          "item": [
+            {"name": "r", "request": {"method": "GET", "url": "https://h.test/a",
+              "header": [{"key": "Authorization", "value": "Bearer LIT-3"}, {"key": "X-Ref", "value": "{{token}}"}],
+              "auth": {"type": "basic", "basic": [{"key": "username", "value": "u"}, {"key": "password", "value": "LIT-4"}]}}},
+            {"name": "k", "request": {"method": "GET", "url": "https://h.test/b",
+              "auth": {"type": "apikey", "apikey": [{"key": "key", "value": "X-Key"}, {"key": "value", "value": "{{api_token}}"}]}}}
+          ]
+        }"#;
+        let r = import_any(pm, "p.json").expect("import");
+        let json = serde_json::to_string(&r.workspaces).expect("json");
+        assert!(!json.contains("LIT-"), "{json}");
+        // Rujukan variabel dan nilai biasa tetap.
+        for kept in ["{{api_token}}", "{{token}}", "h.test", "X-Key", "\"u\""] {
+            assert!(json.contains(kept), "missing {kept}");
+        }
+        assert!(
+            r.warnings.iter().any(|w| w.contains("secret values")),
+            "{:?}",
+            r.warnings
+        );
     }
 }
