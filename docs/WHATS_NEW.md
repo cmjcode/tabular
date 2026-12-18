@@ -4,9 +4,11 @@
 
 ### Undo and redo in diagrams
 
-- Every change to a database diagram (moving tables, groups, relations, notes,
-  imports, layouts) can be undone with Cmd Z and redone with Cmd Shift Z, from
-  the toolbar or from the new **Diagram** menu.
+- Changes to a database diagram (moving tables, groups, relations, notes,
+  layouts) can be undone with Cmd Z and redone with Cmd Shift Z, from the
+  toolbar or from the new **Diagram** menu. A schema reload, a JSON import,
+  linking or unlinking a database, and a merge from the database start a new
+  history.
 - Moving a table or group is now always saved, also when "Prevent table & group
   overlap" is off.
 

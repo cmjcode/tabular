@@ -37,8 +37,10 @@ that field instead.
 What can be undone: moving tables and groups, creating, renaming, recolouring
 and deleting groups, adding tables to groups, virtual relations, notes, endpoint
 links, flow cards, the diagram title, Auto Arrange and other layouts, and
-importing a JSON diagram. A drag is one step; typing in a note is one step once
-the field loses focus.
+importing Mermaid. A drag is one step; typing in a note is one step once the
+field loses focus. A change that was still in progress when you press Undo (for
+example while the search box is open) becomes its own step, so Undo reverts only
+that change and Redo brings it back.
 
 What is not undone:
 
@@ -47,6 +49,11 @@ What is not undone:
 - Linked databases: their containers show the source diagram and follow it.
 - Anything before a schema reload. Reloading the schema starts a new history, so
   an undo can never bring back a column or table that was dropped.
+- Anything before importing a JSON diagram, or before linking, relinking or
+  unlinking a database. These change the linked databases too, so they start a
+  new history.
+- Anything before a merge or an update from the database: a merge or an update
+  from the database also starts a new history.
 
 The history holds the last 100 steps (at most 64 MiB) per open diagram tab and
 is not saved: closing the tab or the app clears it. An undo is saved like any

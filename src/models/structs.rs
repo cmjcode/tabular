@@ -1235,6 +1235,10 @@ pub struct DiagramState {
     /// `render_diagram` pada frame berikutnya.
     #[serde(skip)]
     pub pending_commands: Vec<crate::diagram_commands::DiagramCommand>,
+    /// Search box diagram fokus pada frame ini (bukan "sedang mengetik"
+    /// untuk riwayat undo).
+    #[serde(skip)]
+    pub search_focused: bool,
 }
 
 /// Endpoint HTTP API yang membaca/menulis sebuah tabel diagram.
@@ -1806,6 +1810,7 @@ impl Default for DiagramState {
             flow_gen: None,
             history: Default::default(),
             pending_commands: Vec::new(),
+            search_focused: false,
         }
     }
 }

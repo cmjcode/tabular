@@ -291,6 +291,7 @@ impl super::Tabular {
             }
             DiagramAction::Save => self.save_diagram_with_defaults(conn_id, db_name, state),
             DiagramAction::Info(msg) => self.toasts.success(msg),
+            DiagramAction::Notice(msg) => self.toasts.info(msg),
             DiagramAction::Error(msg) => self.toasts.error(msg),
             DiagramAction::SaveToVault => self.save_diagram_to_vault(conn_id, db_name, state),
             DiagramAction::SyncWithDatabase => {
@@ -1882,30 +1883,7 @@ impl super::Tabular {
             return;
         };
 
-        let link_id = match relink {
-            Some(id) => {
-                if let Some(l) = st.linked_databases.iter_mut().find(|l| l.link_id == id) {
-                    l.connection_id = Some(cid);
-                    l.connection_name = name;
-                    l.database_name = db.clone();
-                }
-                id
-            }
-            None => {
-                let id = crate::diagram_links::new_link_id(&st.linked_databases);
-                let colors = crate::diagram_view::GROUP_COLORS;
-                st.linked_databases.push(models::structs::LinkedDatabase {
-                    link_id: id.clone(),
-                    connection_id: Some(cid),
-                    connection_name: name,
-                    database_name: db.clone(),
-                    offset: crate::diagram_links::next_link_offset(st),
-                    color: colors[(st.linked_databases.len() * 3 + 5) % colors.len()],
-                    status: models::structs::LinkStatus::Pending,
-                });
-                id
-            }
-        };
+        let link_id = apply_link_choice(st, relink, cid, name, db.clone());
 
         self.refresh_diagram_links(tab_idx, Some(&link_id));
 
@@ -1984,6 +1962,43 @@ fn apply_link_dialog_fetch(
     }
 }
 
+/// Terapkan pilihan dialog Link Database: link baru atau relink `relink`.
+/// Mengembalikan `link_id`. Daftar link tidak ikut snapshot undo, jadi
+/// riwayat dimulai baru.
+fn apply_link_choice(
+    st: &mut models::structs::DiagramState,
+    relink: Option<String>,
+    cid: i64,
+    name: String,
+    db: String,
+) -> String {
+    st.history.clear();
+    match relink {
+        Some(id) => {
+            if let Some(l) = st.linked_databases.iter_mut().find(|l| l.link_id == id) {
+                l.connection_id = Some(cid);
+                l.connection_name = name;
+                l.database_name = db;
+            }
+            id
+        }
+        None => {
+            let id = crate::diagram_links::new_link_id(&st.linked_databases);
+            let colors = crate::diagram_view::GROUP_COLORS;
+            st.linked_databases.push(models::structs::LinkedDatabase {
+                link_id: id.clone(),
+                connection_id: Some(cid),
+                connection_name: name,
+                database_name: db,
+                offset: crate::diagram_links::next_link_offset(st),
+                color: colors[(st.linked_databases.len() * 3 + 5) % colors.len()],
+                status: models::structs::LinkStatus::Pending,
+            });
+            id
+        }
+    }
+}
+
 /// Kunci task latar pengambilan daftar database dialog Link Database.
 fn link_dialog_fetch_key(conn_id: i64) -> String {
     format!("link-dbs:{conn_id}")
@@ -1992,6 +2007,76 @@ fn link_dialog_fetch_key(conn_id: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn state_with_undo_step() -> models::structs::DiagramState {
+        let mut state = models::structs::DiagramState::default();
+        state.nodes.push(models::structs::DiagramNode {
+            id: "orders".into(),
+            ..Default::default()
+        });
+        state.history.observe(&state.clone(), false, false);
+        state.nodes[0].pos = eframe::egui::pos2(40.0, 0.0);
+        let snap = state.clone();
+        state.history.observe(&snap, true, false);
+        assert!(state.history.can_undo());
+        state
+    }
+
+    /// Link baru dan relink mengubah daftar link (di luar snapshot undo):
+    /// keduanya memulai riwayat baru.
+    #[test]
+    fn link_and_relink_clear_history() {
+        let mut state = state_with_undo_step();
+        let id = apply_link_choice(&mut state, None, 3, "other".into(), "billing".into());
+        assert_eq!(state.linked_databases.len(), 1);
+        assert!(!state.history.can_undo());
+
+        let mut state = state_with_undo_step();
+        state
+            .linked_databases
+            .push(models::structs::LinkedDatabase {
+                link_id: id.clone(),
+                connection_id: Some(3),
+                connection_name: "other".into(),
+                database_name: "billing".into(),
+                offset: eframe::egui::pos2(0.0, 0.0),
+                color: eframe::egui::Color32::GRAY,
+                status: models::structs::LinkStatus::Pending,
+            });
+        let same = apply_link_choice(
+            &mut state,
+            Some(id.clone()),
+            4,
+            "new".into(),
+            "billing2".into(),
+        );
+        assert_eq!(same, id);
+        assert_eq!(state.linked_databases[0].database_name, "billing2");
+        assert!(!state.history.can_undo());
+    }
+
+    /// "Nothing to undo" bukan sukses: tampil sebagai toast info.
+    #[test]
+    fn notice_action_shows_info_toast() {
+        let mut t = crate::window_egui::Tabular::new();
+        t.toasts.clear_history();
+        crate::editor::create_new_tab(&mut t, "Diagram".into(), String::new());
+        let idx = t.active_tab_index;
+        let state = models::structs::DiagramState::default();
+        t.handle_diagram_action(
+            crate::diagram_view::DiagramAction::Notice("Nothing to undo".into()),
+            None,
+            None,
+            &state,
+            idx,
+        );
+        let rec = t
+            .toasts
+            .history()
+            .find(|r| r.message == "Nothing to undo")
+            .expect("toast recorded");
+        assert_eq!(rec.kind, crate::window_egui::notifications::ToastKind::Info);
+    }
 
     /// Reload skema menghapus riwayat undo: undo sesudahnya tidak boleh
     /// menghidupkan lagi kolom/tabel yang sudah di-drop.
