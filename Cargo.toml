@@ -133,7 +133,10 @@ reqwest = { version = "0.13", features = [
        "rustls",
        "stream",
        "blocking",
+       "cookies",
 ], default-features = false }
+# Jar cookie per koleksi HTTP (versi sama dengan yang dipakai reqwest).
+cookie_store = "0.22"
 semver = "1.0"
 flate2 = "1.1"
 tar = "0.4"
