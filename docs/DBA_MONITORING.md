@@ -11,9 +11,11 @@ Located in `src/dba_monitor.rs`, this panel provides live visibility into active
 ### Capabilities:
 - **Multi-Engine Polling**:
   - **PostgreSQL**: `pg_stat_activity` combined with `pg_locks`.
-  - **MySQL**: `information_schema.processlist` and `performance_schema.data_locks`.
-  - **SQL Server**: `sys.dm_exec_requests`, `sys.dm_exec_sessions`, and `sys.dm_tran_locks`.
-- **Lock Dependency Tree**: Displays visual parent-child hierarchies when a transaction is blocked waiting on another transaction holding an exclusive lock.
+  - **MySQL**: `information_schema.processlist`.
+  - **SQL Server**: `sys.dm_exec_requests` joined with `sys.dm_exec_sessions` (including `blocking_session_id`).
+  - **SQLite**: a single placeholder row for the local file (SQLite has no server sessions).
+- **Lock Dependency Tree**: Displays visual parent-child hierarchies when a transaction is blocked waiting on another transaction holding an exclusive lock. Built from `pg_locks` on PostgreSQL and from `blocking_session_id` on SQL Server.
+- **Not yet covered**: lock analysis for MySQL (`performance_schema.data_locks`) and lock details from `sys.dm_tran_locks` on SQL Server.
 - **1-Click Query Termination**:
   - PostgreSQL: Calls `pg_cancel_backend(pid)` or `pg_terminate_backend(pid)`.
   - MySQL: Calls `KILL <connection_id>` or `KILL QUERY <connection_id>`.
