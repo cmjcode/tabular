@@ -826,9 +826,51 @@ fn render_url_bar(
                 render_env_popover(ui, state, env_store, env_scope, toasts);
             });
 
+        // ── Tombol Variables di ujung kanan field ──
+        let vars_w = 30.0;
+        let vars_rect = egui::Rect::from_min_max(
+            egui::pos2(field_rect.right() - vars_w, field_rect.top()),
+            field_rect.max,
+        );
+        let vars_resp = ui
+            .interact(
+                vars_rect,
+                ui.id().with("http_vars_button"),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Variables");
+        if vars_resp.hovered() {
+            painter.rect_filled(
+                vars_rect.shrink(4.0),
+                4.0,
+                style::nav_raised(&ctx).gamma_multiply(0.6),
+            );
+        }
+        painter.text(
+            vars_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            egui_icons::icons::ICON_DATA_OBJECT.codepoint,
+            egui::FontId::proportional(15.0),
+            if state.session_vars.is_empty() {
+                muted
+            } else {
+                style::tone_color(&ctx, style::Tone::Info)
+            },
+        );
+        if std::mem::take(&mut state.open_vars_popover) {
+            egui::Popup::open_id(&ctx, egui::Popup::default_response_id(&vars_resp));
+        }
+        egui::Popup::menu(&vars_resp)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .width(VARS_POPOVER_WIDTH)
+            .show(|ui| {
+                render_vars_popover(ui, state);
+            });
+
         let url_rect = egui::Rect::from_min_max(
             egui::pos2(env_rect.right() + 10.0, field_rect.top()),
-            egui::pos2(field_rect.right() - 10.0, field_rect.bottom()),
+            egui::pos2(vars_rect.left() - 4.0, field_rect.bottom()),
         );
         // Pakai child UI agar kursor layout tidak mundur ke url_rect; `ui.put`
         // memajukan kursor dari url_rect.right sehingga tombol Send menimpa field.
@@ -997,7 +1039,7 @@ fn effective_resolved_url(state: &HttpClientState) -> String {
     let substituted = if state.env_vars.is_empty() {
         state.url.trim().to_string()
     } else {
-        crate::http_tests::substitute(state.url.trim(), &state.env_vars)
+        crate::http_tests::substitute_known(state.url.trim(), &state.env_vars)
     };
     match state.resolved_env.as_ref() {
         Some(res) => crate::http_env::apply_host_to_url(&substituted, &res.env.host),
@@ -1007,6 +1049,144 @@ fn effective_resolved_url(state: &HttpClientState) -> String {
 
 /// Lebar tetap popover environment API.
 const ENV_POPOVER_WIDTH: f32 = 410.0;
+const VARS_POPOVER_WIDTH: f32 = 360.0;
+
+/// Popover Variables: variabel sesi collection ini, environment project, dan
+/// variabel dinamis. Klik nama menyalin `{{nama}}`; nilai rahasia tersamar.
+/// Perubahan ditulis lewat `pending_vars_clear`/`pending_vars_remove` dan
+/// diproses pemanggil yang memegang `Tabular::http_runtime_vars`.
+fn render_vars_popover(ui: &mut egui::Ui, state: &mut HttpClientState) {
+    use crate::window_egui::style::{self, Tone, tokens};
+    use egui_icons::icons as ic;
+
+    let muted = style::tone_color(ui.ctx(), Tone::Muted);
+    ui.set_width(VARS_POPOVER_WIDTH);
+    let name_button = |ui: &mut egui::Ui, name: &str| {
+        let text = format!("{{{{{name}}}}}");
+        let resp = ui
+            .add(
+                egui::Button::new(
+                    egui::RichText::new(&text)
+                        .family(egui::FontFamily::Monospace)
+                        .size(tokens::TEXT_SMALL),
+                )
+                .frame(false),
+            )
+            .on_hover_text("Copy");
+        if resp.clicked() {
+            ui.ctx().copy_text(text);
+        }
+    };
+    let value_label = |ui: &mut egui::Ui, name: &str, value: &str| {
+        let shown = crate::http_tests::display_var_value(name, value);
+        let shown = crate::repo_scan::truncate_chars(&shown, 60);
+        ui.label(
+            egui::RichText::new(shown)
+                .size(tokens::TEXT_SMALL)
+                .color(muted),
+        );
+    };
+
+    egui::ScrollArea::vertical()
+        .id_salt("http_vars_popover")
+        .max_height(360.0)
+        .show(ui, |ui| {
+            style::section_header(
+                ui,
+                ic::ICON_DATA_OBJECT.codepoint,
+                "Session (this collection)",
+                Some("Saved by request scripts. Kept in memory until Tabular closes."),
+            );
+            if state.session_vars.is_empty() {
+                ui.label(
+                    egui::RichText::new("No session variables yet.")
+                        .size(tokens::TEXT_SMALL)
+                        .color(muted),
+                );
+            } else {
+                let mut remove = None;
+                egui::Grid::new("http_vars_session")
+                    .num_columns(3)
+                    .spacing([tokens::SPACE_SM, tokens::SPACE_XS])
+                    .show(ui, |ui| {
+                        for (name, value) in &state.session_vars {
+                            name_button(ui, name);
+                            value_label(ui, name, value);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(ic::ICON_DELETE.codepoint)
+                                            .size(tokens::TEXT_BODY),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_text("Remove this session variable")
+                                .clicked()
+                            {
+                                remove = Some(name.clone());
+                            }
+                            ui.end_row();
+                        }
+                    });
+                if let Some(name) = remove {
+                    state.session_vars.retain(|(n, _)| *n != name);
+                    state.pending_vars_remove.push(name);
+                }
+                if ui.small_button("Clear Session Variables").clicked() {
+                    state.session_vars.clear();
+                    state.pending_vars_clear = true;
+                }
+            }
+            ui.add_space(tokens::SPACE_MD);
+
+            style::section_header(
+                ui,
+                ic::ICON_DNS.codepoint,
+                "Environment",
+                Some("Project environment variables. Edit them in the project settings."),
+            );
+            if state.environment_vars.is_empty() {
+                ui.label(
+                    egui::RichText::new("No environment variables.")
+                        .size(tokens::TEXT_SMALL)
+                        .color(muted),
+                );
+            } else {
+                egui::Grid::new("http_vars_env")
+                    .num_columns(2)
+                    .spacing([tokens::SPACE_SM, tokens::SPACE_XS])
+                    .show(ui, |ui| {
+                        for (name, value) in &state.environment_vars {
+                            name_button(ui, name);
+                            value_label(ui, name, value);
+                            ui.end_row();
+                        }
+                    });
+            }
+            ui.add_space(tokens::SPACE_MD);
+
+            style::section_header(
+                ui,
+                ic::ICON_FUNCTIONS.codepoint,
+                "Dynamic",
+                Some("A fresh value on every send."),
+            );
+            egui::Grid::new("http_vars_dynamic")
+                .num_columns(2)
+                .spacing([tokens::SPACE_SM, tokens::SPACE_XS])
+                .show(ui, |ui| {
+                    for (name, desc) in crate::http_vars::DYNAMIC_VARS {
+                        name_button(ui, name);
+                        ui.label(
+                            egui::RichText::new(*desc)
+                                .size(tokens::TEXT_SMALL)
+                                .color(muted),
+                        );
+                        ui.end_row();
+                    }
+                });
+        });
+}
 
 /// Popover cepat untuk memilih & mengedit host environment (Folder / Workspace / Global).
 fn render_env_popover(

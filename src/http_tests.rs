@@ -685,6 +685,16 @@ pub fn remove_suite(id: &str) -> Result<(), String> {
 /// Nama dinamis (`$uuid`, `$timestamp`, ...) diisi nilai baru per kemunculan
 /// bila tidak ada variabel pengguna dengan nama yang sama.
 pub fn substitute(text: &str, vars: &HashMap<String, String>) -> String {
+    substitute_inner(text, vars, true)
+}
+
+/// Seperti [`substitute`], tetapi variabel dinamis dibiarkan apa adanya.
+/// Untuk pratinjau dan ekspor kode, supaya nilai tidak berubah tiap frame.
+pub fn substitute_known(text: &str, vars: &HashMap<String, String>) -> String {
+    substitute_inner(text, vars, false)
+}
+
+fn substitute_inner(text: &str, vars: &HashMap<String, String>, dynamic: bool) -> String {
     if !text.contains("{{") {
         return text.to_string();
     }
@@ -698,7 +708,10 @@ pub fn substitute(text: &str, vars: &HashMap<String, String>) -> String {
                 let name = after[..end].trim();
                 match vars.get(name) {
                     Some(v) => out.push_str(v),
-                    None => match crate::http_vars::dynamic_value(name) {
+                    None => match dynamic
+                        .then(|| crate::http_vars::dynamic_value(name))
+                        .flatten()
+                    {
                         Some(v) => out.push_str(&v),
                         None => out.push_str(&rest[start..start + 2 + end + 2]),
                     },
@@ -4098,6 +4111,12 @@ mod tests {
     fn dynamic_user_var_named_like_dynamic_wins() {
         let vars: HashMap<String, String> = [("$uuid".to_string(), "mine".to_string())].into();
         assert_eq!(substitute("{{$uuid}}", &vars), "mine");
+    }
+
+    #[test]
+    fn dynamic_left_alone_by_substitute_known() {
+        let vars: HashMap<String, String> = [("a".to_string(), "1".to_string())].into();
+        assert_eq!(substitute_known("{{a}}/{{$uuid}}", &vars), "1/{{$uuid}}");
     }
 
     #[test]

@@ -266,6 +266,21 @@ pub struct HttpClientState {
     /// `Tabular::http_runtime_vars` oleh pemanggil.
     #[serde(skip)]
     pub pending_vars: Vec<(String, String)>,
+    /// Diminta menghapus semua variabel sesi collection tab ini.
+    #[serde(skip)]
+    pub pending_vars_clear: bool,
+    /// Nama variabel sesi yang diminta dihapus satu per satu.
+    #[serde(skip)]
+    pub pending_vars_remove: Vec<String>,
+    /// Buka popover Variables pada frame berikutnya (perintah palette).
+    #[serde(skip)]
+    pub open_vars_popover: bool,
+    /// Salinan variabel sesi collection ini untuk popover; diisi tiap frame.
+    #[serde(skip)]
+    pub session_vars: Vec<(String, String)>,
+    /// Salinan variabel environment project (tanpa nilai sesi); diisi tiap frame.
+    #[serde(skip)]
+    pub environment_vars: Vec<(String, String)>,
 
     // ── Collection / Saved-request sidebar ───────────────────────────────────
     /// All imported/saved workspaces. Skipped from JSON (loaded separately).
@@ -374,6 +389,11 @@ impl Default for HttpClientState {
             open_cookie_jar: false,
             last_script: None,
             pending_vars: Vec::new(),
+            pending_vars_clear: false,
+            pending_vars_remove: Vec::new(),
+            open_vars_popover: false,
+            session_vars: Vec::new(),
+            environment_vars: Vec::new(),
             workspaces: Vec::new(),
             collection_panel: crate::http_collection::CollectionPanelState::default(),
             saved_request_id: None,

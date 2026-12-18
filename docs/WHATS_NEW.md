@@ -2,6 +2,18 @@
 
 ## 1.18.0
 
+### Variables and checks in the REST client
+
+- **Dynamic variables**: `{{$uuid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`,
+  `{{$randomInt}}`, `{{$randomEmail}}` and more get a fresh value on every send.
+- **Scripts tab**: set variables before sending, save values from the response
+  (`json:$.token`, `header:Location`, `cookie:session`) and add checks. The new
+  Checks tab of a response shows what passed and what failed.
+- **Session variables**: a saved value such as a login token is available to
+  every request in the same collection until Tabular closes. It is never written
+  to disk. See them with the Variables button in the URL bar or Tools > Show
+  HTTP Variables.
+
 ### HTTP client settings, cookies and timing
 
 - **Preferences > HTTP Client** (also Tools > HTTP Client Settings…): request

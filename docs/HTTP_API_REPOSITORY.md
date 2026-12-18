@@ -767,3 +767,61 @@ Save response body writes the raw bytes.
   file as both the certificate and the key (it is read once).
 - Connect and TLS times are measured together.
 - Suites do not use the cookie jar.
+
+## Variables and request scripts
+
+### Dynamic variables
+
+Any field of a request (URL, params, headers, body, auth) can use these
+placeholders. Each occurrence gets a fresh value when the request is sent; a
+variable of your own with the same name wins.
+
+| Placeholder | Value |
+|---|---|
+| `{{$uuid}}`, `{{$guid}}`, `{{$randomUUID}}` | Random UUID v4 |
+| `{{$timestamp}}` | Unix time in seconds |
+| `{{$timestampMs}}` | Unix time in milliseconds |
+| `{{$isoTimestamp}}` | Current UTC time, ISO 8601 (`2026-12-18T09:30:00.000Z`) |
+| `{{$randomInt}}` | Random integer 0-1000 |
+| `{{$randomString}}` | 16 random letters and digits |
+| `{{$randomEmail}}` | `user_<8 characters>@example.com` |
+
+### Scripts tab
+
+The **Scripts** tab of a request has three lists. They are saved with the
+request and synced with it.
+
+- **Before send**: set variables right before sending. The value is a template
+  (`{{$uuid}}`, `order-{{id}}`); later rows may use earlier ones, so one
+  `{{$uuid}}` can be reused across the whole request.
+- **Save from response**: store a value from the response as a variable, with
+  the same syntax as suite extracts: `json:$.token`, `header:Location`,
+  `cookie:session`, `status`, `body`.
+- **Checks**: the same checks as suite assertions. The **Checks** tab of the
+  response lists each check with its actual value and the variables that were
+  saved; its badge counts failures. A value that could not be found counts as a
+  failed check and keeps the old value of the variable.
+
+Nothing runs when the request fails (no response). There is no JavaScript
+engine; see ADR 0016.
+
+### Session variables
+
+Values from "Before send" and "Save from response" become **session variables**
+of the request's collection (requests outside a collection share one more set).
+Every request in that collection can use them, for example a login request that
+saves `token` from `json:$.token`, then `Bearer {{token}}` in the other requests.
+A session variable overrides a project environment variable with the same name.
+
+Session variables live in memory only: they are never written to disk, the
+session file or sync, and never sent to the AI. They are gone when Tabular
+closes; put fixed values in the project environment instead.
+
+The **Variables** button in the URL bar (also **Tools > Show HTTP Variables**)
+lists the session, environment and dynamic variables; click a name to copy
+`{{name}}`. Values with names such as `token` or `password` are masked. Remove a
+single session variable there, or clear them all with **Clear Session
+Variables** (also **Tools > Clear HTTP Session Variables**).
+
+Integration-test suites ignore request scripts. A step keeps its own extracts
+and checks, so a request copied into a suite does not run its script twice.

@@ -199,11 +199,11 @@ Gelombang 2 sampai 6 saling bebas dan bisa dikerjakan paralel di worktree terpis
 1. Pengaturan klien: timeout (bawaan 30 dtk), proxy, redirect, verifikasi TLS per host, sertifikat klien; cookie jar per workspace dengan tab Cookies. *Selesai (Wave 2A): `http_client_config.rs`, `http_cookies.rs`, `http_timing.rs`, Preferences › HTTP Client, tab Cookies, jendela Cookie Jar; rincian waktu dari butir 5 juga selesai.*
 2. OpenAPI 3 / Swagger 2: impor menjadi koleksi, ekspor koleksi, sinkron ulang saat spec berubah. Impor Insomnia dan HAR; ekspor Postman v2.1.
 3. OAuth 2.0 authorization code + PKCE dengan callback loopback, refresh otomatis; JWT RS256/ES256.
-4. Variabel dinamis dan ekstraksi variabel dari response di klien ad-hoc (pakai ulang `Extract` milik suite).
+4. Variabel dinamis dan ekstraksi variabel dari response di klien ad-hoc (pakai ulang `Extract` milik suite). *Selesai (Wave 2B): `http_vars.rs` (variabel dinamis), tab Scripts › Save from response, variabel sesi per collection (`http_script::RuntimeVars`), popover Variables.*
 5. Response: riwayat per request, diff dua response, preview HTML dan gambar, folding JSON, rincian waktu (DNS, connect, TLS, TTFB).
 6. Editor GraphQL (query + variables, introspeksi skema, autocomplete).
 7. WebSocket dan SSE sebagai jenis request; gRPC dengan reflection menyusul sebagai plan sendiri.
-8. Skrip pre/post-request. Keputusan terbuka: engine JS tersemat (QuickJS via `rquickjs`) memberi kompatibilitas pola Postman; alternatifnya langkah deklaratif tanpa engine. Rekomendasi: deklaratif dulu (set variabel, ekstrak, assert), skrip JS hanya bila pemakai memintanya.
+8. Skrip pre/post-request. Keputusan terbuka: engine JS tersemat (QuickJS via `rquickjs`) memberi kompatibilitas pola Postman; alternatifnya langkah deklaratif tanpa engine. Rekomendasi: deklaratif dulu (set variabel, ekstrak, assert), skrip JS hanya bila pemakai memintanya. *Selesai secara deklaratif (Wave 2B): `http_script.rs` (before send, extract, checks), tab Scripts dan tab respons Checks; tanpa engine JS, lihat ADR 0016.*
 9. Code export untuk semua jenis auth.
 
 ### 3.3 Gelombang 3: SQL

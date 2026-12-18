@@ -1576,7 +1576,7 @@ impl Tabular {
         };
 
         // Variabel environment project dan scope host environment untuk tab HTTP aktif.
-        let (http_env_vars, http_env_scope, http_vars_scope) = {
+        let (http_env_vars, http_env_scope, http_vars_scope, http_env_only) = {
             let (ws_id, folder_id) = self
                 .query_tabs
                 .get(idx)
@@ -1587,6 +1587,9 @@ impl Tabular {
                 crate::window_egui::project_ui::http_vars_for_workspace(self, ws_id.as_deref());
             // Variabel sesi collection ini menimpa environment project.
             let vars_scope = crate::http_script::scope_key(ws_id.as_deref());
+            let mut env_only: Vec<(String, String)> =
+                vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            env_only.sort();
             let vars = self.http_runtime_vars.merged(&vars_scope, &vars);
             let ws = ws_id
                 .as_deref()
@@ -1600,7 +1603,7 @@ impl Tabular {
                 workspace_name: ws.map(|w| w.name.clone()),
                 folder_chain,
             };
-            (vars, scope, vars_scope)
+            (vars, scope, vars_scope, env_only)
         };
 
         // Check for HTTP client tab
@@ -1615,6 +1618,8 @@ impl Tabular {
             let mut open_jar = None;
             if let Some(state) = &mut tab.http_client_state {
                 state.env_vars = http_env_vars;
+                state.environment_vars = http_env_only;
+                state.session_vars = self.http_runtime_vars.vars(&http_vars_scope);
                 workspaces_saved = crate::http_client::render_http_client(
                     ui,
                     state,
@@ -1626,6 +1631,12 @@ impl Tabular {
                     &self.yaak_workspaces,
                     &self.http_net,
                 );
+                if std::mem::take(&mut state.pending_vars_clear) {
+                    self.http_runtime_vars.clear(&http_vars_scope);
+                }
+                for name in std::mem::take(&mut state.pending_vars_remove) {
+                    self.http_runtime_vars.remove(&http_vars_scope, &name);
+                }
                 let new_vars = std::mem::take(&mut state.pending_vars);
                 self.http_runtime_vars.apply(&http_vars_scope, &new_vars);
                 if std::mem::take(&mut state.open_cookie_jar) {

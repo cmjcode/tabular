@@ -178,6 +178,13 @@ impl RuntimeVars {
         out
     }
 
+    /// Hapus satu variabel sesi.
+    pub fn remove(&mut self, scope: &str, name: &str) {
+        if let Some(map) = self.by_scope.get_mut(scope) {
+            map.remove(name);
+        }
+    }
+
     /// Hapus semua variabel sesi satu scope.
     pub fn clear(&mut self, scope: &str) {
         self.by_scope.remove(scope);
@@ -269,6 +276,8 @@ mod tests {
                 ("b".to_string(), "2".to_string())
             ]
         );
+        rv.remove("A", "a");
+        assert_eq!(rv.vars("A"), vec![("b".to_string(), "2".to_string())]);
         rv.clear("A");
         assert!(rv.vars("A").is_empty());
         assert_eq!(rv.vars("B").len(), 1);

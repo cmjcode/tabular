@@ -155,6 +155,8 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Send HTTP Request", "HTTP: Send Request", None),
         Item("HTTP Client Settings…", "HTTP: Client Settings", None),
         Item("Manage Cookies…", "HTTP: Manage Cookies", None),
+        Item("Show HTTP Variables", "HTTP: Show Variables", None),
+        Item("Clear HTTP Session Variables", "HTTP: Clear Session Variables", None),
         Separator,
         Item("Install 'tabular' Command in PATH", "Shell Command: Install 'tabular' Command in PATH", None),
         Item("Uninstall 'tabular' Command from PATH", "Shell Command: Uninstall 'tabular' Command from PATH", None),
@@ -372,6 +374,14 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "HTTP: Manage Cookies",
         "View and delete the cookies stored for each HTTP collection",
+    ),
+    (
+        "HTTP: Show Variables",
+        "Show session, environment and dynamic variables of the active HTTP tab",
+    ),
+    (
+        "HTTP: Clear Session Variables",
+        "Forget the session variables of the active HTTP tab's collection",
     ),
     (
         "Tests: Run Suite",
@@ -811,6 +821,32 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "HTTP: Manage Cookies" => {
             super::http_cookies_ui::open(t, None);
         }
+        "HTTP: Show Variables" => {
+            let idx = super::split_view::focused_tab_index(t);
+            match t
+                .query_tabs
+                .get_mut(idx)
+                .and_then(|tab| tab.http_client_state.as_mut())
+            {
+                Some(state) => state.open_vars_popover = true,
+                None => t.toasts.error("Open an HTTP request tab first"),
+            }
+        }
+        "HTTP: Clear Session Variables" => {
+            let idx = super::split_view::focused_tab_index(t);
+            let scope = t
+                .query_tabs
+                .get(idx)
+                .and_then(|tab| tab.http_client_state.as_ref())
+                .map(|s| crate::http_script::scope_key(s.saved_workspace_id.as_deref()));
+            match scope {
+                Some(scope) => {
+                    t.http_runtime_vars.clear(&scope);
+                    t.toasts.success("Session variables cleared");
+                }
+                None => t.toasts.error("Open an HTTP request tab first"),
+            }
+        }
         "HTTP: Client Settings" => {
             t.settings_active_pref_tab = super::PrefTab::HttpClient;
             t.show_settings_window = true;
@@ -1070,7 +1106,50 @@ mod tests {
         assert!(loading(&t, right));
     }
 
+    #[test]
+    fn show_variables_command_needs_http_tab() {
+        use crate::window_egui::split_view::tests::{Kind, add, fresh};
+        let mut t = fresh();
+        assert!(run_extra_command(&mut t, "HTTP: Show Variables"));
+        assert!(
+            t.toasts
+                .messages()
+                .contains(&"Open an HTTP request tab first"),
+            "{:?}",
+            t.toasts.messages()
+        );
+        let idx = add(&mut t, Kind::Http);
+        crate::editor::switch_to_tab(&mut t, idx);
+        assert!(run_extra_command(&mut t, "HTTP: Show Variables"));
+        assert!(
+            t.query_tabs[idx]
+                .http_client_state
+                .as_ref()
+                .is_some_and(|s| s.open_vars_popover)
+        );
+    }
+
+    #[test]
+    fn clear_session_variables_command_clears_scope() {
+        use crate::http_script::{LOOSE_SCOPE, scope_key};
+        use crate::window_egui::split_view::tests::{Kind, add, fresh};
+        let mut t = fresh();
+        let idx = add(&mut t, Kind::Http);
+        crate::editor::switch_to_tab(&mut t, idx);
+        if let Some(s) = t.query_tabs[idx].http_client_state.as_mut() {
+            s.saved_workspace_id = Some("ws1".into());
+        }
+        let kv = [("tok".to_string(), "x".to_string())];
+        t.http_runtime_vars.apply("ws1", &kv);
+        t.http_runtime_vars.apply(LOOSE_SCOPE, &kv);
+        assert!(run_extra_command(&mut t, "HTTP: Clear Session Variables"));
+        assert!(t.http_runtime_vars.vars(&scope_key(Some("ws1"))).is_empty());
+        assert_eq!(t.http_runtime_vars.vars(LOOSE_SCOPE).len(), 1);
+    }
+
     const NEW_COMMANDS: &[&str] = &[
+        "HTTP: Show Variables",
+        "HTTP: Clear Session Variables",
         "HTTP: Client Settings",
         "HTTP: Manage Cookies",
         "Git: Fetch",
