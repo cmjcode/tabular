@@ -5,5 +5,7 @@
 //! Headless: tidak pernah memakai `window_egui`.
 
 pub mod files;
+pub mod history;
 
 pub use files::{MIGRATIONS_DIR, MigrationError, MigrationFile, migrations_root};
+pub use history::{AppliedRow, HISTORY_TABLE};
