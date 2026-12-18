@@ -9,6 +9,7 @@ pub mod codec;
 pub mod hash;
 pub mod ids;
 pub mod jwt;
+pub mod time;
 
 /// Batas ukuran input setiap alat (1 MiB) supaya kerja di thread UI tetap singkat.
 pub const MAX_INPUT_BYTES: usize = 1_048_576;
