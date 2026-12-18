@@ -429,6 +429,10 @@ fn wave_1e_icons_have_real_glyphs() {
         ("ALERT_CIRCLE", ICON_ALERT_CIRCLE),
         ("ALERT", ICON_ALERT),
         ("INFORMATION_OUTLINE", ICON_INFORMATION_OUTLINE),
+        // Split view.
+        ("VERTICAL_SPLIT", ICON_VERTICAL_SPLIT),
+        ("SWAP_HORIZ", ICON_SWAP_HORIZ),
+        ("CHAT_BUBBLE_OUTLINE", ICON_CHAT_BUBBLE_OUTLINE),
     ];
     let missing: Vec<&str> = icons
         .iter()

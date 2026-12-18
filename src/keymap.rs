@@ -39,6 +39,8 @@ pub enum Action {
     OpenSettings,
     ShowShortcuts,
     Quit,
+    ToggleSplit,
+    FocusOtherPane,
 }
 
 /// Deskripsi statis sebuah aksi.
@@ -84,6 +86,8 @@ pub const ACTIONS: &[ActionSpec] = &[
     ActionSpec { action: Action::OpenSettings, id: "open_settings", label: "Open settings", category: "Application", defaults: &["Cmd+Comma"] },
     ActionSpec { action: Action::ShowShortcuts, id: "show_shortcuts", label: "Keyboard shortcuts", category: "Application", defaults: &["F1", "Cmd+Shift+Questionmark", "Cmd+Shift+Slash"] },
     ActionSpec { action: Action::Quit, id: "quit", label: "Quit Tabular", category: "Application", defaults: &["Cmd+Q"] },
+    ActionSpec { action: Action::ToggleSplit, id: "toggle_split", label: "Split right / close split", category: "View", defaults: &["Cmd+Backslash"] },
+    ActionSpec { action: Action::FocusOtherPane, id: "focus_other_pane", label: "Focus other pane", category: "View", defaults: &["Cmd+Alt+Backslash"] },
 ];
 
 /// Shortcut editor yang ditangani langsung oleh editor (belum lewat keymap).

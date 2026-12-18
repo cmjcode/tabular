@@ -78,6 +78,11 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Previous Tab", "Tabs: Previous Tab", Some(Action::PrevTab)),
         Item("Switch to Last Used Tab", "Tabs: Switch to Last Used Tab", None),
         Separator,
+        Item("Split Right", "View: Split Right", Some(Action::ToggleSplit)),
+        Item("Close Split", "View: Close Split", None),
+        Item("Focus Other Pane", "View: Focus Other Pane", Some(Action::FocusOtherPane)),
+        Item("Swap Panes", "View: Swap Panes", None),
+        Separator,
         Item("Refresh", "View: Refresh", Some(Action::Refresh)),
         Item("Color Theme…", "Preferences: Color Theme", None),
         Item("Match System Appearance", "View: Match System Appearance", None),
@@ -185,6 +190,19 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
         "Tabs: Switch to Last Used Tab",
         "Go back to the previously active tab (Ctrl+Tab)",
     ),
+    (
+        "View: Split Right",
+        "Show an HTTP, diagram, Git, test, audit or file tab beside the active one",
+    ),
+    (
+        "View: Close Split",
+        "Close the right pane (its tab stays open)",
+    ),
+    (
+        "View: Focus Other Pane",
+        "Move keyboard focus to the other pane",
+    ),
+    ("View: Swap Panes", "Swap the tabs of the two panes"),
     (
         "Database: Import from DBeaver",
         "Add connections from DBeaver's data-sources.json (passwords are not imported)",
@@ -664,6 +682,17 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "Tabs: Next Tab" => crate::editor::cycle_tab(t, true),
         "Tabs: Previous Tab" => crate::editor::cycle_tab(t, false),
         "Tabs: Switch to Last Used Tab" => crate::editor::switch_to_previous_tab(t),
+        "View: Split Right" => super::split_view::split_right(t),
+        "View: Close Split" => super::split_view::close_split(t),
+        "View: Focus Other Pane" => super::split_view::focus_other_pane(t),
+        "View: Swap Panes" => {
+            if t.split.is_none() {
+                t.toasts.info("There is no split view to swap");
+            } else if !super::split_view::swap_panes(t) {
+                t.toasts
+                    .error("The SQL editor can only be shown in the main pane");
+            }
+        }
         "Database: Import from DBeaver" => {
             #[cfg(not(target_os = "ios"))]
             t.import_dbeaver_connections();
@@ -926,6 +955,42 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_commands_are_handled() {
+        for key in [
+            "View: Split Right",
+            "View: Close Split",
+            "View: Focus Other Pane",
+            "View: Swap Panes",
+        ] {
+            assert!(run_extra_command(&mut Tabular::new(), key), "{key}");
+            assert!(
+                MENUS.iter().any(|(_, items)| items
+                    .iter()
+                    .any(|i| matches!(i, Item(_, k, _) if *k == key))),
+                "{key} missing from the menu bar"
+            );
+        }
+    }
+
+    #[test]
+    fn split_right_moves_capable_active_tab_right() {
+        use crate::window_egui::split_view::tests::{Kind, add, fresh};
+        let mut t = fresh();
+        let sql = add(&mut t, Kind::Sql);
+        let http = add(&mut t, Kind::Http);
+        let (sql_id, http_id) = (t.query_tabs[sql].id, t.query_tabs[http].id);
+        assert_eq!(t.active_tab_index, http);
+        assert!(run_extra_command(&mut t, "View: Split Right"));
+        assert_eq!(t.query_tabs[t.active_tab_index].id, sql_id);
+        let split = t.split.clone().expect("split opened");
+        assert_eq!(split.secondary_tab_id, http_id);
+        assert_eq!(
+            split.focus,
+            crate::window_egui::split_view::SplitPane::Secondary
+        );
+    }
 
     #[test]
     fn send_request_targets_focused_http_tab() {

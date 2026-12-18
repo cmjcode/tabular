@@ -418,6 +418,74 @@ fn render_secondary_pane(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     }
 }
 
+/// Perintah "View: Split Right": pilih tab untuk panel kanan. Bila sudah
+/// split, tab panel kanan diganti.
+pub(crate) fn split_right(t: &mut Tabular) {
+    let ratio = t.split.as_ref().map_or(DEFAULT_RATIO, |s| s.ratio);
+    let current = t.split.as_ref().map(|s| s.secondary_tab_id);
+    // Tab panel kanan sekarang tidak dipilih lagi sebagai target.
+    let tabs: Vec<QueryTab> = t
+        .query_tabs
+        .iter()
+        .filter(|q| Some(q.id) != current)
+        .cloned()
+        .collect();
+    let active_id = t.query_tabs.get(t.active_tab_index).map(|q| q.id);
+    let active = tabs
+        .iter()
+        .position(|q| Some(q.id) == active_id)
+        .unwrap_or(0);
+    match pick_split_target(&tabs, active, t.previous_tab_id) {
+        Ok(pick) => {
+            if let Some(i) = pick.switch_primary_to {
+                let target = tabs[i].id;
+                t.split = None;
+                if let Some(idx) = t.query_tabs.iter().position(|q| q.id == target) {
+                    crate::editor::switch_to_tab(t, idx);
+                }
+            }
+            t.split = Some(SplitView {
+                secondary_tab_id: pick.secondary_id,
+                focus: SplitPane::Secondary,
+                ratio,
+            });
+        }
+        Err(msg) => t.toasts.error(msg),
+    }
+}
+
+/// Menu tab "Open to the Side": tab `tab_id` tampil di panel kanan.
+pub(crate) fn open_to_side(t: &mut Tabular, tab_id: usize) {
+    let ratio = t.split.as_ref().map_or(DEFAULT_RATIO, |s| s.ratio);
+    t.split = Some(SplitView {
+        secondary_tab_id: tab_id,
+        focus: SplitPane::Secondary,
+        ratio,
+    });
+    prune(t);
+}
+
+/// Perintah "View: Close Split": tab panel kanan tetap terbuka.
+pub(crate) fn close_split(t: &mut Tabular) {
+    if t.split.take().is_none() {
+        t.toasts.info("There is no split view to close");
+    }
+}
+
+/// Perintah "View: Focus Other Pane".
+pub(crate) fn focus_other_pane(t: &mut Tabular) {
+    prune(t);
+    match t.split.as_mut() {
+        Some(s) => {
+            s.focus = match s.focus {
+                SplitPane::Primary => SplitPane::Secondary,
+                SplitPane::Secondary => SplitPane::Primary,
+            }
+        }
+        None => t.toasts.error("There is no split view to focus"),
+    }
+}
+
 /// Tukar isi panel: tab aktif (harus pane-capable) pindah ke kanan dan tab
 /// kanan menjadi tab aktif. False bila tidak bisa.
 pub(crate) fn swap_panes(t: &mut Tabular) -> bool {

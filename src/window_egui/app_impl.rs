@@ -2865,6 +2865,12 @@ impl Tabular {
                                         let mut to_move = None;
                                         let mut to_close_others = None;
                                         let mut to_close_right = None;
+                                        // Split view: tab panel kanan dan aksi tab terkait.
+                                        let split_secondary_id = crate::window_egui::split_view::secondary_index(self)
+                                            .map(|i| self.query_tabs[i].id);
+                                        let mut to_focus_secondary = false;
+                                        let mut to_open_side: Option<usize> = None;
+                                        let mut to_close_split = false;
 
                                         if self.last_active_tab_index != Some(self.active_tab_index) {
                                             self.scroll_to_active_tab = true;
@@ -3176,7 +3182,35 @@ impl Tabular {
                                             // Context menu on tab
                                             let tab_is_pinned = tab.is_pinned;
                                             let cur_tabs_len = self.query_tabs.len();
+                                            let is_secondary = split_secondary_id == Some(tab.id);
+                                            let can_open_side = !active
+                                                && !is_secondary
+                                                && crate::window_egui::split_view::pane_capable(tab);
+                                            let tab_resp = if is_secondary {
+                                                let accent = crate::window_egui::style::theme_accent(ui.ctx()).gamma_multiply(0.5);
+                                                ui.painter().hline(
+                                                    tab_resp.rect.x_range(),
+                                                    tab_resp.rect.bottom() - 1.0,
+                                                    egui::Stroke::new(2.0, accent),
+                                                );
+                                                tab_resp.on_hover_text("Shown in the right pane")
+                                            } else {
+                                                tab_resp
+                                            };
                                             tab_resp.context_menu(|ui| {
+                                                if can_open_side
+                                                    && ui.button(format!("{} Open to the Side", egui_icons::icons::ICON_VERTICAL_SPLIT.codepoint)).clicked()
+                                                {
+                                                    to_open_side = Some(tab.id);
+                                                    ui.close();
+                                                }
+                                                if is_secondary && ui.button(format!("{} Close Split", egui_icons::icons::ICON_CLOSE.codepoint)).clicked() {
+                                                    to_close_split = true;
+                                                    ui.close();
+                                                }
+                                                if can_open_side || is_secondary {
+                                                    ui.separator();
+                                                }
                                                 if tab_is_pinned {
                                                     if ui.button(format!("{} Unpin Tab", egui_icons::icons::ICON_PUSH_PIN.codepoint)).clicked() {
                                                         eprintln!("[TabPin] Context menu 'Unpin Tab' clicked: tab #{} ('{}')", i, tab.title);
@@ -3231,7 +3265,10 @@ impl Tabular {
                                                 && !pointer_over_button
                                                 && self.dragged_tab_index.is_none()
                                             {
-                                                if !active {
+                                                if is_secondary {
+                                                    // Klik tab panel kanan hanya memindahkan fokus.
+                                                    to_focus_secondary = true;
+                                                } else if !active {
                                                     log::debug!("[TabAction] Tab #{} ('{}') clicked -> switching active tab from {} to {}", i, tab.title, self.active_tab_index, i);
                                                     to_switch = Some(i);
                                                 } else {
@@ -3509,6 +3546,18 @@ impl Tabular {
                                         if let Some(i) = to_close_right {
                                             log::debug!("[TabAction] Executing close_tabs_to_the_right from index {}", i);
                                             crate::session_restore::request_close_tabs_to_the_right(self, i);
+                                            any_tab_action = true;
+                                        }
+                                        if to_focus_secondary && let Some(s) = self.split.as_mut() {
+                                            s.focus = crate::window_egui::split_view::SplitPane::Secondary;
+                                            any_tab_action = true;
+                                        }
+                                        if let Some(id) = to_open_side {
+                                            crate::window_egui::split_view::open_to_side(self, id);
+                                            any_tab_action = true;
+                                        }
+                                        if to_close_split {
+                                            self.split = None;
                                             any_tab_action = true;
                                         }
                                         if let Some(i) = to_switch {
@@ -4931,6 +4980,16 @@ impl App for Tabular {
             }
             if consume(ctx, &self.keymap, Action::ReopenClosedTab) {
                 editor::reopen_closed_tab(self);
+            }
+            if !overlay_open && consume(ctx, &self.keymap, Action::ToggleSplit) {
+                if self.split.is_some() {
+                    self.split = None;
+                } else {
+                    crate::window_egui::split_view::split_right(self);
+                }
+            }
+            if !overlay_open && consume(ctx, &self.keymap, Action::FocusOtherPane) {
+                crate::window_egui::split_view::focus_other_pane(self);
             }
             if !overlay_open && consume(ctx, &self.keymap, Action::NextTab) {
                 editor::cycle_tab(self, true);
