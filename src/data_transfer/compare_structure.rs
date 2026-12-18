@@ -112,7 +112,7 @@ fn col_matches(src_name: &str, dst_name: &str, case_insensitive: bool) -> bool {
 }
 
 /// Bandingkan tipe kolom sumber dan target.
-fn types_match(
+pub(crate) fn types_match(
     src_type: &str,
     dst_type: &str,
     src_db: &DatabaseType,

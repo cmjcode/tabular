@@ -4,6 +4,7 @@
 //! Lihat `docs/DATA_TRANSFER.md` bagian "Schema Compare".
 
 pub mod catalog_sql;
+pub mod diff;
 pub mod fetch;
 pub mod model;
 
