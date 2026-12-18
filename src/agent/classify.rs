@@ -508,6 +508,17 @@ pub fn classify_redis_command(command_line: &str) -> StatementKind {
     }
 }
 
+/// Satu perintah MongoDB JSON (format editor, lihat
+/// `data_transfer::mongo_source::parse_mongo_command`). Teks yang tidak
+/// terbaca = `Unknown` (fail closed).
+pub fn classify_mongo_command(text: &str) -> StatementKind {
+    match crate::data_transfer::mongo_source::parse_mongo_command(text) {
+        Ok(cmd) if cmd.is_write() => StatementKind::Write,
+        Ok(_) => StatementKind::Read,
+        Err(_) => StatementKind::Unknown,
+    }
+}
+
 /// Klasifikasikan teks query sesuai jenis koneksi. Untuk SQL, teks bisa berisi
 /// beberapa statement; hasilnya per statement.
 pub fn classify_query(db_type: &DatabaseType, text: &str) -> Vec<(String, StatementKind)> {
@@ -518,7 +529,10 @@ pub fn classify_query(db_type: &DatabaseType, text: &str) -> Vec<(String, Statem
             .filter(|l| !l.is_empty())
             .map(|l| (l.to_string(), classify_redis_command(l)))
             .collect(),
-        DatabaseType::MongoDB | DatabaseType::ApiHttp => {
+        DatabaseType::MongoDB => {
+            vec![(text.trim().to_string(), classify_mongo_command(text))]
+        }
+        DatabaseType::ApiHttp => {
             vec![(text.trim().to_string(), StatementKind::Unknown)]
         }
         // Engine plugin non-SQL tidak bisa diklasifikasi: fail closed.
@@ -729,6 +743,66 @@ mod tests {
         assert_eq!(
             classify_sql_statement("SELECT 'pg_terminate_backend' AS name"),
             StatementKind::Read
+        );
+    }
+}
+
+#[cfg(test)]
+mod mongo_tests {
+    use super::*;
+
+    #[test]
+    fn mongo_find_is_read() {
+        for text in [
+            r#"{"collection":"orders","filter":{"status":"open"}}"#,
+            r#"{"op":"count","collection":"orders"}"#,
+            r#"{"op":"distinct","collection":"orders","key":"status"}"#,
+            r#"{"collection":"orders","pipeline":[{"$match":{}}]}"#,
+        ] {
+            assert_eq!(classify_mongo_command(text), StatementKind::Read, "{text}");
+        }
+        assert!(is_read_only(
+            &DatabaseType::MongoDB,
+            r#"{"collection":"orders"}"#
+        ));
+    }
+
+    #[test]
+    fn mongo_writes_are_write() {
+        for text in [
+            r#"{"op":"insertOne","collection":"o","document":{"a":1}}"#,
+            r#"{"op":"insertMany","collection":"o","documents":[{"a":1}]}"#,
+            r#"{"op":"updateOne","collection":"o","filter":{"a":1},"update":{"$set":{"a":2}}}"#,
+            r#"{"op":"replaceOne","collection":"o","filter":{"a":1},"replacement":{"a":2}}"#,
+            r#"{"op":"deleteMany","collection":"o","filter":{"a":1}}"#,
+        ] {
+            assert_eq!(classify_mongo_command(text), StatementKind::Write, "{text}");
+        }
+    }
+
+    #[test]
+    fn aggregate_with_out_is_write() {
+        let text = r#"{"collection":"o","pipeline":[{"$match":{}},{"$out":"copy"}]}"#;
+        assert_eq!(classify_mongo_command(text), StatementKind::Write);
+        assert_eq!(
+            classify_query(&DatabaseType::MongoDB, text),
+            vec![(text.to_string(), StatementKind::Write)]
+        );
+    }
+
+    #[test]
+    fn invalid_mongo_text_is_unknown() {
+        assert_eq!(
+            classify_mongo_command("db.users.find({})"),
+            StatementKind::Unknown
+        );
+        assert_eq!(
+            classify_mongo_command(r#"{"op":"drop","collection":"o"}"#),
+            StatementKind::Unknown
+        );
+        assert_eq!(
+            classify_query(&DatabaseType::ApiHttp, r#"{"collection":"o"}"#)[0].1,
+            StatementKind::Unknown
         );
     }
 }

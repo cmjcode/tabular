@@ -143,6 +143,21 @@ pub fn assess(db: &DatabaseType, sql: &str, mode: SafetyMode) -> Verdict {
         };
     }
 
+    // Padanan "UPDATE/DELETE tanpa WHERE" di MongoDB: filter `{}`.
+    if matches!(db, DatabaseType::MongoDB)
+        && let Ok(cmd) = crate::data_transfer::mongo_source::parse_mongo_command(sql)
+        && cmd.has_empty_filter()
+    {
+        return Verdict::Confirm {
+            title: "Write to every document".to_string(),
+            reason: format!(
+                "{} on {} has an empty filter and affects every document",
+                cmd.op_name(),
+                cmd.collection()
+            ),
+        };
+    }
+
     // Redis/MongoDB tidak punya UPDATE/DELETE SQL; safety_guard hanya untuk SQL.
     let is_sql = !matches!(db, DatabaseType::Redis | DatabaseType::MongoDB);
     if is_sql && let Some(report) = crate::safety_guard::analyze_safety(sql) {
@@ -337,6 +352,61 @@ mod tests {
         assert!(matches!(
             assess(&PG, "SELECT pg_terminate_backend(42)", SafetyMode::ReadOnly),
             Verdict::Block { .. }
+        ));
+    }
+
+    const MONGO: DatabaseType = DatabaseType::MongoDB;
+
+    #[test]
+    fn read_only_blocks_mongo_writes_but_allows_find() {
+        assert_eq!(
+            assess(
+                &MONGO,
+                r#"{"collection":"orders","filter":{}}"#,
+                SafetyMode::ReadOnly
+            ),
+            Verdict::Allow
+        );
+        for text in [
+            r#"{"op":"deleteOne","collection":"orders","filter":{"_id":1}}"#,
+            r#"{"op":"deleteMany","collection":"orders","filter":{}}"#,
+            r#"{"collection":"orders","pipeline":[{"$merge":{"into":"x"}}]}"#,
+        ] {
+            let v = assess(&MONGO, text, SafetyMode::ReadOnly);
+            assert!(matches!(v, Verdict::Block { .. }), "{text}: {v:?}");
+        }
+    }
+
+    #[test]
+    fn empty_filter_delete_needs_confirmation() {
+        let text = r#"{"op":"deleteMany","collection":"orders","filter":{}}"#;
+        for mode in [SafetyMode::Standard, SafetyMode::ConfirmWrites] {
+            match assess(&MONGO, text, mode) {
+                Verdict::Confirm { title, reason } => {
+                    assert_eq!(title, "Write to every document");
+                    assert_eq!(
+                        reason,
+                        "deleteMany on orders has an empty filter and affects every document"
+                    );
+                }
+                other => panic!("{mode:?}: {other:?}"),
+            }
+        }
+        let update =
+            r#"{"op":"updateMany","collection":"orders","filter":{},"update":{"$set":{"a":1}}}"#;
+        assert!(matches!(
+            assess(&MONGO, update, SafetyMode::Standard),
+            Verdict::Confirm { .. }
+        ));
+    }
+
+    #[test]
+    fn filtered_delete_in_standard_is_allowed() {
+        let text = r#"{"op":"deleteMany","collection":"orders","filter":{"status":"old"}}"#;
+        assert_eq!(assess(&MONGO, text, SafetyMode::Standard), Verdict::Allow);
+        assert!(matches!(
+            assess(&MONGO, text, SafetyMode::ConfirmWrites),
+            Verdict::Confirm { .. }
         ));
     }
 
