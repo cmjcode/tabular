@@ -29,6 +29,7 @@ pub mod device_profile;
 pub mod diagnostics_jobs;
 pub mod diagnostics_ui;
 pub mod diagram;
+pub(crate) mod diagram_command_route;
 pub mod diagram_db_sync;
 pub mod diagram_flow_jobs;
 pub(crate) mod diagram_merge_dialog;
