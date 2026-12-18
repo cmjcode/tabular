@@ -679,7 +679,8 @@ file and check the preview. In the suite file:
   row's cleanup; Abort stops at once and lists the data left behind with the
   row number.
 - CSV needs a header row; a UTF-8 BOM is ignored and quoted fields may contain
-  commas. A row with a different number of fields fails with its line number.
+  commas. A header with more `;` than `,` (European Excel export) is read as
+  semicolon-separated. A row with a different number of fields fails with its line number.
   JSON must be an array of objects; numbers and booleans become their text,
   `null` becomes an empty value, nested objects become compact JSON.
 - Column names use letters, digits, `_`, `.` and `-` and do not start with a
@@ -687,9 +688,11 @@ file and check the preview. In the suite file:
 - Limits: 1000 rows and 10 MB. In the app the file path must be absolute.
 - Results, reports and saved runs carry the row number (the JUnit test name
   gets ` [#2]`, the Markdown and HTML step tables an Iteration column), never
-  the row values. Values of columns with secret-looking names (`password`,
-  `token`, `secret`, …) are replaced by `{{column}}` wherever a response echoes
-  them. AI prompts list the column names only.
+  the row values. Every row value of 3 or more characters is replaced by
+  `{{column}}` in URLs, response bodies, headers, checks and database samples,
+  also in its JSON-escaped and URL-encoded forms, before the result is shown,
+  saved, reported, returned over MCP or sent to the AI. AI prompts list the
+  column names only.
 
 ### Skipping a step
 
@@ -753,7 +756,13 @@ JSON array, for example `[1,2]`; no match means the value is missing.
 
 Examples: `json:$.items[*].id` equals `[1,2,3]`;
 `json:$.items[?@.status == 'failed']` not exists; `json:$..error` not exists.
-Search with `..` stops after 10 000 matches and 128 levels.
+Search with `..` stops after 10 000 matches and 128 levels. A path is at most
+4096 characters with at most 256 `&&`/`||` terms.
+
+A path that is not valid JSONPath fails its check with
+`Invalid JSONPath at position N` (so `not exists` cannot pass by accident), and
+the suite lint reports it as an error. Older dotted paths that are not JSONPath,
+such as `items[first]`, keep working as before.
 
 ### Schema assertions
 
@@ -776,8 +785,13 @@ against a JSON Schema written in the value field:
 - A failed check shows up to 20 errors as `path: problem`, for example
   `$.id: expected integer, got string`. Messages never contain values from the
   response.
+- The check validates the JSON value itself: the string `"7"` does not match
+  `{"type":"integer"}`, and a `null` is validated (it matches
+  `{"type":["string","null"]}`), not treated as missing.
 - A remote `$ref` (a URL) is reported as an error; nesting deeper than 64
-  levels stops with "schema nesting too deep".
+  levels stops with "schema nesting too deep", and a schema that needs more
+  than 200 000 checks (for example a `$ref` cycle under `anyOf`) stops with
+  "schema too complex".
 
 ### Data checks (Data Health)
 
