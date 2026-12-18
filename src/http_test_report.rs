@@ -372,14 +372,19 @@ pub fn flakiness(history: &[TestRun]) -> Vec<Flakiness> {
     let mut map: HashMap<String, Flakiness> = HashMap::new();
     let mut last: HashMap<String, bool> = HashMap::new();
     for run in history.iter().rev() {
-        for r in &run.results {
-            if !matches!(
+        // Satu sampel per langkah per run: baris data set yang berbeda boleh
+        // berhasil berbeda tanpa membuat langkah "flaky".
+        let counted = run.results.iter().filter(|r| {
+            matches!(
                 r.outcome(),
                 StepOutcome::Passed | StepOutcome::Failed | StepOutcome::Error
-            ) || r.step_id.is_empty()
-            {
-                continue;
-            }
+            ) && !r.step_id.is_empty()
+        });
+        let mut per_step: Vec<StepResult> = crate::http_tests::worst_by_step(counted)
+            .into_values()
+            .collect();
+        per_step.sort_by_key(|r| r.index);
+        for r in &per_step {
             let f = map.entry(r.step_id.clone()).or_insert_with(|| Flakiness {
                 step_id: r.step_id.clone(),
                 name: r.name.clone(),
@@ -419,10 +424,13 @@ pub struct TraceRow {
 
 pub fn traceability(suite: &HttpTestSuite, run: Option<&TestRun>) -> Vec<TraceRow> {
     let mut rows = Vec::new();
+    // Run data set: hasil terburuk dari semua baris.
+    let worst = run.map(|r| crate::http_tests::worst_by_step(&r.results));
     for (no, i) in suite.execution_order().into_iter().enumerate() {
         let s = &suite.steps[i];
-        let outcome = run
-            .and_then(|r| r.results.iter().find(|x| x.step_id == s.id))
+        let outcome = worst
+            .as_ref()
+            .and_then(|w| w.get(&s.id))
             .map(|r| r.outcome().label().to_string())
             .unwrap_or_else(|| "Not run".into());
         rows.push(TraceRow {
@@ -1327,7 +1335,7 @@ pub fn report_file_name(run: &TestRun, format: ReportFormat) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http_tests::{AssertResult, Assertion, Residue};
+    use crate::http_tests::{AssertResult, Assertion, HttpTestStep, Residue};
 
     fn res(
         name: &str,
@@ -1515,5 +1523,48 @@ mod tests {
         let f = flakiness(&h);
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].flips, 2);
+    }
+
+    fn row(it: u32, status: u16, pass: bool) -> StepResult {
+        let mut r = res("A", "", StepPhase::Test, status, pass, 1);
+        r.iteration = Some(it);
+        r
+    }
+
+    #[test]
+    fn flakiness_ignores_differences_between_data_rows() {
+        // Baris 1 lulus, baris 2 gagal di setiap run: hasil yang konsisten.
+        let h = vec![
+            run(vec![row(1, 201, true), row(2, 422, false)]),
+            run(vec![row(1, 201, true), row(2, 422, false)]),
+        ];
+        assert!(flakiness(&h).is_empty(), "{:?}", flakiness(&h));
+        // Antar-run tetap terdeteksi: run kedua gagal di salah satu baris.
+        let h = vec![
+            run(vec![row(1, 201, true), row(2, 201, true)]),
+            run(vec![row(1, 201, true), row(2, 500, false)]),
+            run(vec![row(1, 201, true), row(2, 201, true)]),
+        ];
+        let f = flakiness(&h);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].runs, 3);
+        assert_eq!(f[0].flips, 2);
+    }
+
+    #[test]
+    fn traceability_shows_the_worst_iteration() {
+        let suite = HttpTestSuite {
+            steps: vec![HttpTestStep {
+                id: "a".into(),
+                name: "A".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // Baris pertama lulus, baris kedua gagal: hasil langkah adalah gagal.
+        let r = run(vec![row(1, 201, true), row(2, 500, false)]);
+        let rows = traceability(&suite, Some(&r));
+        assert_eq!(rows[0].outcome, "Failed");
     }
 }

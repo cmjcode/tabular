@@ -394,16 +394,12 @@ fn snapshot(t: &mut Tabular, st: &IntegrationTestTabState, need_catalog: bool) -
     {
         live.running = true;
         live.cancelling = job.is_cancelling();
-        live.current = job.current;
+        live.current = job.live.current;
         live.progress = job.progress_text();
-        live.results = job.results.clone();
+        live.results = job.live.results.clone();
         live.run_scope = job.scope.include.clone();
     } else if let Some(run) = &st.last_run {
-        live.results = run
-            .results
-            .iter()
-            .map(|r| (r.step_id.clone(), r.clone()))
-            .collect();
+        live.results = http_tests::worst_by_step(&run.results);
     }
     live.gen_status = t
         .integration_tests
@@ -5509,7 +5505,14 @@ fn start_data_preview(t: &mut Tabular, idx: usize) {
     };
     st.data_loading = true;
     t.spawn_then(
-        async move { extras::build_preview(crate::http_test_data::load_rows(&set, None)) },
+        async move {
+            // Baca file di thread blocking, bukan di worker runtime.
+            let rows =
+                tokio::task::spawn_blocking(move || crate::http_test_data::load_rows(&set, None))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("cannot read the data set: {e}")));
+            extras::build_preview(rows)
+        },
         move |t, preview| {
             if let Some(st) = t
                 .query_tabs

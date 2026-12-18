@@ -18,7 +18,7 @@ use crate::http_test_repo_plan::{RepoPlan, RepoPlanEvent, RepoPlanHandle, RepoPl
 use crate::http_test_validate::{CodeSource, ValidateInput, ValidateOutcome};
 use crate::http_tests::{
     self, DbCheckTarget, DbResidueCheck, HttpTestStep, HttpTestSuite, RunScope, StepGenHandle,
-    StepGenMode, StepResult, TestEvent, TestGenHandle, TestRun, TestRunHandle,
+    StepGenMode, StepPhase, StepResult, TestEvent, TestGenHandle, TestRun, TestRunHandle,
 };
 use crate::models::structs::FlowCard;
 use crate::repo_scan::RepoJobEvent;
@@ -36,11 +36,8 @@ pub struct RunJob {
     started_at: chrono::DateTime<chrono::Utc>,
     started: Instant,
     handle: TestRunHandle,
-    /// Hasil per id langkah.
-    pub results: HashMap<String, StepResult>,
-    /// Indeks langkah (di `suite.steps`) yang sedang dikirim.
-    pub current: Option<usize>,
-    pub in_cleanup: bool,
+    /// Hasil, langkah aktif dan fase dari event runner.
+    pub live: LiveProgress,
     project_name: Option<String>,
     environment: Option<String>,
     db_targets: Vec<DbCheckTarget>,
@@ -61,23 +58,86 @@ impl RunJob {
 
     /// "Running 3/12: Create PO" atau "Cleaning up test data".
     pub fn progress_text(&self) -> String {
-        let total = (0..self.suite.steps.len())
-            .filter(|i| self.scope.includes(*i))
+        self.live
+            .text(&self.suite, &self.scope, self.is_cancelling())
+    }
+}
+
+/// Kemajuan run yang sedang berjalan, dibangun dari event runner. Satu run
+/// data set mengulang semua langkah per baris: hasil per langkah adalah yang
+/// terburuk, hitungan selesai per iterasi.
+#[derive(Debug, Default)]
+pub struct LiveProgress {
+    /// Hasil terburuk per id langkah di semua iterasi.
+    pub results: HashMap<String, StepResult>,
+    /// Indeks langkah (di `suite.steps`) yang sedang dikirim.
+    pub current: Option<usize>,
+    pub in_cleanup: bool,
+    /// Langkah yang selesai di iterasi berjalan.
+    done: usize,
+    /// Nomor baris data yang sedang berjalan (run data set).
+    iteration: Option<u32>,
+}
+
+impl LiveProgress {
+    pub fn step_started(&mut self, suite: &HttpTestSuite, i: usize) {
+        // Langkah bukan cleanup sesudah cleanup = iterasi berikutnya dimulai.
+        if self.in_cleanup
+            && suite
+                .steps
+                .get(i)
+                .is_some_and(|s| s.phase != StepPhase::Cleanup)
+        {
+            self.in_cleanup = false;
+            self.done = 0;
+        }
+        self.current = Some(i);
+    }
+
+    pub fn step_finished(&mut self, r: StepResult) {
+        self.current = None;
+        if r.iteration != self.iteration {
+            self.iteration = r.iteration;
+            self.done = 0;
+            if r.phase != StepPhase::Cleanup {
+                self.in_cleanup = false;
+            }
+        }
+        self.done += 1;
+        http_tests::keep_worst(&mut self.results, r);
+    }
+
+    pub fn cleanup_started(&mut self) {
+        self.in_cleanup = true;
+    }
+
+    pub fn finish(&mut self) {
+        self.in_cleanup = false;
+        self.current = None;
+    }
+
+    pub fn text(&self, suite: &HttpTestSuite, scope: &RunScope, cancelling: bool) -> String {
+        let total = (0..suite.steps.len())
+            .filter(|i| scope.includes(*i))
             .count();
-        let done = self.results.len();
+        let done = self.done;
+        let row = self
+            .iteration
+            .map(|n| format!(", row {n}"))
+            .unwrap_or_default();
         let mut text = if self.in_cleanup {
-            format!("Cleaning up test data ({done}/{total})")
+            format!("Cleaning up test data ({done}/{total}{row})")
         } else {
-            format!("Running {done}/{total}")
+            format!("Running {done}/{total}{row}")
         };
         if let Some(name) = self
             .current
-            .and_then(|i| self.suite.steps.get(i))
+            .and_then(|i| suite.steps.get(i))
             .map(|s| s.name.as_str())
         {
             text.push_str(&format!(": {name}"));
         }
-        if self.is_cancelling() && !self.in_cleanup {
+        if cancelling && !self.in_cleanup {
             text.push_str(" (stopping, cleanup will still run)");
         }
         text
@@ -344,9 +404,7 @@ pub fn start_run(t: &mut Tabular, mut suite: HttpTestSuite, scope: RunScope) -> 
             started_at: chrono::Utc::now(),
             started: Instant::now(),
             handle,
-            results: HashMap::new(),
-            current: None,
-            in_cleanup: false,
+            live: LiveProgress::default(),
             project_name,
             environment,
             db_targets: targets,
@@ -1339,12 +1397,9 @@ fn poll_runs(t: &mut Tabular) {
         let mut finished_run = None;
         loop {
             match job.handle.rx.try_recv() {
-                Ok(TestEvent::StepStarted(i)) => job.current = Some(i),
-                Ok(TestEvent::StepFinished(r)) => {
-                    job.current = None;
-                    job.results.insert(r.step_id.clone(), *r);
-                }
-                Ok(TestEvent::CleanupStarted) => job.in_cleanup = true,
+                Ok(TestEvent::StepStarted(i)) => job.live.step_started(&job.suite, i),
+                Ok(TestEvent::StepFinished(r)) => job.live.step_finished(*r),
+                Ok(TestEvent::CleanupStarted) => job.live.cleanup_started(),
                 Ok(TestEvent::Finished(summary)) => {
                     let mut run = TestRun::from_summary(
                         &job.suite,
@@ -1366,8 +1421,7 @@ fn poll_runs(t: &mut Tabular) {
             }
         }
         if let Some(run) = finished_run {
-            job.in_cleanup = false;
-            job.current = None;
+            job.live.finish();
             let tables = http_tests::touched_tables(&job.suite, &run.results);
             job.steps = active_step("Verifying the database is clean".into());
             done.push((suite_id.clone(), run, job.db_targets.clone(), tables));
@@ -1694,5 +1748,71 @@ fn mirror_tasks(t: &mut Tabular) {
         .retain(|_, j| j.is_running() || j.task.is_some_and(|id| bg.contains(id)));
     if let Some(id) = show {
         super::integration_test_ui::open_suite(t, &id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http_tests::AssertResult;
+
+    fn suite() -> HttpTestSuite {
+        let st = |id: &str, phase: StepPhase| HttpTestStep {
+            id: id.into(),
+            name: id.into(),
+            phase,
+            enabled: true,
+            ..Default::default()
+        };
+        HttpTestSuite {
+            steps: vec![
+                st("login", StepPhase::Setup),
+                st("create", StepPhase::Test),
+                st("del", StepPhase::Cleanup),
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn done(id: &str, it: u32, pass: bool) -> StepResult {
+        StepResult {
+            step_id: id.into(),
+            iteration: Some(it),
+            status: if pass { 200 } else { 500 },
+            assertions: vec![AssertResult {
+                passed: pass,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn live_progress_follows_iterations() {
+        let s = suite();
+        let scope = RunScope::default();
+        let mut p = LiveProgress::default();
+        // Iterasi 1: create gagal.
+        p.step_started(&s, 0);
+        p.step_finished(done("login", 1, true));
+        p.step_started(&s, 1);
+        p.step_finished(done("create", 1, false));
+        p.cleanup_started();
+        p.step_started(&s, 2);
+        p.step_finished(done("del", 1, true));
+        // Iterasi 2 dimulai: bukan cleanup lagi, hitungan mulai dari nol.
+        p.step_started(&s, 0);
+        assert!(!p.in_cleanup);
+        let text = p.text(&s, &scope, false);
+        assert!(text.starts_with("Running 0/3"), "{text}");
+        p.step_finished(done("login", 2, true));
+        p.step_started(&s, 1);
+        p.step_finished(done("create", 2, true));
+        let text = p.text(&s, &scope, false);
+        assert!(text.starts_with("Running 2/3"), "{text}");
+        assert!(text.contains("row 2"), "{text}");
+        // Kegagalan baris 1 tetap terlihat.
+        assert!(!p.results["create"].passed());
+        assert_eq!(p.results["create"].iteration, Some(1));
     }
 }

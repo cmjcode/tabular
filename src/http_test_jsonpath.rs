@@ -25,6 +25,11 @@ pub const MAX_MATCHES: usize = 10_000;
 pub const MAX_DEPTH: usize = 128;
 /// Batas kedalaman kurung/negasi di filter agar parser tidak overflow.
 const MAX_EXPR_DEPTH: usize = 64;
+/// Batas panjang path (karakter) agar parse dan evaluasi tetap murah.
+pub const MAX_PATH_CHARS: usize = 4096;
+/// Batas jumlah operator `&&`/`||` di satu path: rantai panjang membuat pohon
+/// ekspresi bersarang yang menghabiskan stack saat dievaluasi atau di-drop.
+const MAX_LOGIC_TERMS: usize = 256;
 
 /// Evaluasi path RFC 9535 (subset). `$` opsional di depan.
 pub fn query<'a>(root: &'a Value, path: &str) -> Result<Vec<&'a Value>, JsonPathError> {
@@ -39,18 +44,77 @@ pub fn query<'a>(root: &'a Value, path: &str) -> Result<Vec<&'a Value>, JsonPath
 /// `json_lookup` seperti sebelumnya.
 pub fn is_singular(path: &str) -> bool {
     match parse_path(path) {
-        Ok(segs) => segs.iter().all(|s| {
-            !s.descendant
-                && s.selectors.len() == 1
-                && matches!(s.selectors[0], Selector::Name(_) | Selector::Index(_))
-        }),
-        Err(_) => {
-            !(path.contains('*')
-                || path.contains("..")
-                || path.contains('?')
-                || path.contains(':')
-                || path.contains(','))
+        Ok(segs) => segments_singular(&segs),
+        Err(_) => legacy_shape(path),
+    }
+}
+
+fn segments_singular(segs: &[Segment]) -> bool {
+    segs.iter().all(|s| {
+        !s.descendant
+            && s.selectors.len() == 1
+            && matches!(s.selectors[0], Selector::Name(_) | Selector::Index(_))
+    })
+}
+
+/// Bentuk path lama yang masih dilayani `json_lookup` meski bukan JSONPath sah
+/// (mis. `items[first]`, nama berspasi): tanpa karakter khas query dan kurung
+/// siku berpasangan.
+fn legacy_shape(path: &str) -> bool {
+    let t = path.trim();
+    if t.is_empty()
+        || t.chars().count() > MAX_PATH_CHARS
+        || ["*", "..", "?", ":", ",", "@", "&&", "||"]
+            .iter()
+            .any(|c| t.contains(c))
+    {
+        return false;
+    }
+    let mut open = false;
+    for c in t.chars() {
+        match c {
+            '[' if open => return false,
+            '[' => open = true,
+            ']' if !open => return false,
+            ']' => open = false,
+            _ => {}
         }
+    }
+    !open
+}
+
+/// Hasil pemilihan target: `Ok(None)` = tidak ada kecocokan. Path tunggal
+/// memberi nilai apa adanya (termasuk `null`), path lain memberi array
+/// semua kecocokan. Path yang tidak sah memberi galat berposisi, kecuali
+/// bentuk lama yang dilayani `legacy` (lookup lama berbasis titik).
+pub fn select(
+    root: &Value,
+    path: &str,
+    legacy: impl Fn(&Value, &str) -> Option<Value>,
+) -> Result<Option<Value>, JsonPathError> {
+    match parse_path(path) {
+        Ok(segs) => {
+            let found = eval_segments(root, vec![root], &segs);
+            if segments_singular(&segs) {
+                Ok(found.first().map(|v| (*v).clone()))
+            } else if found.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(Value::Array(found.into_iter().cloned().collect())))
+            }
+        }
+        Err(_) if legacy_shape(path) => Ok(legacy(root, path)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Periksa path tanpa data: galat hanya bila bukan JSONPath sah dan bukan
+/// bentuk lama.
+pub fn check(path: &str) -> Result<(), JsonPathError> {
+    match parse_path(path) {
+        Ok(_) => Ok(()),
+        Err(_) if legacy_shape(path) => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
@@ -109,13 +173,23 @@ struct Parser {
     chars: Vec<char>,
     pos: usize,
     depth: usize,
+    /// Jumlah operator `&&`/`||` yang sudah dibaca.
+    terms: usize,
 }
 
 fn parse_path(path: &str) -> Result<Vec<Segment>, JsonPathError> {
+    let path = path.trim();
+    if path.chars().count() > MAX_PATH_CHARS {
+        return Err(JsonPathError(format!(
+            "Invalid JSONPath at position {}: the path is longer than {MAX_PATH_CHARS} characters",
+            MAX_PATH_CHARS + 1
+        )));
+    }
     let mut p = Parser {
-        chars: path.trim().chars().collect(),
+        chars: path.chars().collect(),
         pos: 0,
         depth: 0,
+        terms: 0,
     };
     if p.chars.is_empty() {
         return Err(p.error("empty path"));
@@ -389,12 +463,23 @@ impl Parser {
         }
     }
 
+    /// Hitung satu operator logika; tolak rantai yang terlalu panjang.
+    fn term(&mut self) -> Result<(), JsonPathError> {
+        self.terms += 1;
+        if self.terms > MAX_LOGIC_TERMS {
+            Err(self.error("too many && / || terms in the filter"))
+        } else {
+            Ok(())
+        }
+    }
+
     fn or_expr(&mut self) -> Result<Expr, JsonPathError> {
         self.enter()?;
         let mut left = self.and_expr()?;
         loop {
             self.skip_ws();
             if self.eat("||") {
+                self.term()?;
                 let right = self.and_expr()?;
                 left = Expr::Or(Box::new(left), Box::new(right));
             } else {
@@ -409,6 +494,7 @@ impl Parser {
         loop {
             self.skip_ws();
             if self.eat("&&") {
+                self.term()?;
                 let right = self.unary()?;
                 left = Expr::And(Box::new(left), Box::new(right));
             } else {
@@ -639,7 +725,11 @@ fn slice_indices(len: usize, start: Option<i64>, end: Option<i64>, step: i64) ->
         let mut i = lower;
         while i < upper {
             out.push(i as usize);
-            i += step;
+            // Langkah raksasa (mis. i64::MAX) tidak boleh overflow.
+            match i.checked_add(step) {
+                Some(next) => i = next,
+                None => break,
+            }
         }
     } else {
         let upper = norm(start.unwrap_or(n - 1)).clamp(-1, n - 1);
@@ -647,7 +737,10 @@ fn slice_indices(len: usize, start: Option<i64>, end: Option<i64>, step: i64) ->
         let mut i = upper;
         while lower < i {
             out.push(i as usize);
-            i += step;
+            match i.checked_add(step) {
+                Some(next) => i = next,
+                None => break,
+            }
         }
     }
     out
@@ -794,6 +887,53 @@ mod tests {
         for p in ["$.a[*]", "$..a", "$.a[0:1]", "$.a[0,1]", "$.a[?@.x]"] {
             assert!(!is_singular(p), "{p}");
         }
+    }
+
+    #[test]
+    fn huge_slice_step_does_not_overflow() {
+        let v = json!({"a": [0, 1, 2, 3, 4, 5]});
+        assert_eq!(texts(&v, "$.a[1:5:9223372036854775807]"), ["1"]);
+        assert_eq!(texts(&v, "$.a[4:0:-9223372036854775808]"), ["4"]);
+    }
+
+    #[test]
+    fn long_logic_chains_are_rejected_not_crashing() {
+        let v = json!({"a": [{"x": 1}]});
+        let chain = |n: usize| format!("$.a[?{}@.x]", "@.x||".repeat(n));
+        assert!(query(&v, &chain(10)).is_ok());
+        let err = query(&v, &chain(300)).unwrap_err();
+        assert!(err.0.contains("too many"), "{}", err.0);
+        let err = query(&v, &chain(100_000)).unwrap_err();
+        assert!(err.0.contains("longer than"), "{}", err.0);
+    }
+
+    #[test]
+    fn select_keeps_null_and_reports_bad_paths() {
+        let v = json!({"items": [{"id": 1}, {"id": 2}], "a.b": 7, "n": null, "u-id": 3});
+        let legacy = |_: &Value, _: &str| -> Option<Value> { None };
+        assert_eq!(
+            select(&v, "$.items[-1].id", legacy).unwrap(),
+            Some(json!(2))
+        );
+        assert_eq!(select(&v, "$['a.b']", legacy).unwrap(), Some(json!(7)));
+        assert_eq!(select(&v, "$.n", legacy).unwrap(), Some(Value::Null));
+        assert_eq!(select(&v, "$.u-id", legacy).unwrap(), Some(json!(3)));
+        assert_eq!(select(&v, "$.missing", legacy).unwrap(), None);
+        assert_eq!(
+            select(&v, "$.items[*].id", legacy).unwrap(),
+            Some(json!([1, 2]))
+        );
+        let err = select(&v, "$.items[?(@.id ==", legacy).unwrap_err();
+        assert!(
+            err.0.starts_with("Invalid JSONPath at position"),
+            "{}",
+            err.0
+        );
+        assert!(check("$.items[?(@.id ==").is_err());
+        assert!(check("$.a[").is_err());
+        // Bentuk lama tetap diterima.
+        assert!(check("items[first]").is_ok());
+        assert!(check("$.items[0].id").is_ok());
     }
 
     #[test]

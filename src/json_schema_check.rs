@@ -27,6 +27,11 @@ pub const MAX_ERRORS: usize = 20;
 /// Batas kedalaman rekursi skema (juga memutus siklus `$ref`).
 const MAX_DEPTH: usize = 64;
 const TOO_DEEP: &str = "schema nesting too deep";
+/// Batas kerja bersama satu validasi (jumlah panggilan `check`). `$ref` siklis
+/// di bawah `anyOf`/`oneOf`/`not` bisa bercabang eksponensial sebelum batas
+/// kedalaman tercapai; anggaran ini memutusnya.
+const MAX_CHECKS: usize = 200_000;
+const TOO_COMPLEX: &str = "schema too complex";
 
 /// `root` = dokumen tempat `$ref` lokal (`#/...`) di-resolve.
 pub fn validate(
@@ -35,16 +40,29 @@ pub fn validate(
     root: &Value,
     dialect: Dialect,
 ) -> Vec<SchemaError> {
-    let ctx = Ctx { root, dialect };
+    let ctx = Ctx {
+        root,
+        dialect,
+        budget: std::cell::Cell::new(MAX_CHECKS),
+    };
     let mut errors = Vec::new();
     ctx.check(schema, instance, "$", 0, &mut errors);
-    // Galat "terlalu dalam" cukup dilaporkan sekali.
-    let mut seen_deep = false;
-    errors.retain(|e| {
-        if e.message != TOO_DEEP {
-            return true;
-        }
-        !std::mem::replace(&mut seen_deep, true)
+    if ctx.budget.get() == 0 {
+        // Galat di cabang anyOf/oneOf/not tidak naik ke hasil utama.
+        errors.insert(
+            0,
+            SchemaError {
+                path: "$".into(),
+                message: TOO_COMPLEX.into(),
+            },
+        );
+    }
+    // Galat "terlalu dalam" dan "terlalu rumit" cukup dilaporkan sekali.
+    let (mut seen_deep, mut seen_complex) = (false, false);
+    errors.retain(|e| match e.message.as_str() {
+        TOO_DEEP => !std::mem::replace(&mut seen_deep, true),
+        TOO_COMPLEX => !std::mem::replace(&mut seen_complex, true),
+        _ => true,
     });
     errors.truncate(MAX_ERRORS);
     errors
@@ -75,6 +93,8 @@ pub fn summarize(errors: &[SchemaError]) -> String {
 struct Ctx<'r> {
     root: &'r Value,
     dialect: Dialect,
+    /// Sisa panggilan `check` yang boleh dipakai.
+    budget: std::cell::Cell<usize>,
 }
 
 fn type_name(v: &Value) -> &'static str {
@@ -192,6 +212,12 @@ impl Ctx<'_> {
         if errors.len() >= MAX_ERRORS {
             return;
         }
+        let left = self.budget.get();
+        if left == 0 {
+            self.push(errors, path, TOO_COMPLEX);
+            return;
+        }
+        self.budget.set(left - 1);
         if depth > MAX_DEPTH {
             // Siklus `$ref` juga berhenti di sini; duplikat dibuang di `validate`.
             self.push(errors, path, TOO_DEEP);
@@ -576,6 +602,34 @@ impl Ctx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cyclic_refs_under_any_of_stop_quickly() {
+        let schema = serde_json::json!({
+            "$defs": {"a": {"anyOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/a"}]}},
+            "$ref": "#/$defs/a"
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let s = schema.clone();
+        std::thread::spawn(move || {
+            let errors = validate(&s, &serde_json::json!(1), &s, Dialect::Draft2020);
+            let _ = tx.send(errors);
+        });
+        let errors = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("validation must finish quickly");
+        assert!(
+            errors.iter().any(|e| e.message == "schema too complex"),
+            "{errors:?}"
+        );
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|e| e.message == "schema too complex")
+                .count(),
+            1
+        );
+    }
     use serde_json::json;
 
     fn check(schema: &Value, instance: &Value) -> Vec<SchemaError> {

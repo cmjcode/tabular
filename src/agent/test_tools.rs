@@ -62,6 +62,9 @@ pub struct StepSummary {
     pub time_ms: u128,
     /// Assertion gagal, error, atau catatan.
     pub details: String,
+    /// Baris data set (1-based) bila suite dijalankan per baris data.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub iteration: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
@@ -101,6 +104,9 @@ pub struct RequestInfo {
 pub struct StepDetail {
     pub id: String,
     pub name: String,
+    /// Baris data set (1-based) bila suite dijalankan per baris data.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub iteration: Option<u32>,
     pub phase: String,
     pub outcome: String,
     /// Definisi request dari suite (langkah HTTP).
@@ -310,7 +316,7 @@ fn env_of(project: Option<&Project>, wanted: Option<&str>) -> Result<EnvChoice, 
     })
 }
 
-fn step_summary(r: &http_tests::StepResult) -> StepSummary {
+pub(crate) fn step_summary(r: &http_tests::StepResult) -> StepSummary {
     StepSummary {
         id: r.step_id.clone(),
         name: r.name.clone(),
@@ -320,6 +326,59 @@ fn step_summary(r: &http_tests::StepResult) -> StepSummary {
         status: r.status,
         time_ms: r.time_ms,
         details: report::step_details_text(r),
+        iteration: r.iteration,
+    }
+}
+
+/// Detail satu hasil langkah untuk `get_test_run`; semua teks dari hasil yang sudah disamarkan.
+pub(crate) fn step_detail(s: &HttpTestSuite, r: &http_tests::StepResult) -> StepDetail {
+    let def = s.steps.iter().find(|x| x.id == r.step_id);
+    let request = def.filter(|d| d.kind.is_http()).map(|d| RequestInfo {
+        method: d.request.method.label().to_string(),
+        url: crate::http_ai::redact_url(&d.request.url),
+        headers: http_tests::redact_headers(
+            &d.request
+                .headers
+                .iter()
+                .filter(|(k, _, on)| *on && !k.is_empty())
+                .map(|(k, v, _)| (k.clone(), v.clone()))
+                .collect::<Vec<_>>(),
+        ),
+        body: http_tests::redact_body(&d.request.body_text),
+    });
+    StepDetail {
+        id: r.step_id.clone(),
+        name: r.name.clone(),
+        iteration: r.iteration,
+        phase: r.phase.label().to_string(),
+        outcome: r.outcome().label().to_string(),
+        request,
+        sql: r.db.as_ref().map(|d| d.sql.clone()),
+        sent_to: r.url.clone(),
+        status: r.status,
+        time_ms: r.time_ms,
+        error: r.error.clone(),
+        failed_assertions: r
+            .assertions
+            .iter()
+            .filter(|a| !a.passed)
+            .map(|a| {
+                format!(
+                    "expected {}, actual {}",
+                    a.assertion.describe(),
+                    a.actual.as_deref().unwrap_or("(missing)")
+                )
+            })
+            .collect(),
+        response_headers: r.response_headers.clone(),
+        response_body: r.body_preview.clone(),
+        columns: r.db.as_ref().map(|d| d.columns.clone()).unwrap_or_default(),
+        rows: r.db.as_ref().map(|d| d.sample.clone()).unwrap_or_default(),
+        burst: r
+            .instances
+            .iter()
+            .map(|i| format!("{}#{}={}", i.round, i.index, i.status))
+            .collect(),
     }
 }
 
@@ -554,59 +613,7 @@ impl HeadlessSession {
             else {
                 continue;
             };
-            let steps = run
-                .results
-                .iter()
-                .map(|r| {
-                    let def = s.steps.iter().find(|x| x.id == r.step_id);
-                    let request = def.filter(|d| d.kind.is_http()).map(|d| RequestInfo {
-                        method: d.request.method.label().to_string(),
-                        url: crate::http_ai::redact_url(&d.request.url),
-                        headers: http_tests::redact_headers(
-                            &d.request
-                                .headers
-                                .iter()
-                                .filter(|(k, _, on)| *on && !k.is_empty())
-                                .map(|(k, v, _)| (k.clone(), v.clone()))
-                                .collect::<Vec<_>>(),
-                        ),
-                        body: http_tests::redact_body(&d.request.body_text),
-                    });
-                    StepDetail {
-                        id: r.step_id.clone(),
-                        name: r.name.clone(),
-                        phase: r.phase.label().to_string(),
-                        outcome: r.outcome().label().to_string(),
-                        request,
-                        sql: r.db.as_ref().map(|d| d.sql.clone()),
-                        sent_to: r.url.clone(),
-                        status: r.status,
-                        time_ms: r.time_ms,
-                        error: r.error.clone(),
-                        failed_assertions: r
-                            .assertions
-                            .iter()
-                            .filter(|a| !a.passed)
-                            .map(|a| {
-                                format!(
-                                    "expected {}, actual {}",
-                                    a.assertion.describe(),
-                                    a.actual.as_deref().unwrap_or("(missing)")
-                                )
-                            })
-                            .collect(),
-                        response_headers: r.response_headers.clone(),
-                        response_body: r.body_preview.clone(),
-                        columns: r.db.as_ref().map(|d| d.columns.clone()).unwrap_or_default(),
-                        rows: r.db.as_ref().map(|d| d.sample.clone()).unwrap_or_default(),
-                        burst: r
-                            .instances
-                            .iter()
-                            .map(|i| format!("{}#{}={}", i.round, i.index, i.status))
-                            .collect(),
-                    }
-                })
-                .collect();
+            let steps = run.results.iter().map(|r| step_detail(s, r)).collect();
             return Ok(TestRunDetail {
                 verdict: report::compute(&run).verdict().label().to_string(),
                 run_id: run.run_id.clone(),
@@ -928,6 +935,22 @@ impl HeadlessSession {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn step_outputs_carry_the_data_row() {
+        let r = http_tests::StepResult {
+            step_id: "a".into(),
+            iteration: Some(2),
+            ..Default::default()
+        };
+        let summary = serde_json::to_string(&super::step_summary(&r)).unwrap();
+        assert!(summary.contains("\"iteration\":2"), "{summary}");
+        let detail = serde_json::to_string(&super::step_detail(&HttpTestSuite::default(), &r));
+        assert!(detail.unwrap().contains("\"iteration\":2"));
+        let plain = http_tests::StepResult::default();
+        let summary = serde_json::to_string(&super::step_summary(&plain)).unwrap();
+        assert!(!summary.contains("iteration"), "{summary}");
+    }
+
     use super::*;
     use crate::agent::access::{self, AccessLevel, ConnectionAccess};
 

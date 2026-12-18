@@ -504,6 +504,13 @@ fn merge_step(keep: &HttpTestStep, mut next: HttpTestStep, raw: &Value) -> HttpT
     if !has("assert") && !has("assertions") {
         next.assertions = keep.assertions.clone();
     }
+    // Kondisi dan retry yang tidak disebut AI tetap; `null` menghapusnya.
+    if !has("skip_if") {
+        next.skip_if = keep.skip_if.clone();
+    }
+    if !has("retry") {
+        next.retry = keep.retry.clone();
+    }
     let r = &mut next.request;
     let k = &keep.request;
     if !has("url") {
@@ -969,6 +976,34 @@ mod tests {
         };
         s.ensure_ids();
         s
+    }
+
+    #[test]
+    fn repairs_keep_skip_if_and_retry() {
+        let mut s = suite();
+        s.steps[0].skip_if = Some(Assertion {
+            target: "var:mode".into(),
+            value: "offline".into(),
+            ..Default::default()
+        });
+        s.steps[0].retry = Some(crate::http_test_control::RetryPolicy {
+            attempts: 3,
+            ..Default::default()
+        });
+        let reply = r#"{"steps":[{"id":"s1","url":"{{base}}/api/auth/signup"}]}"#;
+        assert_eq!(apply_repairs(&mut s, reply, &[]).expect("apply"), 1);
+        let st = &s.steps[0];
+        assert_eq!(st.request.url, "{{base}}/api/auth/signup");
+        assert_eq!(
+            st.skip_if.as_ref().map(|c| c.target.as_str()),
+            Some("var:mode")
+        );
+        assert_eq!(st.retry.as_ref().map(|r| r.attempts), Some(3));
+        // AI boleh menghapusnya secara eksplisit.
+        let reply = r#"{"steps":[{"id":"s1","skip_if":null,"retry":null}]}"#;
+        apply_repairs(&mut s, reply, &[]).expect("apply");
+        assert!(s.steps[0].skip_if.is_none());
+        assert!(s.steps[0].retry.is_none());
     }
 
     #[test]

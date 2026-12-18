@@ -395,7 +395,7 @@ pub(crate) fn data_set_window(
                     };
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Source").strong());
-                        ui.label(egui::RichText::new(source).monospace());
+                        ui.label(egui::RichText::new(source).family(egui::FontFamily::Monospace));
                     });
                     changed |= ui
                         .checkbox(&mut data.stop_on_failure, "Stop after a failed iteration")

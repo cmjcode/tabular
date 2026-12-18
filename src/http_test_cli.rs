@@ -184,12 +184,25 @@ fn find_suite(key: &str) -> Result<HttpTestSuite, String> {
 }
 
 fn print_step(r: &http_tests::StepResult) {
+    println!("{}", step_line(r));
+    let details = report::step_details_text(r);
+    if !r.passed() && !details.is_empty() {
+        println!("            {details}");
+    }
+}
+
+/// Satu baris hasil langkah untuk terminal.
+fn step_line(r: &http_tests::StepResult) -> String {
     let status = if r.status > 0 {
         r.status.to_string()
     } else {
         "-".into()
     };
-    println!(
+    let name = match r.iteration {
+        Some(n) => format!("{} [#{n}]", r.name),
+        None => r.name.clone(),
+    };
+    format!(
         "  [{:<7}] {:<7} {:<12} {} {} ({status}, {} ms)",
         r.outcome().label(),
         r.phase.label(),
@@ -199,13 +212,9 @@ fn print_step(r: &http_tests::StepResult) {
             r.group.as_str()
         },
         r.method,
-        r.name,
+        name,
         r.time_ms
-    );
-    let details = report::step_details_text(r);
-    if !r.passed() && !details.is_empty() {
-        println!("            {details}");
-    }
+    )
 }
 
 fn run_suite(rest: &[String]) -> Result<(), String> {
@@ -386,6 +395,22 @@ fn db_check(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn step_line_names_the_data_row() {
+        let r = crate::http_tests::StepResult {
+            name: "Create".into(),
+            iteration: Some(2),
+            ..Default::default()
+        };
+        let line = super::step_line(&r);
+        assert!(line.contains("Create [#2]"), "{line}");
+        let r = crate::http_tests::StepResult {
+            name: "Create".into(),
+            ..Default::default()
+        };
+        assert!(!super::step_line(&r).contains('#'));
+    }
+
     use super::*;
 
     fn args(s: &[&str]) -> Vec<String> {

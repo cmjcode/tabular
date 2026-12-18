@@ -347,6 +347,29 @@ mod tests {
         assert_eq!(out.results[1].outcome(), StepOutcome::Skipped);
     }
 
+    #[test]
+    fn skipped_cleanup_without_target_reports_residue() {
+        let create = step("create", HttpMethod::POST, "{{base}}/items");
+        // Cleanup umum tanpa `cleanup_for` dan tanpa variabel dari langkah lain.
+        let mut wipe = step("wipe", HttpMethod::DELETE, "{{base}}/items/all");
+        wipe.phase = StepPhase::Cleanup;
+        wipe.skip_if = cond("var:keep", "yes");
+        let suite = suite(vec![create, wipe]);
+        let send = |_spec: RequestSpec| resp(201, r#"{"id":"9"}"#);
+        let out = run(&suite, &[("keep", "yes")], &send);
+        assert_eq!(out.results[1].outcome(), StepOutcome::Skipped);
+        assert_eq!(out.residue.len(), 1, "{:?}", out.residue);
+        assert!(
+            out.residue[0].reason.contains("'wipe'"),
+            "{:?}",
+            out.residue
+        );
+        // Tanpa mutasi yang berjalan, tidak ada sisa data.
+        let ok = |_spec: RequestSpec| resp(500, "");
+        let out = run(&suite, &[("keep", "yes")], &ok);
+        assert!(out.residue.is_empty(), "{:?}", out.residue);
+    }
+
     fn with_retry(policy: RetryPolicy) -> HttpTestSuite {
         let mut s = step("s1", HttpMethod::GET, "{{base}}/a");
         s.retry = Some(policy);

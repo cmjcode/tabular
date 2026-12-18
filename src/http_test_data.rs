@@ -1,7 +1,8 @@
 //! Data set untuk integration test: satu run suite per baris CSV/JSON.
 //!
-//! Nilai baris hanya hidup di variabel run; tidak pernah disalin ke hasil,
-//! file run, laporan, atau prompt AI (prompt hanya memuat nama kolom).
+//! Nilai baris hanya hidup di variabel run. Setiap nilai kolom (≥ 3 karakter,
+//! juga bentuk JSON-escaped dan URL-encoded-nya) diganti `{{kolom}}` di hasil
+//! sebelum masuk file run, laporan, MCP, atau prompt AI.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -115,6 +116,7 @@ pub fn parse_csv(text: &str) -> Result<Vec<Row>, String> {
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(true)
         .flexible(true)
+        .delimiter(sniff_delimiter(text))
         .from_reader(text.as_bytes());
     let headers: Vec<String> = reader
         .headers()
@@ -157,6 +159,22 @@ pub fn parse_csv(text: &str) -> Result<Vec<Row>, String> {
         );
     }
     Ok(rows)
+}
+
+/// Pemisah CSV dari baris header: `;` (ekspor Excel berlokal Eropa) bila
+/// lebih banyak dari `,` di luar tanda kutip, selain itu `,`.
+fn sniff_delimiter(text: &str) -> u8 {
+    let header = text.lines().next().unwrap_or("");
+    let (mut commas, mut semicolons, mut quoted) = (0usize, 0usize, false);
+    for c in header.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            ',' if !quoted => commas += 1,
+            ';' if !quoted => semicolons += 1,
+            _ => {}
+        }
+    }
+    if semicolons > commas { b';' } else { b',' }
 }
 
 /// JSON berupa array objek; nilai non-string menjadi teks JSON-nya.
@@ -279,16 +297,59 @@ pub fn run_iterations(
     all
 }
 
-/// Pasangan (nilai, pengganti) untuk menyamarkan nilai baris bernama rahasia
-/// (`password`, `token`, …) di hasil. Nilai < 3 karakter tidak disamarkan
-/// agar teks lain tidak rusak. Yang panjang lebih dulu.
+/// Pasangan (bentuk nilai, pengganti) untuk menyamarkan nilai SEMUA kolom
+/// baris di hasil, termasuk bentuk JSON-escaped dan URL-encoded-nya. Nilai
+/// < 3 karakter tidak disamarkan agar teks lain tidak rusak. Yang panjang
+/// lebih dulu.
 fn value_masks(row: &Row) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = row
-        .iter()
-        .filter(|(k, v)| crate::http_tests::is_sensitive_var(k) && v.chars().count() >= 3)
-        .map(|(k, v)| (v.clone(), format!("{{{{{k}}}}}")))
-        .collect();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (k, v) in row {
+        if RESERVED_COLUMNS.contains(&k.as_str()) || v.chars().count() < 3 {
+            continue;
+        }
+        let with = format!("{{{{{k}}}}}");
+        for form in value_forms(v) {
+            if !out.iter().any(|(x, _)| *x == form) {
+                out.push((form, with.clone()));
+            }
+        }
+    }
     out.sort_by_key(|(v, _)| std::cmp::Reverse(v.len()));
+    out
+}
+
+/// Bentuk nilai yang mungkin muncul di URL, body, atau header: mentah, isi
+/// string JSON, dan beberapa gaya percent-encoding.
+fn value_forms(v: &str) -> Vec<String> {
+    use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
+    // Komponen URL: semua kecuali unreserved RFC 3986.
+    const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    // Gaya query `url`: hanya kontrol, spasi, `"`, `#`, `<`, `>` (dan `'`).
+    const QUERY: &AsciiSet = &CONTROLS
+        .add(b' ')
+        .add(b'"')
+        .add(b'#')
+        .add(b'<')
+        .add(b'>')
+        .add(b'\'');
+    let mut forms = vec![v.to_string()];
+    if let Ok(json) = serde_json::to_string(v) {
+        forms.push(json[1..json.len() - 1].to_string());
+    }
+    forms.push(utf8_percent_encode(v, NON_ALPHANUMERIC).to_string());
+    forms.push(utf8_percent_encode(v, COMPONENT).to_string());
+    forms.push(utf8_percent_encode(v, QUERY).to_string());
+    forms.push(url::form_urlencoded::byte_serialize(v.as_bytes()).collect());
+    let mut out: Vec<String> = Vec::new();
+    for f in forms {
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
     out
 }
 
@@ -362,6 +423,17 @@ mod tests {
         assert_eq!(rows[0]["z"], "");
         assert_eq!(rows[0]["s"], "x");
         assert_eq!(columns(&rows), ["n", "o", "s", "z"]);
+    }
+
+    #[test]
+    fn semicolon_csv_is_detected() {
+        let rows = parse_csv("email;name\na@x.io;\"Doe; J\"\nb@x.io;Bob\n").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["email"], "a@x.io");
+        assert_eq!(rows[0]["name"], "Doe; J");
+        // Koma tetap bawaan; titik koma di dalam kutip tidak mengubahnya.
+        let rows = parse_csv("a,b\n\"x;y\",2\n").unwrap();
+        assert_eq!(rows[0]["a"], "x;y");
     }
 
     #[test]
@@ -640,6 +712,55 @@ mod tests {
         assert_eq!(out.residue[0].iteration, Some(2));
         assert!(out.results.iter().all(|r| r.iteration != Some(3)));
         assert!(out.aborted);
+    }
+
+    #[test]
+    fn no_data_value_reaches_run_report_prompt_or_mcp() {
+        // Kolom biasa (bukan rahasia) dengan tanda kutip: bentuk mentah, JSON-escaped
+        // dan URL-encoded tidak boleh muncul di mana pun.
+        let mut suite = users_suite(&[&[("email", "o\"neil 1@x.io")]], false);
+        suite.steps[1].request.body_text = r#"{"email":"{{email}}"}"#.into();
+        let send = |spec: RequestSpec| {
+            let mut r = answer(&spec);
+            if spec.method == HttpMethod::POST && spec.url.contains("/users") {
+                r.status = 500;
+                r.body = r#"{"id":"u1","echo":"o\"neil 1@x.io","q":"o%22neil%201%40x.io"}"#.into();
+                r.headers = vec![("X-Echo".into(), "o\"neil 1@x.io".into())];
+            }
+            r
+        };
+        let out = iterate(&suite, &send, &AtomicBool::new(false), &mut |_| {});
+        let run = TestRun::from_summary(
+            &suite,
+            &RunScope::default(),
+            "r1".into(),
+            chrono::Utc::now(),
+            out,
+        );
+        let leaks = |what: &str, text: &str| {
+            assert!(
+                !text.contains("neil"),
+                "{what} leaks the data value: {text}"
+            );
+        };
+        leaks("run file", &serde_json::to_string(&run).unwrap());
+        let md = crate::http_test_report::to_markdown(&crate::http_test_report::ReportInput {
+            suite: &suite,
+            run: &run,
+            history: &[],
+            catalog: &[],
+        });
+        leaks("report", &md);
+        let (_, prompt) =
+            crate::http_test_validate::build_repair_prompts(&suite, &run, &HashMap::new(), &[]);
+        assert!(prompt.contains("create"), "{prompt}");
+        leaks("repair prompt", &prompt);
+        for r in &run.results {
+            let detail = crate::agent::test_tools::step_detail(&suite, r);
+            leaks("get_test_run", &serde_json::to_string(&detail).unwrap());
+            let summary = crate::agent::test_tools::step_summary(r);
+            leaks("run_test_suite", &serde_json::to_string(&summary).unwrap());
+        }
     }
 
     #[test]

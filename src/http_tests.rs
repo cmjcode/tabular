@@ -842,31 +842,39 @@ pub fn read_target(resp: &HttpClientResponse, target: &str) -> Option<String> {
             .find(|(k, _)| k.eq_ignore_ascii_case(name.trim()))
             .map(|(_, v)| v.clone());
     }
-    let path = t
-        .strip_prefix("json:")
-        .or_else(|| t.strip_prefix("body."))
-        .or_else(|| t.starts_with('$').then_some(t))?;
+    let path = json_path_of(t)?;
     let json: Value = serde_json::from_str(&resp.body).ok()?;
     json_target_value(&json, path)
 }
 
-/// Nilai target JSON: path tunggal lewat [`json_lookup`] (nilai mentah), path
-/// lain (wildcard, slice, union, filter) lewat JSONPath dan menjadi teks array
-/// JSON ringkas. Tidak ada kecocokan atau path salah = `None`.
+/// Path JSON dari target `json:<path>`, `body.<path>` atau `$...`; `None`
+/// bila target bukan path JSON (status, header, cookie, body utuh).
+pub fn json_path_of(target: &str) -> Option<&str> {
+    let t = target.trim();
+    t.strip_prefix("json:")
+        .or_else(|| t.strip_prefix("body."))
+        .or_else(|| t.starts_with('$').then_some(t))
+}
+
+/// Nilai JSON asli target: path tunggal memberi nilainya (termasuk `null`),
+/// path lain (wildcard, slice, union, filter) memberi array kecocokan.
+/// `Ok(None)` = tidak ada kecocokan; galat = path bukan JSONPath sah dan bukan
+/// bentuk lama yang dilayani [`json_lookup`].
+pub fn json_target(
+    json: &Value,
+    path: &str,
+) -> Result<Option<Value>, crate::http_test_jsonpath::JsonPathError> {
+    crate::http_test_jsonpath::select(json, path, |v, p| json_lookup(v, p).cloned())
+}
+
+/// Nilai target JSON sebagai teks: string apa adanya, nilai lain (termasuk
+/// array kecocokan) sebagai JSON ringkas. `null`, tidak ada kecocokan, atau
+/// path salah = `None`.
 pub fn json_target_value(json: &Value, path: &str) -> Option<String> {
-    use crate::http_test_jsonpath as jp;
-    if !jp::is_singular(path) {
-        let found = jp::query(json, path).ok()?;
-        if found.is_empty() {
-            return None;
-        }
-        let arr = Value::Array(found.into_iter().cloned().collect());
-        return serde_json::to_string(&arr).ok();
-    }
-    match json_lookup(json, path)? {
+    match json_target(json, path).ok()?? {
         Value::Null => None,
-        Value::String(s) => Some(s.clone()),
-        other => Some(other.to_string()),
+        Value::String(s) => Some(s),
+        other => serde_json::to_string(&other).ok(),
     }
 }
 
@@ -930,6 +938,28 @@ pub fn evaluate(
     a: &Assertion,
     vars: &HashMap<String, String>,
 ) -> AssertResult {
+    if let Some(path) = json_path_of(&a.target) {
+        // Path yang salah tidak boleh membuat `not exists` lulus diam-diam.
+        if let Err(e) = crate::http_test_jsonpath::check(path) {
+            return AssertResult {
+                assertion: a.clone(),
+                passed: false,
+                actual: Some(e.0),
+            };
+        }
+        if a.op == AssertOp::MatchesSchema {
+            // Validasi nilai JSON asli, bukan teksnya: string "7" bukan integer
+            // dan `null` tetap divalidasi.
+            let value = serde_json::from_str::<Value>(&resp.body)
+                .ok()
+                .and_then(|json| json_target(&json, path).ok().flatten());
+            return schema_result(value, a);
+        }
+    } else if a.op == AssertOp::MatchesSchema && a.target.trim().eq_ignore_ascii_case("body") {
+        let value =
+            serde_json::from_str(&resp.body).unwrap_or_else(|_| Value::String(resp.body.clone()));
+        return schema_result(Some(value), a);
+    }
     evaluate_actual(read_target(resp, &a.target), a, vars)
 }
 
@@ -996,6 +1026,12 @@ pub fn evaluate_actual(
 /// literal (tanpa substitusi variabel). Nilai aktual yang bukan JSON dianggap
 /// string. `actual` hasil berisi ringkasan galat tanpa nilai instance.
 fn evaluate_schema(actual: Option<String>, a: &Assertion) -> AssertResult {
+    let instance = actual.map(|text| serde_json::from_str(&text).unwrap_or(Value::String(text)));
+    schema_result(instance, a)
+}
+
+/// Validasi nilai JSON terhadap skema assertion; `None` = target tidak ada.
+fn schema_result(instance: Option<Value>, a: &Assertion) -> AssertResult {
     let result = |passed: bool, actual: Option<String>| AssertResult {
         assertion: a.clone(),
         passed,
@@ -1005,10 +1041,9 @@ fn evaluate_schema(actual: Option<String>, a: &Assertion) -> AssertResult {
         Ok(v) => v,
         Err(e) => return result(false, Some(format!("invalid schema: {e}"))),
     };
-    let Some(text) = actual else {
+    let Some(instance) = instance else {
         return result(false, None);
     };
-    let instance = serde_json::from_str(&text).unwrap_or(Value::String(text));
     let errors = crate::json_schema_check::validate(
         &schema,
         &instance,
@@ -1491,6 +1526,24 @@ fn control_issues(suite: &HttpTestSuite, pos: &HashMap<usize, usize>, i: usize) 
             );
         }
     }
+    if step.kind.is_http() {
+        let paths = step
+            .assertions
+            .iter()
+            .map(|a| ("Check on", a.target.as_str()))
+            .chain(
+                step.extract
+                    .iter()
+                    .map(|e| ("Extract from", e.from.as_str())),
+            );
+        for (what, target) in paths {
+            if let Some(path) = json_path_of(target)
+                && let Err(e) = crate::http_test_jsonpath::check(path)
+            {
+                push(LintLevel::Error, format!("{what} {target}: {e}"));
+            }
+        }
+    }
     for a in &step.assertions {
         if a.op == AssertOp::MatchesSchema && serde_json::from_str::<Value>(&a.value).is_err() {
             push(
@@ -1620,6 +1673,35 @@ impl StepOutcome {
             StepOutcome::Skipped => "Skipped",
         }
     }
+}
+
+/// Simpan hasil terburuk per id langkah (iterasi data set memberi beberapa
+/// hasil untuk satu langkah); bila sama buruk, hasil terbaru menang.
+pub fn keep_worst(map: &mut HashMap<String, StepResult>, r: StepResult) {
+    let rank = |o: StepOutcome| match o {
+        StepOutcome::Error => 4,
+        StepOutcome::Failed => 3,
+        StepOutcome::Blocked => 2,
+        StepOutcome::Passed => 1,
+        StepOutcome::Skipped => 0,
+    };
+    let keep_old = map
+        .get(&r.step_id)
+        .is_some_and(|old| rank(old.outcome()) > rank(r.outcome()));
+    if !keep_old {
+        map.insert(r.step_id.clone(), r);
+    }
+}
+
+/// Hasil terburuk per id langkah dari semua iterasi.
+pub fn worst_by_step<'a>(
+    results: impl IntoIterator<Item = &'a StepResult>,
+) -> HashMap<String, StepResult> {
+    let mut map = HashMap::new();
+    for r in results {
+        keep_worst(&mut map, r.clone());
+    }
+    map
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2637,12 +2719,20 @@ pub fn run_suite_with(
         } else if let Some(reason) =
             crate::http_test_control::skip_reason(step, &vars, suite, &results)
         {
-            if let Some(t) = target {
-                residue.push(residue_for(
-                    t,
-                    format!("Cleanup '{}' skipped by its condition", step.name),
-                    &results,
-                ));
+            let why = format!("Cleanup '{}' skipped by its condition", step.name);
+            match target {
+                Some(t) => residue.push(residue_for(t, why, &results)),
+                // Cleanup umum tanpa langkah sasaran: data dari langkah yang
+                // mengubah data mungkin tertinggal.
+                None => residue.push(Residue {
+                    step_index: i,
+                    step_name: step.name.clone(),
+                    method: step.method_label().to_string(),
+                    url: step.request.url.clone(),
+                    ids: Vec::new(),
+                    reason: format!("{why}; data created earlier in the run may remain"),
+                    iteration: None,
+                }),
             }
             StepResult::not_run(i, step, false, reason)
         } else {
@@ -4248,6 +4338,14 @@ pub fn merge_generated_steps(
         {
             step.cleanup_for = Some(new.clone());
         }
+        // `step:<id>.<field>` di skip_if ikut id baru.
+        let renamed = step.skip_if.as_ref().and_then(|c| {
+            let (id, field) = c.target.trim().strip_prefix("step:")?.split_once('.')?;
+            remap.get(id).map(|new| format!("step:{new}.{field}"))
+        });
+        if let (Some(c), Some(target)) = (step.skip_if.as_mut(), renamed) {
+            c.target = target;
+        }
     }
     let count = added.len();
     suite.steps.extend(added);
@@ -4578,6 +4676,113 @@ mod tests {
         }
         .describe();
         assert_eq!(described, "json:$ matches schema");
+    }
+
+    fn schema_on(body: &str, target: &str, schema: &str) -> AssertResult {
+        evaluate(
+            &resp(200, body),
+            &Assertion {
+                target: target.into(),
+                op: AssertOp::MatchesSchema,
+                value: schema.into(),
+            },
+            &HashMap::new(),
+        )
+    }
+
+    #[test]
+    fn schema_assertion_validates_the_real_json_value() {
+        // String "7" bukan integer, walau teksnya terlihat seperti angka.
+        let s = schema_on(r#"{"id":"7"}"#, "json:$.id", r#"{"type":"integer"}"#);
+        assert!(!s.passed, "{:?}", s.actual);
+        let s = schema_on(r#"{"id":"7"}"#, "json:$.id", r#"{"type":"string"}"#);
+        assert!(s.passed, "{:?}", s.actual);
+        let s = schema_on(r#"{"id":7}"#, "json:$.id", r#"{"type":"integer"}"#);
+        assert!(s.passed, "{:?}", s.actual);
+        // null tetap divalidasi, bukan dianggap tidak ada.
+        let s = schema_on(r#"{"n":null}"#, "json:$.n", r#"{"type":["string","null"]}"#);
+        assert!(s.passed, "{:?}", s.actual);
+        let s = schema_on(r#"{"n":null}"#, "json:$.n", r#"{"type":"string"}"#);
+        assert!(!s.passed, "{:?}", s.actual);
+        // Path non-tunggal: array kecocokan.
+        let s = schema_on(
+            r#"{"a":[{"x":"1"},{"x":"2"}]}"#,
+            "json:$.a[*].x",
+            r#"{"type":"array","items":{"type":"string"}}"#,
+        );
+        assert!(s.passed, "{:?}", s.actual);
+    }
+
+    #[test]
+    fn invalid_jsonpath_fails_the_assertion_with_its_position() {
+        let r = evaluate(
+            &resp(200, "{}"),
+            &Assertion {
+                target: "json:$.a[?(@.b <)]".into(),
+                op: AssertOp::NotExists,
+                value: String::new(),
+            },
+            &HashMap::new(),
+        );
+        assert!(!r.passed);
+        assert!(
+            r.actual
+                .as_deref()
+                .is_some_and(|a| a.starts_with("Invalid JSONPath at position")),
+            "{:?}",
+            r.actual
+        );
+        // Path lama yang bukan JSONPath sah tetap berjalan seperti dulu.
+        let old = evaluate(
+            &resp(200, r#"{"items":{"first":1}}"#),
+            &Assertion {
+                target: "json:items[first]".into(),
+                op: AssertOp::Equals,
+                value: "1".into(),
+            },
+            &HashMap::new(),
+        );
+        assert!(old.passed, "{:?}", old.actual);
+    }
+
+    #[test]
+    fn negative_index_and_quoted_dotted_names_work() {
+        let r = resp(200, r#"{"items":[{"id":1},{"id":2}],"a.b":"x"}"#);
+        assert_eq!(read_target(&r, "json:$.items[-1].id").as_deref(), Some("2"));
+        assert_eq!(read_target(&r, "json:$['a.b']").as_deref(), Some("x"));
+        assert_eq!(read_target(&r, "$['a.b']").as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn lint_flags_unparsable_json_paths() {
+        let mut a = plain("a", HttpMethod::GET);
+        a.assertions.push(Assertion {
+            target: "json:$.a[?(@.b <)]".into(),
+            op: AssertOp::NotExists,
+            value: String::new(),
+        });
+        a.extract.push(Extract {
+            var: "v".into(),
+            from: "json:$.x[".into(),
+        });
+        let mut b = plain("b", HttpMethod::GET);
+        b.assertions.push(Assertion {
+            target: "json:$.items[-1].id".into(),
+            op: AssertOp::Exists,
+            value: String::new(),
+        });
+        let suite = HttpTestSuite {
+            variables: vec![("base".into(), "http://h".into())],
+            steps: vec![a, b],
+            ..Default::default()
+        };
+        let issues = lint(&suite, &Default::default());
+        let bad: Vec<&LintIssue> = issues
+            .iter()
+            .filter(|i| i.level == LintLevel::Error && i.message.contains("Invalid JSONPath"))
+            .collect();
+        assert_eq!(bad.len(), 2, "{issues:?}");
+        assert!(bad.iter().all(|i| i.step == Some(0)), "{issues:?}");
     }
 
     #[test]
@@ -5427,6 +5632,72 @@ mod tests {
             .expect("cleanup");
         assert_eq!(cleanup.cleanup_for.as_deref(), Some(created.id.as_str()));
         assert!(suite.group_names().contains(&"Sales".to_string()));
+    }
+
+    #[test]
+    fn worst_result_wins_across_iterations() {
+        let r = |id: &str, it: u32, status: u16, pass: bool| StepResult {
+            step_id: id.into(),
+            iteration: Some(it),
+            status,
+            assertions: vec![AssertResult {
+                passed: pass,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let results = vec![
+            r("a", 1, 500, false),
+            r("b", 1, 200, true),
+            r("a", 2, 200, true),
+            r("b", 2, 422, false),
+            r("b", 3, 200, true),
+        ];
+        let map = worst_by_step(&results);
+        assert_eq!(map["a"].outcome(), StepOutcome::Failed);
+        assert_eq!(map["a"].iteration, Some(1));
+        assert_eq!(map["b"].outcome(), StepOutcome::Failed);
+        assert_eq!(map["b"].iteration, Some(2));
+    }
+
+    #[test]
+    fn merge_remaps_step_ids_inside_skip_if() {
+        let mut suite = erp_suite();
+        let first = step(
+            "po",
+            "Sales",
+            StepPhase::Test,
+            HttpMethod::POST,
+            "{{base}}/so",
+        );
+        let mut second = step(
+            "chk",
+            "Sales",
+            StepPhase::Test,
+            HttpMethod::GET,
+            "{{base}}/so",
+        );
+        second.skip_if = Some(Assertion {
+            target: "step:po.outcome".into(),
+            op: AssertOp::Equals,
+            value: "failed".into(),
+        });
+        merge_generated_steps(&mut suite, vec![first, second], Vec::new());
+        let created = suite
+            .steps
+            .iter()
+            .find(|s| s.request.url.ends_with("/so") && s.request.method == HttpMethod::POST)
+            .expect("so");
+        assert_ne!(created.id, "po");
+        let chk = suite
+            .steps
+            .iter()
+            .find(|s| s.skip_if.is_some())
+            .expect("chk");
+        assert_eq!(
+            chk.skip_if.as_ref().map(|c| c.target.clone()),
+            Some(format!("step:{}.outcome", created.id))
+        );
     }
 
     #[test]

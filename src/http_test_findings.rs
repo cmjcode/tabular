@@ -364,8 +364,13 @@ pub fn findings(suite: &HttpTestSuite, run: &TestRun) -> Vec<Finding> {
         .collect();
 
     let mut out: Vec<Finding> = Vec::new();
-    // id langkah → indeks temuan yang menjadi akar masalahnya.
-    let mut root: HashMap<String, usize> = HashMap::new();
+    // (iterasi, id langkah) → indeks temuan yang menjadi akar masalahnya.
+    // Tiap baris data set punya akar sendiri.
+    let mut root: HashMap<(Option<u32>, String), usize> = HashMap::new();
+    let row_title = |title: String, r: &StepResult| match r.iteration {
+        Some(n) => format!("{title} (row {n})"),
+        None => title,
+    };
     let mut missing: HashMap<String, usize> = HashMap::new();
 
     for r in &run.results {
@@ -374,8 +379,10 @@ pub fn findings(suite: &HttpTestSuite, run: &TestRun) -> Vec<Finding> {
         match r.outcome() {
             StepOutcome::Passed | StepOutcome::Skipped => {}
             StepOutcome::Failed | StepOutcome::Error => {
-                root.insert(r.step_id.clone(), out.len());
-                out.push(step_finding(r, step));
+                root.insert((r.iteration, r.step_id.clone()), out.len());
+                let mut f = step_finding(r, step);
+                f.title = row_title(f.title, r);
+                out.push(f);
             }
             StepOutcome::Blocked => {
                 // Run yang di-abort: cleanup sengaja tidak dijalankan user.
@@ -386,7 +393,7 @@ pub fn findings(suite: &HttpTestSuite, run: &TestRun) -> Vec<Finding> {
                     deps[i]
                         .depends_on
                         .iter()
-                        .find_map(|&p| root.get(&suite.steps[p].id).copied())
+                        .find_map(|&p| root.get(&(r.iteration, suite.steps[p].id.clone())).copied())
                 });
                 let orphan = r.unresolved.iter().find(|v| !provided.contains(v.as_str()));
                 let target = match (parent, orphan) {
@@ -401,16 +408,16 @@ pub fn findings(suite: &HttpTestSuite, run: &TestRun) -> Vec<Finding> {
                 match target {
                     Some(t) => {
                         out[t].blocked.push(r.name.clone());
-                        root.insert(r.step_id.clone(), t);
+                        root.insert((r.iteration, r.step_id.clone()), t);
                     }
                     None => {
-                        root.insert(r.step_id.clone(), out.len());
+                        root.insert((r.iteration, r.step_id.clone()), out.len());
                         out.push(Finding {
                             kind: FindingKind::NotSent,
                             owner: Owner::Unknown,
                             step_id: r.step_id.clone(),
                             step_name: r.name.clone(),
-                            title: format!("{}: not sent", r.name),
+                            title: row_title(format!("{}: not sent", r.name), r),
                             detail: r.note.clone().unwrap_or_default(),
                             advice: "Open the step to see what it needs.".into(),
                             action: FixAction::OpenStep,
@@ -528,6 +535,41 @@ mod tests {
             results,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn findings_are_per_data_row() {
+        let mut a = step("a", "Create", StepPhase::Test);
+        a.request.url = "{{base}}/x".into();
+        a.extract.push(Extract {
+            var: "id".into(),
+            from: "json:$.id".into(),
+        });
+        let mut b = step("b", "Read", StepPhase::Test);
+        b.request.url = "{{base}}/x/{{id}}?t={{token}}".into();
+        let steps = vec![a, b];
+        let at = |mut r: StepResult, it: u32| {
+            r.iteration = Some(it);
+            r
+        };
+        let results = vec![
+            at(result(&steps[0], 500, false), 1),
+            at(blocked(&steps[1], &["id"]), 1),
+            at(result(&steps[0], 201, true), 2),
+            // Baris 2: Create lulus, Read terblokir karena variabel lain.
+            at(blocked(&steps[1], &["token"]), 2),
+        ];
+        let f = findings(&suite(steps), &run(results));
+        let server = f
+            .iter()
+            .find(|x| x.kind == FindingKind::ServerError)
+            .expect("server error");
+        assert!(server.title.contains("row 1"), "{}", server.title);
+        assert_eq!(server.blocked.len(), 1, "{f:?}");
+        assert!(
+            f.iter().any(|x| x.kind == FindingKind::MissingValue),
+            "row 2 is blocked by the missing token, not by row 1: {f:?}"
+        );
     }
 
     #[test]
