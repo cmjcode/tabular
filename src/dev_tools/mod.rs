@@ -6,6 +6,8 @@
 //! tanpa jaringan.
 
 pub mod codec;
+pub mod hash;
+pub mod ids;
 pub mod jwt;
 
 /// Batas ukuran input setiap alat (1 MiB) supaya kerja di thread UI tetap singkat.
