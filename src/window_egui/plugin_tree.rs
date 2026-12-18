@@ -4,11 +4,11 @@
 //! Engine tanpa database: langsung Tables/Views memakai satu nama database
 //! yang sama dengan yang ditulis `driver_api::cache` ke cache metadata.
 
-use crate::driver_api::{self, TableKind, run_blocking};
-use crate::models::enums::{DatabasePool, NodeType};
+use crate::cache_data;
+use crate::driver_api;
+use crate::models::enums::NodeType;
 use crate::models::structs::{ConnectionConfig, TreeNode};
 use crate::window_egui::Tabular;
-use crate::{cache_data, connection};
 
 fn node(name: &str, kind: NodeType, connection_id: i64, database: Option<&str>) -> TreeNode {
     let mut n = TreeNode::new(name.to_string(), kind);
@@ -132,70 +132,17 @@ pub(crate) fn load_folder_content(
         return;
     }
 
-    let rt = tabular.get_runtime();
-    let pool = rt.block_on(connection::pool_if_connected_or_start(
-        tabular,
+    // Ambil live di latar; hasilnya masuk cache lalu folder dimuat ulang.
+    let status = tabular.folder_fetch(
         connection_id,
-    ));
-    let Some(DatabasePool::Plugin(pool)) = pool else {
-        folder.children = vec![TreeNode::new("Connecting…".to_string(), NodeType::Column)];
-        return;
-    };
-    let caps = pool.capabilities.clone();
-    let db_arg = caps.databases.then(|| database.clone());
-    let listed = rt.block_on(run_blocking(move || {
-        let schemas: Vec<Option<String>> = if caps.schemas {
-            pool.session
-                .list_schemas(db_arg.as_deref())?
-                .into_iter()
-                .map(Some)
-                .collect()
-        } else {
-            vec![None]
-        };
-        let mut out = Vec::new();
-        for schema in schemas {
-            for t in pool
-                .session
-                .list_tables(db_arg.as_deref(), schema.as_deref())?
-            {
-                out.push((
-                    driver_api::cache::cache_table_name(schema.as_deref(), &t.name),
-                    t.kind,
-                ));
-            }
-        }
-        Ok(out)
-    }));
-    match listed {
-        Ok(all) => {
-            let staged: Vec<(String, String)> = all
-                .iter()
-                .map(|(name, kind)| {
-                    let label = if *kind == TableKind::View {
-                        "view"
-                    } else {
-                        "table"
-                    };
-                    (name.clone(), label.to_string())
-                })
-                .collect();
-            cache_data::save_tables_to_cache(tabular, connection_id, &database, &staged);
-            let names = staged
-                .into_iter()
-                .filter(|(_, t)| t == table_type)
-                .map(|(n, _)| n)
-                .collect();
-            folder.children = table_nodes(connection_id, &database, names, child_kind);
-        }
-        Err(e) => {
-            log::warn!("[DRIVER-PLUGIN] Failed to list tables: {e}");
-            folder.children = vec![TreeNode::new(
-                format!("Failed to load: {e}"),
-                NodeType::Column,
-            )];
-        }
-    }
+        &database,
+        table_type,
+        folder_type.clone(),
+        super::folder_fetch_jobs::FolderFetchPlan::PluginTables,
+        force_live_fetch,
+    );
+    folder.children = Tabular::folder_fetch_children(status)
+        .unwrap_or_else(|| vec![TreeNode::new("Connecting…".to_string(), NodeType::Column)]);
 }
 
 #[cfg(test)]

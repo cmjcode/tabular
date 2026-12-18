@@ -38,6 +38,8 @@ pub(crate) enum FolderFetchPlan {
     MsSqlTables,
     MsSqlObjects,
     MongoCollections,
+    /// Tabel/view koneksi driver plugin (lewat sesi plugin, di thread blocking).
+    PluginTables,
 }
 
 /// Status yang dipakai loader untuk mengisi node folder.
@@ -159,10 +161,51 @@ async fn run_plan(
                     .await
                     .map(|names| names.into_iter().map(|n| (n, None)).collect())
                     .map_err(|e| e.to_string()),
+                (FolderFetchPlan::PluginTables, DatabasePool::Plugin(pool)) => {
+                    list_plugin_objects(pool, database, table_type).await
+                }
                 _ => Err("the connection pool has an unexpected type".to_string()),
             }
         }
     }
+}
+
+/// Daftar objek `table_type` ("table"/"view") dari sesi plugin. Nama memakai
+/// format cache plugin (`schema.nama` bila engine punya schema).
+async fn list_plugin_objects(
+    pool: std::sync::Arc<crate::driver_api::PluginPool>,
+    database: String,
+    table_type: String,
+) -> Result<Vec<(String, Option<String>)>, String> {
+    use crate::driver_api::{TableKind, cache::cache_table_name, run_blocking};
+    let caps = pool.capabilities.clone();
+    let db_arg = caps.databases.then_some(database);
+    let want_view = table_type == "view";
+    run_blocking(move || {
+        let schemas: Vec<Option<String>> = if caps.schemas {
+            pool.session
+                .list_schemas(db_arg.as_deref())?
+                .into_iter()
+                .map(Some)
+                .collect()
+        } else {
+            vec![None]
+        };
+        let mut out = Vec::new();
+        for schema in schemas {
+            for t in pool
+                .session
+                .list_tables(db_arg.as_deref(), schema.as_deref())?
+            {
+                if (t.kind == TableKind::View) == want_view {
+                    out.push((cache_table_name(schema.as_deref(), &t.name), None));
+                }
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 impl Tabular {

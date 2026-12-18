@@ -1252,7 +1252,8 @@ impl Tabular {
     }
 
     /// Isi folder "Partitions" dengan batas partisi dan perkiraan jumlah baris
-    /// langsung dari server. Bila gagal, daftar dari cache dipertahankan.
+    /// dari server. Query berjalan di latar (timeout 10 detik); selama itu
+    /// daftar dari cache tetap tampil, atau "Loading…" bila belum ada.
     pub(crate) fn load_partitions_folder(
         &mut self,
         conn_id: i64,
@@ -1268,44 +1269,78 @@ impl Tabular {
         let Some(query) = catalog::partitions_query(&db_type, &database, &table) else {
             return;
         };
-        let db_arg = (!database.is_empty()).then_some(database.as_str());
-        match self.run_schema_sql_blocking(conn_id, db_arg, &query, 10) {
-            Ok(sets) => {
-                let parts = sets
-                    .first()
-                    .map(|s| catalog::parse_partitions(&s.rows))
-                    .unwrap_or_default();
-                folder.children = if parts.is_empty() {
-                    vec![crate::models::structs::TreeNode::new(
-                        "(not partitioned)".to_string(),
-                        crate::models::enums::NodeType::Column,
-                    )]
+        let Some(conn) = self
+            .connections
+            .iter()
+            .find(|c| c.id == Some(conn_id))
+            .cloned()
+        else {
+            return;
+        };
+        let pool = self.pool_for(conn_id);
+        let db_arg = (!database.is_empty()).then(|| database.clone());
+        let folder_db = folder.database_name.clone();
+        let started = self.spawn_then_once(
+            format!("partitions:{conn_id}:{database}:{table}"),
+            async move {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    run_in_database(&conn, pool, db_arg.as_deref(), &query),
+                )
+                .await
+                .unwrap_or_else(|_| Err("Timed out".to_string()))
+                .map(|sets| {
+                    sets.first()
+                        .map(|s| catalog::parse_partitions(&s.rows))
+                        .unwrap_or_default()
+                })
+            },
+            move |t, result| t.apply_partitions(conn_id, folder_db, &table, result),
+        );
+        if started && folder.children.is_empty() {
+            folder.children = vec![crate::models::structs::TreeNode::new(
+                "Loading…".to_string(),
+                crate::models::enums::NodeType::Column,
+            )];
+        }
+    }
+
+    /// Pasang hasil partisi ke semua folder Partitions tabel itu di sidebar.
+    /// Bila gagal dan folder sudah berisi daftar dari cache, daftar itu
+    /// dipertahankan.
+    fn apply_partitions(
+        &mut self,
+        conn_id: i64,
+        database: Option<String>,
+        table: &str,
+        result: Result<Vec<catalog::PartitionInfo>, String>,
+    ) {
+        if let Err(e) = &result {
+            log::warn!("[SCHEMA] partitions for {} failed: {}", table, e);
+        }
+        fn walk(
+            nodes: &mut [crate::models::structs::TreeNode],
+            conn_id: i64,
+            database: &Option<String>,
+            table: &str,
+            result: &Result<Vec<catalog::PartitionInfo>, String>,
+        ) {
+            for node in nodes.iter_mut() {
+                if node.node_type == crate::models::enums::NodeType::PartitionsFolder
+                    && node.connection_id == Some(conn_id)
+                    && node.database_name == *database
+                    && node.table_name.as_deref() == Some(table)
+                {
+                    let has_cached = node.children.iter().any(|c| c.name != "Loading…");
+                    if result.is_ok() || !has_cached {
+                        node.children = partition_children(conn_id, database.clone(), result);
+                    }
                 } else {
-                    parts
-                        .into_iter()
-                        .map(|part| {
-                            let mut n = crate::models::structs::TreeNode::new(
-                                part.label(),
-                                crate::models::enums::NodeType::Column,
-                            );
-                            n.connection_id = Some(conn_id);
-                            n.database_name = folder.database_name.clone();
-                            n.table_name = Some(part.name);
-                            n
-                        })
-                        .collect()
-                };
-            }
-            Err(e) => {
-                log::warn!("[SCHEMA] partitions for {} failed: {}", table, e);
-                if folder.children.is_empty() {
-                    folder.children = vec![crate::models::structs::TreeNode::new(
-                        "Failed to load partitions".to_string(),
-                        crate::models::enums::NodeType::Column,
-                    )];
+                    walk(&mut node.children, conn_id, database, table, result);
                 }
             }
         }
+        walk(&mut self.items_tree, conn_id, &database, table, &result);
     }
 
     /// Kosongkan cache tabel database dan muat ulang folder yang terbuka.
@@ -1314,6 +1349,38 @@ impl Tabular {
             crate::cache_data::clear_tables_from_cache_for_db(self, conn_id, db);
         }
         self.refresh_all_table_folders(conn_id);
+    }
+}
+
+/// Node anak folder Partitions untuk hasil query partisi.
+fn partition_children(
+    conn_id: i64,
+    database: Option<String>,
+    result: &Result<Vec<catalog::PartitionInfo>, String>,
+) -> Vec<crate::models::structs::TreeNode> {
+    use crate::models::enums::NodeType;
+    use crate::models::structs::TreeNode;
+    match result {
+        Err(e) => vec![TreeNode::new(
+            format!("Failed to load partitions: {e}"),
+            NodeType::Column,
+        )],
+        Ok(parts) if parts.is_empty() => {
+            vec![TreeNode::new(
+                "(not partitioned)".to_string(),
+                NodeType::Column,
+            )]
+        }
+        Ok(parts) => parts
+            .iter()
+            .map(|part| {
+                let mut n = TreeNode::new(part.label(), NodeType::Column);
+                n.connection_id = Some(conn_id);
+                n.database_name = database.clone();
+                n.table_name = Some(part.name.clone());
+                n
+            })
+            .collect(),
     }
 }
 
@@ -1716,4 +1783,37 @@ pub(crate) fn render_result_sets(ui: &mut egui::Ui, sets: &[ResultSet]) {
                 ui.add_space(6.0);
             }
         });
+}
+
+#[cfg(test)]
+mod partition_tests {
+    use super::*;
+
+    #[test]
+    fn partition_children_shows_failure_node() {
+        let nodes = partition_children(1, Some("db".into()), &Err("boom".to_string()));
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].name, "Failed to load partitions: boom");
+    }
+
+    #[test]
+    fn partition_children_empty_is_not_partitioned() {
+        let nodes = partition_children(1, Some("db".into()), &Ok(vec![]));
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].name, "(not partitioned)");
+    }
+
+    #[test]
+    fn partition_children_lists_partitions_with_context() {
+        let parts = vec![catalog::PartitionInfo {
+            name: "p2024".into(),
+            bound: "FOR VALUES FROM (2024)".into(),
+            rows: Some(10),
+        }];
+        let nodes = partition_children(7, Some("shop".into()), &Ok(parts));
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].connection_id, Some(7));
+        assert_eq!(nodes[0].database_name.as_deref(), Some("shop"));
+        assert_eq!(nodes[0].table_name.as_deref(), Some("p2024"));
+    }
 }
