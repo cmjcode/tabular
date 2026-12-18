@@ -79,7 +79,10 @@ locally). Windows failures do not block yet.
 - One tokio runtime per process: `crate::runtime`. `clippy.toml` forbids `Runtime::new` and
   runtime builders outside the CLI entry points and tests.
 - No network or database call from a render path: start a background job and render a
-  placeholder (pattern: `window_egui/folder_fetch_jobs.rs`, `query_jobs.rs`).
+  placeholder (pattern: `window_egui/folder_fetch_jobs.rs`, `query_jobs.rs`, or
+  `Tabular::spawn_then` in `window_egui/ui_tasks.rs`, which applies the result by tab id).
+  `tests/no_block_on_in_ui.rs` fails when a file gains a `block_on` call; lower
+  `tests/block_on_baseline.txt` when you remove one.
 - SQL statement splitting goes through `connection::sql::split_sql_segments`/`split_sql_spans`;
   identifier quoting through `schema_objects::sql::{quote_ident, quote_qualified}`.
 - Destructive confirmations use `style::confirm_dialog`; overwrites of a whole database use

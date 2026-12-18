@@ -1,0 +1,72 @@
+# Sisa panggilan block_on( / block_on_*( per file yang masih diterima.
+# Dicek oleh tests/no_block_on_in_ui.rs: angka tidak boleh naik, dan harus
+# diturunkan bila panggilan dihapus. Kerja baru memakai Tabular::spawn_then
+# (src/window_egui/ui_tasks.rs) atau job latar.
+#
+# Kelas yang diterima:
+# - baca/tulis cache SQLite lokal (connections.db) dan file config;
+# - panggilan yang sudah berjalan di thread pekerja / CLI / MCP;
+# - lookup primary key saat Save grid (tree_loader.rs): timeout 8 dtk,
+#   di-memo per tabel, hanya pada aksi eksplisit user;
+# - fallback tree yang hanya jalan bila folder_fetch Unavailable (tanpa runtime);
+# - driver SQLite (file lokal);
+# - lookup pool tanpa dial (pool_if_connected_or_start).
+#
+# Format: <path relatif> <jumlah>
+src/agent/cli.rs 2
+src/agent/query_cli.rs 4
+src/ai_assistant.rs 2
+src/cache_data.rs 14
+src/connection/crud.rs 5
+src/connection/metadata/columns.rs 1
+src/connection/metadata/databases.rs 1
+src/connection/metadata/ddl.rs 4
+src/data_table/grid_state.rs 8
+src/data_table/result_views.rs 3
+src/driver_api/sqlite_adapter.rs 4
+src/driver_mongodb.rs 1
+src/driver_mssql.rs 2
+src/driver_mysql.rs 2
+src/driver_postgres.rs 2
+src/driver_redis.rs 1
+src/driver_sqlite.rs 1
+src/editor_autocomplete_new.rs 1
+src/export_import_all.rs 11
+src/git/review/insights.rs 2
+src/http_collection.rs 2
+src/http_send.rs 1
+src/http_test_cli.rs 1
+src/http_test_db.rs 2
+src/outside_mcp_client.rs 4
+src/quick_open.rs 2
+src/runtime.rs 3
+src/security_audit/api.rs 1
+src/security_audit/run.rs 2
+src/sidebar_database.rs 40
+src/sidebar_history.rs 3
+src/spreadsheet.rs 2
+src/window_egui/agent_access_ui.rs 5
+src/window_egui/ai_cli_settings.rs 1
+src/window_egui/ai_context_jobs.rs 1
+src/window_egui/ai_history_ui.rs 6
+src/window_egui/ai_mcp_ui.rs 3
+src/window_egui/app_impl.rs 5
+src/window_egui/app_menu.rs 1
+src/window_egui/connection_mgr.rs 3
+src/window_egui/data_health_ui.rs 1
+src/window_egui/diagram.rs 1
+src/window_egui/diagram_db_sync.rs 1
+src/window_egui/history_harness_ui.rs 1
+src/window_egui/init.rs 9
+src/window_egui/integration_test_jobs.rs 1
+src/window_egui/multi_compare_jobs.rs 2
+src/window_egui/multi_compare_ui.rs 3
+src/window_egui/platform_ui.rs 4
+src/window_egui/preferences.rs 1
+src/window_egui/query_stats_ui.rs 3
+src/window_egui/schema_actions.rs 1
+src/window_egui/search.rs 1
+src/window_egui/table_group_dialog.rs 1
+src/window_egui/transfer_compare_ui.rs 3
+src/window_egui/tree_loader.rs 4
+src/window_egui/update.rs 2

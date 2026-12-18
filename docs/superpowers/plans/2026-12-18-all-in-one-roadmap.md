@@ -182,8 +182,8 @@ Gelombang 2 sampai 6 saling bebas dan bisa dikerjakan paralel di worktree terpis
 ### 3.1 Gelombang 1: shell dan kohesi
 
 1. **Activity bar.** Rail ikon kiri: Database, API, Git, Blueprint, Tests, Security, Project. Menggantikan empat tab teks; tiap alat punya sidebar sendiri. Diagram, Tests, Audit, Data Health berhenti menjadi "tab yang dibuka dari menu".
-2. **Session restore semua jenis tab.** Tiap jenis tab menyimpan deskriptor kecil (jenis + id + state ringan); HTTP, Git, Diagram, Test, Audit, Compare pulih saat restart.
-3. **Nol `block_on` di render.** Pindahkan `tree_loader`, `grid_state`, `sidebar_database`, "Open Sample Database" ke job latar; lalu pasang lint CI yang dulu tertunda (TRUST_AUDIT §9).
+2. **Session restore semua jenis tab.** Tiap jenis tab menyimpan deskriptor kecil (jenis + id + state ringan); HTTP, Git, Diagram, Test, Audit, Compare pulih saat restart. *Selesai (Wave 1A): `session.json` v2; diff/commit/MR Git dan tab browse tabel sengaja tidak dipulihkan.*
+3. **Nol `block_on` di render.** Pindahkan `tree_loader`, `grid_state`, `sidebar_database`, "Open Sample Database" ke job latar; lalu pasang lint CI yang dulu tertunda (TRUST_AUDIT §9). *Wave 1A: semua panggilan jaringan di thread UI sudah pindah ke latar kecuali lookup primary key saat Save grid; sisa panggilan cache lokal dijaga `tests/no_block_on_in_ui.rs` (ratchet).*
 4. **Palette dan keymap menyeluruh.** Semua aksi Git (commit, pull, push, checkout), API (new request, send, switch environment), diagram, test (run suite) terdaftar di `keymap.rs`; `FIXED_EDITOR_SHORTCUTS` bisa diubah.
 5. **Search Everywhere.** Quick Open ditambah sumber: file repo, branch, commit, settings, suite test, catatan.
 6. **Status bar + pusat notifikasi.** Bawah: koneksi aktif, environment, branch git, posisi kursor, tugas latar, jumlah Problems. Toast tersimpan di riwayat dan bisa punya tombol aksi. Dock tugas mencakup Git, Audit, Transfer, Backup.
