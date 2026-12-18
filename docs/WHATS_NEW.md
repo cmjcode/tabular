@@ -21,6 +21,12 @@
   finds repositories (`git:`), test suites (`test:`), comparisons (`cmp:`) and
   settings (`set:`).
 
+### Git: stage part of a file
+
+- Stage, unstage or discard a single hunk with the buttons on its header, or
+  select lines (click, Shift-click, Cmd-click) and stage, unstage or discard
+  just those.
+
 ### Project Home and the trail
 
 - **Project > Project Home** shows a project's connections, repositories, test

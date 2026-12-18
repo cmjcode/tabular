@@ -67,6 +67,27 @@ Git tab and the Git settings are stored in `git_repos.json` in the Tabular data 
 
 Discarding changes and removing untracked files always asks for confirmation.
 
+### Stage, unstage or discard part of a file
+
+In a file diff, each hunk header has its own buttons: **Stage hunk** and **Discard hunk**
+in a working tree diff, **Unstage hunk** in a staged diff. To pick single lines, click a
+changed line (in side-by-side mode, click the left side for a removed line and the right
+side for an added line). Shift-click selects a range from the last clicked line,
+Cmd-click (Ctrl-click on Windows and Linux) adds or removes one line. A toolbar above the
+diff then offers **Stage selected lines**, **Unstage selected lines** or **Discard selected
+lines…**, and **Clear selection** (or press Esc). The same actions are in the command
+palette and under Tools: **Git: Stage Selected Lines**, **Git: Unstage Selected Lines**,
+**Git: Discard Selected Lines**.
+
+Tabular builds a patch from the selection and applies it with `git apply`. Before it does,
+it reads the diff again; if the file changed since the diff was shown, nothing is applied
+and the diff reloads. Discarding lines asks for confirmation and cannot be undone. Windows
+line endings and files without a final newline are kept as they are.
+
+Some diffs can only be staged as a whole: binary files, renamed files in Staged Changes,
+untracked files (stage the new file first, then pick lines in Staged Changes) and files
+that are not UTF-8 text. The diff says which case applies.
+
 ## Branches and history
 
 - **Branches**: create a branch from HEAD, double-click a branch to check it out (a
@@ -207,4 +228,6 @@ Preferences > Git.
 ## Not included yet
 
 Blame, interactive rebase, a conflict editor (conflicted files are listed; resolve them
-in your editor, stage them, then choose **Continue**) and syntax highlighting in diffs.
+in your editor, stage them, then choose **Continue**), syntax highlighting in diffs,
+picking lines of an untracked file before it is staged, and editing a hunk by hand before
+staging it.

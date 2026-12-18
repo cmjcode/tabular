@@ -143,6 +143,9 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Git: Push", "Git: Push", None),
         Item("Git: Commit", "Git: Commit", None),
         Item("Git: Open Graph", "Git: Open Graph", None),
+        Item("Git: Stage Selected Lines", "Git: Stage Selected Lines", None),
+        Item("Git: Unstage Selected Lines", "Git: Unstage Selected Lines", None),
+        Item("Git: Discard Selected Lines…", "Git: Discard Selected Lines", None),
         Separator,
         Item("New HTTP Request", "HTTP: New Request", None),
         Item("Send HTTP Request", "HTTP: Send Request", None),
@@ -313,6 +316,18 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Git: Open Graph",
         "Open the Git Graph of the current repository",
+    ),
+    (
+        "Git: Stage Selected Lines",
+        "Stage the lines selected in the open file diff",
+    ),
+    (
+        "Git: Unstage Selected Lines",
+        "Unstage the lines selected in the open staged diff",
+    ),
+    (
+        "Git: Discard Selected Lines",
+        "Discard the lines selected in the open file diff (asks first)",
     ),
     (
         "Project: Home",
@@ -827,6 +842,18 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                 Err(e) => t.toasts.error(e),
             }
         }
+        "Git: Stage Selected Lines"
+        | "Git: Unstage Selected Lines"
+        | "Git: Discard Selected Lines" => {
+            let op = match key {
+                "Git: Stage Selected Lines" => crate::git::ops::PartialOp::Stage,
+                "Git: Unstage Selected Lines" => crate::git::ops::PartialOp::Unstage,
+                _ => crate::git::ops::PartialOp::Discard,
+            };
+            if let Err(e) = super::git_jobs::run_partial_command(t, op) {
+                t.toasts.error(e);
+            }
+        }
         "HTTP: New Request" => {
             crate::editor::create_new_http_tab(t, "New Request".to_string(), None);
         }
@@ -1027,6 +1054,9 @@ mod tests {
         "Git: Push",
         "Git: Commit",
         "Git: Open Graph",
+        "Git: Stage Selected Lines",
+        "Git: Unstage Selected Lines",
+        "Git: Discard Selected Lines",
         "HTTP: New Request",
         "HTTP: Send Request",
         "Tests: Run Suite",

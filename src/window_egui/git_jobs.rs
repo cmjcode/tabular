@@ -1259,6 +1259,42 @@ pub(crate) fn start_partial(
     ));
 }
 
+/// Perintah palette "Git: Stage/Unstage/Discard Selected Lines": bekerja
+/// pada tab diff file di panel yang sedang fokus dengan pilihan barisnya.
+pub(crate) fn run_partial_command(t: &mut Tabular, op: PartialOp) -> Result<(), String> {
+    let idx = super::split_view::focused_tab_index(t);
+    let st = t
+        .query_tabs
+        .get(idx)
+        .and_then(|q| q.git_state.as_ref())
+        .filter(|s| matches!(s.view, GitView::FileDiff { .. }))
+        .cloned()
+        .ok_or("Open a file diff in the Git tab first")?;
+    let GitView::FileDiff {
+        key, path, source, ..
+    } = &st.view
+    else {
+        return Err("Open a file diff in the Git tab first".into());
+    };
+    if let Some(block) = st.partial_block {
+        return Err(block.reason().into());
+    }
+    match (op, source) {
+        (PartialOp::Unstage, DiffSource::Staged) => {}
+        (PartialOp::Stage | PartialOp::Discard, DiffSource::Worktree) => {}
+        (PartialOp::Unstage, _) => {
+            return Err("Open the staged diff of the file to unstage lines".into());
+        }
+        _ => return Err("Open the working tree diff of the file to stage or discard lines".into()),
+    }
+    if st.selection.is_empty() {
+        return Err("Select lines in the diff first".into());
+    }
+    let pick = Pick::Lines(st.selection.clone());
+    start_partial(t, key, path, &st, op, pick);
+    Ok(())
+}
+
 /// Tombol di header hunk per jenis diff.
 pub(crate) fn hunk_buttons(source: DiffSource) -> &'static [&'static str] {
     match source {
@@ -2798,6 +2834,41 @@ mod tests {
             loading,
             vec![("a".to_string(), true), ("b".to_string(), false)]
         );
+    }
+
+    #[test]
+    fn partial_command_needs_a_selection_in_the_focused_diff() {
+        let mut t = Tabular::new();
+        t.query_tabs.clear();
+        crate::editor::create_new_tab(&mut t, "q".into(), String::new());
+        assert_eq!(
+            run_partial_command(&mut t, PartialOp::Stage),
+            Err("Open a file diff in the Git tab first".to_string())
+        );
+        let mut st = GitTabState::new(GitView::FileDiff {
+            key: "a".into(),
+            repo: std::env::temp_dir().join("tabular-partial-cmd-missing"),
+            path: "f.txt".into(),
+            orig: None,
+            source: DiffSource::Worktree,
+        });
+        st.set_patch("diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-a\n+b\n");
+        open_tab(&mut t, None, "f".into(), st);
+        assert_eq!(
+            run_partial_command(&mut t, PartialOp::Stage),
+            Err("Select lines in the diff first".to_string())
+        );
+        let idx = t.active_tab_index;
+        if let Some(s) = t.query_tabs[idx].git_state.as_mut() {
+            s.selection.insert(LineSel { hunk: 0, line: 1 });
+        }
+        assert!(run_partial_command(&mut t, PartialOp::Unstage).is_err());
+        // Discard tidak langsung jalan: dialog konfirmasi dulu.
+        assert_eq!(run_partial_command(&mut t, PartialOp::Discard), Ok(()));
+        assert!(matches!(
+            t.git.confirm,
+            Some((_, SidebarConfirm::DiscardLines { count: 1, .. }))
+        ));
     }
 
     #[test]
