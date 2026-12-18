@@ -109,6 +109,7 @@ pub mod http_cookies;
 pub mod http_env;
 pub mod http_history;
 pub mod http_import;
+pub mod http_preview;
 pub mod http_repo;
 pub mod http_response_diff;
 pub mod http_script;
