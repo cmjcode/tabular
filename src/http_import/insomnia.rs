@@ -11,11 +11,8 @@ use crate::models::structs::{HttpAuthType, HttpBodyType, HttpMethod};
 const TAG_WARNING: &str = "Insomnia template tags were kept as text";
 
 /// Ubah template Insomnia `{{ _.base_url }}` menjadi `{{base_url}}`. Tag
-/// `{% … %}` dibiarkan sebagai teks; `tags` diset bila ada.
-fn convert_with(s: &str, tags: &mut bool) -> String {
-    if s.contains("{%") {
-        *tags = true;
-    }
+/// `{% … %}` dibiarkan sebagai teks.
+pub(crate) fn convert_template(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(start) = rest.find("{{") {
@@ -40,11 +37,6 @@ fn convert_with(s: &str, tags: &mut bool) -> String {
     out
 }
 
-/// Ubah template Insomnia menjadi variabel Tabular.
-pub(crate) fn convert_template(s: &str) -> String {
-    convert_with(s, &mut false)
-}
-
 /// Konteks konversi satu import (penanda tag template).
 #[derive(Default)]
 struct Conv {
@@ -54,7 +46,11 @@ struct Conv {
 impl Conv {
     fn s(&mut self, v: Option<&Value>) -> String {
         match v {
-            Some(Value::String(s)) => convert_with(s, &mut self.tags),
+            Some(Value::String(s)) => {
+                // Tag template `{% … %}` tetap teks; catat untuk satu peringatan.
+                self.tags |= s.contains("{%");
+                convert_template(s)
+            }
             Some(Value::Number(n)) => n.to_string(),
             Some(Value::Bool(b)) => b.to_string(),
             _ => String::new(),
