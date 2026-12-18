@@ -33,12 +33,17 @@ koneksi (Development, Staging, Production), dan bisa dicek dari CI.
 6. **Keamanan**: setiap statement, termasuk DDL/DML tabel riwayat, dinilai
    `schema_compare::apply::preflight` (`connection_safety::assess`) saat rencana dibuat, lalu
    dinilai ulang di `run::execute` dari file dan database saat itu. Read-only menolak, setiap
-   run butuh konfirmasi, Production butuh `type_to_confirm` nama database. `DELIMITER` tidak
-   didukung di file migrasi (ditolak dengan pesan jelas); routine MySQL dari Schema Compare
-   ditulis sebagai baris `-- manual:`.
+   run butuh konfirmasi, Production butuh `type_to_confirm` nama database. `DELIMITER` hanya
+   didukung di file MySQL dan SQLite (routine MySQL dari Schema Compare memakai
+   `DELIMITER ;;`); trigger SQLite `BEGIN …; END` digabung kembali tanpa DELIMITER. File tidak
+   boleh berisi `BEGIN`/`COMMIT`/`ROLLBACK` di level teratas; header
+   `-- tabular:no-transaction` memindahkan migrasi ke jalur flag `dirty` (mis. `CREATE INDEX
+   CONCURRENTLY`). Statement satu file berjalan di satu sesi. Rencana yang dikonfirmasi terikat
+   ke (versi, checksum) file. BOM dan CRLF dinormalkan sebelum checksum dan pemecahan.
 7. **CLI `tabular migrate status|up|down`** memakai koneksi tersimpan sebagai klien
-   `tabular-cli`. Menulis butuh level akses Agent (DDL tanpa persetujuan), konfirmasi mode
-   Safety butuh `--yes`, `status --check` gagal bila ada migrasi tertunda.
+   `tabular-cli`. Menulis butuh level akses Agent (DDL tanpa persetujuan), setiap `up`/`down`
+   butuh `--yes` (juga Production), mode Safety yang gagal dibaca menolak, dan `up`/`down`
+   dicatat di Activity Log. `status --check` gagal bila ada migrasi tertunda.
 
 ## Alternatif yang ditolak
 

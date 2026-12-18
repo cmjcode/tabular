@@ -242,9 +242,18 @@ pub fn write_at(
     })
 }
 
-/// Checksum sha256 (hex) isi file.
+/// Teks file migrasi yang dinormalkan: BOM UTF-8 dibuang dan CRLF menjadi
+/// LF, sehingga checksum dan pemecahan statement tidak bergantung pada editor
+/// atau `core.autocrlf`.
+pub fn normalize_sql(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    text.replace("\r\n", "\n")
+}
+
+/// Checksum sha256 (hex) isi file yang sudah dinormalkan ([`normalize_sql`]).
 pub fn checksum(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
+    let digest = Sha256::digest(normalize_sql(bytes).as_bytes());
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -413,6 +422,28 @@ pub(crate) mod tests {
         let b = list(&dir).expect("list")[0].checksum.clone();
         assert_ne!(a, b);
         assert_eq!(a.len(), 64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checksum_ignores_bom_and_crlf() {
+        let lf = checksum(b"CREATE TABLE t (id INT);\nSELECT 1;\n");
+        assert_eq!(checksum(b"CREATE TABLE t (id INT);\r\nSELECT 1;\r\n"), lf);
+        assert_eq!(
+            checksum(b"\xEF\xBB\xBFCREATE TABLE t (id INT);\r\nSELECT 1;\r\n"),
+            lf
+        );
+        assert_eq!(
+            normalize_sql(b"\xEF\xBB\xBFSELECT 1;\r\nSELECT 2;"),
+            "SELECT 1;\nSELECT 2;"
+        );
+        // File di disk: checksum daftar sama dengan versi LF tanpa BOM.
+        let dir = temp_dir("bom");
+        put(&dir, "000001_a.up.sql", "\u{feff}SELECT 1;\r\n");
+        assert_eq!(
+            list(&dir).expect("list")[0].checksum,
+            checksum(b"SELECT 1;\n")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

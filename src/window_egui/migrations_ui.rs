@@ -22,6 +22,9 @@ pub struct MigrationsTabState {
     pub project_id: String,
     pub connection_id: Option<i64>,
     pub database: Option<String>,
+    /// Isi kolom Database yang sedang diketik; disimpan ke `database` saat
+    /// kolom kehilangan fokus atau Enter.
+    pub database_edit: String,
     pub report: Option<StatusReport>,
     pub loading: bool,
     pub running: bool,
@@ -66,10 +69,12 @@ impl MigrationsTabState {
         connection_id: Option<i64>,
         database: Option<String>,
     ) -> Self {
+        let database = database.filter(|d| !d.trim().is_empty());
         Self {
             project_id,
             connection_id,
-            database: database.filter(|d| !d.trim().is_empty()),
+            database_edit: database.clone().unwrap_or_default(),
+            database,
             report: None,
             loading: false,
             running: false,
@@ -85,6 +90,16 @@ impl MigrationsTabState {
 
     fn busy(&self) -> bool {
         self.loading || self.running
+    }
+
+    /// Simpan isi kolom Database ke `database`; `true` bila berubah.
+    pub(crate) fn commit_database_edit(&mut self) -> bool {
+        let new = Some(self.database_edit.trim().to_string()).filter(|d| !d.is_empty());
+        if new == self.database {
+            return false;
+        }
+        self.database = new;
+        true
     }
 }
 
@@ -148,16 +163,19 @@ pub(crate) fn open_migrations_tab(t: &mut Tabular) {
         Some((id, db)) => (Some(id), db),
         None => (conns.first().map(|(id, _)| *id), None),
     };
-    open_for(t, &p.id, conn, database);
+    open_for(t, &p.id, conn, database, true);
 }
 
 /// Buka (atau aktifkan) tab Migrations project `project_id`. `false` bila
-/// project tidak ada.
+/// project tidak ada. `autoload = false` (pemulihan sesi): status hanya
+/// dimuat bila koneksinya sudah terbuka, agar startup tidak menyambung ke
+/// database; selain itu pengguna menekan Refresh.
 pub(crate) fn open_for(
     t: &mut Tabular,
     project_id: &str,
     connection_id: Option<i64>,
     database: Option<String>,
+    autoload: bool,
 ) -> bool {
     super::project_ui::ensure_loaded(t);
     let Some(p) = t.projects.list.iter().find(|p| p.id == project_id).cloned() else {
@@ -186,10 +204,25 @@ pub(crate) fn open_for(
             database,
         ));
     }
-    if let Some(tab_id) = tab_id {
+    let has_pool = connection_id.is_some_and(|id| t.connection_pools.contains_key(&id));
+    if let Some(tab_id) = tab_id
+        && (autoload || has_pool)
+    {
         refresh(t, tab_id);
     }
     true
+}
+
+/// Database yang dikirim ke endpoint: pilihan tab, atau database bawaan
+/// koneksi (lihat [`run::effective_database`]).
+fn endpoint_database(t: &Tabular, conn_id: i64, chosen: Option<&str>) -> String {
+    let default = t
+        .connections
+        .iter()
+        .find(|c| c.id == Some(conn_id))
+        .map(|c| c.database.clone())
+        .unwrap_or_default();
+    run::effective_database(chosen, &default).unwrap_or_default()
 }
 
 // ─── Job latar ──────────────────────────────────────────────────────────────
@@ -199,7 +232,8 @@ fn endpoint_for(
     st: &MigrationsTabState,
 ) -> Option<(i64, crate::data_transfer::catalog::Endpoint)> {
     let id = st.connection_id?;
-    let ep = t.transfer_endpoint(id, st.database.as_deref().unwrap_or(""))?;
+    let database = endpoint_database(t, id, st.database.as_deref());
+    let ep = t.transfer_endpoint(id, &database)?;
     Some((id, ep))
 }
 
@@ -325,7 +359,8 @@ fn start_plan(t: &mut Tabular, tab_id: usize, direction: Direction, target: Opti
 /// Jalankan rencana dari dialog konfirmasi. `execute` menilai ulang status
 /// dan mode Safety, jadi Read-only tetap ditolak.
 fn start_run(t: &mut Tabular, tab_id: usize, c: RunConfirm) {
-    let Some(ep) = t.transfer_endpoint(c.connection_id, c.database.as_deref().unwrap_or("")) else {
+    let database = endpoint_database(t, c.connection_id, c.database.as_deref());
+    let Some(ep) = t.transfer_endpoint(c.connection_id, &database) else {
         t.toasts.error("The connection no longer exists");
         return;
     };
@@ -550,14 +585,14 @@ fn render_header(
             });
         ui.add_space(tokens::SPACE_MD);
         ui.label("Database");
-        let mut db = st.database.clone().unwrap_or_default();
         let resp = ui.add(
-            egui::TextEdit::singleline(&mut db)
+            egui::TextEdit::singleline(&mut st.database_edit)
                 .hint_text("default")
                 .desired_width(140.0),
         );
+        // Enter juga melepas fokus kolom satu baris.
         if resp.lost_focus() {
-            st.database = Some(db.trim().to_string()).filter(|d| !d.is_empty());
+            st.commit_database_edit();
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let busy = st.busy();
@@ -658,6 +693,11 @@ fn render_body(ui: &mut egui::Ui, tab_id: usize, st: &MigrationsTabState, a: &mu
         );
     }
     let Some(report) = &st.report else {
+        // Tab hasil pemulihan sesi belum membaca status (tidak menyambung saat start).
+        if !st.busy() && st.error.is_none() {
+            ui.add_space(tokens::SPACE_MD);
+            ui.label("Press Refresh to read the migration status.");
+        }
         return;
     };
     if let Some(blocking) = &report.blocking {
@@ -1067,6 +1107,50 @@ fn apply_actions(t: &mut Tabular, tab_id: usize, a: Actions) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn database_field_keeps_typing_and_commits_on_blur() {
+        let mut st = MigrationsTabState::new("p".into(), PathBuf::from("/m"), Some(1), None);
+        assert_eq!(st.database_edit, "");
+        // Ketikan bertahan di buffer antar frame; `database` baru berubah saat commit.
+        st.database_edit.push_str("sho");
+        st.database_edit.push('p');
+        assert_eq!(st.database, None);
+        assert!(st.commit_database_edit());
+        assert_eq!(st.database.as_deref(), Some("shop"));
+        assert!(!st.commit_database_edit(), "unchanged");
+        st.database_edit = "  ".into();
+        assert!(st.commit_database_edit());
+        assert_eq!(st.database, None);
+        let st = MigrationsTabState::new("p".into(), PathBuf::from("/m"), None, Some("x".into()));
+        assert_eq!(st.database_edit, "x");
+    }
+
+    #[test]
+    fn restored_tab_does_not_connect_without_an_open_pool() {
+        let mut t = Tabular::new();
+        t.projects.loaded = true;
+        t.projects.list.clear();
+        let mut p = crate::project::Project::new("Shop");
+        p.id = "p-mig".into();
+        p.linked_connections = vec!["shop-db".into()];
+        t.projects.list.push(p);
+        t.connections
+            .push(crate::models::structs::ConnectionConfig {
+                id: Some(4242),
+                name: "shop-db".into(),
+                connection_type: crate::models::enums::DatabaseType::SQLite,
+                ..Default::default()
+            });
+        assert!(open_for(&mut t, "p-mig", Some(4242), None, false));
+        let st = t.query_tabs[t.active_tab_index]
+            .migrations_state
+            .as_ref()
+            .expect("tab");
+        assert_eq!(st.connection_id, Some(4242));
+        assert!(!st.loading, "no connection is opened on restore");
+        assert_eq!(st.load_id, 0);
+    }
 
     #[test]
     fn state_badge_tones() {

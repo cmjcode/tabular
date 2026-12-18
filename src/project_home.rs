@@ -89,8 +89,35 @@ pub struct ProjectHome {
     pub activity: Vec<ActivityRow>,
     /// Jumlah file migrasi project (`None` = belum dihitung).
     pub migration_files: Option<usize>,
+    /// Folder migrasi tidak bisa dibaca (mis. dua file dengan versi sama).
+    pub migration_error: Option<String>,
     /// Status migrasi per koneksi project yang sudah tersambung.
     pub migrations: Vec<MigrationLine>,
+}
+
+/// Isi kartu Migrations.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MigrationCard {
+    /// Folder tidak bisa dibaca; teks error ditampilkan apa adanya.
+    Error(String),
+    Empty,
+    /// Ada file, tetapi belum ada koneksi project yang tersambung.
+    NotConnected(usize),
+    Lines(Vec<MigrationLine>),
+}
+
+impl ProjectHome {
+    /// Isi kartu Migrations dari ringkasan.
+    pub fn migration_card(&self) -> MigrationCard {
+        if let Some(e) = &self.migration_error {
+            return MigrationCard::Error(e.clone());
+        }
+        match self.migration_files {
+            None | Some(0) => MigrationCard::Empty,
+            Some(n) if self.migrations.is_empty() => MigrationCard::NotConnected(n),
+            Some(_) => MigrationCard::Lines(self.migrations.clone()),
+        }
+    }
 }
 
 /// Satu baris kartu Migrations: migrasi tertunda di satu koneksi.
@@ -243,6 +270,7 @@ pub fn summarize(inputs: &HomeInputs) -> ProjectHome {
         untested: untested_endpoints(&suites, &inputs.catalog),
         activity: recent_activity(inputs),
         migration_files: None,
+        migration_error: None,
         migrations: Vec::new(),
     }
 }
@@ -446,5 +474,27 @@ mod tests {
         assert_eq!(home.catalog_size, 1);
         assert!(home.untested.is_empty());
         assert!(home.activity.is_empty());
+    }
+
+    #[test]
+    fn migration_card_shows_folder_errors() {
+        let home = ProjectHome {
+            migration_error: Some("Duplicate migration version 3: a and b".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            home.migration_card(),
+            MigrationCard::Error("Duplicate migration version 3: a and b".into())
+        );
+        let home = ProjectHome {
+            migration_files: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(home.migration_card(), MigrationCard::Empty);
+        let home = ProjectHome {
+            migration_files: Some(4),
+            ..Default::default()
+        };
+        assert_eq!(home.migration_card(), MigrationCard::NotConnected(4));
     }
 }

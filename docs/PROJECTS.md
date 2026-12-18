@@ -126,8 +126,25 @@ changes stored as files, applied in order on each connection of the project.
 - MySQL cannot roll back DDL. When a migration fails halfway there, the status
   shows **Failed (partially applied)** and nothing runs until you fix the
   database and choose **Mark resolved** (as applied or as not applied).
-- `DELIMITER` is not supported in migration files. Put each routine or trigger
-  in its own statement.
+- Each migration runs in one transaction on PostgreSQL, SQLite and SQL Server,
+  so a file must not contain its own `BEGIN`, `START TRANSACTION`, `COMMIT`,
+  `ROLLBACK` or `END` statements (the run refuses and names the file). A
+  trigger's or routine's `BEGIN … END` is fine.
+- For a statement that cannot run inside a transaction, such as PostgreSQL
+  `CREATE INDEX CONCURRENTLY`, start the file with the header
+  `-- tabular:no-transaction`. That file then runs statement by statement like
+  on MySQL: a failure halfway shows **Failed (partially applied)**.
+- Statements run on one database session, so `SET`, `@variables` and
+  temporary tables carry over to the next statement of the same file.
+- `DELIMITER` works in MySQL and SQLite migration files (Schema Compare writes
+  MySQL routines and triggers with `DELIMITER ;;`). A SQLite
+  `CREATE TRIGGER … BEGIN …; END` also works without it. On PostgreSQL use
+  dollar quoting (`$$ … $$`); on SQL Server end each routine with `GO`.
+- A file with only comments is refused, so an empty migration is never
+  recorded as applied.
+- A UTF-8 BOM and Windows line endings (CRLF) are ignored, both when running
+  a file and in its checksum, so a checkout with `core.autocrlf` does not show
+  **Changed after apply**.
 - From a terminal or CI: `tabular migrate status|up|down`, see
   [Platform integration](PLATFORM_INTEGRATION.md#migrations).
 

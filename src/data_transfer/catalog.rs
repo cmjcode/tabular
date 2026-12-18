@@ -130,6 +130,72 @@ impl Endpoint {
         }
     }
 
+    /// Jalankan `statements` satu per satu di SATU koneksi, tanpa transaksi:
+    /// `SET`, variabel `@x` dan tabel sementara bertahan antar statement (pool
+    /// MySQL me-reset sesi setiap kali koneksi kembali ke pool). MySQL lewat
+    /// protokol teks (DDL routine/trigger). `Err((indeks, error))` menyebut
+    /// statement yang gagal; statement sebelumnya sudah tersimpan.
+    pub async fn execute_session(&self, statements: &[String]) -> Result<(), (usize, String)> {
+        let at = |i: usize| move |e: sqlx::Error| (i, e.to_string());
+        let pool = self
+            .pool
+            .clone()
+            .ok_or_else(|| (0, "Connection is not open".to_string()))?;
+        let database = self
+            .database
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty());
+        let raw = |st: &String| sqlx::raw_sql(sqlx::AssertSqlSafe(st.clone()));
+        match pool {
+            DatabasePool::MySQL(p) => {
+                let mut c = p.acquire().await.map_err(at(0))?;
+                if let Some(db) = database {
+                    let use_stmt = format!("USE `{}`", db.replace('`', "``"));
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(use_stmt))
+                        .execute(&mut *c)
+                        .await
+                        .map_err(at(0))?;
+                }
+                for (i, st) in statements.iter().enumerate() {
+                    raw(st).execute(&mut *c).await.map_err(at(i))?;
+                }
+            }
+            DatabasePool::PostgreSQL(p) => {
+                let mut c = p.acquire().await.map_err(at(0))?;
+                for (i, st) in statements.iter().enumerate() {
+                    raw(st).execute(&mut *c).await.map_err(at(i))?;
+                }
+            }
+            DatabasePool::SQLite(p) => {
+                let mut c = p.acquire().await.map_err(at(0))?;
+                for (i, st) in statements.iter().enumerate() {
+                    raw(st).execute(&mut *c).await.map_err(at(i))?;
+                }
+            }
+            DatabasePool::MsSQL(p) => {
+                let mut c = p.get().await.map_err(|e| (0, e.to_string()))?;
+                let client = c
+                    .client_mut()
+                    .ok_or_else(|| (0, "MsSQL pooled connection unavailable".to_string()))?;
+                if let Some(db) = database {
+                    let use_sql = format!("USE [{}]", db.replace(']', "]]"));
+                    client
+                        .simple_query(use_sql.as_str())
+                        .await
+                        .map_err(|e| (0, e.to_string()))?;
+                }
+                for (i, st) in statements.iter().enumerate() {
+                    crate::driver_mssql::run_query_multi(client, st)
+                        .await
+                        .map_err(|e| (i, e))?;
+                }
+            }
+            _ => return Err((0, "This connection type does not support SQL".to_string())),
+        }
+        Ok(())
+    }
+
     /// Jalankan `statements` dalam satu transaksi di satu koneksi: semuanya
     /// tersimpan atau tidak sama sekali. Statement diambil satu per satu dari
     /// iterator, jadi pemanggil bisa menyusunnya sambil jalan tanpa menahan

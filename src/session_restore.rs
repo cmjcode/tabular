@@ -985,6 +985,7 @@ fn restore_tab(
                 project_id,
                 *connection_id,
                 database.clone(),
+                false,
             ) && opened_as(t, before, kind)
         }
         SessionTabKind::SchemaCompare {

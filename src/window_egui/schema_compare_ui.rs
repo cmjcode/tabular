@@ -1131,6 +1131,7 @@ fn apply_actions(t: &mut Tabular, ctx: &egui::Context, tab_id: usize, a: Actions
                 &project_id,
                 target.connection_id,
                 target.database,
+                true,
             )
         {
             t.toasts.error("The project no longer exists");

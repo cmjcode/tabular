@@ -3,11 +3,17 @@
 //! `tabular-cli` dan mode Safety koneksi seperti `tabular query`.
 //! Headless: tidak menyentuh `window_egui`.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
-use crate::agent::access::AccessLevel;
+use sqlx::SqlitePool;
+
+use crate::agent::access::{self, AccessLevel, ActivityEntry};
 use crate::agent::query_cli::{CLIENT, block_on_cli, pick_connection, render_table};
+use crate::connection_env::Environment;
+use crate::connection_safety::SafetyMode;
 use crate::data_transfer::catalog::Endpoint;
 use crate::migrations::run::{self, Direction, RunPlan};
 use crate::migrations::{self, MigrationState, StatusReport};
@@ -25,13 +31,14 @@ table tabular_schema_migrations in the target database.
 OPTIONS:
   --to <version>   apply pending migrations up to this version (default: all)
   --steps <n>      number of migrations to roll back (default: 1)
-  --yes            confirm writes that the connection's Safety mode asks about
+  --yes            required for `up` and `down`: confirms the schema change
   --check          with `status`: exit code 1 when a migration is pending (for CI)
   --json           with `status`: print JSON
 
 `up` and `down` need the Agent access level for tabular-cli on the connection
 (Settings > Agent Access), because migrations run DDL without an approval step.
-A Read-only Safety mode always refuses.
+A Read-only Safety mode always refuses. Every `up` and `down` is recorded in the
+agent Activity Log.
 ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +46,16 @@ enum Command {
     Status,
     Up,
     Down,
+}
+
+impl Command {
+    fn name(self) -> &'static str {
+        match self {
+            Command::Status => "status",
+            Command::Up => "up",
+            Command::Down => "down",
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -179,6 +196,66 @@ async fn execute(o: Options, dir: PathBuf) -> Result<(), String> {
     let pool = crate::agent::core::open_cache_pool()
         .await
         .map_err(|e| e.to_string())?;
+    execute_in(&pool, &o, &dir).await
+}
+
+/// Mode Safety koneksi `id`. Gagal membaca pengaturan = tolak (fail closed),
+/// bukan jatuh ke Standard.
+fn safety_mode_for(
+    id: i64,
+    name: &str,
+    modes: Result<HashMap<i64, SafetyMode>, String>,
+    envs: Result<HashMap<i64, Environment>, String>,
+) -> Result<SafetyMode, String> {
+    let explicit = modes
+        .map_err(|e| format!("refused: cannot read the Safety mode of \"{name}\": {e}"))?
+        .get(&id)
+        .copied();
+    let explicit_env = envs
+        .map_err(|e| format!("refused: cannot read the environment of \"{name}\": {e}"))?
+        .get(&id)
+        .copied();
+    let env = crate::connection_env::effective(explicit_env, name);
+    Ok(crate::connection_safety::effective(explicit, env))
+}
+
+/// Jalankan perintah dan catat `up`/`down` di Activity Log agent (klien
+/// `tabular-cli`): ditolak, gagal, atau selesai.
+async fn execute_in(pool: &SqlitePool, o: &Options, dir: &Path) -> Result<(), String> {
+    let started = Instant::now();
+    let mut connection_id = None;
+    let result = run_command(pool, o, dir, &mut connection_id).await;
+    if o.command != Command::Status {
+        let (outcome, detail) = match &result {
+            Ok(summary) => ("ok", summary.clone()),
+            Err(e) if e.starts_with("refused") => ("refused", e.clone()),
+            Err(e) => ("error", e.clone()),
+        };
+        let entry = ActivityEntry {
+            client: CLIENT.to_string(),
+            category: "cli".to_string(),
+            name: format!("migrate {}", o.command.name()),
+            connection_id,
+            statement_digest: None,
+            statement_kind: Some("ddl".to_string()),
+            outcome: outcome.to_string(),
+            duration_ms: started.elapsed().as_millis() as i64,
+            detail,
+        };
+        if let Err(e) = access::log_activity(pool, &entry).await {
+            log::warn!("[CLI] cannot write activity log: {e}");
+        }
+    }
+    result.map(|_| ())
+}
+
+/// Isi perintah; `Ok` berisi ringkasan untuk Activity Log.
+async fn run_command(
+    pool: &SqlitePool,
+    o: &Options,
+    dir: &Path,
+    connection_id: &mut Option<i64>,
+) -> Result<String, String> {
     let session = crate::agent::core::HeadlessSession::new(pool.clone());
     let list = session
         .list_connections_for(CLIENT)
@@ -186,7 +263,8 @@ async fn execute(o: Options, dir: PathBuf) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let conn = pick_connection(&list, &o.connection)?.clone();
     let id = conn.summary.id;
-    let config = crate::connection::pool::load_connection_by_id(id, &pool)
+    *connection_id = Some(id);
+    let config = crate::connection::pool::load_connection_by_id(id, pool)
         .await
         .ok_or_else(|| format!("connection {id} not found"))?;
     if !crate::data_transfer::catalog::supports_sql(&config.connection_type) {
@@ -195,22 +273,21 @@ async fn execute(o: Options, dir: PathBuf) -> Result<(), String> {
             conn.summary.name, conn.summary.kind
         ));
     }
-    let explicit_mode = crate::connection_safety::load_all(&pool)
-        .await
-        .ok()
-        .and_then(|m| m.get(&id).copied());
-    let explicit_env = crate::connection_env::load_all(&pool)
-        .await
-        .ok()
-        .and_then(|m| m.get(&id).copied());
-    let env = crate::connection_env::effective(explicit_env, &conn.summary.name);
-    let mode = crate::connection_safety::effective(explicit_mode, env);
-    let ep = Endpoint::new(config, None, o.database.clone())
-        .connect()
-        .await?;
+    let mode = safety_mode_for(
+        id,
+        &conn.summary.name,
+        crate::connection_safety::load_all(pool)
+            .await
+            .map_err(|e| e.to_string()),
+        crate::connection_env::load_all(pool)
+            .await
+            .map_err(|e| e.to_string()),
+    )?;
+    let database = run::effective_database(o.database.as_deref(), &config.database);
+    let ep = Endpoint::new(config, None, database).connect().await?;
 
     if o.command == Command::Status {
-        let report = run::load_status(&ep, &dir).await?;
+        let report = run::load_status(&ep, dir).await?;
         if o.json {
             println!(
                 "{}",
@@ -232,7 +309,7 @@ async fn execute(o: Options, dir: PathBuf) -> Result<(), String> {
         {
             return Err(b);
         }
-        return Ok(());
+        return Ok(String::new());
     }
 
     // Menulis: butuh level akses Agent (DDL tanpa persetujuan di aplikasi).
@@ -240,39 +317,46 @@ async fn execute(o: Options, dir: PathBuf) -> Result<(), String> {
         return Err(format!(
             "refused: `tabular migrate {}` runs DDL, which needs the Agent access level for {CLIENT} on \"{}\" (now {:?}). \
              Change it in Settings > Agent Access, or apply from the Migrations tab.",
-            if o.command == Command::Up {
-                "up"
-            } else {
-                "down"
-            },
+            o.command.name(),
             conn.summary.name,
             conn.access
         ));
     }
     let plan: RunPlan = match o.command {
-        Command::Up => run::plan_up(&ep, &dir, o.to, mode).await?,
-        _ => run::plan_down(&ep, &dir, o.steps, mode).await?,
+        Command::Up => run::plan_up(&ep, dir, o.to, mode).await?,
+        _ => run::plan_down(&ep, dir, o.steps, mode).await?,
     };
     if plan.versions.is_empty() {
         println!("Nothing to do.");
-        return Ok(());
+        return Ok("nothing to do".to_string());
     }
     if let Some(reason) = &plan.preflight.blocked {
         return Err(format!("refused: {reason}"));
     }
-    if !plan.preflight.confirmations.is_empty() && !o.yes {
-        let reasons: Vec<String> = plan
+    let versions: Vec<String> = plan.versions.iter().map(|v| format!("{v:06}")).collect();
+    // Setiap up/down butuh --yes, termasuk di Production.
+    if !o.yes {
+        let mut reasons: Vec<String> = plan
             .preflight
             .confirmations
             .iter()
             .map(|(t, r)| format!("  {t}: {r}"))
             .collect();
+        reasons.insert(
+            0,
+            format!(
+                "  {} migrations on {}: {}",
+                plan.versions.len(),
+                ep.label(),
+                versions.join(", ")
+            ),
+        );
         return Err(format!(
-            "refused: these statements need confirmation; rerun with --yes:\n{}",
+            "refused: `tabular migrate {}` changes the database schema; rerun with --yes to confirm:\n{}",
+            o.command.name(),
             reasons.join("\n")
         ));
     }
-    let versions: Vec<String> = plan.versions.iter().map(|v| format!("{v:06}")).collect();
     println!(
         "{} {} on {} ({} statements): {}",
         if plan.direction == Direction::Up {
@@ -285,14 +369,15 @@ async fn execute(o: Options, dir: PathBuf) -> Result<(), String> {
         plan.statements,
         versions.join(", ")
     );
-    // `--yes` (atau tidak ada konfirmasi yang diminta mode Safety) adalah
-    // persetujuan untuk seluruh rencana ini.
+    // `--yes` adalah persetujuan untuk seluruh rencana ini; `execute` tetap
+    // menilai ulang status, isi file dan mode Safety.
     let cancel = AtomicBool::new(false);
-    let report = run::execute(&ep, &dir, &plan, mode, true, &cancel).await?;
-    println!("{}", report.summary(plan.direction));
+    let report = run::execute(&ep, dir, &plan, mode, true, &cancel).await?;
+    let summary = report.summary(plan.direction);
+    println!("{summary}");
     match report.failed {
-        Some(_) => Err("a migration failed".to_string()),
-        None => Ok(()),
+        Some(_) => Err(format!("a migration failed: {summary}")),
+        None => Ok(summary),
     }
 }
 
@@ -349,5 +434,91 @@ mod tests {
         assert!(parse(&args(&["status", "--conn", "x", "--bogus"])).is_err());
         let o = parse(&args(&["status", "--conn", "x", "--check", "--json"])).expect("status");
         assert!(o.check && o.json);
+    }
+
+    #[test]
+    fn unreadable_safety_settings_fail_closed() {
+        let ok = |m: &[(i64, SafetyMode)]| Ok(m.iter().copied().collect());
+        let no_env = || Ok(HashMap::new());
+        assert_eq!(
+            safety_mode_for(1, "dev", ok(&[(1, SafetyMode::ReadOnly)]), no_env()),
+            Ok(SafetyMode::ReadOnly)
+        );
+        assert_eq!(
+            safety_mode_for(1, "Production DB", ok(&[]), no_env()),
+            Ok(SafetyMode::ConfirmWrites)
+        );
+        let err = safety_mode_for(1, "dev", Err("disk I/O error".into()), no_env())
+            .expect_err("fails closed");
+        assert!(err.starts_with("refused"), "{err}");
+        assert!(err.contains("disk I/O error"), "{err}");
+        assert!(safety_mode_for(1, "dev", ok(&[]), Err("locked".into())).is_err());
+    }
+
+    fn opts(command: Command, yes: bool) -> Options {
+        Options {
+            command,
+            connection: "shop".into(),
+            project: None,
+            database: None,
+            to: None,
+            steps: 1,
+            yes,
+            json: false,
+            check: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn up_needs_agent_level_and_yes_and_is_logged() {
+        let (session, dir) = crate::agent::mcp::tests::sqlite_fixture().await;
+        let pool = session.cache_pool().clone();
+        let mig = dir.join("Migrations");
+        std::fs::create_dir_all(&mig).expect("dir");
+        std::fs::write(
+            mig.join("000001_notes.up.sql"),
+            "CREATE TABLE notes (id INTEGER);\n",
+        )
+        .expect("file");
+        // Level bawaan Read only: ditolak.
+        let err = execute_in(&pool, &opts(Command::Up, true), &mig)
+            .await
+            .expect_err("read only");
+        assert!(err.contains("Agent access level"), "{err}");
+        access::save(
+            &pool,
+            1,
+            &access::ConnectionAccess {
+                level: AccessLevel::Agent,
+                allowed_clients: None,
+            },
+        )
+        .await
+        .expect("level");
+        // Standard mode tanpa --yes: tetap ditolak.
+        let err = execute_in(&pool, &opts(Command::Up, false), &mig)
+            .await
+            .expect_err("needs --yes");
+        assert!(err.contains("--yes"), "{err}");
+        assert!(err.contains("000001"), "{err}");
+        execute_in(&pool, &opts(Command::Up, true), &mig)
+            .await
+            .expect("applied");
+        let rows: Vec<(String, String, Option<i64>)> = sqlx::query_as(
+            "SELECT name, outcome, connection_id FROM agent_activity WHERE client = ? ORDER BY id",
+        )
+        .bind(CLIENT)
+        .fetch_all(&pool)
+        .await
+        .expect("activity");
+        assert_eq!(
+            rows,
+            vec![
+                ("migrate up".to_string(), "refused".to_string(), Some(1)),
+                ("migrate up".to_string(), "refused".to_string(), Some(1)),
+                ("migrate up".to_string(), "ok".to_string(), Some(1)),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

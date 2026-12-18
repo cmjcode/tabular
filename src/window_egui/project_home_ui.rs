@@ -119,9 +119,12 @@ pub fn reload(t: &mut Tabular, project_id: &str) {
         .member_connections(&t.connections)
         .into_iter()
         .filter(|c| crate::data_transfer::catalog::supports_sql(&c.connection_type))
-        .filter_map(|c| c.id.map(|id| (id, c.name.clone())))
-        .filter(|(id, _)| t.connection_pools.contains_key(id))
-        .filter_map(|(id, name)| t.transfer_endpoint(id, "").map(|ep| (id, name, ep)))
+        .filter_map(|c| c.id.map(|id| (id, c.name.clone(), c.database.clone())))
+        .filter(|(id, _, _)| t.connection_pools.contains_key(id))
+        .filter_map(|(id, name, db)| {
+            let db = crate::migrations::run::effective_database(None, &db).unwrap_or_default();
+            t.transfer_endpoint(id, &db).map(|ep| (id, name, ep))
+        })
         .collect();
     let started = t.spawn_then_once(
         job_key(&id),
@@ -137,6 +140,7 @@ pub fn reload(t: &mut Tabular, project_id: &str) {
                 .await
                 .map_err(|e| e.to_string())?;
                 home.migration_files = files.as_ref().ok().copied();
+                home.migration_error = files.as_ref().err().map(|e| e.to_string());
                 if files.is_ok_and(|n| n > 0) {
                     for (connection_id, connection, ep) in endpoints {
                         let status = tokio::time::timeout(
@@ -382,7 +386,7 @@ fn apply(t: &mut Tabular, ctx: &egui::Context, project_id: &str, act: HomeAction
             super::integration_test_ui::open_for_project(t, Some(project_id.to_string()))
         }
         HomeAction::OpenMigrations(conn) => {
-            if !super::migrations_ui::open_for(t, project_id, conn, None) {
+            if !super::migrations_ui::open_for(t, project_id, conn, None, true) {
                 t.toasts.error("The project no longer exists");
             }
         }
@@ -595,13 +599,19 @@ fn checks_card(ui: &mut egui::Ui, snap: &Snapshot, acts: &mut Vec<HomeAction>) {
 fn migrations_card(ui: &mut egui::Ui, snap: &Snapshot, acts: &mut Vec<HomeAction>) {
     card(ui, &icons::ICON_DATABASE_ARROW_UP, "Migrations", |ui| {
         with_home(ui, snap, acts, |ui, home, acts| {
-            match home.migration_files {
-                None | Some(0) => {
+            match home.migration_card() {
+                project_home::MigrationCard::Error(e) => {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                    if ui.link("Open Migrations").clicked() {
+                        acts.push(HomeAction::OpenMigrations(None));
+                    }
+                }
+                project_home::MigrationCard::Empty => {
                     if ui.link("No migrations yet").clicked() {
                         acts.push(HomeAction::OpenMigrations(None));
                     }
                 }
-                Some(n) if home.migrations.is_empty() => {
+                project_home::MigrationCard::NotConnected(n) => {
                     let text = format!(
                         "{n} migration files; connect to a project connection to see what is pending"
                     );
@@ -609,8 +619,8 @@ fn migrations_card(ui: &mut egui::Ui, snap: &Snapshot, acts: &mut Vec<HomeAction
                         acts.push(HomeAction::OpenMigrations(None));
                     }
                 }
-                Some(_) => {
-                    for line in &home.migrations {
+                project_home::MigrationCard::Lines(lines) => {
+                    for line in &lines {
                         if ui.link(line.text()).clicked() {
                             acts.push(HomeAction::OpenMigrations(Some(line.connection_id)));
                         }

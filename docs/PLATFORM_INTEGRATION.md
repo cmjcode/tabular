@@ -98,8 +98,12 @@ tabular migrate down --connection "Shop dev" --project Shop --steps 1 --yes
 - `--project` picks the migrations folder; without it the command uses
   `<query folder>/Migrations`. `--database` picks another database on the server.
 - `up` and `down` run DDL, so they need the **Agent** access level for
-  `tabular-cli` on that connection. The connection's Safety mode still applies:
-  Read-only refuses, and a run the Safety mode asks about needs `--yes`.
+  `tabular-cli` on that connection. Every `up` and `down` needs `--yes`
+  (without it the command prints the plan and refuses), on every environment
+  including Production. The connection's Safety mode still applies: Read-only
+  refuses, and a Safety mode or environment that cannot be read refuses too.
+- `up` and `down` are recorded in the agent Activity Log (refused, failed or
+  done).
 - A migration that was edited after it was applied, or that failed halfway on
   MySQL, stops `up` and `down` until you resolve it in the Migrations tab.
 - The exit code is 1 when a migration fails, the run is refused, or
