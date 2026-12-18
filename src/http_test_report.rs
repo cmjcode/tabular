@@ -459,6 +459,8 @@ pub struct ReportInput<'a> {
     pub history: &'a [TestRun],
     /// Request katalog project untuk cakupan; kosong = cakupan tidak dihitung.
     pub catalog: &'a [SavedRequest],
+    /// Cakupan kontrak OpenAPI; `None` = tanpa bagian Contract.
+    pub contract: Option<&'a crate::http_test_contract::ContractCoverage>,
 }
 
 fn pct(v: f64) -> String {
@@ -514,6 +516,7 @@ pub fn to_markdown(input: &ReportInput) -> String {
         run,
         history,
         catalog,
+        contract,
     } = input;
     let st = compute(run);
     let mut o = String::new();
@@ -821,6 +824,10 @@ pub fn to_markdown(input: &ReportInput) -> String {
         }
     }
 
+    if let Some(c) = contract {
+        write_contract(&mut o, c);
+    }
+
     let _ = writeln!(o, "\n## Review and approval\n");
     let _ = writeln!(o, "| Role | Name | Signature | Date |\n|---|---|---|---|");
     let _ = writeln!(
@@ -832,6 +839,52 @@ pub fn to_markdown(input: &ReportInput) -> String {
     let _ = writeln!(o, "| Reviewed by |  |  |  |");
     let _ = writeln!(o, "| Approved by |  |  |  |");
     o
+}
+
+/// Batas entri per daftar di bagian Contract.
+const CONTRACT_LIST_LIMIT: usize = 50;
+
+/// Salinan cakupan kontrak dengan daftar dipotong untuk laporan.
+fn capped_contract(
+    c: &crate::http_test_contract::ContractCoverage,
+) -> crate::http_test_contract::ContractCoverage {
+    let cap = |v: &Vec<String>| v.iter().take(CONTRACT_LIST_LIMIT).cloned().collect();
+    crate::http_test_contract::ContractCoverage {
+        documented: c.documented,
+        exercised: cap(&c.exercised),
+        missing: cap(&c.missing),
+        undocumented: cap(&c.undocumented),
+    }
+}
+
+/// Bagian "Contract": operasi OpenAPI yang dipanggil, tidak dipanggil, dan
+/// panggilan di luar kontrak.
+fn write_contract(o: &mut String, c: &crate::http_test_contract::ContractCoverage) {
+    let _ = writeln!(o, "\n## Contract\n");
+    let _ = writeln!(
+        o,
+        "{} of {} documented operations were exercised; {} call(s) went to operations that are not in the contract.\n",
+        c.exercised.len(),
+        c.documented,
+        c.undocumented.len()
+    );
+    for (title, items) in [
+        ("Exercised", &c.exercised),
+        ("Not exercised", &c.missing),
+        ("Not in the contract", &c.undocumented),
+    ] {
+        if items.is_empty() {
+            continue;
+        }
+        let _ = writeln!(o, "**{title}** ({})\n", items.len());
+        for item in items.iter().take(CONTRACT_LIST_LIMIT) {
+            let _ = writeln!(o, "- `{}`", esc_md(item));
+        }
+        if items.len() > CONTRACT_LIST_LIMIT {
+            let _ = writeln!(o, "- and {} more", items.len() - CONTRACT_LIST_LIMIT);
+        }
+        let _ = writeln!(o);
+    }
 }
 
 /// Bukti langkah DB (SQL + parameter, jumlah baris, contoh, polling) dan
@@ -959,6 +1012,14 @@ pub fn step_details_text(r: &StepResult) -> String {
                 .as_deref()
                 .map(|v| crate::repo_scan::truncate_chars(v, 80))
                 .unwrap_or_else(|| "(missing)".into())
+        ));
+    }
+    for a in r.contract.iter().filter(|a| !a.passed) {
+        parts.push(format!(
+            "{}expected {}, actual {}",
+            if r.contract_enforced { "" } else { "warning: " },
+            a.assertion.describe(),
+            a.actual.as_deref().unwrap_or("(missing)")
         ));
     }
     if parts.is_empty() && !r.assertions.is_empty() {
@@ -1238,6 +1299,8 @@ struct JsonReport<'a> {
     traceability: Vec<TraceRow>,
     flaky_steps: Vec<Flakiness>,
     findings: Vec<crate::http_test_findings::Finding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contract: Option<crate::http_test_contract::ContractCoverage>,
 }
 
 pub fn to_json(input: &ReportInput) -> String {
@@ -1248,6 +1311,7 @@ pub fn to_json(input: &ReportInput) -> String {
         traceability: traceability(input.suite, Some(input.run)),
         flaky_steps: flakiness(input.history),
         findings: crate::http_test_findings::findings(input.suite, input.run),
+        contract: input.contract.map(capped_contract),
     };
     serde_json::to_string_pretty(&report).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
 }
@@ -1423,6 +1487,45 @@ mod tests {
     }
 
     #[test]
+    fn markdown_has_contract_section_when_given() {
+        let r = run(vec![res("A", "", StepPhase::Test, 201, true, 10)]);
+        let suite = HttpTestSuite::default();
+        let cov = crate::http_test_contract::ContractCoverage {
+            documented: 3,
+            exercised: vec!["GET /users/{id}".into()],
+            missing: vec!["DELETE /users/{id}".into(), "POST /users".into()],
+            undocumented: vec!["POST /internal/reset".into()],
+        };
+        let input = |contract| ReportInput {
+            suite: &suite,
+            run: &r,
+            history: &[],
+            catalog: &[],
+            contract,
+        };
+        let md = to_markdown(&input(Some(&cov)));
+        assert!(md.contains("## Contract"), "{md}");
+        assert!(md.contains("1 of 3 documented operations"), "{md}");
+        assert!(md.contains("DELETE /users/{id}"), "{md}");
+        assert!(md.contains("POST /internal/reset"), "{md}");
+        assert!(to_html(&input(Some(&cov))).contains("Contract"));
+        assert!(to_json(&input(Some(&cov))).contains("\"undocumented\""));
+        assert!(!to_markdown(&input(None)).contains("## Contract"));
+        // Hasil kontrak yang gagal muncul di rincian langkah.
+        let mut failed = res("A", "", StepPhase::Test, 200, true, 10);
+        failed.contract.push(AssertResult {
+            assertion: Assertion {
+                target: "contract:status".into(),
+                value: "GET /x".into(),
+                ..Default::default()
+            },
+            passed: false,
+            actual: Some("HTTP 418 is not documented".into()),
+        });
+        assert!(step_details_text(&failed).contains("HTTP 418 is not documented"));
+    }
+
+    #[test]
     fn junit_names_carry_iteration() {
         let mut a = res("A", "", StepPhase::Test, 201, true, 10);
         a.iteration = Some(1);
@@ -1439,6 +1542,7 @@ mod tests {
                 run,
                 history: &[],
                 catalog: &[],
+                contract: None,
             };
             (to_markdown(&i), to_html(&i))
         };
@@ -1472,6 +1576,7 @@ mod tests {
             run: &r,
             history: &[],
             catalog: &[],
+            contract: None,
         });
         assert!(html.contains("<p class=\"verdict ok\">PASS</p>"));
         assert!(html.contains("ERP &lt;flow&gt; &amp; co"));
@@ -1487,6 +1592,7 @@ mod tests {
             run: &r,
             history: &[],
             catalog: &[],
+            contract: None,
         };
         let md = to_markdown(&input);
         assert!(md.contains("### What to fix"));

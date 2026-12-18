@@ -5711,6 +5711,7 @@ fn render_report(
         run,
         history: &history,
         catalog: &catalog,
+        contract: None,
     })
 }
 

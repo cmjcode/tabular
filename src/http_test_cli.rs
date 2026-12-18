@@ -298,11 +298,17 @@ fn run_suite(rest: &[String]) -> Result<(), String> {
     }
 
     let history = http_tests::load_runs(&suite.id, 20);
+    let contract = crate::http_test_contract::coverage_for(
+        suite.contract.as_ref(),
+        scope.base_dir.as_deref(),
+        &run.results,
+    );
     let input = ReportInput {
         suite: &suite,
         run: &run,
         history: &history,
         catalog: &[],
+        contract: contract.as_ref(),
     };
     for (path, fallback) in [
         (opts.report.as_deref(), ReportFormat::Html),

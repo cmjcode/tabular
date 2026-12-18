@@ -352,6 +352,9 @@ pub struct HttpTestSuite {
     /// Data set: suite dijalankan sekali per baris (CSV/JSON atau inline).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<crate::http_test_data::DataSet>,
+    /// Kontrak OpenAPI: respons tiap langkah HTTP dicek terhadap dokumen ini.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<crate::http_test_contract::ContractRef>,
 }
 
 /// Bukti bahwa suite pernah dijalankan dan lolos terhadap server sungguhan.
@@ -1749,6 +1752,12 @@ pub struct StepResult {
     /// Nomor iterasi data set (1-based); `None` = run tanpa data set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iteration: Option<u32>,
+    /// Hasil pemeriksaan kontrak OpenAPI (`contract:operation|status|body`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contract: Vec<AssertResult>,
+    /// Pelanggaran kontrak membuat langkah gagal (bukan hanya peringatan).
+    #[serde(default)]
+    pub contract_enforced: bool,
 }
 
 /// Detail eksekusi langkah DB untuk laporan.
@@ -1800,7 +1809,9 @@ impl StepResult {
             StepOutcome::Blocked
         } else if self.error.is_some() {
             StepOutcome::Error
-        } else if self.assertions.iter().all(|a| a.passed) {
+        } else if self.assertions.iter().all(|a| a.passed)
+            && !(self.contract_enforced && self.contract.iter().any(|a| !a.passed))
+        {
             StepOutcome::Passed
         } else {
             StepOutcome::Failed
@@ -1973,6 +1984,18 @@ pub fn run_step(
     vars: &mut HashMap<String, String>,
     send: &dyn Fn(RequestSpec) -> HttpClientResponse,
 ) -> StepResult {
+    run_step_with(index, step, vars, send, &mut |_, _| {})
+}
+
+/// Seperti [`run_step`], dengan `on_response` dipanggil setelah assertion
+/// dievaluasi (hanya bila ada respons), mis. untuk pemeriksaan kontrak.
+pub fn run_step_with(
+    index: usize,
+    step: &HttpTestStep,
+    vars: &mut HashMap<String, String>,
+    send: &dyn Fn(RequestSpec) -> HttpClientResponse,
+    on_response: &mut dyn FnMut(&HttpClientResponse, &mut StepResult),
+) -> StepResult {
     let req = resolve_request(&step.request, vars);
     let unresolved: Vec<String> = step_inputs(&HttpTestStep {
         request: req.clone(),
@@ -2031,6 +2054,7 @@ pub fn run_step(
             actual: None,
         });
     }
+    on_response(&resp, &mut result);
     result
 }
 
@@ -2390,6 +2414,10 @@ pub struct RunIo<'a> {
     pub send_parallel: Option<&'a (dyn Fn(RequestSpec) -> HttpClientResponse + Sync)>,
     /// Akses database untuk langkah DB; `None` = langkah DB gagal (Error).
     pub db: Option<&'a dyn DbExecutor>,
+    /// Kontrak OpenAPI untuk respons langkah HTTP biasa (bukan burst).
+    pub contract: Option<&'a crate::openapi_spec::OpenApiSpec>,
+    /// Pelanggaran kontrak menggagalkan langkah.
+    pub contract_enforce: bool,
 }
 
 impl<'a> RunIo<'a> {
@@ -2398,6 +2426,8 @@ impl<'a> RunIo<'a> {
             send,
             send_parallel: None,
             db: None,
+            contract: None,
+            contract_enforce: false,
         }
     }
 }
@@ -2418,7 +2448,18 @@ fn exec_step(
         return run_concurrent_step(i, step, c, vars, io, cancel);
     }
     let r = crate::http_test_control::run_with_retry(step.retry.as_ref(), cancel, || {
-        run_step(i, step, vars, io.send)
+        run_step_with(i, step, vars, io.send, &mut |resp, result| {
+            // URL hasil hanya menyamarkan userinfo dan query; path tetap utuh.
+            if let Some(spec) = io.contract {
+                result.contract = crate::http_test_contract::check_response(
+                    spec,
+                    &result.method,
+                    &result.url,
+                    resp,
+                );
+                result.contract_enforced = io.contract_enforce;
+            }
+        })
     });
     (r, Vec::new())
 }
@@ -2910,6 +2951,23 @@ pub fn run_with_session_as(
             }
         },
     };
+    // Kontrak OpenAPI dibaca sekali per run, di thread run.
+    let spec = match &suite.contract {
+        None => None,
+        Some(c) => match crate::http_test_contract::load_contract(c, scope.base_dir.as_deref()) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                return preflight_failed(
+                    suite,
+                    scope,
+                    format!(
+                        "Cannot read the OpenAPI contract {}: {e}",
+                        c.spec_path.trim()
+                    ),
+                );
+            }
+        },
+    };
     let send = crate::http_send::send_blocking;
     let executor = if scope.needs_db(suite) {
         match crate::http_test_db::SessionDbExecutor::open(scope.allow_production) {
@@ -2938,6 +2996,8 @@ pub fn run_with_session_as(
         send: &send,
         send_parallel: Some(&send),
         db: executor.as_ref().map(|e| e as &dyn DbExecutor),
+        contract: spec.as_ref(),
+        contract_enforce: suite.contract.as_ref().is_some_and(|c| c.enforce),
     };
     match rows {
         Some(rows) => crate::http_test_data::run_iterations(
@@ -3221,10 +3281,12 @@ fn runs_dir() -> std::path::PathBuf {
 /// SHA-256 (hex) dari definisi suite.
 pub fn suite_fingerprint(suite: &HttpTestSuite) -> String {
     use sha2::{Digest, Sha256};
-    // Suite tanpa data set memakai tuple lama agar sidik jarinya tidak berubah.
-    let json = match &suite.data {
-        None => serde_json::to_vec(&(&suite.steps, &suite.variables)),
-        Some(data) => serde_json::to_vec(&(&suite.steps, &suite.variables, data)),
+    // Suite tanpa data set dan kontrak memakai tuple lama agar sidik jarinya
+    // tidak berubah.
+    let json = match (&suite.data, &suite.contract) {
+        (None, None) => serde_json::to_vec(&(&suite.steps, &suite.variables)),
+        (Some(data), None) => serde_json::to_vec(&(&suite.steps, &suite.variables, data)),
+        (data, Some(c)) => serde_json::to_vec(&(&suite.steps, &suite.variables, data, c)),
     }
     .unwrap_or_default();
     hex::encode(Sha256::digest(&json))
@@ -5634,6 +5696,99 @@ mod tests {
         assert!(suite.group_names().contains(&"Sales".to_string()));
     }
 
+    fn contract_suite() -> HttpTestSuite {
+        HttpTestSuite {
+            id: "c".into(),
+            name: "C".into(),
+            steps: vec![HttpTestStep {
+                id: "get".into(),
+                name: "get".into(),
+                request: SavedRequest {
+                    method: HttpMethod::GET,
+                    url: "http://h/users/1".into(),
+                    ..Default::default()
+                },
+                assertions: vec![Assertion {
+                    target: "status".into(),
+                    op: AssertOp::LessThan,
+                    value: "300".into(),
+                }],
+                enabled: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn enforced_contract_fails_the_step_warning_does_not() {
+        let spec = crate::openapi_spec::parse(
+            r#"{"openapi":"3.0.0","paths":{"/users/{id}":{"get":{"responses":{"200":{
+              "description":"ok","content":{"application/json":{"schema":{
+              "type":"object","properties":{"id":{"type":"integer"}}}}}}}}}}}"#,
+        )
+        .unwrap();
+        let suite = contract_suite();
+        let send = |_spec: RequestSpec| HttpClientResponse {
+            status: 200,
+            body: r#"{"id":"x"}"#.into(),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            ..Default::default()
+        };
+        let run = |enforce: bool| {
+            let io = RunIo {
+                contract: Some(&spec),
+                contract_enforce: enforce,
+                ..RunIo::http(&send)
+            };
+            let no = AtomicBool::new(false);
+            run_suite_with(
+                &suite,
+                &RunScope::default(),
+                initial_vars(&suite),
+                &io,
+                &no,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+        };
+        let strict = run(true);
+        assert_eq!(strict.results[0].outcome(), StepOutcome::Failed);
+        let lenient = run(false);
+        assert_eq!(lenient.results[0].outcome(), StepOutcome::Passed);
+        let failed: Vec<&AssertResult> = lenient.results[0]
+            .contract
+            .iter()
+            .filter(|a| !a.passed)
+            .collect();
+        assert_eq!(failed.len(), 1, "{:?}", lenient.results[0].contract);
+        assert_eq!(failed[0].assertion.target, "contract:body");
+    }
+
+    #[test]
+    fn unreadable_contract_is_a_preflight_error() {
+        let mut suite = contract_suite();
+        // Port 9 (discard) tidak dipakai: tidak ada yang dikirim sebelum preflight.
+        suite.steps[0].request.url = "http://127.0.0.1:9/users/1".into();
+        suite.contract = Some(crate::http_test_contract::ContractRef {
+            spec_path: "/nonexistent/tabular-contract.yaml".into(),
+            enforce: true,
+        });
+        let no = AtomicBool::new(false);
+        let out = run_with_session_as(
+            &suite,
+            &RunScope::default(),
+            initial_vars(&suite),
+            None,
+            &no,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        let err = out.preflight_error.unwrap_or_default();
+        assert!(err.contains("Cannot read the OpenAPI contract"), "{err}");
+        assert!(out.results.iter().all(|r| r.status == 0));
+    }
+
     #[test]
     fn worst_result_wins_across_iterations() {
         let r = |id: &str, it: u32, status: u16, pass: bool| StepResult {
@@ -6051,6 +6206,8 @@ mod tests {
             send: &send,
             send_parallel: None,
             db: Some(&fake),
+            contract: None,
+            contract_enforce: false,
         };
         let (c, a) = (AtomicBool::new(false), AtomicBool::new(false));
         let s = run_suite_with(
@@ -6138,6 +6295,8 @@ mod tests {
             send: &buggy,
             send_parallel: Some(&buggy),
             db: None,
+            contract: None,
+            contract_enforce: false,
         };
         let (c, a) = (AtomicBool::new(false), AtomicBool::new(false));
         let s = run_suite_with(
@@ -6175,6 +6334,8 @@ mod tests {
             send: &fixed,
             send_parallel: None,
             db: None,
+            contract: None,
+            contract_enforce: false,
         };
         let s = run_suite_with(
             &suite,
@@ -6244,6 +6405,8 @@ mod tests {
             send: &send,
             send_parallel: None,
             db: None,
+            contract: None,
+            contract_enforce: false,
         };
         let (c, a) = (AtomicBool::new(false), AtomicBool::new(false));
         let s = run_suite_with(
