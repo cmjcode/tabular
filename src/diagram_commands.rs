@@ -37,6 +37,8 @@ pub enum DiagramCommand {
     ColumnView {
         keys_only: bool,
     },
+    /// Tampilkan/sembunyikan minimap.
+    ToggleMinimap,
 }
 
 /// Jarak minimum antar tabel saat align memisahkan yang bertumpuk (sama dengan
@@ -138,6 +140,11 @@ pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, view_size: egui::Vec
                 Applied::NotApplicable("No tables to change")
             }
         }
+        DiagramCommand::ToggleMinimap => {
+            state.show_minimap = !state.show_minimap;
+            state.save_requested = true;
+            Applied::Done
+        }
         DiagramCommand::AutoArrange => {
             if state.nodes.is_empty() {
                 Applied::NotApplicable("No tables to arrange")
@@ -233,6 +240,7 @@ pub fn from_palette_key(key: &str) -> Option<DiagramCommand> {
         "Diagram: Crow's Foot Notation" => Some(DiagramCommand::ToggleCrowsFoot),
         "Diagram: Show Keys Only" => Some(DiagramCommand::ColumnView { keys_only: true }),
         "Diagram: Show All Columns" => Some(DiagramCommand::ColumnView { keys_only: false }),
+        "Diagram: Minimap" => Some(DiagramCommand::ToggleMinimap),
         _ => None,
     }
 }
@@ -636,6 +644,23 @@ mod tests {
         assert_eq!(
             from_palette_key("Diagram: Show All Columns"),
             Some(DiagramCommand::ColumnView { keys_only: false })
+        );
+    }
+
+    #[test]
+    fn toggle_minimap_command_flips_and_saves() {
+        let mut state = DiagramState::default();
+        assert!(state.show_minimap);
+        let size = egui::vec2(800.0, 600.0);
+        assert_eq!(
+            apply(&mut state, DiagramCommand::ToggleMinimap, size),
+            Applied::Done
+        );
+        assert!(!state.show_minimap);
+        assert!(state.save_requested);
+        assert_eq!(
+            from_palette_key("Diagram: Minimap"),
+            Some(DiagramCommand::ToggleMinimap)
         );
     }
 

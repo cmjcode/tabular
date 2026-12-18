@@ -1165,6 +1165,9 @@ pub struct DiagramState {
     /// Notasi ujung relasi (titik atau crow's foot). Preferensi tampilan lokal.
     #[serde(default, skip_serializing_if = "is_default")]
     pub relation_notation: crate::diagram_notation::RelationNotation,
+    /// Tampilkan minimap di pojok kanan bawah. Preferensi tampilan lokal.
+    #[serde(default = "default_true")]
+    pub show_minimap: bool,
     /// Tampilkan relasi virtual (disarankan, manual, impor).
     #[serde(default = "default_true")]
     pub show_virtual_relations: bool,
@@ -1894,6 +1897,7 @@ impl Default for DiagramState {
             prevent_overlap: true,
             show_relations: true,
             relation_notation: Default::default(),
+            show_minimap: true,
             show_fk_relations: true,
             show_virtual_relations: true,
             show_linked_relations: true,

@@ -1196,6 +1196,15 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
     // yang digeser ke atas tidak menutupi tab bar.
     ui.set_clip_rect(rect.intersect(ui.clip_rect()));
 
+    // Minimap digambar terakhir (paling atas), jadi klik/drag di dalamnya
+    // milik minimap. Penjaga tambahan: pointer di dalamnya tidak memulai
+    // marquee dan tidak mengosongkan seleksi.
+    let minimap_rect = minimap_area(state, rect);
+    let pointer_in_minimap = minimap_rect.is_some_and(|r| {
+        ui.input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| r.contains(p))
+    });
+
     // Handle Pan and Zoom
     let response = ui.interact(
         rect,
@@ -1208,6 +1217,7 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
     let screen_to_diagram =
         |p: egui::Pos2, pan: egui::Vec2, zoom: f32| ((p - rect.min - pan) / zoom).to_pos2();
     if response.drag_started_by(egui::PointerButton::Primary)
+        && !pointer_in_minimap
         && !state.hand_tool
         && ui.input(|i| i.modifiers.shift && !i.key_down(egui::Key::Space))
         && let Some(origin) = ui.input(|i| i.pointer.press_origin())
@@ -1237,7 +1247,7 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
         state.selected_nodes.extend(hits);
     }
     // Klik latar kosong (bukan tabel/edge di atasnya) mengosongkan seleksi tabel.
-    let background_clicked = response.clicked();
+    let background_clicked = response.clicked() && !pointer_in_minimap;
     // Klik latar kosong menghentikan animasi aliran data dan pemutaran, tapi
     // flow card terpilih tetap tampil sampai Esc atau endpoint-nya diklik
     // lagi di rail.
@@ -1438,6 +1448,10 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
             }
             if i.consume_key(egui::Modifiers::NONE, egui::Key::L) {
                 state.show_relations = !state.show_relations;
+                state.save_requested = true;
+            }
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::M) {
+                state.show_minimap = !state.show_minimap;
                 state.save_requested = true;
             }
         }
@@ -3657,6 +3671,13 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                             }
                             state.save_requested = true;
                         }
+                        if ui
+                            .checkbox(&mut state.show_minimap, "Show minimap")
+                            .on_hover_text("Show an overview of the whole diagram in the corner (M)")
+                            .clicked()
+                        {
+                            state.save_requested = true;
+                        }
                         ui.separator();
                         if ui
                             .button(format!(
@@ -4707,6 +4728,9 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
     if key_legend {
         draw_key_legend(ui, rect, state.relation_notation);
     }
+    if let Some(area) = minimap_rect {
+        draw_minimap(ui, state, rect, area);
+    }
     // Legenda flow hanya saat ada card di layar.
     let card_on_screen = flow_frame
         .rects
@@ -5473,6 +5497,90 @@ fn node_header_height(node: &DiagramNode) -> f32 {
     } else {
         24.0
     }
+}
+
+/// Kotak minimap di kanvas (layar): pojok kanan bawah, di atas toolbar
+/// mengambang. None bila minimap mati atau tabel kurang dari dua.
+pub(crate) fn minimap_area(state: &DiagramState, canvas: egui::Rect) -> Option<egui::Rect> {
+    use crate::window_egui::style::tokens::{SPACE_MD, SPACE_XL};
+    if !state.show_minimap || state.nodes.len() < 2 {
+        return None;
+    }
+    let size = crate::diagram_minimap::MINIMAP_SIZE;
+    let toolbar_h = TOOLBAR_BTN_SIZE + TOOLBAR_PADDING * 2.0;
+    Some(egui::Rect::from_min_size(
+        canvas.right_bottom()
+            - egui::vec2(SPACE_XL + size.x, SPACE_XL + toolbar_h + SPACE_MD + size.y),
+        size,
+    ))
+}
+
+/// Minimap: kotak tiap tabel dan viewport saat ini; klik atau drag di
+/// dalamnya memindahkan viewport ke titik itu.
+fn draw_minimap(ui: &mut egui::Ui, state: &mut DiagramState, canvas: egui::Rect, area: egui::Rect) {
+    use crate::window_egui::style::tokens::{RADIUS_MD, SPACE_SM};
+    let Some(content) = crate::diagram_lod::content_bounds(&state.nodes) else {
+        return;
+    };
+    let viewport = |pan: egui::Vec2, zoom: f32| {
+        let to_world = |p: egui::Pos2| ((p - canvas.min - pan) / zoom).to_pos2();
+        egui::Rect::from_min_max(to_world(canvas.min), to_world(canvas.max))
+    };
+    let Some(geom) = crate::diagram_minimap::MinimapGeom::new(
+        content,
+        viewport(state.pan, state.zoom),
+        area.shrink(SPACE_SM),
+    ) else {
+        return;
+    };
+    let response = ui
+        .interact(
+            area,
+            ui.id().with("diagram_minimap"),
+            egui::Sense::click_and_drag(),
+        )
+        .on_hover_text("Click or drag to move the view (M hides the minimap)");
+    if (response.clicked() || response.dragged())
+        && let Some(p) = response.interact_pointer_pos()
+    {
+        state.pan = crate::diagram_minimap::pan_for(geom.to_world(p), canvas.size(), state.zoom);
+        state.view_anim = None;
+    }
+
+    let painter = ui.painter().with_clip_rect(area);
+    let mut stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    stroke.color = stroke.color.gamma_multiply(TOOLBAR_OPACITY);
+    painter.rect_filled(
+        area,
+        RADIUS_MD,
+        ui.visuals().window_fill.gamma_multiply(TOOLBAR_OPACITY),
+    );
+    painter.rect_stroke(area, RADIUS_MD, stroke, egui::StrokeKind::Inside);
+    let table_fill = ui.visuals().weak_text_color().gamma_multiply(0.7);
+    let selected_fill = ui.visuals().selection.bg_fill;
+    // Satu mesh tanpa anti-alias: 4 vertex per tabel, biaya tetap kecil
+    // walau minimap selalu menggambar seluruh diagram.
+    let mut mesh = egui::Mesh::default();
+    for n in &state.nodes {
+        let r = egui::Rect::from_min_max(geom.to_minimap(n.pos), geom.to_minimap(n.pos + n.size));
+        // Tabel kecil tetap terlihat minimal 2 titik.
+        let r = egui::Rect::from_center_size(r.center(), r.size().max(egui::vec2(2.0, 2.0)));
+        let fill = if state.selected_nodes.contains(&n.id) {
+            selected_fill
+        } else {
+            table_fill
+        };
+        mesh.add_colored_rect(r, fill);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    let view = viewport(state.pan, state.zoom);
+    let view_rect = egui::Rect::from_min_max(geom.to_minimap(view.min), geom.to_minimap(view.max));
+    painter.rect_stroke(
+        view_rect,
+        0.0,
+        egui::Stroke::new(1.5, ui.visuals().selection.stroke.color),
+        egui::StrokeKind::Middle,
+    );
 }
 
 /// Perubahan tampilan kolom dari menu tabel/kolom, diterapkan setelah loop node.
@@ -9889,6 +9997,9 @@ mod tests {
         state.is_centered = true;
         state.zoom = 1.0;
         state.pan = egui::vec2(50_000.0, 50_000.0);
+        // Tes ini mengukur culling kanvas; minimap sengaja menggambar semua
+        // tabel dan biayanya diukur di `minimap_costs_four_vertices_per_table`.
+        state.show_minimap = false;
         render_frame(&ctx, &mut state, None);
         let (far, _) = render_frame(&ctx, &mut state, None);
         assert!(
@@ -9900,6 +10011,30 @@ mod tests {
         render_frame(&ctx, &mut state, None);
         let (near, _) = render_frame(&ctx, &mut state, None);
         assert!(near > far, "visible part must still be drawn");
+    }
+
+    /// Minimap menggambar setiap tabel, jadi biayanya harus tetap kecil:
+    /// paling banyak 4 vertex per tabel plus biaya tetap (latar membulat,
+    /// garis tepi, kotak viewport; sekitar 230 vertex).
+    #[test]
+    fn minimap_costs_four_vertices_per_table() {
+        let ctx = egui::Context::default();
+        let mut state = crate::diagram_lod::synthetic_state(800, 16, 2000, 1000);
+        state.is_centered = true;
+        state.zoom = 1.0;
+        state.pan = egui::vec2(50_000.0, 50_000.0);
+        state.show_minimap = false;
+        render_frame(&ctx, &mut state, None);
+        let (off, _) = render_frame(&ctx, &mut state, None);
+        state.show_minimap = true;
+        render_frame(&ctx, &mut state, None);
+        let (on, _) = render_frame(&ctx, &mut state, None);
+        assert!(on > off, "minimap is drawn");
+        assert!(
+            on - off <= 800 * 4 + 400,
+            "minimap of 800 tables costs {} vertices",
+            on - off
+        );
     }
 
     /// Zoom kecil memakai kartu ringkas + garis gabungan: jauh lebih sedikit
@@ -10633,6 +10768,49 @@ mod tests {
         let p = d.screen(&state, egui::pos2(760.0, 600.0));
         d.click(&mut state, p, egui::Modifiers::NONE);
         assert!(state.selected_nodes.is_empty());
+    }
+
+    #[test]
+    fn minimap_click_pans_without_deselecting() {
+        let mut state = selection_fixture();
+        let mut d = SelDriver::new(&mut state);
+        let p = d.on_node(&state, "a");
+        d.click(&mut state, p, egui::Modifiers::NONE);
+        assert_eq!(state.selected_nodes, sel_ids(&["a"]));
+        let canvas = egui::Rect::from_min_max(d.origin, egui::pos2(1600.0, 1000.0));
+        let area = minimap_area(&state, canvas).expect("minimap shown");
+        let positions: Vec<egui::Pos2> = state.nodes.iter().map(|n| n.pos).collect();
+        let pan = state.pan;
+        // Pojok kiri atas minimap = pojok kiri atas konten: pan pasti berubah.
+        d.click(
+            &mut state,
+            area.center() - egui::vec2(60.0, 40.0),
+            egui::Modifiers::NONE,
+        );
+        assert_ne!(state.pan, pan, "click inside the minimap pans");
+        assert_eq!(state.selected_nodes, sel_ids(&["a"]), "selection kept");
+        let after: Vec<egui::Pos2> = state.nodes.iter().map(|n| n.pos).collect();
+        assert_eq!(after, positions, "no table moved");
+        assert!(state.marquee.is_none());
+    }
+
+    #[test]
+    fn m_toggles_minimap() {
+        let mut state = selection_fixture();
+        let mut d = SelDriver::new(&mut state);
+        assert!(state.show_minimap);
+        d.frame(
+            &mut state,
+            vec![cmd_key(egui::Key::M, egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+        );
+        assert!(!state.show_minimap);
+        d.frame(
+            &mut state,
+            vec![cmd_key(egui::Key::M, egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+        );
+        assert!(state.show_minimap);
     }
 
     #[test]

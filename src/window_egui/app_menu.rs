@@ -166,6 +166,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Crow's Foot Notation", "Diagram: Crow's Foot Notation", None),
         Item("Show Keys Only", "Diagram: Show Keys Only", None),
         Item("Show All Columns", "Diagram: Show All Columns", None),
+        Item("Minimap", "Diagram: Minimap", None),
     ]),
     ("Tools", &[
         Item("Plugins…", "Plugins: Open Plugins Manager", None),
@@ -371,6 +372,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Diagram: Show All Columns",
         "Show every column again in the selected tables (or all tables)",
+    ),
+    (
+        "Diagram: Minimap",
+        "Show or hide the overview map in the corner of the diagram (M)",
     ),
     (
         "Tools: Agent Access",
@@ -1383,6 +1388,7 @@ mod tests {
         "Diagram: Crow's Foot Notation",
         "Diagram: Show Keys Only",
         "Diagram: Show All Columns",
+        "Diagram: Minimap",
     ];
 
     #[test]

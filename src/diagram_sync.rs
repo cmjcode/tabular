@@ -29,6 +29,7 @@ const LOCAL_ONLY_FIELDS: &[&str] = &[
     "show_endpoints",
     "endpoint_display",
     "relation_notation",
+    "show_minimap",
     "auto_save",
     "remote_id",
 ];
@@ -565,6 +566,14 @@ mod tests {
         let mut local = b.clone();
         local.nodes[0].keys_only = true;
         assert_eq!(classify(&local, Some(&b), &b), SyncPlan::PushLocal);
+    }
+
+    #[test]
+    fn show_minimap_is_local_only() {
+        let a = DiagramState::default();
+        let mut b = DiagramState::default();
+        b.show_minimap = !a.show_minimap;
+        assert!(same_content(&a, &b));
     }
 
     #[test]
