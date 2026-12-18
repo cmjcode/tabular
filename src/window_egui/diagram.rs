@@ -1513,24 +1513,7 @@ impl super::Tabular {
                 .await
                 .map_err(|_| ())
             },
-            move |t, fetched: Result<Option<Vec<String>>, ()>| {
-                match fetched {
-                    Ok(Some(list)) if !list.is_empty() => {
-                        t.database_cache.insert(conn_id, list);
-                    }
-                    Err(()) => t
-                        .toasts
-                        .warning("Loading the database list timed out (10s)"),
-                    Ok(_) => log::warn!("[DIAGRAM_LINK] no databases returned for conn {conn_id}"),
-                }
-                for tab in &mut t.query_tabs {
-                    if let Some(st) = tab.diagram_state.as_mut()
-                        && st.link_modal_conn == Some(conn_id)
-                    {
-                        st.link_modal_db_options_for = None;
-                    }
-                }
-            },
+            move |t, fetched| apply_link_dialog_fetch(t, conn_id, fetched),
         );
     }
 
@@ -1965,6 +1948,32 @@ pub(crate) fn upsert_progress(
     steps.push(step);
 }
 
+/// Terapkan hasil pengambilan daftar database dialog Link Database. Hanya
+/// keberhasilan yang membuat dialog memuat ulang daftarnya; kegagalan tidak,
+/// supaya server yang mati tidak dicoba terus tiap frame (user menekan Reload).
+fn apply_link_dialog_fetch(
+    t: &mut super::Tabular,
+    conn_id: i64,
+    fetched: Result<Option<Vec<String>>, ()>,
+) {
+    match fetched {
+        Ok(Some(list)) if !list.is_empty() => {
+            t.database_cache.insert(conn_id, list);
+            for tab in &mut t.query_tabs {
+                if let Some(st) = tab.diagram_state.as_mut()
+                    && st.link_modal_conn == Some(conn_id)
+                {
+                    st.link_modal_db_options_for = None;
+                }
+            }
+        }
+        Err(()) => t
+            .toasts
+            .warning("Loading the database list timed out (10s)"),
+        Ok(_) => log::warn!("[DIAGRAM_LINK] no databases returned for conn {conn_id}"),
+    }
+}
+
 /// Kunci task latar pengambilan daftar database dialog Link Database.
 fn link_dialog_fetch_key(conn_id: i64) -> String {
     format!("link-dbs:{conn_id}")
@@ -2001,5 +2010,48 @@ mod tests {
                 .expect("parse saved diagram");
         assert_eq!(saved.diagram_title.as_deref(), Some("new"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod link_dialog_fetch_tests {
+    use super::*;
+    use crate::window_egui::Tabular;
+
+    fn tab_with_dialog(t: &mut Tabular) -> usize {
+        let id = crate::editor::create_new_tab(t, "Diagram".into(), String::new());
+        let idx = t.active_tab_index;
+        t.query_tabs[idx].diagram_state = Some(models::structs::DiagramState {
+            link_modal_conn: Some(5),
+            link_modal_db_options_for: Some(5),
+            ..Default::default()
+        });
+        id
+    }
+
+    fn options_for(t: &Tabular) -> Option<i64> {
+        t.query_tabs[t.active_tab_index]
+            .diagram_state
+            .as_ref()
+            .and_then(|s| s.link_modal_db_options_for)
+    }
+
+    #[test]
+    fn failed_fetch_does_not_trigger_another_fetch() {
+        let mut t = Tabular::new();
+        tab_with_dialog(&mut t);
+        apply_link_dialog_fetch(&mut t, 5, Err(()));
+        assert_eq!(options_for(&t), Some(5));
+        apply_link_dialog_fetch(&mut t, 5, Ok(None));
+        assert_eq!(options_for(&t), Some(5));
+    }
+
+    #[test]
+    fn successful_fetch_reloads_the_dialog_list() {
+        let mut t = Tabular::new();
+        tab_with_dialog(&mut t);
+        apply_link_dialog_fetch(&mut t, 5, Ok(Some(vec!["shop".into()])));
+        assert_eq!(options_for(&t), None);
+        assert_eq!(t.database_cache.get(&5), Some(&vec!["shop".to_string()]));
     }
 }

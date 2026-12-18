@@ -10,13 +10,23 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 fn count_file(path: &Path) -> usize {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return 0;
-    };
+    std::fs::read_to_string(path)
+        .map(|text| count_text(&text))
+        .unwrap_or(0)
+}
+
+fn count_text(text: &str) -> usize {
     let mut n = 0;
-    for line in text.lines() {
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
         let t = line.trim_start();
-        if t.starts_with("#[cfg(test)]") {
+        // Berhenti hanya di modul test; `#[cfg(test)]` pada satu item
+        // (fungsi bantu) tidak menutup kode produksi sesudahnya.
+        if t.starts_with("#[cfg(test)]")
+            && lines
+                .peek()
+                .is_some_and(|next| next.trim_start().starts_with("mod "))
+        {
             break;
         }
         if t.starts_with("//") || t.starts_with('*') || t.starts_with("/*") {
@@ -108,4 +118,11 @@ fn block_on_calls_do_not_grow() {
         }
     }
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+#[test]
+fn scan_continues_past_single_cfg_test_items() {
+    let text = "fn a() {}\n#[cfg(test)]\nfn helper() {}\nfn b() { rt.block_on(f); }\n\
+                #[cfg(test)]\nmod tests {\n    fn t() { rt.block_on(g); }\n}\n";
+    assert_eq!(count_text(text), 1);
 }

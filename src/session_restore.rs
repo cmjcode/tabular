@@ -54,6 +54,14 @@ pub enum SessionTabKind {
     HttpDraft {
         state: serde_json::Value,
         had_secrets: bool,
+        /// Tautan ke request koleksi asal. Field ini `serde(skip)` di
+        /// `HttpClientState`, jadi disimpan terpisah.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved_request_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved_workspace_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved_folder_id: Option<String>,
     },
     Redis {
         connection_id: i64,
@@ -210,6 +218,9 @@ fn tab_kind(tab: &crate::models::structs::QueryTab) -> Result<Option<SessionTabK
                 SessionTabKind::HttpDraft {
                     state: serde_json::to_value(&redacted).map_err(|_| ())?,
                     had_secrets,
+                    saved_request_id: state.saved_request_id.clone(),
+                    saved_workspace_id: state.saved_workspace_id.clone(),
+                    saved_folder_id: state.saved_folder_id.clone(),
                 }
             }
         }));
@@ -221,11 +232,19 @@ fn tab_kind(tab: &crate::models::structs::QueryTab) -> Result<Option<SessionTabK
             .ok_or(());
     }
     if let Some(diagram) = &tab.diagram_state {
+        // Tab subset "<tabel> + related" dikenali dari `focus_origin`; subset
+        // lain (group, endpoint) tidak dipulihkan. `focus_table` hanya mode
+        // sorot sementara di diagram penuh.
+        let focus_table = match (&diagram.scoped_to, &diagram.focus_origin) {
+            (None, _) => None,
+            (Some(_), Some(origin)) => Some(origin.clone()),
+            (Some(_), None) => return Err(()),
+        };
         return match (conn, &tab.database_name) {
             (Some(connection_id), Some(database)) => Ok(Some(SessionTabKind::Diagram {
                 connection_id,
                 database: database.clone(),
-                focus_table: diagram.focus_table.clone(),
+                focus_table,
             })),
             _ => Err(()),
         };
@@ -511,6 +530,11 @@ pub fn restore_on_startup(tabular: &mut Tabular, ctx: &egui::Context) {
     if tabular.session_restore_done {
         return;
     }
+    // Tunggu koneksi dan koleksi HTTP selesai dimuat di latar; tanpa itu
+    // semua tab koneksi dianggap hilang dan sesi tertimpa tanpa tab tersebut.
+    if tabular.db_init_receiver.is_some() || tabular.workspaces_load_receiver.is_some() {
+        return;
+    }
     tabular.session_restore_done = true;
     if !tabular.restore_session {
         return;
@@ -542,7 +566,7 @@ fn restore_tabs(tabular: &mut Tabular, ctx: &egui::Context, snap: &SessionSnapsh
     let mut active_target = None;
     for (i, saved) in snap.tabs.iter().enumerate() {
         let before = tabular.query_tabs.len();
-        match &saved.kind {
+        let opened = match &saved.kind {
             Some(_) => {
                 if !restore_tab(tabular, ctx, saved, &mut skipped) {
                     continue;
@@ -558,6 +582,7 @@ fn restore_tabs(tabular: &mut Tabular, ctx: &egui::Context, snap: &SessionSnapsh
                 {
                     lost_credentials = true;
                 }
+                true
             }
             None if saved.viewer => {
                 // File yang sudah tidak ada dilewati diam-diam.
@@ -566,14 +591,16 @@ fn restore_tabs(tabular: &mut Tabular, ctx: &egui::Context, snap: &SessionSnapsh
                 {
                     crate::window_egui::file_viewer_ui::open_path(tabular, path);
                 }
+                tabular.query_tabs.len() > before
             }
             None => {
                 if restore_query_tab(tabular, saved) {
                     restored_drafts += 1;
                 }
+                true
             }
-        }
-        if tabular.query_tabs.len() > before {
+        };
+        if opened {
             if let Some(tab) = tabular.query_tabs.get_mut(tabular.active_tab_index) {
                 tab.is_pinned = saved.is_pinned;
             }
@@ -682,6 +709,19 @@ fn restore_saved_credentials(
     }
 }
 
+/// `true` bila pembuka menambah tab, atau tab aktif sekarang berjenis sama
+/// dengan `kind` (pembuka memakai ulang tab kosong awal atau tab yang sudah
+/// terbuka).
+fn opened_as(t: &Tabular, before: usize, kind: &SessionTabKind) -> bool {
+    if t.query_tabs.len() > before {
+        return true;
+    }
+    t.query_tabs
+        .get(t.active_tab_index)
+        .and_then(|tab| tab_kind(tab).ok().flatten())
+        .is_some_and(|active| std::mem::discriminant(&active) == std::mem::discriminant(kind))
+}
+
 /// Buka ulang satu tab khusus lewat pembukanya. `false` (dan judul masuk
 /// `skipped`) bila targetnya sudah tidak ada.
 fn restore_tab(
@@ -704,11 +744,20 @@ fn restore_tab(
             if has_conn(t, *connection_id) {
                 t.open_connection_tab(*connection_id);
             }
-            t.query_tabs.len() > before
+            opened_as(t, before, kind)
         }
-        SessionTabKind::HttpDraft { state, .. } => {
+        SessionTabKind::HttpDraft {
+            state,
+            saved_request_id,
+            saved_workspace_id,
+            saved_folder_id,
+            ..
+        } => {
             match serde_json::from_value::<crate::models::structs::HttpClientState>(state.clone()) {
                 Ok(mut state) => {
+                    state.saved_request_id = saved_request_id.clone();
+                    state.saved_workspace_id = saved_workspace_id.clone();
+                    state.saved_folder_id = saved_folder_id.clone();
                     restore_saved_credentials(&mut state, &t.yaak_workspaces);
                     editor::create_new_http_tab(t, saved.title.clone(), None);
                     if let Some(tab) = t.query_tabs.get_mut(t.active_tab_index) {
@@ -732,22 +781,22 @@ fn restore_tab(
                     Some(table) => {
                         t.open_table_focus_diagram(*connection_id, database.clone(), table.clone())
                     }
-                    None => t.open_database_diagram(*connection_id, database.clone()),
+                    None => t.show_database_diagram(*connection_id, database.clone()),
                 }
             }
-            t.query_tabs.len() > before
+            opened_as(t, before, kind)
         }
         SessionTabKind::DbaMonitor { connection_id, tab } => {
             if has_conn(t, *connection_id) {
                 editor::open_dba_monitor_tab(t, *connection_id, *tab);
             }
-            t.query_tabs.len() > before
+            opened_as(t, before, kind)
         }
         SessionTabKind::UserManager { connection_id, tab } => {
             if has_conn(t, *connection_id) {
                 editor::open_user_manager_tab(t, *connection_id, *tab);
             }
-            t.query_tabs.len() > before
+            opened_as(t, before, kind)
         }
         SessionTabKind::GitGraph { repo_key } => {
             if t.git.repos.is_empty() {
@@ -756,7 +805,7 @@ fn restore_tab(
             if t.git.path_of(repo_key).is_some() {
                 git_graph_jobs::open_graph(t, repo_key);
             }
-            t.query_tabs.len() > before
+            opened_as(t, before, kind)
         }
         SessionTabKind::Compare { saved_id } => {
             if !t.multi_compare.saved_loaded {
@@ -765,16 +814,16 @@ fn restore_tab(
             if t.multi_compare.saved.iter().any(|s| s.id == *saved_id) {
                 multi_compare_ui::open_saved(t, *saved_id);
             }
-            t.query_tabs.len() > before
+            opened_as(t, before, kind)
         }
         SessionTabKind::IntegrationTest { suite_id } => {
             if crate::http_tests::load_suite(suite_id).is_some() {
                 integration_test_ui::open_suite(t, suite_id);
             }
-            t.query_tabs.len() > before
+            opened_as(t, before, kind)
         }
         SessionTabKind::SecurityAudit { project_id } => {
-            security_audit_ui::open_for_project(t, ctx, project_id) && t.query_tabs.len() > before
+            security_audit_ui::open_for_project(t, ctx, project_id) && opened_as(t, before, kind)
         }
     };
     if !opened {
@@ -1137,6 +1186,9 @@ mod tests {
             kind: Some(SessionTabKind::HttpDraft {
                 state: serde_json::to_value(&redacted).unwrap(),
                 had_secrets,
+                saved_request_id: None,
+                saved_workspace_id: None,
+                saved_folder_id: None,
             }),
             ..draft("")
         };
@@ -1154,6 +1206,9 @@ mod tests {
             SessionTabKind::HttpDraft {
                 state: serde_json::json!({"url": "https://x.test"}),
                 had_secrets: false,
+                saved_request_id: None,
+                saved_workspace_id: None,
+                saved_folder_id: None,
             },
             SessionTabKind::Redis { connection_id: 2 },
             SessionTabKind::Diagram {
@@ -1295,6 +1350,9 @@ mod tests {
             SessionTabKind::HttpDraft {
                 state: serde_json::to_value(&state).unwrap(),
                 had_secrets: false,
+                saved_request_id: None,
+                saved_workspace_id: None,
+                saved_folder_id: None,
             },
         );
         let mut skipped = Vec::new();
@@ -1307,6 +1365,136 @@ mod tests {
             .expect("tab HTTP dibuat");
         assert_eq!(http.url, "https://x.test/a");
         assert_eq!(http.body_text, "{\"a\":1}");
+    }
+
+    #[test]
+    fn restore_waits_until_connections_and_collections_are_loaded() {
+        let mut t = Tabular::new();
+        t.restore_session = true;
+        t.session_restore_done = false;
+        let (_tx, rx) = std::sync::mpsc::channel();
+        t.db_init_receiver = Some(rx);
+        restore_on_startup(&mut t, &egui::Context::default());
+        assert!(
+            !t.session_restore_done,
+            "restore tidak boleh jalan sebelum koneksi dimuat"
+        );
+        t.db_init_receiver = None;
+        let (_tx2, rx2) = std::sync::mpsc::channel();
+        t.workspaces_load_receiver = Some(rx2);
+        restore_on_startup(&mut t, &egui::Context::default());
+        assert!(!t.session_restore_done);
+    }
+
+    #[test]
+    fn collection_draft_roundtrip_keeps_request_link_and_credentials() {
+        let mut t = Tabular::new();
+        t.yaak_workspaces = vec![crate::http_collection::HttpWorkspace {
+            id: "ws-1".into(),
+            requests: vec![crate::http_collection::SavedRequest {
+                id: "req-1".into(),
+                bearer_token: "tok-1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+        editor::create_new_http_tab(&mut t, "Get".into(), None);
+        let idx = t.active_tab_index;
+        if let Some(state) = t.query_tabs[idx].http_client_state.as_mut() {
+            state.saved_request_id = Some("req-1".into());
+            state.saved_workspace_id = Some("ws-1".into());
+            state.bearer_token = "tok-1".into();
+        }
+        let saved = session_tab(&t, idx, true).expect("tab HTTP disimpan");
+        let json = serde_json::to_string(&saved).unwrap();
+        assert!(!json.contains("tok-1"));
+        let saved: SessionTab = serde_json::from_str(&json).unwrap();
+        let mut fresh = Tabular::new();
+        fresh.yaak_workspaces = t.yaak_workspaces.clone();
+        let mut skipped = Vec::new();
+        assert!(restore_tab(
+            &mut fresh,
+            &egui::Context::default(),
+            &saved,
+            &mut skipped
+        ));
+        let state = fresh.query_tabs[fresh.active_tab_index]
+            .http_client_state
+            .as_ref()
+            .unwrap();
+        assert_eq!(state.saved_request_id.as_deref(), Some("req-1"));
+        assert_eq!(state.saved_workspace_id.as_deref(), Some("ws-1"));
+        assert_eq!(state.bearer_token, "tok-1");
+    }
+
+    #[test]
+    fn diagram_subset_tabs_are_saved_by_origin_and_full_diagrams_without_focus() {
+        let mut t = Tabular::new();
+        let add = |t: &mut Tabular, state: crate::models::structs::DiagramState| {
+            editor::create_new_tab_with_connection_and_database(
+                t,
+                "Diagram".into(),
+                String::new(),
+                Some(7),
+                Some("shop".into()),
+            );
+            let idx = t.active_tab_index;
+            t.query_tabs[idx].diagram_state = Some(state);
+            idx
+        };
+        // Diagram penuh dengan tabel yang sedang di-highlight.
+        let full = add(
+            &mut t,
+            crate::models::structs::DiagramState {
+                focus_table: Some("orders".into()),
+                ..Default::default()
+            },
+        );
+        // Subset "orders + related".
+        let subset = add(
+            &mut t,
+            crate::models::structs::DiagramState {
+                scoped_to: Some("orders".into()),
+                focus_origin: Some("orders".into()),
+                ..Default::default()
+            },
+        );
+        // Subset group (bukan tabel): tidak dipulihkan.
+        let group = add(
+            &mut t,
+            crate::models::structs::DiagramState {
+                scoped_to: Some("group:billing".into()),
+                ..Default::default()
+            },
+        );
+        let kind = |i| session_tab(&t, i, false).and_then(|s| s.kind);
+        assert!(matches!(
+            kind(full),
+            Some(SessionTabKind::Diagram {
+                focus_table: None,
+                ..
+            })
+        ));
+        assert!(matches!(
+            kind(subset),
+            Some(SessionTabKind::Diagram { focus_table: Some(ref f), .. }) if f == "orders"
+        ));
+        assert!(session_tab(&t, group, false).is_none());
+    }
+
+    #[test]
+    fn special_tab_reusing_the_blank_start_tab_counts_as_reopened() {
+        let mut t = Tabular::new();
+        // Satu tab kosong awal; pembuka tab HTTP-draft tidak memakai ulang,
+        // jadi uji lewat kind yang dibuka ke tab kosong: hasil harus "opened"
+        // bila tab aktif sekarang berjenis sama walau jumlah tab tidak naik.
+        let before = t.query_tabs.len();
+        let idx = t.active_tab_index;
+        t.query_tabs[idx].http_client_state = Some(Default::default());
+        t.query_tabs[idx].connection_id = Some(42);
+        let kind = SessionTabKind::HttpConnection { connection_id: 42 };
+        assert_eq!(t.query_tabs.len(), before);
+        assert!(opened_as(&t, before, &kind));
     }
 
     #[test]
