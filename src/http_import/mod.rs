@@ -4,6 +4,7 @@
 //! Headless: tidak memakai `window_egui`, tidak menyentuh jaringan. Setiap
 //! importer menghasilkan [`HttpWorkspace`] dari model yang sudah ada.
 
+pub mod export_openapi;
 pub mod export_postman;
 pub mod har;
 pub mod insomnia;
