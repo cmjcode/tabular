@@ -3370,6 +3370,7 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
     let toolbar_width = measured_width.max(TOOLBAR_BTN_SIZE * 4.0);
     let toolbar_height = TOOLBAR_BTN_SIZE + TOOLBAR_PADDING * 2.0;
     let focus_chip_rect = render_focus_chip(ui, state, rect, &mut action);
+    let selection_bar_rect = render_selection_bar(ui, state, rect, focus_chip_rect, &mut action);
 
     let toolbar_rect = egui::Rect::from_min_size(
         rect.right_bottom() + egui::vec2(-toolbar_width - 16.0, -toolbar_height - 16.0),
@@ -4567,7 +4568,10 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                     egui::vec2(295.0, 70.0),
                 )
                 .contains(hover_pos);
-            let in_focus_chip = focus_chip_rect.is_some_and(|r| r.contains(hover_pos));
+            let in_focus_chip = focus_chip_rect
+                .into_iter()
+                .chain(selection_bar_rect)
+                .any(|r| r.contains(hover_pos));
             if in_canvas && !in_toolbar && !in_search && !in_focus_chip {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
             }
@@ -4766,6 +4770,165 @@ fn render_focus_chip(
     }
 
     Some(chip)
+}
+
+/// Bilah melayang di tengah atas kanvas selama >= 2 tabel terpilih: jumlah
+/// tabel, enam tombol align, dua tombol distribute. Berada di bawah chip
+/// fokus bila chip itu tampil (`below`). Mengembalikan kotaknya.
+fn render_selection_bar(
+    ui: &mut egui::Ui,
+    state: &mut DiagramState,
+    rect: egui::Rect,
+    below: Option<egui::Rect>,
+    action: &mut Option<DiagramAction>,
+) -> Option<egui::Rect> {
+    use crate::diagram_commands::DiagramCommand;
+    use crate::diagram_selection::{Align, Axis};
+    use crate::window_egui::style::tokens::{SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS, TEXT_SMALL};
+    use egui_icons::icons as ic;
+
+    let count = state.selected_nodes.len();
+    if count < 2 {
+        return None;
+    }
+    let buttons: [(&str, &str, DiagramCommand); 8] = [
+        (
+            ic::ICON_ALIGN_HORIZONTAL_LEFT.codepoint,
+            "Align left",
+            DiagramCommand::Align(Align::Left),
+        ),
+        (
+            ic::ICON_ALIGN_HORIZONTAL_CENTER.codepoint,
+            "Align centres",
+            DiagramCommand::Align(Align::CenterH),
+        ),
+        (
+            ic::ICON_ALIGN_HORIZONTAL_RIGHT.codepoint,
+            "Align right",
+            DiagramCommand::Align(Align::Right),
+        ),
+        (
+            ic::ICON_ALIGN_VERTICAL_TOP.codepoint,
+            "Align top",
+            DiagramCommand::Align(Align::Top),
+        ),
+        (
+            ic::ICON_ALIGN_VERTICAL_CENTER.codepoint,
+            "Align middles",
+            DiagramCommand::Align(Align::Middle),
+        ),
+        (
+            ic::ICON_ALIGN_VERTICAL_BOTTOM.codepoint,
+            "Align bottom",
+            DiagramCommand::Align(Align::Bottom),
+        ),
+        (
+            ic::ICON_HORIZONTAL_DISTRIBUTE.codepoint,
+            "Distribute horizontally",
+            DiagramCommand::Distribute(Axis::Horizontal),
+        ),
+        (
+            ic::ICON_VERTICAL_DISTRIBUTE.codepoint,
+            "Distribute vertically",
+            DiagramCommand::Distribute(Axis::Vertical),
+        ),
+    ];
+
+    const H: f32 = 36.0;
+    const BTN: f32 = 26.0;
+    let painter = ui.painter().clone();
+    let label = format!("{count} tables");
+    let label_g = painter.layout_no_wrap(
+        label,
+        egui::FontId::proportional(TEXT_SMALL),
+        ui.visuals().strong_text_color(),
+    );
+    // Label | pemisah | 6 align | pemisah | 2 distribute
+    let width = SPACE_LG
+        + label_g.size().x
+        + SPACE_MD
+        + 1.0
+        + SPACE_SM
+        + 8.0 * BTN
+        + SPACE_SM
+        + 1.0
+        + SPACE_SM
+        + SPACE_SM;
+    let top = below.map_or(rect.top() + 14.0, |r| r.bottom() + SPACE_MD);
+    let bar = egui::Rect::from_center_size(
+        egui::pos2(rect.center().x, top + H / 2.0),
+        egui::vec2(width, H),
+    );
+    let cy = bar.center().y;
+    let radius = H / 2.0;
+    // Klik pada badan bilah tidak tembus ke kanvas (tidak mengosongkan seleksi).
+    let _ = ui.interact(
+        bar,
+        ui.id().with("selection_bar_pill"),
+        egui::Sense::click(),
+    );
+    painter.add(
+        egui::Shadow {
+            offset: [0, 4],
+            blur: 14,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(if ui.visuals().dark_mode { 110 } else { 40 }),
+        }
+        .as_shape(bar, radius),
+    );
+    painter.rect_filled(bar, radius, ui.visuals().window_fill);
+    let line = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    painter.rect_stroke(
+        bar,
+        radius,
+        egui::Stroke::new(1.0, line),
+        egui::StrokeKind::Inside,
+    );
+
+    let mut x = bar.left() + SPACE_LG;
+    let label_w = label_g.size().x;
+    let label_h = label_g.size().y;
+    painter.galley(
+        egui::pos2(x, cy - label_h / 2.0),
+        label_g,
+        ui.visuals().strong_text_color(),
+    );
+    x += label_w + SPACE_MD;
+    let separator = |x: f32| {
+        painter.line_segment(
+            [egui::pos2(x, cy - 9.0), egui::pos2(x, cy + 9.0)],
+            egui::Stroke::new(1.0, line),
+        );
+    };
+    separator(x);
+    x += 1.0 + SPACE_SM;
+    let mut clicked: Option<DiagramCommand> = None;
+    for (i, (icon, tip, cmd)) in buttons.into_iter().enumerate() {
+        if i == 6 {
+            x += SPACE_XS;
+            separator(x);
+            x += 1.0 + SPACE_XS;
+        }
+        let r = egui::Rect::from_min_size(egui::pos2(x, cy - BTN / 2.0), egui::vec2(BTN, BTN));
+        let resp = chip_button(ui, r, &format!("selection_bar_{i}"), tip);
+        painter.text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            icon,
+            egui::FontId::proportional(15.0),
+            chip_icon_color(ui, &resp),
+        );
+        if resp.clicked() {
+            clicked = Some(cmd);
+        }
+        x += BTN;
+    }
+    if let Some(cmd) = clicked
+        && let Some(a) = crate::diagram_commands::apply_to_action(state, cmd, rect.size())
+    {
+        *action = Some(a);
+    }
+    Some(bar)
 }
 
 /// Tombol di dalam chip fokus: area klik, kursor, tooltip, dan latar kapsul

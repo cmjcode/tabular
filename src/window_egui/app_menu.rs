@@ -137,6 +137,17 @@ const MENUS: &[(&str, &[Entry])] = &[
     ("Diagram", &[
         Item("Undo", "Diagram: Undo", None),
         Item("Redo", "Diagram: Redo", None),
+        Separator,
+        Item("Select All Tables", "Diagram: Select All Tables", None),
+        Separator,
+        Item("Align Left", "Diagram: Align Left", None),
+        Item("Align Center", "Diagram: Align Center", None),
+        Item("Align Right", "Diagram: Align Right", None),
+        Item("Align Top", "Diagram: Align Top", None),
+        Item("Align Middle", "Diagram: Align Middle", None),
+        Item("Align Bottom", "Diagram: Align Bottom", None),
+        Item("Distribute Horizontally", "Diagram: Distribute Horizontally", None),
+        Item("Distribute Vertically", "Diagram: Distribute Vertically", None),
     ]),
     ("Tools", &[
         Item("Plugins…", "Plugins: Open Plugins Manager", None),
@@ -277,6 +288,42 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     ),
     ("Diagram: Undo", "Undo the last diagram change"),
     ("Diagram: Redo", "Redo the last undone diagram change"),
+    (
+        "Diagram: Select All Tables",
+        "Select every table in the diagram",
+    ),
+    (
+        "Diagram: Align Left",
+        "Align the selected tables to the left edge",
+    ),
+    (
+        "Diagram: Align Center",
+        "Align the centres of the selected tables horizontally",
+    ),
+    (
+        "Diagram: Align Right",
+        "Align the selected tables to the right edge",
+    ),
+    (
+        "Diagram: Align Top",
+        "Align the selected tables to the top edge",
+    ),
+    (
+        "Diagram: Align Middle",
+        "Align the middles of the selected tables vertically",
+    ),
+    (
+        "Diagram: Align Bottom",
+        "Align the selected tables to the bottom edge",
+    ),
+    (
+        "Diagram: Distribute Horizontally",
+        "Space the selected tables evenly from left to right",
+    ),
+    (
+        "Diagram: Distribute Vertically",
+        "Space the selected tables evenly from top to bottom",
+    ),
     (
         "Tools: Agent Access",
         "Control what AI agents may do through the MCP server",
@@ -1218,6 +1265,15 @@ mod tests {
         "Diagram: Redo",
         "Project: Migrations",
         "Tests: Data Set",
+        "Diagram: Select All Tables",
+        "Diagram: Align Left",
+        "Diagram: Align Center",
+        "Diagram: Align Right",
+        "Diagram: Align Top",
+        "Diagram: Align Middle",
+        "Diagram: Align Bottom",
+        "Diagram: Distribute Horizontally",
+        "Diagram: Distribute Vertically",
     ];
 
     #[test]

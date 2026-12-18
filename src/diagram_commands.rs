@@ -7,6 +7,7 @@
 //! Modul ini headless: tidak mengimpor `window_egui` dan tidak menyentuh
 //! `Tabular`.
 
+use crate::diagram_selection::{Align, Axis};
 use crate::diagram_view::DiagramAction;
 use crate::models::structs::DiagramState;
 use eframe::egui;
@@ -20,7 +21,15 @@ pub enum DiagramCommand {
     SelectAll,
     /// Kosongkan seleksi tabel.
     ClearSelection,
+    /// Sejajarkan tabel terpilih.
+    Align(Align),
+    /// Ratakan jarak tabel terpilih.
+    Distribute(Axis),
 }
+
+/// Jarak minimum antar tabel saat align memisahkan yang bertumpuk (sama dengan
+/// padding `resolve_all_overlaps`).
+const ALIGN_GAP: f32 = 20.0;
 
 /// Hasil menerapkan perintah.
 #[derive(Debug, PartialEq)]
@@ -64,6 +73,27 @@ pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, _view_size: egui::Ve
             state.selected_nodes.clear();
             Applied::Done
         }
+        DiagramCommand::Align(how) => {
+            if crate::diagram_selection::align(
+                &mut state.nodes,
+                &state.selected_nodes,
+                how,
+                ALIGN_GAP,
+            ) {
+                state.save_requested = true;
+                Applied::Done
+            } else {
+                Applied::NotApplicable("Select at least two tables")
+            }
+        }
+        DiagramCommand::Distribute(axis) => {
+            if crate::diagram_selection::distribute(&mut state.nodes, &state.selected_nodes, axis) {
+                state.save_requested = true;
+                Applied::Done
+            } else {
+                Applied::NotApplicable("Select at least three tables")
+            }
+        }
     };
     state.history = history;
     result
@@ -88,6 +118,15 @@ pub fn from_palette_key(key: &str) -> Option<DiagramCommand> {
     match key {
         "Diagram: Undo" => Some(DiagramCommand::Undo),
         "Diagram: Redo" => Some(DiagramCommand::Redo),
+        "Diagram: Select All Tables" => Some(DiagramCommand::SelectAll),
+        "Diagram: Align Left" => Some(DiagramCommand::Align(Align::Left)),
+        "Diagram: Align Center" => Some(DiagramCommand::Align(Align::CenterH)),
+        "Diagram: Align Right" => Some(DiagramCommand::Align(Align::Right)),
+        "Diagram: Align Top" => Some(DiagramCommand::Align(Align::Top)),
+        "Diagram: Align Middle" => Some(DiagramCommand::Align(Align::Middle)),
+        "Diagram: Align Bottom" => Some(DiagramCommand::Align(Align::Bottom)),
+        "Diagram: Distribute Horizontally" => Some(DiagramCommand::Distribute(Axis::Horizontal)),
+        "Diagram: Distribute Vertically" => Some(DiagramCommand::Distribute(Axis::Vertical)),
         _ => None,
     }
 }
@@ -131,6 +170,63 @@ mod tests {
             Applied::Done
         );
         assert!(state.selected_nodes.is_empty());
+    }
+
+    #[test]
+    fn align_and_distribute_need_enough_tables_and_request_save() {
+        let mut state = DiagramState::default();
+        for (id, x) in [("a", 10.0), ("b", 300.0), ("c", 700.0)] {
+            state.nodes.push(DiagramNode {
+                id: id.into(),
+                pos: egui::pos2(x, x),
+                ..Default::default()
+            });
+        }
+        let size = egui::vec2(800.0, 600.0);
+        state.selected_nodes = ["a".to_string()].into();
+        assert_eq!(
+            apply(&mut state, DiagramCommand::Align(Align::Left), size),
+            Applied::NotApplicable("Select at least two tables")
+        );
+        state.selected_nodes = ["a".to_string(), "b".to_string()].into();
+        assert_eq!(
+            apply(&mut state, DiagramCommand::Distribute(Axis::Vertical), size),
+            Applied::NotApplicable("Select at least three tables")
+        );
+        assert!(!state.save_requested);
+        assert_eq!(
+            apply(&mut state, DiagramCommand::Align(Align::Left), size),
+            Applied::Done
+        );
+        assert!(state.save_requested);
+        assert_eq!(state.nodes[1].pos.x, 10.0);
+        state.save_requested = false;
+        state.selected_nodes = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            apply(
+                &mut state,
+                DiagramCommand::Distribute(Axis::Horizontal),
+                size
+            ),
+            Applied::Done
+        );
+        assert!(state.save_requested);
+    }
+
+    #[test]
+    fn palette_keys_map_selection_commands() {
+        assert_eq!(
+            from_palette_key("Diagram: Select All Tables"),
+            Some(DiagramCommand::SelectAll)
+        );
+        assert_eq!(
+            from_palette_key("Diagram: Align Center"),
+            Some(DiagramCommand::Align(Align::CenterH))
+        );
+        assert_eq!(
+            from_palette_key("Diagram: Distribute Vertically"),
+            Some(DiagramCommand::Distribute(Axis::Vertical))
+        );
     }
 
     #[test]
