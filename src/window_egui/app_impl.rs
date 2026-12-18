@@ -1074,6 +1074,7 @@ impl Tabular {
         let ctx = &root_ui.ctx().clone();
         // Tab Integration Testing menyembunyikan sidebar (user tetap bisa membukanya).
         crate::window_egui::integration_test_ui::sync_sidebar(self);
+        crate::window_egui::activity_bar::render_activity_bar(self, root_ui);
         if self.sidebar_visible {
             // Batas mengikuti lebar jendela supaya panel tengah tidak terjepit
             // di iPad Split View / Slide Over (M11).
@@ -1116,40 +1117,20 @@ impl Tabular {
                             egui::Stroke::new(1.0, style::nav_border(ctx)),
                         );
 
-                        let mut top_bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar_rect));
-                        top_bar_ui.allocate_ui_with_layout(
-                            bar_rect.size(),
-                            egui::Layout::left_to_right(egui::Align::TOP),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                let btn_avail_width = ui.available_width();
-                                let button_width = (btn_avail_width / 4.0).max(40.0);
-                                let button_height = top_bar_height;
-
-                                // Key internal tetap "Database"/"Collaborations"; label dibuat pendek agar sidebar ramping.
-                                let is_db_active = self.selected_menu == "Database";
-                                if style::render_custom_tab(ui, "DBs", is_db_active, egui::vec2(button_width, button_height)).clicked() {
-                                    self.selected_menu = "Database".to_string();
-                                }
-
-                                let is_c_active = self.selected_menu == "APIs";
-                                if style::render_custom_tab(ui, "APIs", is_c_active, egui::vec2(button_width, button_height)).clicked() {
-                                    self.selected_menu = "APIs".to_string();
-                                }
-
-                                let is_git_active = self.selected_menu == "Git";
-                                if style::render_custom_tab(ui, "Git", is_git_active, egui::vec2(button_width, button_height)).clicked() {
-                                    if !is_git_active && self.git.repos_loaded {
-                                        crate::window_egui::git_jobs::refresh_status(self);
-                                    }
-                                    self.selected_menu = "Git".to_string();
-                                }
-
-                                let is_collab_active = self.selected_menu == "Collaborations";
-                                if style::render_custom_tab(ui, "Team", is_collab_active, egui::vec2(button_width, button_height)).clicked() {
-                                    self.selected_menu = "Collaborations".to_string();
-                                }
-                            },
+                        // Judul panel; pilihan panel pindah ke activity bar.
+                        let title = match self.selected_menu.as_str() {
+                            "Database" => "DATABASES",
+                            "APIs" => "APIS",
+                            "Git" => "GIT",
+                            "Collaborations" => "TEAM",
+                            other => other,
+                        };
+                        ui.painter().text(
+                            egui::pos2(bar_rect.left() + 8.0, bar_rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            title,
+                            egui::FontId::proportional(11.0),
+                            ui.visuals().weak_text_color(),
                         );
 
                         // Middle section with scrollable content
@@ -1666,26 +1647,6 @@ impl Tabular {
                         egui::Layout::left_to_right(egui::Align::TOP),
                         |ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
-
-                            // Sidebar Toggle
-                            let toggle_icon = if self.sidebar_visible { "◀" } else { "▶" };
-                            if ui
-                                .add_sized(
-                                    [34.0, 34.0],
-                                    egui::Button::new(toggle_icon)
-                                        .fill(egui::Color32::TRANSPARENT)
-                                        .stroke(egui::Stroke::NONE)
-                                        .corner_radius(0.3),
-                                )
-                                .on_hover_text(if self.sidebar_visible {
-                                    "Hide Sidebar"
-                                } else {
-                                    "Show Sidebar"
-                                })
-                                .clicked()
-                            {
-                                self.sidebar_visible = !self.sidebar_visible;
-                            }
 
                             // Scrollable container for tab buttons + '+' button
                             egui::ScrollArea::horizontal()

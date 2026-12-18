@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use crate::{connection, models, query_tools};
 
 mod account_button;
+mod activity_bar;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod agent_access_ui;
 mod ai_cli_settings;
