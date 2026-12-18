@@ -2693,6 +2693,23 @@ pub fn run_with_session_as(
     } else {
         suite
     };
+    // Data set dibaca sekali per run; galat = run gagal sebelum langkah pertama.
+    let rows = match &suite.data {
+        None => None,
+        Some(data) => match crate::http_test_data::load_rows(data, scope.base_dir.as_deref()) {
+            Ok(rows) if rows.is_empty() => {
+                return preflight_failed(
+                    suite,
+                    scope,
+                    "Cannot read the data set: it has no rows".into(),
+                );
+            }
+            Ok(rows) => Some(rows),
+            Err(e) => {
+                return preflight_failed(suite, scope, format!("Cannot read the data set: {e}"));
+            }
+        },
+    };
     let send = crate::http_send::send_blocking;
     let executor = if scope.needs_db(suite) {
         match crate::http_test_db::SessionDbExecutor::open(scope.allow_production) {
@@ -2722,7 +2739,12 @@ pub fn run_with_session_as(
         send_parallel: Some(&send),
         db: executor.as_ref().map(|e| e as &dyn DbExecutor),
     };
-    run_suite_with(suite, scope, vars, &io, cancel, abort, emit)
+    match rows {
+        Some(rows) => crate::http_test_data::run_iterations(
+            suite, scope, vars, &rows, &io, cancel, abort, emit,
+        ),
+        None => run_suite_with(suite, scope, vars, &io, cancel, abort, emit),
+    }
 }
 
 /// Ada langkah yang memilih "Inherit from Parent" sehingga auth folder atau

@@ -643,16 +643,29 @@ pub fn to_markdown(input: &ReportInput) -> String {
     }
 
     let _ = writeln!(o, "\n## 5. Step results (expected vs actual)\n");
+    // Kolom Iteration hanya untuk run data set.
+    let iterated = run.results.iter().any(|r| r.iteration.is_some());
+    let (iter_head, iter_rule) = if iterated {
+        (" Iteration |", "---|")
+    } else {
+        ("", "")
+    };
     let _ = writeln!(
         o,
-        "| # | Phase | Group | Step | Request | Status | Time | Result | Details |\n|---|---|---|---|---|---|---|---|---|"
+        "| # |{iter_head} Phase | Group | Step | Request | Status | Time | Result | Details |\n|---|{iter_rule}---|---|---|---|---|---|---|---|"
     );
     for (n, r) in run.results.iter().enumerate() {
         let details = step_details_text(r);
+        let iter_cell = match (iterated, r.iteration) {
+            (false, _) => String::new(),
+            (true, Some(k)) => format!(" {k} |"),
+            (true, None) => " - |".into(),
+        };
         let _ = writeln!(
             o,
-            "| {} | {} | {} | {} | {} {} | {} | {} | {} | {} |",
+            "| {} |{} {} | {} | {} | {} {} | {} | {} | {} | {} |",
             n + 1,
+            iter_cell,
             r.phase.label(),
             esc_md(&r.group),
             esc_md(&r.name),
@@ -1169,7 +1182,13 @@ pub fn to_junit(run: &TestRun) -> String {
             o,
             "    <testcase classname=\"{}\" name=\"{}\" time=\"{:.3}\"",
             esc_xml(&class),
-            esc_xml(&format!("{} [{} {}]", r.name, r.method, r.url)),
+            esc_xml(&format!(
+                "{} [{} {}]{}",
+                r.name,
+                r.method,
+                r.url,
+                r.iteration.map(|k| format!(" [#{k}]")).unwrap_or_default()
+            )),
             r.time_ms as f64 / 1000.0
         );
         let details = esc_xml(&step_details_text(r));
@@ -1393,6 +1412,34 @@ mod tests {
             .collect();
         let l = latency(&rs);
         assert_eq!((l.min, l.p50, l.p90, l.max), (10, 50, 90, 100));
+    }
+
+    #[test]
+    fn junit_names_carry_iteration() {
+        let mut a = res("A", "", StepPhase::Test, 201, true, 10);
+        a.iteration = Some(1);
+        let mut b = res("A", "", StepPhase::Test, 201, true, 10);
+        b.iteration = Some(2);
+        let r = run(vec![a, b]);
+        let xml = to_junit(&r);
+        assert!(xml.contains("[#1]"), "{xml}");
+        assert!(xml.contains("[#2]"), "{xml}");
+        let suite = HttpTestSuite::default();
+        let input = |run: &TestRun| {
+            let i = ReportInput {
+                suite: &suite,
+                run,
+                history: &[],
+                catalog: &[],
+            };
+            (to_markdown(&i), to_html(&i))
+        };
+        let (md, html) = input(&r);
+        assert!(md.contains("Iteration"), "{md}");
+        assert!(html.contains("Iteration"));
+        let (md, html) = input(&run(vec![res("A", "", StepPhase::Test, 201, true, 10)]));
+        assert!(!md.contains("Iteration"));
+        assert!(!html.contains("Iteration"));
     }
 
     #[test]

@@ -6,8 +6,16 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::http_tests::{
+    HttpTestSuite, Residue, RunIo, RunScope, RunSummary, StepPhase, StepResult, TestEvent,
+    run_suite_with,
+};
 
 /// Data uji untuk iterasi: satu run suite per baris.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,18 +200,138 @@ pub fn columns(rows: &[Row]) -> Vec<String> {
 
 /// Satu run suite per baris: variabel baris menimpa variabel awal, ditambah
 /// `{{iteration}}` (1-based). `run_id` sama untuk semua iterasi.
+///
+/// Tiap iterasi adalah `run_suite_with` penuh (Setup → Test → Cleanup), jadi
+/// cleanup dijamin per iterasi. Cancel/abort menghentikan loop setelah iterasi
+/// berjalan; `stop_on_failure` berhenti setelah iterasi pertama yang punya
+/// langkah Test tidak lulus. `cancelled` = masih ada baris yang tidak dijalankan.
 #[allow(clippy::too_many_arguments)]
 pub fn run_iterations(
-    _suite: &crate::http_tests::HttpTestSuite,
-    _scope: &crate::http_tests::RunScope,
-    _vars: std::collections::HashMap<String, String>,
-    _rows: &[Row],
-    _io: &crate::http_tests::RunIo,
-    _cancel: &std::sync::atomic::AtomicBool,
-    _abort: &std::sync::atomic::AtomicBool,
-    _emit: &mut dyn FnMut(crate::http_tests::TestEvent),
-) -> crate::http_tests::RunSummary {
-    crate::http_tests::RunSummary::default()
+    suite: &HttpTestSuite,
+    scope: &RunScope,
+    vars: HashMap<String, String>,
+    rows: &[Row],
+    io: &RunIo,
+    cancel: &AtomicBool,
+    abort: &AtomicBool,
+    emit: &mut dyn FnMut(TestEvent),
+) -> RunSummary {
+    let stop_on_failure = suite.data.as_ref().is_some_and(|d| d.stop_on_failure);
+    let mut all = RunSummary::default();
+    for (k, row) in rows.iter().enumerate() {
+        if cancel.load(Ordering::SeqCst) || abort.load(Ordering::SeqCst) {
+            all.cancelled = true;
+            break;
+        }
+        let n = k as u32 + 1;
+        let mut v = vars.clone();
+        for (col, val) in row {
+            if !RESERVED_COLUMNS.contains(&col.as_str()) {
+                v.insert(col.clone(), val.clone());
+            }
+        }
+        v.insert("iteration".into(), n.to_string());
+        let masks = value_masks(row);
+        let mut emit_k = |e: TestEvent| match e {
+            TestEvent::StepFinished(mut r) => {
+                r.iteration = Some(n);
+                scrub_result(&mut r, &masks);
+                emit(TestEvent::StepFinished(r));
+            }
+            other => emit(other),
+        };
+        log::info!("[HTTP_TESTS] {} iteration {n}/{}", suite.name, rows.len());
+        let s = run_suite_with(suite, scope, v, io, cancel, abort, &mut emit_k);
+        let failed = s
+            .results
+            .iter()
+            .any(|r| r.phase == StepPhase::Test && !r.skipped && !r.passed());
+        all.results.extend(s.results.into_iter().map(|mut r| {
+            r.iteration = Some(n);
+            scrub_result(&mut r, &masks);
+            r
+        }));
+        all.residue.extend(s.residue.into_iter().map(|mut r| {
+            r.iteration = Some(n);
+            scrub_residue(&mut r, &masks);
+            r
+        }));
+        all.aborted |= s.aborted;
+        if s.preflight_error.is_some() {
+            all.preflight_error = s.preflight_error;
+        }
+        let more = k + 1 < rows.len();
+        if s.aborted || s.cancelled {
+            all.cancelled |= s.cancelled || more;
+            break;
+        }
+        if stop_on_failure && failed {
+            all.cancelled |= more;
+            break;
+        }
+    }
+    all
+}
+
+/// Pasangan (nilai, pengganti) untuk menyamarkan nilai baris bernama rahasia
+/// (`password`, `token`, …) di hasil. Nilai < 3 karakter tidak disamarkan
+/// agar teks lain tidak rusak. Yang panjang lebih dulu.
+fn value_masks(row: &Row) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = row
+        .iter()
+        .filter(|(k, v)| crate::http_tests::is_sensitive_var(k) && v.chars().count() >= 3)
+        .map(|(k, v)| (v.clone(), format!("{{{{{k}}}}}")))
+        .collect();
+    out.sort_by_key(|(v, _)| std::cmp::Reverse(v.len()));
+    out
+}
+
+fn mask(text: &mut String, masks: &[(String, String)]) {
+    for (value, with) in masks {
+        if text.contains(value.as_str()) {
+            *text = text.replace(value.as_str(), with);
+        }
+    }
+}
+
+fn scrub_result(r: &mut StepResult, masks: &[(String, String)]) {
+    if masks.is_empty() {
+        return;
+    }
+    mask(&mut r.url, masks);
+    mask(&mut r.body_preview, masks);
+    for t in [&mut r.error, &mut r.note].into_iter().flatten() {
+        mask(t, masks);
+    }
+    for (_, v) in r.response_headers.iter_mut().chain(r.extracted.iter_mut()) {
+        mask(v, masks);
+    }
+    for a in &mut r.assertions {
+        mask(&mut a.assertion.value, masks);
+        if let Some(t) = &mut a.actual {
+            mask(t, masks);
+        }
+    }
+    for i in &mut r.instances {
+        mask(&mut i.body_preview, masks);
+        if let Some(t) = &mut i.error {
+            mask(t, masks);
+        }
+    }
+    if let Some(db) = &mut r.db {
+        mask(&mut db.sql, masks);
+        for cell in db.sample.iter_mut().flatten() {
+            mask(cell, masks);
+        }
+    }
+}
+
+fn scrub_residue(r: &mut Residue, masks: &[(String, String)]) {
+    mask(&mut r.url, masks);
+    mask(&mut r.reason, masks);
+    for (_, v) in &mut r.ids {
+        mask(v, masks);
+    }
 }
 
 #[cfg(test)]
