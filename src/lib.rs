@@ -110,6 +110,7 @@ pub mod http_send;
 pub mod http_test_cli;
 pub mod http_test_codefix;
 pub mod http_test_control;
+pub mod http_test_data;
 pub mod http_test_db;
 pub mod http_test_findings;
 pub mod http_test_jsonpath;

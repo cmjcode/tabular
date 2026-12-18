@@ -649,6 +649,7 @@ mod tests {
             url: "http://h/x".into(),
             ids: vec![],
             reason: "no cleanup step".into(),
+            iteration: None,
         }];
         let f = findings(&suite(vec![s]), &r);
         assert_eq!(f.len(), 1);

@@ -349,6 +349,9 @@ pub struct HttpTestSuite {
     /// mengisi lagi. Tidak ikut sidik jari suite.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quick: Option<crate::http_test_quick::QuickSetup>,
+    /// Data set: suite dijalankan sekali per baris (CSV/JSON atau inline).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<crate::http_test_data::DataSet>,
 }
 
 /// Bukti bahwa suite pernah dijalankan dan lolos terhadap server sungguhan.
@@ -1551,6 +1554,9 @@ pub struct StepResult {
     /// Respons per request untuk langkah concurrent, urut waktu selesai.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub instances: Vec<InstanceResult>,
+    /// Nomor iterasi data set (1-based); `None` = run tanpa data set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iteration: Option<u32>,
 }
 
 /// Detail eksekusi langkah DB untuk laporan.
@@ -1668,6 +1674,9 @@ pub struct Residue {
     /// Variabel hasil ekstraksi langkah pembuat (mis. id), disamarkan bila rahasia.
     pub ids: Vec<(String, String)>,
     pub reason: String,
+    /// Iterasi data set yang meninggalkan data ini.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iteration: Option<u32>,
 }
 
 /// Ringkasan akhir satu run.
@@ -2320,6 +2329,9 @@ pub struct RunScope {
     pub groups: Vec<String>,
     /// Langkah DB boleh membaca koneksi bertanda Production.
     pub allow_production: bool,
+    /// Folder file suite portabel; path data set relatif di-resolve dari sini.
+    /// GUI membiarkan `None` (path data harus absolut).
+    pub base_dir: Option<std::path::PathBuf>,
 }
 
 impl RunScope {
@@ -2330,7 +2342,7 @@ impl RunScope {
         Self {
             include: Some(select_for_groups(suite, &groups)),
             groups,
-            allow_production: false,
+            ..Default::default()
         }
     }
 
@@ -2474,6 +2486,7 @@ pub fn run_suite_with(
             url: r.map(|r| r.url.clone()).unwrap_or_default(),
             ids: r.map(|r| r.extracted.clone()).unwrap_or_default(),
             reason,
+            iteration: None,
         }
     };
     for &i in order
@@ -2986,7 +2999,12 @@ fn runs_dir() -> std::path::PathBuf {
 /// SHA-256 (hex) dari definisi suite.
 pub fn suite_fingerprint(suite: &HttpTestSuite) -> String {
     use sha2::{Digest, Sha256};
-    let json = serde_json::to_vec(&(&suite.steps, &suite.variables)).unwrap_or_default();
+    // Suite tanpa data set memakai tuple lama agar sidik jarinya tidak berubah.
+    let json = match &suite.data {
+        None => serde_json::to_vec(&(&suite.steps, &suite.variables)),
+        Some(data) => serde_json::to_vec(&(&suite.steps, &suite.variables, data)),
+    }
+    .unwrap_or_default();
     hex::encode(Sha256::digest(&json))
 }
 

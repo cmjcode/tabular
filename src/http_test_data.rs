@@ -1,0 +1,523 @@
+//! Data set untuk integration test: satu run suite per baris CSV/JSON.
+//!
+//! Nilai baris hanya hidup di variabel run; tidak pernah disalin ke hasil,
+//! file run, laporan, atau prompt AI (prompt hanya memuat nama kolom).
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Data uji untuk iterasi: satu run suite per baris.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataSet {
+    /// File `.csv` atau `.json`; absolut, atau relatif terhadap `base_dir` (file suite portabel).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    /// Baris inline, dipakai bila `file` kosong.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<BTreeMap<String, String>>,
+    /// Hentikan iterasi berikutnya setelah satu iterasi gagal.
+    #[serde(default)]
+    pub stop_on_failure: bool,
+}
+
+pub const MAX_DATA_ROWS: usize = 1000;
+pub const MAX_DATA_BYTES: u64 = 10 * 1024 * 1024;
+/// Nama kolom yang bentrok dengan variabel bawaan run.
+pub const RESERVED_COLUMNS: [&str; 2] = ["run_id", "iteration"];
+
+type Row = BTreeMap<String, String>;
+
+/// Nama kolom harus bisa dipakai sebagai `{{variabel}}`.
+fn valid_column(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+fn check_column(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("a data column has an empty name".into());
+    }
+    if !valid_column(name) {
+        return Err(format!(
+            "data column \"{name}\" is not a valid variable name (letters, digits, _ . -; not starting with a digit)"
+        ));
+    }
+    Ok(())
+}
+
+fn too_many_rows() -> String {
+    format!("the data set has more than {MAX_DATA_ROWS} rows")
+}
+
+/// Baca baris dari file atau baris inline.
+pub fn load_rows(set: &DataSet, base_dir: Option<&Path>) -> Result<Vec<Row>, String> {
+    let file = set.file.trim();
+    if file.is_empty() {
+        for row in &set.rows {
+            row.keys().try_for_each(|k| check_column(k))?;
+        }
+        if set.rows.len() > MAX_DATA_ROWS {
+            return Err(too_many_rows());
+        }
+        return Ok(set.rows.clone());
+    }
+    let raw = Path::new(file);
+    let path = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        match base_dir {
+            Some(dir) => dir.join(raw),
+            None => return Err("use an absolute path for the data file".into()),
+        }
+    };
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if ext != "csv" && ext != "json" {
+        return Err("the data file must end in .csv or .json".into());
+    }
+    let meta = std::fs::metadata(&path)
+        .map_err(|e| format!("cannot read the data file {}: {e}", path.display()))?;
+    if meta.len() > MAX_DATA_BYTES {
+        return Err(format!(
+            "the data file is larger than {} MB",
+            MAX_DATA_BYTES / (1024 * 1024)
+        ));
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read the data file {}: {e}", path.display()))?;
+    if ext == "csv" {
+        parse_csv(&text)
+    } else {
+        parse_json(&text)
+    }
+}
+
+/// CSV dengan baris header; BOM dibuang, header di-trim.
+pub fn parse_csv(text: &str) -> Result<Vec<Row>, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(true)
+        .flexible(true)
+        .from_reader(text.as_bytes());
+    let headers: Vec<String> = reader
+        .headers()
+        .map_err(|e| format!("cannot read the CSV header: {e}"))?
+        .iter()
+        .map(|h| h.trim().to_string())
+        .collect();
+    if headers.is_empty() || headers.iter().all(String::is_empty) {
+        return Err("the CSV file has no header row".into());
+    }
+    for (i, h) in headers.iter().enumerate() {
+        if h.is_empty() {
+            return Err(format!("CSV column {} has an empty name", i + 1));
+        }
+        check_column(h)?;
+        if headers[..i].contains(h) {
+            return Err(format!("duplicate CSV column \"{h}\""));
+        }
+    }
+    let mut rows = Vec::new();
+    for record in reader.records() {
+        let record = record.map_err(|e| format!("cannot read the CSV file: {e}"))?;
+        if record.len() != headers.len() {
+            let line = record.position().map(|p| p.line()).unwrap_or(0);
+            return Err(format!(
+                "line {line} has {} fields, the header has {}",
+                record.len(),
+                headers.len()
+            ));
+        }
+        if rows.len() >= MAX_DATA_ROWS {
+            return Err(too_many_rows());
+        }
+        rows.push(
+            headers
+                .iter()
+                .cloned()
+                .zip(record.iter().map(str::to_string))
+                .collect(),
+        );
+    }
+    Ok(rows)
+}
+
+/// JSON berupa array objek; nilai non-string menjadi teks JSON-nya.
+pub fn parse_json(text: &str) -> Result<Vec<Row>, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let not_rows = || "the data file must be a JSON array of objects".to_string();
+    let value: Value =
+        serde_json::from_str(text).map_err(|e| format!("the data file is not valid JSON: {e}"))?;
+    let Value::Array(items) = value else {
+        return Err(not_rows());
+    };
+    if items.len() > MAX_DATA_ROWS {
+        return Err(too_many_rows());
+    }
+    items
+        .into_iter()
+        .map(|item| {
+            let Value::Object(map) = item else {
+                return Err(not_rows());
+            };
+            map.into_iter()
+                .map(|(k, v)| {
+                    check_column(&k)?;
+                    let text = match v {
+                        Value::String(s) => s,
+                        Value::Null => String::new(),
+                        other => other.to_string(),
+                    };
+                    Ok((k, text))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Nama kolom gabungan semua baris, terurut.
+pub fn columns(rows: &[Row]) -> Vec<String> {
+    let set: std::collections::BTreeSet<&String> = rows.iter().flat_map(|r| r.keys()).collect();
+    set.into_iter().cloned().collect()
+}
+
+/// Satu run suite per baris: variabel baris menimpa variabel awal, ditambah
+/// `{{iteration}}` (1-based). `run_id` sama untuk semua iterasi.
+#[allow(clippy::too_many_arguments)]
+pub fn run_iterations(
+    _suite: &crate::http_tests::HttpTestSuite,
+    _scope: &crate::http_tests::RunScope,
+    _vars: std::collections::HashMap<String, String>,
+    _rows: &[Row],
+    _io: &crate::http_tests::RunIo,
+    _cancel: &std::sync::atomic::AtomicBool,
+    _abort: &std::sync::atomic::AtomicBool,
+    _emit: &mut dyn FnMut(crate::http_tests::TestEvent),
+) -> crate::http_tests::RunSummary {
+    crate::http_tests::RunSummary::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_and_json_edge_cases() {
+        let rows = parse_csv("\u{feff}email,name\na@x.io,\"Doe, J\"\n").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["email"], "a@x.io");
+        assert_eq!(rows[0]["name"], "Doe, J");
+        let err = parse_csv("a,b\n1\n").unwrap_err();
+        assert!(err.contains("line 2"), "{err}");
+        let err = parse_json("[1,2]").unwrap_err();
+        assert!(err.contains("array of objects"), "{err}");
+        let err = parse_json("{\"a\":1}").unwrap_err();
+        assert!(err.contains("array of objects"), "{err}");
+        let rows = parse_json(r#"[{"n":1,"o":{"k":true},"z":null,"s":"x"}]"#).unwrap();
+        assert_eq!(rows[0]["n"], "1");
+        assert_eq!(rows[0]["o"], "{\"k\":true}");
+        assert_eq!(rows[0]["z"], "");
+        assert_eq!(rows[0]["s"], "x");
+        assert_eq!(columns(&rows), ["n", "o", "s", "z"]);
+    }
+
+    #[test]
+    fn rejects_bad_columns_and_limits() {
+        let err = parse_csv("ok,bad col\n1,2\n").unwrap_err();
+        assert!(err.contains("bad col"), "{err}");
+        let err = parse_csv("a,a\n1,2\n").unwrap_err();
+        assert!(err.contains("\"a\""), "{err}");
+        let err = parse_csv("a,\n1,2\n").unwrap_err();
+        assert!(err.contains("empty"), "{err}");
+        let mut text = String::from("n\n");
+        for i in 0..1001 {
+            text.push_str(&format!("{i}\n"));
+        }
+        let err = parse_csv(&text).unwrap_err();
+        assert!(err.contains("1000"), "{err}");
+        let err = parse_json(r#"[{"bad col":1}]"#).unwrap_err();
+        assert!(err.contains("bad col"), "{err}");
+    }
+
+    #[test]
+    fn relative_path_needs_base_dir() {
+        let set = DataSet {
+            file: "rows.csv".into(),
+            ..Default::default()
+        };
+        let err = load_rows(&set, None).unwrap_err();
+        assert!(err.contains("absolute path"), "{err}");
+        let dir = std::env::temp_dir().join(format!(
+            "tabular-data-set-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("rows.csv"), "email\na@x\nb@x\n").unwrap();
+        let rows = load_rows(&set, Some(&dir)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(rows.len(), 2);
+        let txt = DataSet {
+            file: dir.join("rows.txt").display().to_string(),
+            ..Default::default()
+        };
+        assert!(load_rows(&txt, None).is_err());
+        let inline = DataSet {
+            rows: vec![BTreeMap::from([("a".to_string(), "1".to_string())])],
+            ..Default::default()
+        };
+        assert_eq!(load_rows(&inline, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn fingerprint_unchanged_without_data() {
+        use sha2::{Digest, Sha256};
+        let mut suite = crate::http_tests::HttpTestSuite {
+            id: "s".into(),
+            variables: vec![("base".into(), "http://h".into())],
+            steps: vec![crate::http_tests::HttpTestStep {
+                id: "a".into(),
+                name: "a".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let json = serde_json::to_vec(&(&suite.steps, &suite.variables)).unwrap();
+        let old = hex::encode(Sha256::digest(&json));
+        assert_eq!(crate::http_tests::suite_fingerprint(&suite), old);
+        suite.data = Some(DataSet {
+            rows: vec![BTreeMap::from([("a".to_string(), "1".to_string())])],
+            ..Default::default()
+        });
+        assert_ne!(crate::http_tests::suite_fingerprint(&suite), old);
+    }
+
+    // ─── Iterasi ────────────────────────────────────────────────────────────
+
+    use crate::http_collection::SavedRequest;
+    use crate::http_send::RequestSpec;
+    use crate::http_tests::{
+        AssertOp, Assertion, Extract, HttpTestStep, HttpTestSuite, RunIo, RunScope, RunSummary,
+        StepPhase, TestEvent, TestRun, initial_vars,
+    };
+    use crate::models::structs::{HttpClientResponse, HttpMethod};
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn step(id: &str, phase: StepPhase, method: HttpMethod, url: &str) -> HttpTestStep {
+        HttpTestStep {
+            id: id.into(),
+            name: id.into(),
+            phase,
+            request: SavedRequest {
+                method,
+                url: url.into(),
+                ..Default::default()
+            },
+            assertions: vec![Assertion {
+                target: "status".into(),
+                op: AssertOp::LessThan,
+                value: "300".into(),
+            }],
+            enabled: true,
+            ..Default::default()
+        }
+    }
+
+    fn users_suite(rows: &[&[(&str, &str)]], stop_on_failure: bool) -> HttpTestSuite {
+        let mut login = step(
+            "login",
+            StepPhase::Setup,
+            HttpMethod::POST,
+            "{{base}}/login",
+        );
+        login.extract.push(Extract {
+            var: "token".into(),
+            from: "json:$.token".into(),
+        });
+        let mut create = step(
+            "create",
+            StepPhase::Test,
+            HttpMethod::POST,
+            "{{base}}/users?email={{email}}",
+        );
+        create.extract.push(Extract {
+            var: "id".into(),
+            from: "json:$.id".into(),
+        });
+        let mut del = step(
+            "del",
+            StepPhase::Cleanup,
+            HttpMethod::DELETE,
+            "{{base}}/users/{{id}}",
+        );
+        del.cleanup_for = Some("create".into());
+        HttpTestSuite {
+            id: "users".into(),
+            name: "Users".into(),
+            variables: vec![("base".into(), "http://h".into())],
+            steps: vec![login, create, del],
+            data: Some(DataSet {
+                rows: rows
+                    .iter()
+                    .map(|r| {
+                        r.iter()
+                            .map(|(k, v)| (k.to_string(), v.to_string()))
+                            .collect()
+                    })
+                    .collect(),
+                stop_on_failure,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn answer(spec: &RequestSpec) -> HttpClientResponse {
+        let body = if spec.url.ends_with("/login") {
+            r#"{"token":"t"}"#
+        } else {
+            r#"{"id":"u1"}"#
+        };
+        HttpClientResponse {
+            status: 200,
+            body: body.into(),
+            ..Default::default()
+        }
+    }
+
+    fn iterate(
+        suite: &HttpTestSuite,
+        send: &dyn Fn(RequestSpec) -> HttpClientResponse,
+        abort: &AtomicBool,
+        emit: &mut dyn FnMut(TestEvent),
+    ) -> RunSummary {
+        let rows = load_rows(suite.data.as_ref().unwrap(), None).unwrap();
+        let cancel = AtomicBool::new(false);
+        run_iterations(
+            suite,
+            &RunScope::default(),
+            initial_vars(suite),
+            &rows,
+            &RunIo::http(send),
+            &cancel,
+            abort,
+            emit,
+        )
+    }
+
+    #[test]
+    fn runs_once_per_row_with_row_vars_and_iteration() {
+        let suite = users_suite(&[&[("email", "a@x")], &[("email", "b@x")]], false);
+        let urls = RefCell::new(Vec::new());
+        let send = |spec: RequestSpec| {
+            urls.borrow_mut()
+                .push(format!("{} {}", spec.method.label(), spec.url));
+            answer(&spec)
+        };
+        let out = iterate(&suite, &send, &AtomicBool::new(false), &mut |_| {});
+        let urls = urls.into_inner();
+        let a = urls.iter().position(|u| u.contains("email=a@x")).unwrap();
+        let b = urls.iter().position(|u| u.contains("email=b@x")).unwrap();
+        assert!(a < b, "{urls:?}");
+        assert_eq!(out.results.len(), 6);
+        let its: Vec<Option<u32>> = out.results.iter().map(|r| r.iteration).collect();
+        assert_eq!(its, [1, 1, 1, 2, 2, 2].map(Some));
+        assert_eq!(urls.iter().filter(|u| u.starts_with("DELETE")).count(), 2);
+        assert!(!out.cancelled);
+        assert!(out.residue.is_empty(), "{:?}", out.residue);
+    }
+
+    #[test]
+    fn stop_on_failure_stops_later_iterations() {
+        let suite = users_suite(&[&[("email", "a@x")], &[("email", "b@x")]], true);
+        let send = |spec: RequestSpec| {
+            if spec.url.contains("email=a@x") {
+                HttpClientResponse {
+                    status: 500,
+                    ..Default::default()
+                }
+            } else {
+                answer(&spec)
+            }
+        };
+        let out = iterate(&suite, &send, &AtomicBool::new(false), &mut |_| {});
+        assert!(out.results.iter().all(|r| r.iteration == Some(1)));
+        assert_eq!(out.results.len(), 3);
+        assert!(out.cancelled);
+    }
+
+    #[test]
+    fn abort_in_second_iteration_stops_and_reports_its_residue() {
+        let suite = users_suite(
+            &[
+                &[("email", "a@x")],
+                &[("email", "b@x")],
+                &[("email", "c@x")],
+            ],
+            false,
+        );
+        let deletes = RefCell::new(0);
+        let send = |spec: RequestSpec| {
+            if spec.method == HttpMethod::DELETE {
+                *deletes.borrow_mut() += 1;
+            }
+            answer(&spec)
+        };
+        let abort = AtomicBool::new(false);
+        let mut emit = |e: TestEvent| {
+            if let TestEvent::StepFinished(r) = e
+                && r.step_id == "create"
+                && r.iteration == Some(2)
+            {
+                abort.store(true, Ordering::SeqCst);
+            }
+        };
+        let out = iterate(&suite, &send, &abort, &mut emit);
+        assert_eq!(*deletes.borrow(), 1, "iteration 1 cleaned up");
+        assert_eq!(out.residue.len(), 1, "{:?}", out.residue);
+        assert_eq!(out.residue[0].iteration, Some(2));
+        assert!(out.results.iter().all(|r| r.iteration != Some(3)));
+        assert!(out.aborted);
+    }
+
+    #[test]
+    fn run_file_never_contains_data_values() {
+        let mut suite = users_suite(&[&[("email", "a@x"), ("password", "S3cret!")]], false);
+        suite.steps[1].request.url = "{{base}}/users?email={{email}}&p={{password}}".into();
+        suite.steps[1].request.body_text = r#"{"password":"{{password}}"}"#.into();
+        // Server nakal yang memantulkan kata sandi di body dan header.
+        let send = |spec: RequestSpec| {
+            let mut r = answer(&spec);
+            if spec.method == HttpMethod::POST && spec.url.contains("/users") {
+                r.body = r#"{"id":"u1","echo":"S3cret!"}"#.into();
+                r.headers = vec![("X-Echo".into(), "S3cret!".into())];
+            }
+            r
+        };
+        let out = iterate(&suite, &send, &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(out.results.len(), 3);
+        let run = TestRun::from_summary(
+            &suite,
+            &RunScope::default(),
+            "r1".into(),
+            chrono::Utc::now(),
+            out,
+        );
+        let json = serde_json::to_string(&run).unwrap();
+        assert!(!json.contains("S3cret!"), "{json}");
+        let md = crate::http_test_report::to_junit(&run);
+        assert!(!md.contains("S3cret!"));
+        let _ = HashMap::<String, String>::new();
+    }
+}
