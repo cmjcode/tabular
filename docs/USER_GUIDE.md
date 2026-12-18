@@ -11,6 +11,10 @@ Use the activity bar on the left to switch tools. Press Cmd+P (or Cmd+K) to
 search tables, queries, requests, repositories, test suites, settings and every
 menu command in one place. Help > What's New lists recent changes.
 
+In a database diagram, Cmd Z undoes the last change and Cmd Shift Z redoes it
+(also in the **Diagram** menu). Cmd F searches the diagram, H toggles the hand
+tool and L shows or hides relationship lines.
+
 ## Guides
 
 - **Projects**: group connections, repositories, HTTP folders and tests into a
