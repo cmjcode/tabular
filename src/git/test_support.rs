@@ -82,6 +82,29 @@ pub(crate) fn git(r: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Seperti [`git`], tetapi exit code bukan nol tidak panic (mis. `merge`
+/// yang berhenti karena konflik). Mengembalikan stdout dan exit code.
+pub(crate) fn git_code(r: &Path, args: &[&str]) -> (String, i32) {
+    let home = home_of(r);
+    let home = home.to_string_lossy().into_owned();
+    let global = format!("{home}/gitconfig");
+    let env = [
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CONFIG_GLOBAL", global.as_str()),
+        ("HOME", home.as_str()),
+        ("XDG_CONFIG_HOME", home.as_str()),
+    ];
+    let codes: Vec<i32> = (0..=255).collect();
+    let opts = cli::RunOpts {
+        env: &env,
+        ok_codes: &codes,
+        ..Default::default()
+    };
+    let (out, code) = cli::run_opts(Some(r), args, &cli::NEVER, cli::DEFAULT_TIMEOUT, &opts)
+        .unwrap_or_else(|e| panic!("git {args:?} gagal dijalankan: {e}"));
+    (String::from_utf8_lossy(&out).into_owned(), code)
+}
+
 /// Tulis `name`, stage semua, commit; kembalikan hash HEAD.
 pub(crate) fn commit_file(r: &Path, name: &str, body: &str, msg: &str) -> String {
     std::fs::write(r.join(name), body).expect("write");
