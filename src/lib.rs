@@ -130,6 +130,7 @@ pub mod platform_prefs;
 pub mod plugin_runtime;
 pub mod privacy;
 pub mod project;
+pub mod project_home;
 pub mod project_memory;
 pub mod query_diagnostics;
 pub mod query_diagram;
