@@ -859,13 +859,14 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         }
         "HTTP: Send Request" => {
             let idx = super::split_view::focused_tab_index(t);
+            let net = t.http_net.clone();
             match t
                 .query_tabs
                 .get_mut(idx)
                 .and_then(|tab| tab.http_client_state.as_mut())
             {
                 Some(state) if crate::http_client::can_send(state) => {
-                    crate::http_client::trigger_send(state)
+                    crate::http_client::trigger_send(state, &net)
                 }
                 Some(state) if state.is_loading => {
                     t.toasts.info("The request is already being sent")

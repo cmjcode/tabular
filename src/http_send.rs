@@ -375,17 +375,24 @@ pub(crate) fn build_request(
     req_builder.build().map_err(|e| e.to_string())
 }
 
-/// Kirim satu request. Tidak pernah panic; kegagalan jaringan menjadi
-/// `HttpClientResponse::error`.
+/// Kirim satu request dengan klien milik pemanggil (mis. Security Audit).
+/// Tidak pernah panic; kegagalan jaringan menjadi `HttpClientResponse::error`.
 pub async fn send(client: &reqwest::Client, spec: RequestSpec) -> HttpClientResponse {
-    let start = std::time::Instant::now();
-    match crate::http_auth::execute(
+    send_inner(
         client,
-        &spec,
+        spec,
         &crate::http_client_config::ClientSettings::default(),
     )
     .await
-    {
+}
+
+async fn send_inner(
+    client: &reqwest::Client,
+    spec: RequestSpec,
+    settings: &crate::http_client_config::ClientSettings,
+) -> HttpClientResponse {
+    let start = std::time::Instant::now();
+    match crate::http_auth::execute(client, &spec, settings).await {
         Ok(response) => {
             let status = response.status().as_u16();
             let status_text = response
@@ -438,10 +445,71 @@ pub fn default_client() -> reqwest::Client {
         .unwrap_or_default()
 }
 
-/// Kirim satu request dari thread biasa, di runtime bersama proses.
-pub fn send_blocking(spec: RequestSpec) -> HttpClientResponse {
-    crate::runtime::block_on(async move { send(&default_client(), spec).await })
+/// Konteks satu kirim: pengaturan klien dan jar cookie (opsional).
+#[derive(Clone, Default)]
+pub struct SendContext {
+    pub settings: std::sync::Arc<crate::http_client_config::ClientSettings>,
+    pub jar: Option<std::sync::Arc<crate::http_cookies::CollectionJar>>,
+}
+
+impl SendContext {
+    /// Pengaturan dari `http_client.json`, tanpa jar (dipakai suite, CLI).
+    pub fn from_disk() -> Self {
+        Self {
+            settings: std::sync::Arc::new(crate::http_client_config::ClientSettings::load()),
+            jar: None,
+        }
+    }
+}
+
+/// Kirim lewat klien yang dibangun dari `ctx` untuk URL ini. Galat
+/// pengaturan (proxy, sertifikat) menggagalkan kirim sebelum ada koneksi.
+pub async fn send_with(ctx: &SendContext, spec: RequestSpec) -> HttpClientResponse {
+    let mut builder = match ctx.settings.builder_for(&spec.full_url()) {
+        Ok(b) => b,
+        Err(e) => return failed(e, 0),
+    };
+    if let Some(jar) = &ctx.jar {
+        builder = builder.cookie_provider(jar.clone());
+    }
+    let client = match builder.build() {
+        Ok(c) => c,
+        Err(e) => return failed(format!("Could not build the HTTP client: {e}"), 0),
+    };
+    send_inner(&client, spec, &ctx.settings).await
+}
+
+/// [`send_with`] dari thread biasa, di runtime bersama proses.
+pub fn send_blocking_with(ctx: &SendContext, spec: RequestSpec) -> HttpClientResponse {
+    let ctx = ctx.clone();
+    crate::runtime::block_on(async move { send_with(&ctx, spec).await })
         .unwrap_or_else(|| failed("Could not start HTTP runtime".to_string(), 0))
+}
+
+/// Kirim satu request dari thread biasa dengan pengaturan dari disk dan
+/// tanpa jar cookie (suite memakai ekstrak `cookie:` sendiri).
+pub fn send_blocking(spec: RequestSpec) -> HttpClientResponse {
+    send_blocking_with(&SendContext::from_disk(), spec)
+}
+
+/// Keadaan jaringan HTTP milik aplikasi: pengaturan klien aktif dan semua
+/// jar cookie sesi ini.
+#[derive(Clone, Default)]
+pub struct HttpNet {
+    pub settings: std::sync::Arc<crate::http_client_config::ClientSettings>,
+    pub jars: std::sync::Arc<crate::http_cookies::CookieJars>,
+}
+
+impl HttpNet {
+    /// Kunci jar dan konteks kirim untuk request di koleksi `workspace_id`.
+    pub fn context_for(&self, workspace_id: Option<&str>) -> (String, SendContext) {
+        let key = crate::http_cookies::jar_key(workspace_id);
+        let ctx = SendContext {
+            settings: self.settings.clone(),
+            jar: Some(self.jars.jar(&key)),
+        };
+        (key, ctx)
+    }
 }
 
 #[cfg(test)]
@@ -900,6 +968,108 @@ mod tests {
         });
         assert_eq!(resp.body, r#"{"a":1}"#);
         assert!(resp.body_bytes.is_none());
+    }
+
+    /// Server yang melayani satu koneksi per elemen `responses` berurutan;
+    /// header tiap request dikirim ke channel.
+    fn serve_seq(responses: Vec<Vec<u8>>) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for response in responses {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut writer = stream.try_clone().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                let _ = tx.send(head);
+                let _ = writer.write_all(&response);
+            }
+        });
+        (url, rx)
+    }
+
+    fn set_cookie_then_ok() -> Vec<Vec<u8>> {
+        vec![
+            b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=abc; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            http_ok("text/plain", b"ok"),
+        ]
+    }
+
+    #[test]
+    fn send_with_jar_replays_cookie() {
+        let (url, rx) = serve_seq(set_cookie_then_ok());
+        let ctx = SendContext {
+            jar: Some(std::sync::Arc::new(
+                crate::http_cookies::CollectionJar::new(),
+            )),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let resp = send_blocking_with(
+                &ctx,
+                RequestSpec {
+                    url: url.clone(),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(resp.error, None);
+        }
+        let _first = rx.recv_timeout(WAIT).unwrap();
+        let second = rx.recv_timeout(WAIT).unwrap();
+        assert_eq!(header_values(&second, "cookie"), vec!["sid=abc"]);
+    }
+
+    #[test]
+    fn send_without_jar_sends_no_cookie() {
+        let (url, rx) = serve_seq(set_cookie_then_ok());
+        let ctx = SendContext::default();
+        for _ in 0..2 {
+            send_blocking_with(
+                &ctx,
+                RequestSpec {
+                    url: url.clone(),
+                    ..Default::default()
+                },
+            );
+        }
+        let _first = rx.recv_timeout(WAIT).unwrap();
+        let second = rx.recv_timeout(WAIT).unwrap();
+        assert!(header_values(&second, "cookie").is_empty(), "{second}");
+    }
+
+    #[test]
+    fn builder_error_fails_before_sending() {
+        let (url, rx) = serve_seq(vec![http_ok("text/plain", b"ok")]);
+        let mut settings = crate::http_client_config::ClientSettings::default();
+        settings.proxy.enabled = true;
+        settings.proxy.url = "::not a url::".into();
+        let ctx = SendContext {
+            settings: std::sync::Arc::new(settings),
+            jar: None,
+        };
+        let resp = send_blocking_with(
+            &ctx,
+            RequestSpec {
+                url,
+                ..Default::default()
+            },
+        );
+        assert!(resp.error.unwrap().contains("Invalid proxy URL"));
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(300))
+                .is_err()
+        );
     }
 
     #[test]

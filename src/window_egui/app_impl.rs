@@ -1620,6 +1620,7 @@ impl Tabular {
                     &mut self.http_env_store,
                     &http_env_scope,
                     &self.yaak_workspaces,
+                    &self.http_net,
                 );
                 if workspaces_saved {
                     saved_ws_id = state.saved_workspace_id.clone();

@@ -117,6 +117,7 @@ pub fn render_http_client(
     env_store: &mut crate::http_env::HttpEnvStore,
     env_scope: &crate::http_env::HttpEnvScopeInfo,
     collections: &[crate::http_collection::HttpWorkspace],
+    net: &crate::http_send::HttpNet,
 ) -> bool {
     // Auth "Inherit from Parent" selalu dihitung dari collection terkini
     // aplikasi, bukan salinan di tab yang bisa kosong atau basi.
@@ -169,7 +170,7 @@ pub fn render_http_client(
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter))
         && can_send(state)
     {
-        trigger_send(state);
+        trigger_send(state, net);
     }
 
     // Tab langkah integration test: variabel suite/run ikut dipakai saat kirim.
@@ -188,7 +189,7 @@ pub fn render_http_client(
                 render_test_step_banner(ui, state, toasts);
                 ui.add_space(8.0);
             }
-            if render_url_bar(ui, state, toasts, connection_id, env_store, env_scope) {
+            if render_url_bar(ui, state, toasts, connection_id, env_store, env_scope, net) {
                 workspaces_saved = true;
             }
             render_env_url_preview(ui, state, toasts);
@@ -209,7 +210,7 @@ pub fn render_http_client(
     render_code_dialog(ui, state, toasts);
 
     // Konfirmasi keamanan untuk write request ke Production.
-    render_prod_confirm_dialog(ui, state);
+    render_prod_confirm_dialog(ui, state, net);
 
     workspaces_saved
 }
@@ -656,6 +657,7 @@ fn render_url_bar(
     connection_id: Option<i64>,
     env_store: &mut crate::http_env::HttpEnvStore,
     env_scope: &crate::http_env::HttpEnvScopeInfo,
+    net: &crate::http_send::HttpNet,
 ) -> bool {
     use crate::window_egui::style;
 
@@ -923,7 +925,7 @@ fn render_url_bar(
                 .inner
                 .on_hover_text(format!("Send request ({}Enter)", mod_key()));
             if send_resp.clicked() {
-                trigger_send(state);
+                trigger_send(state, net);
             }
         }
 
@@ -983,7 +985,7 @@ fn render_url_bar(
         // Allow pressing Enter in the URL field to send
         if url_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_send(state)
         {
-            trigger_send(state);
+            trigger_send(state, net);
         }
     });
 
@@ -1459,7 +1461,11 @@ fn render_env_url_preview(
 }
 
 /// Dialog konfirmasi saat mengirim request tulis (POST/PUT/PATCH/DELETE) ke Production.
-fn render_prod_confirm_dialog(ui: &mut egui::Ui, state: &mut HttpClientState) {
+fn render_prod_confirm_dialog(
+    ui: &mut egui::Ui,
+    state: &mut HttpClientState,
+    net: &crate::http_send::HttpNet,
+) {
     if !state.pending_prod_confirm {
         return;
     }
@@ -1484,7 +1490,7 @@ fn render_prod_confirm_dialog(ui: &mut egui::Ui, state: &mut HttpClientState) {
     ) {
         crate::window_egui::style::ConfirmChoice::Confirmed => {
             state.pending_prod_confirm = false;
-            execute_request(state);
+            execute_request(state, net);
         }
         crate::window_egui::style::ConfirmChoice::Cancelled => {
             state.pending_prod_confirm = false;
@@ -1494,7 +1500,7 @@ fn render_prod_confirm_dialog(ui: &mut egui::Ui, state: &mut HttpClientState) {
 }
 
 /// Kirim request atau tampilkan konfirmasi dulu bila write request mengarah ke Production.
-pub(crate) fn trigger_send(state: &mut HttpClientState) {
+pub(crate) fn trigger_send(state: &mut HttpClientState, net: &crate::http_send::HttpNet) {
     let is_prod = state
         .resolved_env
         .as_ref()
@@ -1502,7 +1508,7 @@ pub(crate) fn trigger_send(state: &mut HttpClientState) {
     if is_prod && crate::http_env::is_write_method(&state.method) {
         state.pending_prod_confirm = true;
     } else {
-        execute_request(state);
+        execute_request(state, net);
     }
 }
 
@@ -3592,7 +3598,10 @@ fn save_response_to_file(
 
 // ─── HTTP execution ──────────────────────────────────────────────────────────
 
-fn execute_request(state: &mut HttpClientState) {
+/// Kirim di thread latar lewat klien dari pengaturan aktif dan jar cookie
+/// koleksi tab ini. Bila "Keep cookies" aktif, jar dimuat dari secret store
+/// sebelum kirim pertama dan disimpan lagi sesudahnya (di thread yang sama).
+fn execute_request(state: &mut HttpClientState, net: &crate::http_send::HttpNet) {
     state.is_loading = true;
     state.response_status = None;
     state.response_status_text.clear();
@@ -3610,8 +3619,18 @@ fn execute_request(state: &mut HttpClientState) {
     let spec = crate::http_send::RequestSpec::from_state(state)
         .with_vars(&state.env_vars)
         .with_env_host(env_host);
+    let (jar_key, ctx) = net.context_for(state.saved_workspace_id.as_deref());
+    let jars = net.jars.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(crate::http_send::send_blocking(spec));
+        let keep = ctx.settings.keep_cookies;
+        if keep && let Err(e) = crate::http_cookies::load_stored(&jars, &jar_key) {
+            crate::persist_notice::report("http_cookies", crate::persist_notice::Level::Warning, e);
+        }
+        let resp = crate::http_send::send_blocking_with(&ctx, spec);
+        if keep && let Some(jar) = &ctx.jar {
+            crate::http_cookies::persist_or_report(&jar_key, jar);
+        }
+        let _ = tx.send(resp);
     });
 }
 

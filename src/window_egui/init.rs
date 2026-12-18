@@ -877,6 +877,7 @@ impl super::Tabular {
             vault_team_bootstrap_receiver: None,
             db_init_receiver: None,
             yaak_workspaces: Vec::new(),
+            http_net: Default::default(),
             workspaces_load_receiver: None,
             collection_search: String::new(),
             collection_expanded_folders: std::collections::HashSet::new(),
@@ -932,6 +933,16 @@ impl super::Tabular {
             let ws = crate::http_collection::load_workspaces();
             let _ = ws_tx.send(ws);
         });
+
+        // Pengaturan klien HTTP dimuat di latar; sampai selesai, default berlaku.
+        app.spawn_then(
+            async {
+                tokio::task::spawn_blocking(crate::http_client_config::ClientSettings::load)
+                    .await
+                    .unwrap_or_default()
+            },
+            |t, settings| t.http_net.settings = std::sync::Arc::new(settings),
+        );
 
         // Asynchronously load and decode DB icon textures in background thread
         crate::log_startup_step("spawning async background thread for db_icons");

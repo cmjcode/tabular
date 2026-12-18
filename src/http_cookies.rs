@@ -148,6 +148,8 @@ impl reqwest::cookie::CookieStore for CollectionJar {
 #[derive(Default)]
 pub struct CookieJars {
     jars: Mutex<HashMap<String, Arc<CollectionJar>>>,
+    /// Kunci yang sudah dicoba dimuat dari secret store sesi ini.
+    loaded: Mutex<std::collections::HashSet<String>>,
 }
 
 impl CookieJars {
@@ -172,6 +174,72 @@ impl CookieJars {
 
     pub fn keys(&self) -> Vec<String> {
         self.lock().keys().cloned().collect()
+    }
+}
+
+impl CollectionJar {
+    pub fn is_empty(&self) -> bool {
+        self.lock().iter_any().next().is_none()
+    }
+
+    /// Isi jar dari JSON tersimpan bila jar masih kosong; cookie yang sudah
+    /// diterima sesi ini lebih baru dan tidak ditimpa.
+    fn load_json_if_empty(&self, json: &str) -> Result<(), String> {
+        let loaded = Self::from_json(json)?;
+        let mut store = self.lock();
+        if store.iter_any().next().is_none() {
+            *store = loaded
+                .0
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        Ok(())
+    }
+}
+
+impl CookieJars {
+    /// Muat jar `key` dari penyimpanan sekali per sesi. `read(nama_secret)`
+    /// membaca JSON tersimpan. Dipanggil dari thread latar, bukan render.
+    pub fn ensure_loaded(
+        &self,
+        key: &str,
+        read: impl FnOnce(&str) -> Option<String>,
+    ) -> Result<(), String> {
+        {
+            let mut loaded = self
+                .loaded
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !loaded.insert(key.to_string()) {
+                return Ok(());
+            }
+        }
+        match read(&secret_name(key)) {
+            Some(json) if !json.trim().is_empty() => self.jar(key).load_json_if_empty(&json),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Muat jar `key` dari secret store (sekali per sesi).
+pub fn load_stored(jars: &CookieJars, key: &str) -> Result<(), String> {
+    jars.ensure_loaded(key, crate::secrets::get_secret)
+}
+
+/// Simpan cookie permanen jar `key` ke secret store.
+pub fn persist(key: &str, jar: &CollectionJar) -> Result<(), String> {
+    let json = jar.persistent_json()?;
+    if crate::secrets::set_secret(&secret_name(key), &json) {
+        Ok(())
+    } else {
+        Err("Could not store cookies in the secret store".to_string())
+    }
+}
+
+/// [`persist`] dari kode latar; kegagalan dilaporkan, tidak pernah diam.
+pub fn persist_or_report(key: &str, jar: &CollectionJar) {
+    if let Err(e) = persist(key, jar) {
+        crate::persist_notice::report("http_cookies", crate::persist_notice::Level::Warning, e);
     }
 }
 
@@ -267,6 +335,36 @@ mod tests {
         assert_eq!(jar.rows().len(), 1);
         jar.clear();
         assert!(jar.rows().is_empty());
+    }
+
+    #[test]
+    fn ensure_loaded_reads_once_and_keeps_live_cookies() {
+        let stored = CollectionJar::new();
+        set(&stored, "http://p.test/", &["keep=2; Path=/; Max-Age=3600"]);
+        let json = stored.persistent_json().unwrap();
+
+        let jars = CookieJars::default();
+        let calls = std::cell::Cell::new(0);
+        let read = |name: &str| {
+            calls.set(calls.get() + 1);
+            assert_eq!(name, "http_cookies:ws");
+            Some(json.clone())
+        };
+        jars.ensure_loaded("ws", read).unwrap();
+        jars.ensure_loaded("ws", read).unwrap();
+        assert_eq!(calls.get(), 1);
+        assert_eq!(jars.jar("ws").rows()[0].name, "keep");
+
+        // Jar yang sudah berisi cookie sesi ini tidak ditimpa data lama.
+        let live = jars.jar("other");
+        set(&live, "http://p.test/", &["fresh=1"]);
+        jars.ensure_loaded("other", |_| Some(json.clone())).unwrap();
+        let names: Vec<String> = live.rows().into_iter().map(|r| r.name).collect();
+        assert_eq!(names, vec!["fresh".to_string()]);
+
+        // Data rusak: galat, jar tetap kosong.
+        assert!(jars.ensure_loaded("bad", |_| Some("{x".into())).is_err());
+        assert!(jars.jar("bad").rows().is_empty());
     }
 
     #[test]
