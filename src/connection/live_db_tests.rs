@@ -361,3 +361,133 @@ async fn postgres_and_mysql_validation_prepares_without_running() {
             .unwrap();
     }
 }
+
+/// Schema Compare membaca indeks, FK, check, view, routine dan trigger dari
+/// schema PostgreSQL sementara.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_fetch_schema_reads_indexes_fks_views_routines() {
+    use crate::schema_compare::fetch::{FetchScope, fetch_schema};
+    let Some(url) = env_url("TABULAR_TEST_PG_URL") else {
+        return;
+    };
+    let pg = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(url.as_str())
+        .await
+        .expect("connect to TABULAR_TEST_PG_URL");
+    let schema = temp_table("sc");
+    let run = async |sql: String| {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&pg)
+            .await
+            .unwrap();
+    };
+    run(format!(
+        "CREATE SCHEMA {schema}; \
+         CREATE TABLE {schema}.users (id INTEGER PRIMARY KEY, email TEXT UNIQUE); \
+         CREATE TABLE {schema}.orders (id INTEGER PRIMARY KEY, \
+           user_id INTEGER REFERENCES {schema}.users(id) ON DELETE CASCADE, \
+           total NUMERIC DEFAULT 0 CONSTRAINT total_pos CHECK (total >= 0)); \
+         CREATE INDEX orders_user ON {schema}.orders(user_id); \
+         CREATE VIEW {schema}.v_orders AS SELECT id, total FROM {schema}.orders; \
+         CREATE FUNCTION {schema}.touch() RETURNS trigger LANGUAGE plpgsql AS \
+           $$BEGIN RETURN NEW; END$$; \
+         CREATE TRIGGER trg_orders BEFORE INSERT ON {schema}.orders \
+           FOR EACH ROW EXECUTE FUNCTION {schema}.touch();"
+    ))
+    .await;
+
+    let config = config_from(&url, DatabaseType::PostgreSQL);
+    let ep = crate::data_transfer::catalog::Endpoint::new(config, None, None)
+        .connect()
+        .await
+        .expect("endpoint");
+    let scope = FetchScope {
+        schema: Some(schema.clone()),
+        ..Default::default()
+    };
+    let fetched = fetch_schema(&ep, &scope, &std::sync::atomic::AtomicBool::new(false)).await;
+    run(format!("DROP SCHEMA {schema} CASCADE")).await;
+
+    let m = fetched.expect("fetch schema");
+    assert_eq!(m.tables.len(), 2, "{:?}", m.tables.keys());
+    let orders = &m.tables[&format!("{schema}.orders")];
+    assert_eq!(orders.indexes.len(), 1, "{:?}", orders.indexes);
+    assert_eq!(orders.foreign_keys.len(), 1);
+    assert_eq!(orders.foreign_keys[0].on_delete.as_deref(), Some("CASCADE"));
+    assert_eq!(orders.checks.len(), 1);
+    assert_eq!(orders.primary_key, vec!["id".to_string()]);
+    let users = &m.tables[&format!("{schema}.users")];
+    assert!(
+        users.indexes.iter().any(|i| i.unique),
+        "{:?}",
+        users.indexes
+    );
+    assert_eq!(m.views.len(), 1);
+    assert_eq!(m.routines.len(), 1);
+    assert_eq!(m.triggers.len(), 1);
+}
+
+/// Schema Compare membaca indeks, FK, view, routine dan trigger dari database
+/// MySQL sementara.
+#[tokio::test(flavor = "multi_thread")]
+async fn mysql_fetch_schema_reads_indexes_fks_views_routines() {
+    use crate::schema_compare::fetch::{FetchScope, fetch_schema};
+    let Some(url) = env_url("TABULAR_TEST_MYSQL_URL") else {
+        return;
+    };
+    let my = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(2)
+        .connect(url.as_str())
+        .await
+        .expect("connect to TABULAR_TEST_MYSQL_URL");
+    let database = temp_table("sc");
+    for sql in [
+        format!("CREATE DATABASE {database}"),
+        format!("CREATE TABLE {database}.users (id INT PRIMARY KEY, email VARCHAR(80) UNIQUE)"),
+        format!(
+            "CREATE TABLE {database}.orders (id INT PRIMARY KEY, user_id INT, total INT DEFAULT 0, \
+             CONSTRAINT fk_user FOREIGN KEY (user_id) REFERENCES {database}.users(id) ON DELETE CASCADE)"
+        ),
+        format!("CREATE INDEX orders_total ON {database}.orders(total)"),
+        format!("CREATE VIEW {database}.v_orders AS SELECT id, total FROM {database}.orders"),
+        format!("CREATE PROCEDURE {database}.p_count() SELECT COUNT(*) FROM {database}.orders"),
+        format!(
+            "CREATE TRIGGER {database}.trg_orders BEFORE INSERT ON {database}.orders \
+             FOR EACH ROW SET NEW.total = NEW.total"
+        ),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&my)
+            .await
+            .unwrap();
+    }
+
+    let config = config_from(&url, DatabaseType::MySQL);
+    let ep = crate::data_transfer::catalog::Endpoint::new(config, None, Some(database.clone()))
+        .connect()
+        .await
+        .expect("endpoint");
+    let fetched = fetch_schema(
+        &ep,
+        &FetchScope::default(),
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE {database}")))
+        .execute(&my)
+        .await
+        .unwrap();
+
+    let m = fetched.expect("fetch schema");
+    assert_eq!(m.tables.len(), 2, "{:?}", m.tables.keys());
+    let orders = &m.tables["orders"];
+    assert!(orders.indexes.iter().any(|i| i.name == "orders_total"));
+    assert_eq!(orders.foreign_keys.len(), 1);
+    assert_eq!(orders.foreign_keys[0].ref_table, "users");
+    assert_eq!(m.views.len(), 1);
+    assert!(!m.views["v_orders"].definition.contains(&database));
+    assert_eq!(m.routines.len(), 1);
+    assert!(m.routines["p_count"].definition.contains("PROCEDURE"));
+    assert_eq!(m.triggers.len(), 1);
+}
