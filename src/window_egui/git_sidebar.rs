@@ -104,7 +104,6 @@ pub fn render_git_sidebar(t: &mut Tabular, ui: &mut egui::Ui) {
                 }
             }
         });
-    render_dialogs(t, ui.ctx());
 }
 
 fn render_header(t: &mut Tabular, ui: &mut egui::Ui) {
@@ -1430,8 +1429,9 @@ fn mr_row(ui: &mut egui::Ui, m: &MergeRequest) -> egui::Response {
 
 // ─── Dialog ─────────────────────────────────────────────────────────────────
 
-/// Dialog konfirmasi sidebar dan dialog clone. Dipanggil juga oleh Git Graph
-/// saat sidebar Git tidak tampil.
+/// Dialog konfirmasi sidebar dan dialog clone. Dipanggil sekali per frame
+/// dari loop utama (`app_impl`), apa pun panel yang sedang tampil: konfirmasi
+/// bisa datang dari tab diff, Git Graph, palette atau sidebar.
 pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
     if let Some((key, c)) = t.git.confirm.clone() {
         let repo = t
@@ -1820,5 +1820,24 @@ pub(crate) fn git_confirm_spec<'a>(
             style::ConfirmTone::Neutral
         },
         irreversible: false,
+    }
+}
+
+#[cfg(test)]
+mod dialog_tests {
+    /// Dialog konfirmasi Git dirender sekali per frame dari loop utama,
+    /// bukan dari sidebar/Git Graph (yang bisa tersembunyi atau tampil dua
+    /// kali di split view).
+    #[test]
+    fn git_dialogs_render_once_from_the_frame_loop() {
+        let call = "git_sidebar::render_dialogs(";
+        let sidebar = include_str!("git_sidebar.rs");
+        let graph = include_str!("git_graph_view.rs");
+        let app = include_str!("app_impl.rs");
+        // Dirakit saat runtime supaya literal tes ini tidak ikut terhitung.
+        let local = ["    render_dialogs", "(t, ui.ctx());"].concat();
+        assert_eq!(sidebar.matches(local.as_str()).count(), 0);
+        assert_eq!(graph.matches(call).count(), 0);
+        assert_eq!(app.matches(call).count(), 1);
     }
 }

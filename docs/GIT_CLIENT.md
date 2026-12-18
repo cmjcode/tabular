@@ -82,11 +82,14 @@ palette and under Tools: **Git: Stage Selected Lines**, **Git: Unstage Selected 
 Tabular builds a patch from the selection and applies it with `git apply`. Before it does,
 it reads the diff again; if the file changed since the diff was shown, nothing is applied
 and the diff reloads. Discarding lines asks for confirmation and cannot be undone. Windows
-line endings and files without a final newline are kept as they are.
+line endings and files without a final newline are kept as they are. When a picked line
+sits after a last line that has no trailing newline, the change that adds that newline is
+included too, so the file never ends up with two lines joined. Picking lines never stages
+or reverts a file mode change (chmod); stage the whole file for that.
 
 Some diffs can only be staged as a whole: binary files, renamed files in Staged Changes,
-untracked files (stage the new file first, then pick lines in Staged Changes) and files
-that are not UTF-8 text. The diff says which case applies.
+untracked files (stage the new file first, then pick lines in Staged Changes), a file
+replaced by a symlink (or the other way round) and files that are not UTF-8 text. The diff says which case applies.
 
 ## Branches and history
 

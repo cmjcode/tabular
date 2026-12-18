@@ -243,12 +243,35 @@ fn parse_combined(patch: &str) -> Vec<DiffRow> {
     out
 }
 
+/// Opsi baca diff file lokal. Prefiks `a/`/`b/` dipaksa (konfigurasi
+/// `diff.noprefix`/`diff.mnemonicPrefix` akan membuat `git apply` menambal
+/// file yang salah) dan textconv dimatikan, karena patch parsial dibangun
+/// dari teks ini. Teks yang dilihat pengguna dan teks yang dibaca ulang
+/// sebelum apply wajib memakai opsi yang sama.
+const LOCAL_DIFF_FLAGS: [&str; 6] = [
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "-M",
+];
+
+fn local_diff_args<'a>(cached: bool, path: &'a str, orig: Option<&'a str>) -> Vec<&'a str> {
+    let mut args = vec!["diff"];
+    if cached {
+        args.push("--cached");
+    }
+    args.extend(LOCAL_DIFF_FLAGS);
+    args.push("--");
+    args.push(path);
+    args.extend(orig);
+    args
+}
+
 /// Diff working tree terhadap index untuk `path`.
 pub fn worktree(repo: &Path, path: &str) -> Result<String, GitError> {
-    cli::run_text(
-        repo,
-        &["diff", "--no-color", "--no-ext-diff", "-M", "--", path],
-    )
+    cli::run_text(repo, &local_diff_args(false, path, None))
 }
 
 /// Seperti [`worktree`], tetapi byte mentah (tanpa konversi UTF-8 lossy),
@@ -256,7 +279,7 @@ pub fn worktree(repo: &Path, path: &str) -> Result<String, GitError> {
 pub fn worktree_bytes(repo: &Path, path: &str) -> Result<Vec<u8>, GitError> {
     cli::run(
         Some(repo),
-        &["diff", "--no-color", "--no-ext-diff", "-M", "--", path],
+        &local_diff_args(false, path, None),
         &cli::NEVER,
         cli::DEFAULT_TIMEOUT,
     )
@@ -266,15 +289,7 @@ pub fn worktree_bytes(repo: &Path, path: &str) -> Result<Vec<u8>, GitError> {
 pub fn staged_bytes(repo: &Path, path: &str) -> Result<Vec<u8>, GitError> {
     cli::run(
         Some(repo),
-        &[
-            "diff",
-            "--cached",
-            "--no-color",
-            "--no-ext-diff",
-            "-M",
-            "--",
-            path,
-        ],
+        &local_diff_args(true, path, None),
         &cli::NEVER,
         cli::DEFAULT_TIMEOUT,
     )
@@ -282,19 +297,7 @@ pub fn staged_bytes(repo: &Path, path: &str) -> Result<Vec<u8>, GitError> {
 
 /// Diff index terhadap HEAD untuk `path` (termasuk path lama bila rename).
 pub fn staged(repo: &Path, path: &str, orig: Option<&str>) -> Result<String, GitError> {
-    let mut args = vec![
-        "diff",
-        "--cached",
-        "--no-color",
-        "--no-ext-diff",
-        "-M",
-        "--",
-        path,
-    ];
-    if let Some(o) = orig {
-        args.push(o);
-    }
-    cli::run_text(repo, &args)
+    cli::run_text(repo, &local_diff_args(true, path, orig))
 }
 
 /// Seluruh staged diff (untuk pesan commit buatan AI).

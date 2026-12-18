@@ -104,10 +104,6 @@ pub fn render(
     }
     render_table(t, ui, tab_id, &mut g, &mut acts);
     super::git_graph_dialogs::render(t, ui.ctx(), &mut g, &mut acts);
-    if t.selected_menu != "Git" {
-        // Konfirmasi abort memakai dialog sidebar; tampilkan juga di sini.
-        super::git_sidebar::render_dialogs(t, ui.ctx());
-    }
     let key = g.key.clone();
     t.git.graphs.insert(tab_id, g);
     let ctx = ui.ctx().clone();

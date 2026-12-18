@@ -602,6 +602,130 @@ mod tests {
         }
 
         #[test]
+        fn pick_after_no_newline_line_stages_clean() {
+            let Some(repo) = temp_repo("p-eof-add") else {
+                return;
+            };
+            let r = &repo.0;
+            commit_file(r, "f.txt", "a\nb", "base");
+            std::fs::write(r.join("f.txt"), "a\nb\nc\n").expect("write");
+            let shown = diff::worktree(r, "f.txt").expect("diff");
+            let pick = pick_line(&shown, LineKind::Added, "c");
+            apply_partial(r, "f.txt", PartialOp::Stage, &shown, &pick).expect("stage");
+            // Baris `b` ikut mendapat newline; tidak pernah menjadi "bc".
+            assert_eq!(git(r, &["show", ":f.txt"]), "a\nb\nc\n");
+        }
+
+        #[test]
+        fn discard_last_line_without_newline_restores_clean() {
+            let Some(repo) = temp_repo("p-eof-discard") else {
+                return;
+            };
+            let r = &repo.0;
+            commit_file(r, "f.txt", "a\nb\nc", "base");
+            std::fs::write(r.join("f.txt"), "a\nb").expect("write");
+            let shown = diff::worktree(r, "f.txt").expect("diff");
+            let pick = pick_line(&shown, LineKind::Removed, "c");
+            apply_partial(r, "f.txt", PartialOp::Discard, &shown, &pick).expect("discard");
+            assert_eq!(
+                std::fs::read_to_string(r.join("f.txt")).expect("read"),
+                "a\nb\nc"
+            );
+        }
+
+        #[test]
+        fn unstage_some_lines_of_new_file() {
+            let Some(repo) = temp_repo("p-newfile") else {
+                return;
+            };
+            let r = &repo.0;
+            commit_file(r, "base.txt", "x\n", "base");
+            std::fs::write(r.join("n.txt"), "one\ntwo\n").expect("write");
+            git(r, &["add", "n.txt"]);
+            let shown = diff::staged(r, "n.txt", None).expect("diff");
+            let pick = pick_line(&shown, LineKind::Added, "two");
+            apply_partial(r, "n.txt", PartialOp::Unstage, &shown, &pick).expect("unstage");
+            assert_eq!(git(r, &["show", ":n.txt"]), "one\n");
+            assert!(git(r, &["diff"]).contains("+two"));
+        }
+
+        #[test]
+        fn stage_some_removed_lines_of_deleted_file() {
+            let Some(repo) = temp_repo("p-delfile") else {
+                return;
+            };
+            let r = &repo.0;
+            commit_file(r, "n.txt", "one\ntwo\n", "base");
+            std::fs::remove_file(r.join("n.txt")).expect("rm");
+            let shown = diff::worktree(r, "n.txt").expect("diff");
+            let pick = pick_line(&shown, LineKind::Removed, "one");
+            apply_partial(r, "n.txt", PartialOp::Stage, &shown, &pick).expect("stage");
+            assert_eq!(git(r, &["show", ":n.txt"]), "two\n");
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn line_pick_leaves_mode_change_alone() {
+            use std::os::unix::fs::PermissionsExt;
+            let Some(repo) = temp_repo("p-mode") else {
+                return;
+            };
+            let r = &repo.0;
+            git(r, &["config", "core.filemode", "true"]);
+            commit_file(r, "f.txt", "a\nb\n", "base");
+            std::fs::write(r.join("f.txt"), "A\nB\n").expect("write");
+            std::fs::set_permissions(r.join("f.txt"), std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+            let shown = diff::worktree(r, "f.txt").expect("diff");
+            assert!(shown.contains("new mode"), "{shown}");
+            let pick = pick_line(&shown, LineKind::Added, "A");
+            let pick = match pick {
+                Pick::Lines(mut set) => {
+                    if let Pick::Lines(more) = pick_line(&shown, LineKind::Removed, "a") {
+                        set.extend(more);
+                    }
+                    Pick::Lines(set)
+                }
+                other => other,
+            };
+            apply_partial(r, "f.txt", PartialOp::Stage, &shown, &pick).expect("stage");
+            let cached = git(r, &["diff", "--cached"]);
+            assert!(!cached.contains("mode"), "{cached}");
+            assert!(cached.contains("+A"), "{cached}");
+            // Buang satu baris: mode eksekusi di working tree tetap.
+            let shown = diff::worktree(r, "f.txt").expect("diff");
+            let pick = pick_line(&shown, LineKind::Added, "B");
+            apply_partial(r, "f.txt", PartialOp::Discard, &shown, &pick).expect("discard");
+            let mode = std::fs::metadata(r.join("f.txt"))
+                .expect("meta")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o111, 0o111, "mode {mode:o}");
+            assert_eq!(
+                std::fs::read_to_string(r.join("f.txt")).expect("read"),
+                // `-b` tak terpilih tetap terhapus, hanya `+B` yang dibuang.
+                "A\n"
+            );
+        }
+
+        #[test]
+        fn noprefix_config_patches_the_right_file() {
+            let Some(repo) = temp_repo("p-noprefix") else {
+                return;
+            };
+            let r = &repo.0;
+            std::fs::create_dir_all(r.join("sub")).expect("mkdir");
+            std::fs::write(r.join("f.txt"), "a\n").expect("write");
+            commit_file(r, "sub/f.txt", "a\n", "base");
+            git(r, &["config", "diff.noprefix", "true"]);
+            std::fs::write(r.join("sub/f.txt"), "b\n").expect("write");
+            let shown = diff::worktree(r, "sub/f.txt").expect("diff");
+            apply_partial(r, "sub/f.txt", PartialOp::Stage, &shown, &Pick::Hunk(0)).expect("stage");
+            assert_eq!(git(r, &["show", ":sub/f.txt"]), "b\n");
+            assert_eq!(git(r, &["show", ":f.txt"]), "a\n");
+        }
+
+        #[test]
         fn non_utf8_is_refused() {
             let Some(repo) = temp_repo("p-latin1") else {
                 return;

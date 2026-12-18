@@ -198,10 +198,12 @@ impl GitTabState {
         };
         self.show_all_rows = false;
         self.raw_patch = patch.to_string();
+        let files_len = files.len();
         self.file_patch = files.into_iter().next().map(Arc::new);
         self.selection.clear();
         self.sel_anchor = None;
         let renamed = self.file_patch.as_ref().is_some_and(|p| p.is_rename());
+        let multi = files_len > 1;
         if diff::is_combined(patch) {
             // Diff konflik tidak bisa dipilih per baris.
             self.file_patch = None;
@@ -210,6 +212,8 @@ impl GitTabState {
             GitView::FileDiff { source, .. } => match source {
                 DiffSource::Untracked => Some(PartialBlock::Untracked),
                 _ if self.binary => Some(PartialBlock::Binary),
+                // Mis. file biasa diganti symlink: dua entri untuk satu path.
+                _ if multi => Some(PartialBlock::MultiFile),
                 DiffSource::Staged if renamed => Some(PartialBlock::Rename),
                 // Teks diff dibaca lossy; karakter pengganti berarti file
                 // bukan UTF-8 sehingga patch parsial tidak akan cocok.
@@ -2833,6 +2837,26 @@ mod tests {
         assert_eq!(
             loading,
             vec![("a".to_string(), true), ("b".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn type_change_diff_has_no_partial_controls() {
+        let mut st = GitTabState::new(GitView::FileDiff {
+            key: "a".into(),
+            repo: std::env::temp_dir().join("tabular-typechange-missing"),
+            path: "l".into(),
+            orig: None,
+            source: DiffSource::Worktree,
+        });
+        st.set_patch(
+            "diff --git a/l b/l\ndeleted file mode 100644\nindex 1..0\n--- a/l\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\ndiff --git a/l b/l\nnew file mode 120000\nindex 0..2\n--- /dev/null\n+++ b/l\n@@ -0,0 +1 @@\n+target\n\\ No newline at end of file\n",
+        );
+        assert!(
+            st.partial_block
+                .is_some_and(|b| b.reason().contains("as a whole")),
+            "{:?}",
+            st.partial_block
         );
     }
 

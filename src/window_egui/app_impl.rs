@@ -5396,6 +5396,9 @@ impl App for Tabular {
             ctx.copy_text(text);
         }
 
+        // Dialog Git (konfirmasi buang/hapus, clone): sekali per frame.
+        crate::window_egui::git_sidebar::render_dialogs(self, ctx);
+
         // Schema Diff dialog
         if self.show_schema_diff_dialog {
             crate::window_egui::render_dialogs::render_schema_diff_dialog(self, ctx);

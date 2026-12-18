@@ -75,6 +75,8 @@ pub enum PartialBlock {
     Rename,
     Untracked,
     NotUtf8,
+    /// Diff berisi lebih dari satu entri file (mis. file diganti symlink).
+    MultiFile,
 }
 
 impl PartialBlock {
@@ -84,6 +86,9 @@ impl PartialBlock {
             Self::Rename => "Renamed files can only be unstaged as a whole.",
             Self::Untracked => "Stage the new file first, then pick lines in Staged Changes.",
             Self::NotUtf8 => "This file is not UTF-8 text; stage it as a whole.",
+            Self::MultiFile => {
+                "This change (for example a file replaced by a symlink) can only be staged as a whole."
+            }
         }
     }
 }
@@ -226,62 +231,43 @@ impl FilePatch {
 
     /// Bangun patch parsial dari `pick`. `None` bila tidak ada baris +/-
     /// yang terpilih.
+    ///
+    /// Bila pilihan menaruh baris "tanpa newline di akhir file" di tengah
+    /// salah satu sisi (mis. menambah baris setelah baris terakhir yang belum
+    /// punya newline), blok perubahan terakhir hunk itu ikut dipilih seluruhnya
+    /// supaya hasilnya isi file yang memang ada di salah satu sisi.
     pub fn build(&self, pick: &Pick, dir: Direction) -> Option<String> {
         if self.binary {
             return None;
         }
-        let selected = |h: usize, i: usize| match pick {
-            Pick::Hunk(x) => *x == h,
-            Pick::Lines(set) => set.contains(&LineSel { hunk: h, line: i }),
-        };
-        let mut out: Vec<String> = self.header.clone();
-        let mut emitted = false;
+        let mut hunks_out: Vec<String> = Vec::new();
+        // Semua baris +/- di semua hunk terpilih = patch utuh.
+        let mut full = true;
         // Selisih (sisi hasil - sisi dasar) dari hunk yang sudah ditulis.
         let mut shift: i64 = 0;
         for (h, hunk) in self.hunks.iter().enumerate() {
-            let mut body: Vec<(char, &HunkLine)> = Vec::new();
-            let mut any = false;
-            for (i, l) in hunk.lines.iter().enumerate() {
-                let sel = selected(h, i);
-                let prefix = match (l.kind, dir) {
-                    (LineKind::Context, _) => Some(' '),
-                    (LineKind::Removed, Direction::Forward)
-                    | (LineKind::Added, Direction::Reverse) => {
-                        if sel {
-                            any = true;
-                            Some(if l.kind == LineKind::Removed {
-                                '-'
-                            } else {
-                                '+'
-                            })
-                        } else {
-                            Some(' ')
-                        }
-                    }
-                    (LineKind::Added, Direction::Forward)
-                    | (LineKind::Removed, Direction::Reverse) => {
-                        if sel {
-                            any = true;
-                            Some(if l.kind == LineKind::Removed {
-                                '-'
-                            } else {
-                                '+'
-                            })
-                        } else {
-                            None
-                        }
-                    }
-                };
-                if let Some(c) = prefix {
-                    body.push((c, l));
+            let picked = |i: usize| match pick {
+                Pick::Hunk(x) => *x == h,
+                Pick::Lines(set) => set.contains(&LineSel { hunk: h, line: i }),
+            };
+            let mut b = hunk_body(hunk, dir, &picked);
+            if b.any && !eof_markers_ok(&b.lines) {
+                let tail = hunk
+                    .lines
+                    .iter()
+                    .rposition(|l| l.kind == LineKind::Context)
+                    .map_or(0, |p| p + 1);
+                b = hunk_body(hunk, dir, &|i| i >= tail || picked(i));
+                if !eof_markers_ok(&b.lines) {
+                    b = hunk_body(hunk, dir, &|_| true);
                 }
             }
-            if !any {
+            full &= b.all;
+            if !b.any {
                 continue;
             }
-            emitted = true;
-            let old_len = body.iter().filter(|(c, _)| *c != '+').count() as u32;
-            let new_len = body.iter().filter(|(c, _)| *c != '-').count() as u32;
+            let old_len = b.lines.iter().filter(|(c, _)| *c != '+').count() as u32;
+            let new_len = b.lines.iter().filter(|(c, _)| *c != '-').count() as u32;
             let (old_start, new_start) = match dir {
                 Direction::Forward => (
                     hunk.old_start,
@@ -296,24 +282,135 @@ impl FilePatch {
                 Direction::Forward => i64::from(new_len) - i64::from(old_len),
                 Direction::Reverse => i64::from(old_len) - i64::from(new_len),
             };
-            out.push(format!(
+            hunks_out.push(format!(
                 "@@ -{old_start},{old_len} +{new_start},{new_len} @@{}",
                 hunk.section
             ));
-            for (c, l) in body {
-                out.push(format!("{c}{}", l.text));
+            for (c, l) in b.lines {
+                hunks_out.push(format!("{c}{}", l.text));
                 if l.no_newline {
-                    out.push(NO_NEWLINE.to_string());
+                    hunks_out.push(NO_NEWLINE.to_string());
                 }
             }
         }
-        if !emitted {
+        if hunks_out.is_empty() {
             return None;
         }
+        let mut out = if full {
+            self.header.clone()
+        } else {
+            self.partial_header()
+        };
+        out.extend(hunks_out);
         let mut text = out.join("\n");
         text.push('\n');
         Some(text)
     }
+
+    /// Header untuk patch yang tidak utuh: file baru/terhapus menjadi
+    /// perubahan biasa (`/dev/null` diganti path file) dan perubahan mode
+    /// dibuang, supaya stage satu baris tidak ikut men-stage chmod atau
+    /// membuat/menghapus file.
+    fn partial_header(&self) -> Vec<String> {
+        // Token path apa adanya (boleh ber-kutip) dari sisi yang bukan /dev/null.
+        let token = |prefix: &str| {
+            self.header
+                .iter()
+                .find_map(|l| l.strip_prefix(prefix))
+                .filter(|t| *t != "/dev/null")
+                .map(str::to_string)
+        };
+        let swap = |t: &str, from: char, to: char| -> String {
+            let (quote, rest) = match t.strip_prefix('"') {
+                Some(r) => ("\"", r),
+                None => ("", t),
+            };
+            match rest.strip_prefix(from).and_then(|r| r.strip_prefix('/')) {
+                Some(r) => format!("{quote}{to}/{r}"),
+                None => t.to_string(),
+            }
+        };
+        let old_tok = token("--- ");
+        let new_tok = token("+++ ");
+        self.header
+            .iter()
+            .filter(|l| {
+                !(l.starts_with("new file mode ")
+                    || l.starts_with("deleted file mode ")
+                    || l.starts_with("old mode ")
+                    || l.starts_with("new mode "))
+            })
+            .map(|l| match l.as_str() {
+                "--- /dev/null" => new_tok
+                    .as_deref()
+                    .map_or_else(|| l.clone(), |t| format!("--- {}", swap(t, 'b', 'a'))),
+                "+++ /dev/null" => old_tok
+                    .as_deref()
+                    .map_or_else(|| l.clone(), |t| format!("+++ {}", swap(t, 'a', 'b'))),
+                _ => l.clone(),
+            })
+            .collect()
+    }
+}
+
+/// Isi satu hunk setelah pilihan diterapkan.
+struct HunkBody<'a> {
+    lines: Vec<(char, &'a HunkLine)>,
+    /// Ada baris +/- terpilih.
+    any: bool,
+    /// Semua baris +/- terpilih.
+    all: bool,
+}
+
+fn hunk_body<'a>(hunk: &'a Hunk, dir: Direction, picked: &dyn Fn(usize) -> bool) -> HunkBody<'a> {
+    let mut lines = Vec::new();
+    let mut any = false;
+    let mut all = true;
+    for (i, l) in hunk.lines.iter().enumerate() {
+        if l.kind == LineKind::Context {
+            lines.push((' ', l));
+            continue;
+        }
+        let mark = if l.kind == LineKind::Removed {
+            '-'
+        } else {
+            '+'
+        };
+        if picked(i) {
+            any = true;
+            lines.push((mark, l));
+            continue;
+        }
+        all = false;
+        // Forward: `-` tak terpilih jadi konteks, `+` dibuang.
+        // Reverse: `+` tak terpilih jadi konteks, `-` dibuang.
+        let keep = matches!(
+            (l.kind, dir),
+            (LineKind::Removed, Direction::Forward) | (LineKind::Added, Direction::Reverse)
+        );
+        if keep {
+            lines.push((' ', l));
+        }
+    }
+    HunkBody { lines, any, all }
+}
+
+/// Baris bertanda "tanpa newline" harus menjadi baris terakhir di sisinya
+/// (lama: ` ` dan `-`; baru: ` ` dan `+`).
+fn eof_markers_ok(lines: &[(char, &HunkLine)]) -> bool {
+    side_ok(lines, '+') && side_ok(lines, '-')
+}
+
+/// Cek satu sisi: `other` = prefiks milik sisi lain (dilewati).
+fn side_ok(lines: &[(char, &HunkLine)], other: char) -> bool {
+    let side: Vec<&HunkLine> = lines
+        .iter()
+        .filter(|(c, _)| *c != other)
+        .map(|(_, l)| *l)
+        .collect();
+    side.iter()
+        .position(|l| l.no_newline)
+        .is_none_or(|p| p + 1 == side.len())
 }
 
 #[cfg(test)]
@@ -457,9 +554,10 @@ mod tests {
             PartialBlock::Rename,
             PartialBlock::Untracked,
             PartialBlock::NotUtf8,
+            PartialBlock::MultiFile,
         ];
         let reasons: BTreeSet<&str> = all.iter().map(|b| b.reason()).collect();
-        assert_eq!(reasons.len(), 4);
+        assert_eq!(reasons.len(), 5);
         assert!(reasons.iter().all(|r| !r.is_empty()));
     }
 }
