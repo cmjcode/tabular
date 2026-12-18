@@ -56,7 +56,7 @@ impl super::Tabular {
 
             let area_resp = egui::Area::new(egui::Id::new("message_toast_overlay"))
                 .order(egui::Order::Foreground)
-                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-10.0, y_offset))
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-10.0 - self.split_inset, y_offset))
                 .show(ctx, |ui| {
                     let container_fill = if ctx.global_style().visuals.dark_mode {
                         egui::Color32::from_rgba_premultiplied(24, 26, 32, 240)
@@ -272,7 +272,10 @@ impl super::Tabular {
 
             egui::Area::new(egui::Id::new("lint_toast_overlay"))
                 .order(egui::Order::Foreground)
-                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-8.0, lint_y_offset))
+                .anchor(
+                    egui::Align2::RIGHT_BOTTOM,
+                    egui::vec2(-8.0 - self.split_inset, lint_y_offset),
+                )
                 .show(ctx, |ui| {
                     let container_fill = if ctx.global_style().visuals.dark_mode {
                         egui::Color32::from_rgb(30, 31, 36)
@@ -1635,7 +1638,10 @@ impl super::Tabular {
 
         egui::Area::new(egui::Id::new("active_query_jobs_overlay"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-8.0, y_offset))
+            .anchor(
+                egui::Align2::RIGHT_BOTTOM,
+                egui::vec2(-8.0 - self.split_inset, y_offset),
+            )
             .show(ctx, |area_ui| {
                 egui::Frame::default()
                     .fill(frame_fill)

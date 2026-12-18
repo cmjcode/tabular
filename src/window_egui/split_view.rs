@@ -2,8 +2,11 @@
 //! (editor SQL dan grid global tetap terikat ke sana); panel kanan memegang
 //! satu tab "pane-capable" lewat **id**, bukan index.
 
+use eframe::egui;
+
 use crate::models::structs::QueryTab;
 use crate::window_egui::Tabular;
+use crate::window_egui::style;
 
 /// Panel yang sedang fokus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,6 +204,238 @@ pub(crate) fn prune(t: &mut Tabular) {
     }
 }
 
+/// Pisahkan event keyboard (Key, Text, Copy, Cut, Paste) dari event lain;
+/// urutan dipertahankan. Kembali: (ditahan, diteruskan).
+pub(crate) fn split_keyboard_events(
+    events: Vec<egui::Event>,
+) -> (Vec<egui::Event>, Vec<egui::Event>) {
+    events.into_iter().partition(|e| {
+        matches!(
+            e,
+            egui::Event::Key { .. }
+                | egui::Event::Text(_)
+                | egui::Event::Copy
+                | egui::Event::Cut
+                | egui::Event::Paste(_)
+        )
+    })
+}
+
+const DIVIDER_W: f32 = 6.0;
+const HEADER_H: f32 = 24.0;
+
+/// Dipanggil dari render_central_panel setelah tab bar; menggambar body utama dan (bila ada) panel kanan.
+pub(crate) fn render_body(t: &mut Tabular, ui: &mut egui::Ui) {
+    prune(t);
+    let (Some(split), Some(sec_idx)) = (t.split.clone(), secondary_index(t)) else {
+        t.split_inset = 0.0;
+        t.render_tab_body(ui);
+        return;
+    };
+    let full = ui.available_rect_before_wrap();
+    let left_w = ((full.width() - DIVIDER_W) * split.ratio).max(0.0);
+    let left = egui::Rect::from_min_size(full.min, egui::vec2(left_w, full.height()));
+    let divider = egui::Rect::from_min_size(
+        egui::pos2(left.right(), full.top()),
+        egui::vec2(DIVIDER_W, full.height()),
+    );
+    let right = egui::Rect::from_min_max(egui::pos2(divider.right(), full.top()), full.max);
+    t.split_inset = full.right() - divider.left();
+
+    // Klik di dalam panel memindahkan fokus ke panel itu.
+    let press = ui.ctx().input(|i| {
+        i.pointer
+            .any_pressed()
+            .then(|| i.pointer.interact_pos())
+            .flatten()
+    });
+    if let (Some(p), Some(s)) = (press, t.split.as_mut()) {
+        if left.contains(p) {
+            s.focus = SplitPane::Primary;
+        } else if right.contains(p) {
+            s.focus = SplitPane::Secondary;
+        }
+    }
+    render_divider(t, ui, full, divider);
+
+    let focus = t.split.as_ref().map_or(SplitPane::Primary, |s| s.focus);
+    let order = match focus {
+        SplitPane::Primary => [SplitPane::Primary, SplitPane::Secondary],
+        SplitPane::Secondary => [SplitPane::Secondary, SplitPane::Primary],
+    };
+    let secondary_id = t.query_tabs[sec_idx].id;
+    for pane in order {
+        // Panel yang tidak fokus tidak menerima keyboard (mis. Cmd+Enter).
+        let held = (pane != focus).then(|| {
+            ui.ctx().input_mut(|i| {
+                let (held, kept) = split_keyboard_events(std::mem::take(&mut i.events));
+                i.events = kept;
+                held
+            })
+        });
+        let rect = if pane == SplitPane::Primary {
+            left
+        } else {
+            right
+        };
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        match pane {
+            SplitPane::Primary => t.render_tab_body(&mut child),
+            SplitPane::Secondary => {
+                // Index bisa bergeser selama render panel utama.
+                if let Some(idx) = t.query_tabs.iter().position(|q| q.id == secondary_id) {
+                    render_secondary_pane(t, &mut child, idx);
+                }
+            }
+        }
+        if let Some(held) = held {
+            ui.ctx().input_mut(|i| {
+                let rest = std::mem::take(&mut i.events);
+                i.events = held;
+                i.events.extend(rest);
+            });
+        }
+        if pane == focus {
+            ui.painter().hline(
+                rect.x_range(),
+                rect.top() + 1.0,
+                egui::Stroke::new(2.0, style::theme_accent(ui.ctx())),
+            );
+        }
+    }
+    ui.advance_cursor_after_rect(full);
+}
+
+/// Garis pemisah yang bisa diseret; klik ganda mengembalikan rasio bawaan.
+fn render_divider(t: &mut Tabular, ui: &mut egui::Ui, full: egui::Rect, divider: egui::Rect) {
+    let resp = ui.interact(
+        divider,
+        ui.id().with("split_divider"),
+        egui::Sense::click_and_drag(),
+    );
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    if let Some(s) = t.split.as_mut() {
+        if resp.double_clicked() {
+            s.ratio = DEFAULT_RATIO;
+        } else if resp.dragged()
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            let usable = (full.width() - DIVIDER_W).max(1.0);
+            s.ratio = clamp_ratio((p.x - full.left()) / usable);
+        }
+    }
+    let color = if resp.hovered() || resp.dragged() {
+        style::theme_accent(ui.ctx())
+    } else {
+        style::nav_border(ui.ctx())
+    };
+    ui.painter().vline(
+        divider.center().x,
+        divider.y_range(),
+        egui::Stroke::new(1.0, color),
+    );
+}
+
+/// Panel kanan: header (judul, tukar panel, tutup split) lalu renderer jenis tab.
+fn render_secondary_pane(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
+    let tab_id = t.query_tabs[idx].id;
+    let title = t.query_tabs[idx].title.clone();
+    let can_swap = t
+        .query_tabs
+        .get(t.active_tab_index)
+        .is_some_and(pane_capable);
+    let header = egui::Rect::from_min_size(
+        ui.max_rect().min,
+        egui::vec2(ui.max_rect().width(), HEADER_H),
+    );
+    let mut swap = false;
+    let mut close = false;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(header), |ui| {
+        ui.horizontal_centered(|ui| {
+            ui.add_space(style::tokens::SPACE_MD);
+            ui.label(
+                egui::RichText::new(&title)
+                    .size(style::tokens::TEXT_SMALL)
+                    .strong(),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(style::tokens::SPACE_XS);
+                if style::ai_icon_button(ui, egui_icons::icons::ICON_CLOSE.codepoint, "Close split")
+                    .clicked()
+                {
+                    close = true;
+                }
+                ui.add_enabled_ui(can_swap, |ui| {
+                    if style::ai_icon_button(
+                        ui,
+                        egui_icons::icons::ICON_SWAP_HORIZ.codepoint,
+                        "Swap panes",
+                    )
+                    .clicked()
+                    {
+                        swap = true;
+                    }
+                });
+            });
+        });
+    });
+    ui.painter().hline(
+        header.x_range(),
+        header.bottom(),
+        egui::Stroke::new(1.0, style::nav_border(ui.ctx())),
+    );
+    let body = egui::Rect::from_min_max(
+        egui::pos2(header.left(), header.bottom() + 1.0),
+        ui.max_rect().max,
+    );
+    let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
+    body_ui.set_clip_rect(body.intersect(ui.clip_rect()));
+    body_ui.push_id(("split_secondary", tab_id), |ui| {
+        let tab = &t.query_tabs[idx];
+        if tab.http_client_state.is_some() {
+            t.render_http_tab(ui, idx);
+        } else if tab.diagram_state.is_some() {
+            t.render_diagram_tab(ui, idx);
+        } else if tab.git_state.is_some() {
+            crate::window_egui::git_view::render_git_tab(t, ui, idx);
+        } else if tab.compare_state.is_some() {
+            crate::window_egui::multi_compare_ui::render_tab(t, ui, idx);
+        } else if tab.integration_test_state.is_some() {
+            crate::window_egui::integration_test_ui::render_tab(t, ui, idx);
+        } else if tab.security_audit_state.is_some() {
+            crate::window_egui::security_audit_ui::render_tab(t, ui, idx);
+        } else if tab.file_viewer_state.is_some() {
+            crate::window_egui::file_viewer_ui::render_tab(t, ui, idx);
+        }
+    });
+    if close {
+        t.split = None;
+    } else if swap {
+        swap_panes(t);
+    }
+}
+
+/// Tukar isi panel: tab aktif (harus pane-capable) pindah ke kanan dan tab
+/// kanan menjadi tab aktif. False bila tidak bisa.
+pub(crate) fn swap_panes(t: &mut Tabular) -> bool {
+    let Some(sec) = secondary_index(t) else {
+        return false;
+    };
+    if !t
+        .query_tabs
+        .get(t.active_tab_index)
+        .is_some_and(pane_capable)
+    {
+        return false;
+    }
+    // `switch_to_tab` ke tab kanan menukar panel lewat `before_switch`.
+    crate::editor::switch_to_tab(t, sec);
+    true
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -366,6 +601,55 @@ pub(crate) mod tests {
         let a = add(&mut t, Kind::Sql);
         add(&mut t, Kind::Browse);
         assert!(pick_split_target(&t.query_tabs, a, None).is_err());
+    }
+
+    #[test]
+    fn held_events_are_only_keyboard_events() {
+        use eframe::egui::{Event, Key, Modifiers, pos2};
+        let input = vec![
+            Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            },
+            Event::PointerMoved(pos2(1.0, 2.0)),
+            Event::Text("a".into()),
+            Event::Copy,
+            Event::Paste("x".into()),
+            Event::Zoom(1.1),
+        ];
+        let (held, kept) = split_keyboard_events(input);
+        assert!(matches!(
+            held[0],
+            Event::Key {
+                key: Key::Enter,
+                ..
+            }
+        ));
+        assert!(matches!(&held[1], Event::Text(t) if t == "a"));
+        assert!(matches!(held[2], Event::Copy));
+        assert!(matches!(&held[3], Event::Paste(x) if x == "x"));
+        assert_eq!(held.len(), 4);
+        assert!(matches!(kept[0], Event::PointerMoved(_)));
+        assert!(matches!(kept[1], Event::Zoom(_)));
+        assert_eq!(kept.len(), 2);
+    }
+
+    #[test]
+    fn split_inset_is_zero_without_split() {
+        let mut t = fresh();
+        add(&mut t, Kind::Http);
+        t.split_inset = 123.0;
+        let ctx = eframe::egui::Context::default();
+        ctx.add_font(egui_icons::font_insert());
+        ctx.add_font(egui_icons::font_insert_mdi());
+        let mut out = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+            render_body(&mut t, ui);
+        });
+        out.textures_delta.clear();
+        assert_eq!(t.split_inset, 0.0);
     }
 
     #[test]

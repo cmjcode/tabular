@@ -3634,7 +3634,7 @@ impl Tabular {
                         tab.is_modified = true;
                     }
 
-                    self.render_tab_body(ui);
+                    crate::window_egui::split_view::render_body(self, ui);
 
                     data_table::render_drop_index_confirmation(self, ui.ctx());
                     data_table::render_drop_column_confirmation(self, ui.ctx());

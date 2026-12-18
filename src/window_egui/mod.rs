@@ -338,6 +338,8 @@ pub struct Tabular {
     pub previous_tab_id: Option<usize>,
     /// Split view (tab kedua di panel kanan), lihat `split_view`.
     pub(crate) split: Option<split_view::SplitView>,
+    /// Lebar panel kanan frame ini (0 bila tidak split); overlay pojok kanan bawah menggeser diri.
+    pub(crate) split_inset: f32,
     pub scroll_to_active_tab: bool,
     pub last_active_tab_index: Option<usize>,
     pub dragged_tab_index: Option<usize>,
