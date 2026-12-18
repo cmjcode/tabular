@@ -7,6 +7,7 @@
 
 pub mod branch;
 pub mod cli;
+pub mod conflict;
 pub mod diff;
 pub mod files;
 pub mod graph;
