@@ -36,6 +36,7 @@ pub mod ops;
 pub mod projects;
 pub mod schema_snapshot;
 pub mod test_tools;
+pub mod trail;
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod cli;

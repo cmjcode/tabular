@@ -24,6 +24,7 @@ use crate::repo_setup::store::RepoSetup;
 
 use super::core::{AgentError, HeadlessSession};
 use super::knowledge;
+use super::trail::TrailTest;
 
 /// Jumlah tabel fokus maksimum per permintaan.
 pub const MAX_FOCUS_TABLES: usize = 8;
@@ -179,7 +180,7 @@ fn short_name(name: &str) -> &str {
 
 /// Token identifier (lowercase) dari teks bebas; `schema.table` menghasilkan
 /// keduanya dan bagian terakhirnya.
-fn ident_tokens(text: &str) -> HashSet<String> {
+pub(super) fn ident_tokens(text: &str) -> HashSet<String> {
     let lower = text.to_lowercase();
     let mut out = HashSet::new();
     for tok in lower.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')) {
@@ -285,7 +286,7 @@ fn enum_label<T: Serialize>(v: &T) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-fn lower_set(tables: &[String]) -> HashSet<String> {
+pub(super) fn lower_set(tables: &[String]) -> HashSet<String> {
     tables
         .iter()
         .flat_map(|t| {
@@ -380,33 +381,38 @@ async fn relations_section(
 
 // ─── Bagian: endpoint API ────────────────────────────────────────────────────
 
-#[derive(Default)]
-struct EndpointEntry {
-    method: String,
-    path: String,
-    summary: String,
-    source: Option<String>,
-    tables: BTreeSet<String>,
-    services: BTreeSet<String>,
-    request_ids: HashSet<String>,
-    /// Nama suite → jumlah step yang memanggil endpoint ini.
-    tests: BTreeMap<String, usize>,
+/// Endpoint API yang menyentuh tabel fokus, dengan tabel, service, dan suite
+/// test yang memanggilnya. Dipakai bersama konteks chat dan jejak tabel.
+#[derive(Debug, Clone, Default)]
+pub struct TableEndpoint {
+    pub method: String,
+    pub path: String,
+    pub summary: String,
+    pub source: Option<String>,
+    pub tables: BTreeSet<String>,
+    pub services: BTreeSet<String>,
+    pub request_ids: HashSet<String>,
+    /// Suite yang memanggil endpoint ini, terurut nama lalu id.
+    pub tests: Vec<TrailTest>,
 }
 
 fn endpoint_key(method: &str, path: &str) -> String {
     format!("{} {}", method.trim().to_uppercase(), path.trim())
 }
 
-fn api_section(
+/// Endpoint dari link diagram dan koleksi HTTP yang menyentuh `tables`,
+/// beserta suite test yang memanggilnya. Urut path lalu method.
+pub(crate) fn endpoints_for_tables(
     state: Option<&DiagramState>,
     workspaces: &[HttpWorkspace],
     suites: &[HttpTestSuite],
     tables: &[String],
     focus_ids: &HashSet<String>,
-    stats: &mut ContextStats,
-) -> String {
+) -> Vec<TableEndpoint> {
     let focus = lower_set(tables);
-    let mut entries: BTreeMap<String, EndpointEntry> = BTreeMap::new();
+    let mut entries: BTreeMap<String, TableEndpoint> = BTreeMap::new();
+    // (nama suite, id suite) → jumlah step, per kunci endpoint.
+    let mut tests: HashMap<String, BTreeMap<(String, String), usize>> = HashMap::new();
 
     if let Some(state) = state {
         let names: HashMap<&str, &str> = state
@@ -491,22 +497,53 @@ fn api_section(
             let key = endpoint_key(&ep.method, &ep.path);
             let by_id = step.request_id.as_ref();
             let found = entries
-                .iter_mut()
+                .iter()
                 .find(|(k, e)| **k == key || by_id.is_some_and(|id| e.request_ids.contains(id)));
-            if let Some((_, e)) = found {
-                *e.tests.entry(suite.name.clone()).or_insert(0) += 1;
+            if let Some((k, _)) = found {
+                *tests
+                    .entry(k.clone())
+                    .or_default()
+                    .entry((suite.name.clone(), suite.id.clone()))
+                    .or_insert(0) += 1;
             }
         }
     }
 
-    if entries.is_empty() {
-        return String::new();
-    }
-    let mut list: Vec<EndpointEntry> = entries.into_values().collect();
+    let mut list: Vec<TableEndpoint> = entries
+        .into_iter()
+        .map(|(k, mut e)| {
+            e.tests = tests
+                .remove(&k)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|((suite_name, suite_id), steps)| TrailTest {
+                    suite_id,
+                    suite_name,
+                    steps,
+                })
+                .collect();
+            e
+        })
+        .collect();
     list.sort_by(|a, b| {
         (a.path.as_str(), crate::repo_links::method_rank(&a.method))
             .cmp(&(b.path.as_str(), crate::repo_links::method_rank(&b.method)))
     });
+    list
+}
+
+fn api_section(
+    state: Option<&DiagramState>,
+    workspaces: &[HttpWorkspace],
+    suites: &[HttpTestSuite],
+    tables: &[String],
+    focus_ids: &HashSet<String>,
+    stats: &mut ContextStats,
+) -> String {
+    let list = endpoints_for_tables(state, workspaces, suites, tables, focus_ids);
+    if list.is_empty() {
+        return String::new();
+    }
 
     let mut out = String::new();
     let mut suites_seen: BTreeSet<String> = BTreeSet::new();
@@ -530,13 +567,17 @@ fn api_section(
             ));
         }
         if !e.tests.is_empty() {
-            let t: Vec<String> = e
-                .tests
+            // Suite dengan nama sama digabung, seperti sebelumnya (per nama).
+            let mut by_name: BTreeMap<&str, usize> = BTreeMap::new();
+            for t in &e.tests {
+                *by_name.entry(t.suite_name.as_str()).or_insert(0) += t.steps;
+            }
+            let t: Vec<String> = by_name
                 .iter()
                 .map(|(s, n)| format!("\"{s}\" ({n} step{})", if *n == 1 { "" } else { "s" }))
                 .collect();
             line.push_str(&format!(" · tested by {}", t.join(", ")));
-            suites_seen.extend(e.tests.keys().cloned());
+            suites_seen.extend(by_name.keys().map(|s| s.to_string()));
         } else if !suites.is_empty() {
             line.push_str(" · no integration test");
         }
@@ -745,9 +786,9 @@ fn notes_section(
 
 /// Root repository yang boleh dibaca, dengan asal tautannya.
 #[derive(Debug, Clone)]
-struct RepoRoot {
-    path: PathBuf,
-    labels: Vec<String>,
+pub(super) struct RepoRoot {
+    pub(super) path: PathBuf,
+    pub(super) labels: Vec<String>,
 }
 
 fn resolve_root(local: Option<&str>, url: Option<&str>) -> Option<PathBuf> {
@@ -762,7 +803,7 @@ fn resolve_root(local: Option<&str>, url: Option<&str>) -> Option<PathBuf> {
 /// Kumpulkan repository dari group diagram, folder HTTP API, dan Repo Setup
 /// yang berkaitan dengan tabel fokus / koneksi. Mengembalikan juga tautan
 /// yang ada tetapi tidak tersedia di komputer ini.
-fn collect_roots(
+pub(super) fn collect_roots(
     app_dir: &Path,
     state: Option<&DiagramState>,
     workspaces: &[HttpWorkspace],
@@ -854,12 +895,12 @@ fn collect_roots(
     (roots, skipped)
 }
 
-struct RepoScanOutcome {
-    root: RepoRoot,
-    report: crate::repo_scan::ScanReport,
+pub(super) struct RepoScanOutcome {
+    pub(super) root: RepoRoot,
+    pub(super) report: crate::repo_scan::ScanReport,
 }
 
-async fn scan_root(
+pub(super) async fn scan_root(
     root: RepoRoot,
     candidates: Vec<crate::repo_scan::Candidate>,
 ) -> Result<RepoScanOutcome, String> {
@@ -1695,6 +1736,85 @@ mod tests {
         assert_eq!(b.stats.test_suites, 1);
         // Relasi dari sisi parent ikut terlihat.
         assert!(md.contains("orders.user_id → users.id"), "{md}");
+    }
+
+    /// Fixture tetap untuk mengunci keluaran Markdown `api_section`.
+    fn api_pin_fixture() -> (Vec<HttpWorkspace>, Vec<HttpTestSuite>) {
+        let req = |id: &str, name: &str, method, url: &str| crate::http_collection::SavedRequest {
+            id: id.into(),
+            workspace_id: "ws".into(),
+            name: name.into(),
+            url: url.into(),
+            method,
+            tables: vec!["users".into()],
+            ..Default::default()
+        };
+        let ws = HttpWorkspace {
+            id: "ws".into(),
+            name: "Shop API".into(),
+            requests: vec![
+                req(
+                    "req_create",
+                    "Create user",
+                    HttpMethod::POST,
+                    "{{base_url}}/users",
+                ),
+                req(
+                    "req_users",
+                    "List users",
+                    HttpMethod::GET,
+                    "{{base_url}}/users?page=1",
+                ),
+            ],
+            ..Default::default()
+        };
+        let step = |id: Option<&str>, r: &crate::http_collection::SavedRequest| {
+            crate::http_tests::HttpTestStep {
+                request_id: id.map(Into::into),
+                request: r.clone(),
+                enabled: true,
+                ..Default::default()
+            }
+        };
+        let smoke = HttpTestSuite {
+            id: "s-smoke".into(),
+            name: "Smoke".into(),
+            steps: vec![
+                step(Some("req_users"), &ws.requests[1]),
+                step(None, &ws.requests[1]),
+                step(None, &ws.requests[0]),
+            ],
+            ..Default::default()
+        };
+        let alpha = HttpTestSuite {
+            id: "s-alpha".into(),
+            name: "Alpha".into(),
+            steps: vec![step(None, &ws.requests[1])],
+            ..Default::default()
+        };
+        (vec![ws], vec![smoke, alpha])
+    }
+
+    const API_PIN: &str = "## API endpoints touching these tables\n\
+- GET /users — List users · tables: users · service: Shop API · tested by \"Alpha\" (1 step), \"Smoke\" (2 steps)\n\
+- POST /users — Create user · tables: users · service: Shop API · tested by \"Smoke\" (1 step)\n\
+\n";
+
+    #[test]
+    fn api_section_text_unchanged_after_extraction() {
+        let (ws, suites) = api_pin_fixture();
+        let mut stats = ContextStats::default();
+        let md = api_section(
+            None,
+            &ws,
+            &suites,
+            &["users".to_string()],
+            &HashSet::new(),
+            &mut stats,
+        );
+        assert_eq!(md, API_PIN);
+        assert_eq!(stats.endpoints, 2);
+        assert_eq!(stats.test_suites, 2);
     }
 
     #[tokio::test]
