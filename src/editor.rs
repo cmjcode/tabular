@@ -9318,6 +9318,19 @@ pub(crate) fn render_command_palette(tabular: &mut window_egui::Tabular, ctx: &e
         });
 }
 
+/// Nama tabel/view untuk item quick open `"Table: x"` / `"View: x"`. Perintah
+/// menu yang kebetulan berawalan `"View: "` (Toggle Sidebar, Refresh, ...)
+/// bukan nama view dan menghasilkan `None`.
+pub(crate) fn browse_target(key: &str) -> Option<&str> {
+    if let Some(table) = key.strip_prefix("Table: ") {
+        return Some(table.trim());
+    }
+    let view = key.strip_prefix("View: ")?;
+    let is_command = key == "View: Refresh"
+        || window_egui::app_menu::command_keys().any(|command| command == key);
+    (!is_command).then(|| view.trim())
+}
+
 pub(crate) fn execute_command(tabular: &mut window_egui::Tabular, command: &str) {
     // Strip trailing shortcut hint (everything after first "  " sequence of spaces) for matching
     let cmd = command.trim_end();
@@ -9331,14 +9344,7 @@ pub(crate) fn execute_command(tabular: &mut window_egui::Tabular, command: &str)
     tabular.command_palette_input.clear();
     tabular.command_palette_selected_index = 0;
 
-    if key.starts_with("Table: ") || key.starts_with("View: ") {
-        let table_name = if let Some(t) = key.strip_prefix("Table: ") {
-            t.trim()
-        } else if let Some(v) = key.strip_prefix("View: ") {
-            v.trim()
-        } else {
-            ""
-        };
+    if let Some(table_name) = browse_target(key) {
         if !table_name.is_empty() {
             let query = format!("SELECT * FROM {} LIMIT 100;", table_name);
             let title = table_name.to_string();
@@ -11345,6 +11351,30 @@ pub(crate) fn jump_to_definition_at_cursor(tabular: &mut window_egui::Tabular) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_view_menu_command_runs_instead_of_opening_a_table() {
+        for key in crate::window_egui::app_menu::command_keys().filter(|k| k.starts_with("View: "))
+        {
+            let mut t = crate::window_egui::Tabular::new();
+            execute_command(&mut t, key);
+            assert!(
+                t.query_tabs
+                    .iter()
+                    .all(|tab| !tab.content.starts_with("SELECT * FROM ")),
+                "{key} opened a table browse tab"
+            );
+        }
+    }
+
+    #[test]
+    fn browse_target_still_opens_real_views() {
+        assert_eq!(browse_target("View: active_users"), Some("active_users"));
+        assert_eq!(browse_target("View: Toggle Sidebar"), None);
+        assert_eq!(browse_target("View: Refresh"), None);
+        assert_eq!(browse_target("Table: orders"), Some("orders"));
+        assert_eq!(browse_target("Query: Run"), None);
+    }
 
     #[test]
     fn test_extract_statement_at_cursor_with_quotes() {

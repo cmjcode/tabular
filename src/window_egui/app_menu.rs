@@ -135,6 +135,19 @@ const MENUS: &[(&str, &[Entry])] = &[
 ];
 
 /// Perintah baru yang juga ditampilkan di command palette: `(judul, deskripsi)`.
+/// Semua kunci perintah menu bar lalu palette (untuk membedakan perintah dari
+/// nama objek database, dan untuk test).
+pub(crate) fn command_keys() -> impl Iterator<Item = &'static str> {
+    MENUS
+        .iter()
+        .flat_map(|(_, entries)| entries.iter())
+        .filter_map(|e| match e {
+            Item(_, key, _) => Some(*key),
+            Separator => None,
+        })
+        .chain(PALETTE_COMMANDS.iter().map(|(key, _)| *key))
+}
+
 pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Tabs: Reopen Closed Tab",
