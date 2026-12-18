@@ -26,6 +26,8 @@ pub enum ToolError {
     Unsupported(String),
     #[error("Input is larger than {0} KB")]
     TooLarge(usize),
+    #[error("The result would be too large: {0}")]
+    OutputTooLarge(String),
 }
 
 /// Tolak input di atas [`MAX_INPUT_BYTES`].

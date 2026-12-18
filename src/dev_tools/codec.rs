@@ -27,8 +27,10 @@ const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'~');
 
-/// Mode URL penuh: hanya karakter yang tidak sah di URL.
+/// Mode URL penuh: hanya karakter yang tidak sah di URL, plus `%` agar
+/// encode lalu decode kembali ke teks semula.
 const FULL_URL: &AsciiSet = &CONTROLS
+    .add(b'%')
     .add(b' ')
     .add(b'"')
     .add(b'<')
@@ -55,14 +57,18 @@ pub fn base64_encode(data: &[u8], variant: B64Variant, pad: bool) -> String {
 pub fn base64_decode(input: &str) -> Result<Vec<u8>, ToolError> {
     use base64::engine::general_purpose as gp;
     check_size(input)?;
-    let compact: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+    // Alfabet URL-safe dinormalkan ke standar, jadi campuran keduanya juga terbaca.
+    let compact: String = input
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| match c {
+            '-' => '+',
+            '_' => '/',
+            other => other,
+        })
+        .collect();
     let body = compact.trim_end_matches('=');
-    let engine = if body.contains(['-', '_']) {
-        gp::URL_SAFE_NO_PAD
-    } else {
-        gp::STANDARD_NO_PAD
-    };
-    engine
+    gp::STANDARD_NO_PAD
         .decode(body)
         .map_err(|e| ToolError::Invalid(format!("Not valid Base64: {e}")))
 }
@@ -169,5 +175,22 @@ mod tests {
             url_decode("%zz", false),
             Err(ToolError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn base64_mixed_alphabet_decodes() {
+        // "+/8" dan "-_8" sama; campuran keduanya juga diterima.
+        let expected = base64_decode("+/8").expect("standard");
+        assert_eq!(base64_decode("+_8").expect("mixed"), expected);
+        assert_eq!(base64_decode("-/8").expect("mixed"), expected);
+    }
+
+    #[test]
+    fn full_url_encode_round_trips_percent() {
+        assert_eq!(url_encode("50% off", false), "50%25%20off");
+        for s in ["100%25 a", "a%zz", "x/y?q=1&r=%"] {
+            let enc = url_encode(s, false);
+            assert_eq!(url_decode(&enc, false).expect("decode"), s, "{enc}");
+        }
     }
 }

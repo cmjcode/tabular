@@ -138,11 +138,15 @@ fn parse_field(
     for part in field.split(',') {
         let (base, step) = match part.split_once('/') {
             Some((b, s)) => {
-                let step: u32 = s
-                    .parse()
-                    .ok()
-                    .filter(|n| *n > 0)
-                    .ok_or_else(|| ToolError::Invalid(format!("'{s}' is not a valid step")))?;
+                let step: u32 =
+                    s.parse()
+                        .ok()
+                        .filter(|n| *n > 0 && *n <= max)
+                        .ok_or_else(|| {
+                            ToolError::Invalid(format!(
+                                "'{s}' is not a valid step for {what} (1-{max})"
+                            ))
+                        })?;
                 (b, step)
             }
             None => (part, 1),
@@ -166,7 +170,10 @@ fn parse_field(
         let mut v = lo;
         while v <= hi {
             bits |= 1 << v;
-            v += step;
+            let Some(next) = v.checked_add(step) else {
+                break;
+            };
+            v = next;
         }
     }
     Ok(bits)
@@ -279,7 +286,14 @@ pub fn next_runs<Tz: TimeZone>(
             continue;
         }
         if spec.minute & (1 << t.minute()) != 0 {
-            if let Some(dt) = resolve_local(tz.from_local_datetime(&t)) {
+            // Jam mundur: bila kejadian pertama menit ini sudah lewat (`after`
+            // ada di jam yang berulang), pakai kejadian kedua. Tiap menit lokal
+            // tetap jalan sekali, dan hasil selalu setelah `after`.
+            let pick = match tz.from_local_datetime(&t) {
+                LocalResult::Ambiguous(first, second) if first <= *after => Some(second),
+                other => resolve_local(other),
+            };
+            if let Some(dt) = pick.filter(|dt| dt > after) {
                 out.push(dt);
             }
         }
@@ -373,5 +387,91 @@ mod tests {
             );
         }
         assert!(parse_cron("0 9 * JAN-MAR mon-fri").is_ok());
+    }
+
+    #[test]
+    fn huge_step_is_rejected_without_overflow() {
+        for bad in ["5/4294967295 * * * *", "*/60 * * * *", "0 */25 * * *"] {
+            assert!(
+                matches!(parse_cron(bad), Err(ToolError::Invalid(_))),
+                "{bad}"
+            );
+        }
+        assert!(parse_cron("5/59 * * * *").is_ok());
+    }
+
+    /// Zona uji: 2024-11-03 jam 06:00 UTC berganti dari -04:00 ke -05:00,
+    /// jadi jam lokal 01:00-01:59 terjadi dua kali.
+    #[derive(Clone, Copy, Debug)]
+    struct FallBack;
+
+    impl FallBack {
+        fn switch() -> NaiveDateTime {
+            chrono::NaiveDate::from_ymd_opt(2024, 11, 3)
+                .and_then(|d| d.and_hms_opt(6, 0, 0))
+                .expect("valid")
+        }
+        fn edt() -> FixedOffset {
+            FixedOffset::west_opt(4 * 3600).expect("valid")
+        }
+        fn est() -> FixedOffset {
+            FixedOffset::west_opt(5 * 3600).expect("valid")
+        }
+    }
+
+    impl TimeZone for FallBack {
+        type Offset = FixedOffset;
+        fn from_offset(_: &FixedOffset) -> Self {
+            FallBack
+        }
+        fn offset_from_local_date(&self, _: &chrono::NaiveDate) -> LocalResult<FixedOffset> {
+            LocalResult::None
+        }
+        fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> LocalResult<FixedOffset> {
+            let as_edt = *local + Duration::hours(4);
+            let as_est = *local + Duration::hours(5);
+            let edt_ok = as_edt < Self::switch();
+            let est_ok = as_est >= Self::switch();
+            match (edt_ok, est_ok) {
+                (true, true) => LocalResult::Ambiguous(Self::edt(), Self::est()),
+                (true, false) => LocalResult::Single(Self::edt()),
+                (false, true) => LocalResult::Single(Self::est()),
+                (false, false) => LocalResult::None,
+            }
+        }
+        fn offset_from_utc_date(&self, _: &chrono::NaiveDate) -> FixedOffset {
+            Self::edt()
+        }
+        fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> FixedOffset {
+            if *utc < Self::switch() {
+                Self::edt()
+            } else {
+                Self::est()
+            }
+        }
+    }
+
+    #[test]
+    fn next_runs_in_repeated_fall_back_hour_are_in_the_future() {
+        let spec = parse_cron("* * * * *").expect("every minute");
+        // 01:30 lokal yang kedua (-05:00) = 06:30 UTC.
+        let after = FallBack.from_utc_datetime(&(FallBack::switch() + Duration::minutes(30)));
+        let runs = next_runs(&spec, &after, 3);
+        assert!(runs.iter().all(|r| *r > after), "{runs:?}");
+        let shown: Vec<String> = runs.iter().map(|r| r.to_rfc3339()).collect();
+        assert_eq!(
+            shown,
+            [
+                "2024-11-03T01:31:00-05:00",
+                "2024-11-03T01:32:00-05:00",
+                "2024-11-03T01:33:00-05:00"
+            ]
+        );
+        // Sebelum jam berulang: 01:59 (-04:00) lalu 01:00 (-05:00), sekali per menit lokal
+        // yang pertama, jadi urutan selalu maju.
+        let before = FallBack.from_utc_datetime(&(FallBack::switch() - Duration::minutes(2)));
+        let runs = next_runs(&spec, &before, 2);
+        assert!(runs.windows(2).all(|w| w[0] < w[1]), "{runs:?}");
+        assert!(runs.iter().all(|r| *r > before), "{runs:?}");
     }
 }

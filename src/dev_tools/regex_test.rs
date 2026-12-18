@@ -69,7 +69,12 @@ pub fn run_regex(pattern: &str, flags: RegexFlags, text: &str) -> Result<RegexRe
     Ok(report)
 }
 
-/// Ganti semua kecocokan; `$1` / `${name}` merujuk grup tangkap.
+/// Batas ukuran hasil ganti-semua (4 MiB), supaya kecocokan × pengganti
+/// tidak membangun string raksasa di thread UI.
+pub const MAX_REPLACE_OUTPUT: usize = 4 * super::MAX_INPUT_BYTES;
+
+/// Ganti semua kecocokan; `$1` / `${name}` merujuk grup tangkap. Berhenti
+/// dengan `OutputTooLarge` begitu hasil melewati [`MAX_REPLACE_OUTPUT`].
 pub fn replace_all(
     pattern: &str,
     flags: RegexFlags,
@@ -79,7 +84,30 @@ pub fn replace_all(
     check_size(text)?;
     check_size(replacement)?;
     let re = build(pattern, flags)?;
-    Ok(re.replace_all(text, replacement).into_owned())
+    let mut out = String::new();
+    let mut last = 0;
+    for caps in re.captures_iter(text) {
+        let Some(m) = caps.get(0) else {
+            continue;
+        };
+        out.push_str(&text[last..m.start()]);
+        caps.expand(replacement, &mut out);
+        last = m.end();
+        if out.len() > MAX_REPLACE_OUTPUT {
+            return Err(ToolError::OutputTooLarge(format!(
+                "more than {} KB",
+                MAX_REPLACE_OUTPUT / 1024
+            )));
+        }
+    }
+    out.push_str(&text[last..]);
+    if out.len() > MAX_REPLACE_OUTPUT {
+        return Err(ToolError::OutputTooLarge(format!(
+            "more than {} KB",
+            MAX_REPLACE_OUTPUT / 1024
+        )));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -128,5 +156,34 @@ mod tests {
         let r = run_regex(".", RegexFlags::default(), &text).expect("valid");
         assert_eq!(r.matches.len(), MAX_MATCHES);
         assert!(r.truncated);
+    }
+
+    /// Jalankan `f` di thread terpisah; gagal bila tidak selesai dalam `secs` detik.
+    fn finishes_within<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(secs))
+            .expect("did not finish in time")
+    }
+
+    #[test]
+    fn replace_all_output_is_capped() {
+        let r = finishes_within(20, || {
+            let text = "a".repeat(500_000);
+            let replacement = "x".repeat(2048);
+            replace_all("a", RegexFlags::default(), &text, &replacement)
+        });
+        assert!(
+            matches!(r, Err(ToolError::OutputTooLarge(_))),
+            "{:?}",
+            r.map(|s| s.len())
+        );
+        // Hasil kecil tetap utuh, termasuk teks setelah kecocokan terakhir.
+        assert_eq!(
+            replace_all("b", RegexFlags::default(), "abc", "[$0]").expect("small"),
+            "a[b]c"
+        );
     }
 }

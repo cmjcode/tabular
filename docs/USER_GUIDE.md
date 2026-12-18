@@ -63,9 +63,13 @@ with offline helpers. Pick a tool in the list on the left:
   nanoseconds (told apart by the number of digits), or a date, shown in UTC,
   local time and relative to now.
 - **Regex**: matches are highlighted in the sample text and listed with their
-  groups; enter a replacement to preview a replace-all.
+  groups; enter a replacement to preview a replace-all (results over 4 MB
+  are refused).
 - **JSON / YAML**: convert either way; numbers, booleans and null keep their
-  types.
+  types. JSON has no infinity or NaN, so YAML `.inf` and `.nan` are reported
+  as errors, and a YAML number too large for a double stays text; integers beyond 64 bits are read
+  as decimals and lose precision. Documents whose aliases expand past one
+  million values are refused.
 - **Cron**: five fields (minute hour day month weekday) or `@daily`-style
   macros, explained in words with the next five runs in local time.
 
