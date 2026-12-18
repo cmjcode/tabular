@@ -149,6 +149,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Separator,
         Item("New HTTP Request", "HTTP: New Request", None),
         Item("Send HTTP Request", "HTTP: Send Request", None),
+        Item("HTTP Client Settings…", "HTTP: Client Settings", None),
         Separator,
         Item("Install 'tabular' Command in PATH", "Shell Command: Install 'tabular' Command in PATH", None),
         Item("Uninstall 'tabular' Command from PATH", "Shell Command: Uninstall 'tabular' Command from PATH", None),
@@ -356,6 +357,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "HTTP: Send Request",
         "Send the request in the active HTTP tab",
+    ),
+    (
+        "HTTP: Client Settings",
+        "Timeout, proxy, redirects, TLS per host and cookies for HTTP requests",
     ),
     (
         "Tests: Run Suite",
@@ -795,6 +800,10 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             t.open_agent_access();
         }
+        "HTTP: Client Settings" => {
+            t.settings_active_pref_tab = super::PrefTab::HttpClient;
+            t.show_settings_window = true;
+        }
         "Tools: Engram Memory" => {
             t.settings_active_pref_tab = super::PrefTab::AiAssistant;
             t.show_settings_window = true;
@@ -1050,6 +1059,7 @@ mod tests {
     }
 
     const NEW_COMMANDS: &[&str] = &[
+        "HTTP: Client Settings",
         "Git: Fetch",
         "Git: Pull",
         "Git: Push",

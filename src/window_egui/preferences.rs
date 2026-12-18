@@ -37,6 +37,7 @@ impl PrefTab {
             PrefTab::Sync,
             PrefTab::Privacy,
             PrefTab::Git,
+            PrefTab::HttpClient,
             PrefTab::Plugins,
         ]);
         tabs
@@ -54,6 +55,7 @@ impl PrefTab {
             PrefTab::Sync => "Cloud Sync",
             PrefTab::Privacy => "Privacy",
             PrefTab::Git => "Git",
+            PrefTab::HttpClient => "HTTP Client",
             PrefTab::Plugins => "Plugins",
         })
     }
@@ -71,6 +73,7 @@ impl PrefTab {
             PrefTab::Sync => i::ICON_CLOUD_SYNC.codepoint,
             PrefTab::Privacy => i::ICON_PRIVACY_TIP.codepoint,
             PrefTab::Git => i::ICON_SOURCE_BRANCH.codepoint,
+            PrefTab::HttpClient => i::ICON_HTTP.codepoint,
             PrefTab::Plugins => i::MDI_PUZZLE.codepoint,
         }
     }
@@ -788,6 +791,7 @@ impl Tabular {
             PrefTab::Sync => crate::sync::ui_login::render_sync_panel(self, ui),
             PrefTab::Privacy => self.render_pref_privacy(ui),
             PrefTab::Git => super::git_prefs::render(self, ui),
+            PrefTab::HttpClient => super::http_client_prefs::render(self, ui),
             PrefTab::Plugins => {}
         }
     }

@@ -533,6 +533,60 @@ pub(crate) const SETTINGS: &[SettingEntry] = &[
     e(PrefTab::Sync, "Server", "Status", ""),
     e(PrefTab::Sync, "Manual Sync", "", ""),
     e(PrefTab::Sync, "End-to-End Encryption", "", ""),
+    e(PrefTab::HttpClient, "Requests", "", "http timeout redirect"),
+    e(
+        PrefTab::HttpClient,
+        "Requests",
+        "Timeout (seconds)",
+        "http request time limit",
+    ),
+    e(
+        PrefTab::HttpClient,
+        "Requests",
+        "Connect timeout (seconds)",
+        "http connection",
+    ),
+    e(
+        PrefTab::HttpClient,
+        "Requests",
+        "Follow redirects",
+        "http 301 302 location",
+    ),
+    e(
+        PrefTab::HttpClient,
+        "Requests",
+        "Maximum redirects",
+        "http redirect limit",
+    ),
+    e(PrefTab::HttpClient, "Proxy", "", "http proxy corporate"),
+    e(PrefTab::HttpClient, "Proxy", "Use a proxy", "http proxy"),
+    e(
+        PrefTab::HttpClient,
+        "Proxy",
+        "Proxy URL",
+        "http proxy address",
+    ),
+    e(PrefTab::HttpClient, "Proxy", "Username", "http proxy login"),
+    e(
+        PrefTab::HttpClient,
+        "Proxy",
+        "Password",
+        "http proxy login secret",
+    ),
+    e(
+        PrefTab::HttpClient,
+        "Proxy",
+        "Bypass proxy for",
+        "no_proxy http",
+    ),
+    e(PrefTab::HttpClient, "Hosts", "", "tls certificate ssl mtls"),
+    e(PrefTab::HttpClient, "Cookies", "", "http cookie jar"),
+    e(
+        PrefTab::HttpClient,
+        "Cookies",
+        "Keep cookies after restart",
+        "http cookie persist",
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -804,6 +858,7 @@ mod tests {
         let sources = [
             include_str!("preferences.rs"),
             include_str!("git_prefs.rs"),
+            include_str!("http_client_prefs.rs"),
             include_str!("shell_command_ui.rs"),
             include_str!("engram_settings.rs"),
             include_str!("ai_cli_settings.rs"),
