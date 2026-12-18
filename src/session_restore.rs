@@ -187,6 +187,7 @@ pub(crate) fn is_plain_query_tab(tab: &crate::models::structs::QueryTab) -> bool
         && tab.security_audit_state.is_none()
         && tab.project_home_state.is_none()
         && tab.migrations_state.is_none()
+        && tab.dev_toolbox_state.is_none()
         && tab.welcome_state.is_none()
         && !tab.is_table_browse_mode
 }

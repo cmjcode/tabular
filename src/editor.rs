@@ -99,6 +99,7 @@ pub(crate) fn create_new_tab(
         security_audit_state: None,
         project_home_state: None,
         migrations_state: None,
+        dev_toolbox_state: None,
         welcome_state: None,
         tx_mode: false,
         tx_active: false,
@@ -338,6 +339,7 @@ pub(crate) fn remember_closed_tab(tabular: &mut window_egui::Tabular, index: usi
         || tab.security_audit_state.is_some()
         || tab.project_home_state.is_some()
         || tab.migrations_state.is_some()
+        || tab.dev_toolbox_state.is_some()
         || tab.welcome_state.is_some()
         || tab.dba_special_mode.is_some();
     // Isi tab aktif hidup di buffer editor, bukan di `tab.content`.
@@ -491,6 +493,7 @@ pub(crate) fn close_tab(tabular: &mut window_egui::Tabular, tab_index: usize) {
             tab.security_audit_state = None;
             tab.project_home_state = None;
             tab.migrations_state = None;
+            tab.dev_toolbox_state = None;
             tab.welcome_state = None;
         }
         tabular.editor.set_text(String::new());
@@ -903,6 +906,7 @@ pub(crate) fn find_unsaved_query_tab_for_connection(
             && tab.security_audit_state.is_none()
             && tab.project_home_state.is_none()
             && tab.migrations_state.is_none()
+            && tab.dev_toolbox_state.is_none()
             && tab.welcome_state.is_none()
     })
 }

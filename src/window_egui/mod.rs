@@ -75,6 +75,7 @@ pub mod platform_ui;
 pub(crate) mod plugin_connection_form;
 pub(crate) mod plugin_tree;
 pub(crate) mod preferences;
+pub mod dev_toolbox_ui;
 pub mod project_home_ui;
 pub mod project_ui;
 pub mod query_insight;

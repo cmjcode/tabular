@@ -2115,6 +2115,8 @@ pub struct QueryTab {
     pub project_home_state: Option<crate::window_egui::project_home_ui::ProjectHomeTabState>,
     /// Tab Migrations satu project.
     pub migrations_state: Option<crate::window_egui::migrations_ui::MigrationsTabState>,
+    /// Tab Dev Toolbox (alat offline; input tidak pernah disimpan ke sesi).
+    pub dev_toolbox_state: Option<crate::window_egui::dev_toolbox_ui::DevToolboxTabState>,
     /// Tab Welcome (tidak pernah disimpan ke sesi).
     pub welcome_state: Option<crate::window_egui::welcome_ui::WelcomeTabState>,
 
@@ -3333,6 +3335,7 @@ mod tests {
             security_audit_state: None,
             project_home_state: None,
             migrations_state: None,
+            dev_toolbox_state: None,
             welcome_state: None,
             tx_mode: false,
             tx_active: false,
