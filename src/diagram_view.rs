@@ -69,6 +69,13 @@ pub enum DiagramImageFormat {
     Pdf,
 }
 
+/// Format berkas impor tabel dan relasi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagramImportFormat {
+    Dbml,
+    Ddl,
+}
+
 /// Aksi dari toolbar diagram yang butuh state aplikasi (toast, vault, database).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiagramAction {
@@ -120,6 +127,8 @@ pub enum DiagramAction {
     ExportImage(DiagramImageFormat),
     /// Ekspor DBML ke berkas (ditulis di latar).
     ExportDbml,
+    /// Impor tabel dan relasi dari berkas (dibaca dan di-parse di latar).
+    ImportFile(DiagramImportFormat),
     Info(String),
     /// Pemberitahuan netral (toast info, bukan sukses), mis. "Nothing to undo".
     Notice(String),
@@ -4382,6 +4391,10 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                         if ui.button("Mermaid erDiagram (.mmd / .md)…").clicked() {
                             ui.close();
                             action = import_mermaid(state);
+                        }
+                        if ui.button("DBML (.dbml)…").clicked() {
+                            ui.close();
+                            action = Some(DiagramAction::ImportFile(DiagramImportFormat::Dbml));
                         }
                     },
                 );

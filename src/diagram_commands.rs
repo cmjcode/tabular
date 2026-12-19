@@ -9,7 +9,7 @@
 
 use crate::diagram_layout::LayoutDirection;
 use crate::diagram_selection::{Align, Axis};
-use crate::diagram_view::{DiagramAction, DiagramImageFormat};
+use crate::diagram_view::{DiagramAction, DiagramImageFormat, DiagramImportFormat};
 use crate::models::structs::DiagramState;
 use eframe::egui;
 
@@ -43,6 +43,8 @@ pub enum DiagramCommand {
     ExportImage(DiagramImageFormat),
     /// Ekspor diagram sebagai DBML (dbdiagram.io).
     ExportDbml,
+    /// Impor tabel dan relasi dari DBML atau SQL DDL (aplikasi memilih berkas).
+    ImportFile(DiagramImportFormat),
 }
 
 /// Jarak minimum antar tabel saat align memisahkan yang bertumpuk (sama dengan
@@ -163,6 +165,7 @@ pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, view_size: egui::Vec
                 Applied::App(DiagramAction::ExportDbml)
             }
         }
+        DiagramCommand::ImportFile(format) => Applied::App(DiagramAction::ImportFile(format)),
         DiagramCommand::AutoArrange => {
             if state.nodes.is_empty() {
                 Applied::NotApplicable("No tables to arrange")
@@ -262,6 +265,7 @@ pub fn from_palette_key(key: &str) -> Option<DiagramCommand> {
         "Diagram: Export as PNG…" => Some(DiagramCommand::ExportImage(DiagramImageFormat::Png)),
         "Diagram: Export as PDF…" => Some(DiagramCommand::ExportImage(DiagramImageFormat::Pdf)),
         "Diagram: Export as DBML…" => Some(DiagramCommand::ExportDbml),
+        "Diagram: Import DBML…" => Some(DiagramCommand::ImportFile(DiagramImportFormat::Dbml)),
         _ => None,
     }
 }
@@ -726,6 +730,24 @@ mod tests {
         assert_eq!(
             from_palette_key("Diagram: Export as DBML…"),
             Some(DiagramCommand::ExportDbml)
+        );
+    }
+
+    #[test]
+    fn import_command_returns_app_action_even_on_empty_diagram() {
+        let mut state = DiagramState::default();
+        let size = egui::vec2(800.0, 600.0);
+        assert_eq!(
+            apply(
+                &mut state,
+                DiagramCommand::ImportFile(DiagramImportFormat::Dbml),
+                size
+            ),
+            Applied::App(DiagramAction::ImportFile(DiagramImportFormat::Dbml))
+        );
+        assert_eq!(
+            from_palette_key("Diagram: Import DBML…"),
+            Some(DiagramCommand::ImportFile(DiagramImportFormat::Dbml))
         );
     }
 
