@@ -23,6 +23,8 @@ OPTIONS for `run`:
   --allow-production     allow running against a Production environment (also lets
                          database steps read connections marked Production)
   --no-db-check          skip verifying the database for leftover test data
+  --load                 also run load steps (steps with a load profile); refused on a
+                         Production environment even with --allow-production
   --file <path>          run a suite file (from `tabular test export`) without Tabular's
                          data directory; no project, no saved runs
   --env-file <path>      variables for --file runs (repeatable, later files win)
@@ -161,6 +163,18 @@ struct RunOptions {
     env_files: Vec<String>,
     vars: Vec<(String, String)>,
     saved_connections: bool,
+    /// `--load`: jalankan juga langkah load.
+    load: bool,
+}
+
+/// Keputusan load untuk CLI: tanpa `--load` langkah load dilewati, jadi
+/// tidak ada yang dicek; dengan `--load` aturan [`crate::http_test_load::load_allowed`]
+/// berlaku, termasuk Production walau `--allow-production` dipakai.
+fn check_load(suite: &HttpTestSuite, production: bool, load_flag: bool) -> Result<(), String> {
+    if !load_flag {
+        return Ok(());
+    }
+    crate::http_test_load::load_allowed(suite, production)
 }
 
 fn parse_run(rest: &[String]) -> Result<RunOptions, String> {
@@ -188,6 +202,7 @@ fn parse_run(rest: &[String]) -> Result<RunOptions, String> {
                 o.vars.push((k.trim().to_string(), v.to_string()));
             }
             "--with-saved-connections" => o.saved_connections = true,
+            "--load" => o.load = true,
             s if s.starts_with('-') => return Err(format!("unknown option: {s}\n\n{USAGE}")),
             s if o.suite.is_empty() => o.suite = s.to_string(),
             s => return Err(format!("unexpected argument: {s}\n\n{USAGE}")),
@@ -303,7 +318,9 @@ fn run_portable(opts: &RunOptions) -> Result<(), String> {
     let env_vars = env_vars(opts)?;
     // Baris perintah > file env > file suite.
     let vars = crate::http_test_portable::portable_vars(&suite, &env_vars);
+    check_load(&suite, false, opts.load)?;
     let mut scope = RunScope::groups(&suite, opts.groups.clone());
+    scope.include_load = opts.load;
     scope.portable = true;
     scope.saved_connections = opts.saved_connections;
     scope.base_dir = Some(
@@ -365,6 +382,9 @@ fn find_suite(key: &str) -> Result<HttpTestSuite, String> {
 
 fn print_step(r: &http_tests::StepResult) {
     println!("{}", step_line(r));
+    if let Some(l) = &r.load {
+        println!("            load: {}", l.one_line());
+    }
     let details = report::step_details_text(r);
     if !r.passed() && !details.is_empty() {
         println!("            {details}");
@@ -405,6 +425,8 @@ fn run_suite(opts: RunOptions) -> Result<(), String> {
         .as_deref()
         .and_then(|id| all.iter().find(|p| p.id == id));
     let (env_name, env_vars, production) = environment(project, opts.env.as_deref())?;
+    // Load tidak pernah ke Production, juga dengan --allow-production.
+    check_load(&suite, production, opts.load)?;
     if production && !opts.allow_production {
         return Err(format!(
             "environment '{}' is Production; integration tests create and delete data. \
@@ -428,6 +450,7 @@ fn run_suite(opts: RunOptions) -> Result<(), String> {
     }
     let mut scope = RunScope::groups(&suite, opts.groups.clone());
     scope.allow_production = opts.allow_production;
+    scope.include_load = opts.load;
     let mut suite = suite;
     http_tests::fill_test_credentials(&mut suite.variables);
     let vars = http_tests::initial_vars_with(&suite, &env_vars);
@@ -705,6 +728,37 @@ mod tests {
         assert_eq!(o.junit.as_deref(), Some("out.xml"));
         assert!(!o.db_check);
         assert!(!o.allow_production);
+    }
+
+    #[test]
+    fn parses_load_flag() {
+        let o = parse_run(&args(&["s", "--load"])).expect("valid");
+        assert!(o.load);
+        assert!(!parse_run(&args(&["s"])).expect("valid").load);
+        let o = parse_run(&args(&["--file", "s.json", "--load"])).expect("valid");
+        assert!(o.load);
+    }
+
+    #[test]
+    fn cli_refuses_load_on_production() {
+        let o = parse_run(&args(&["s", "--load", "--allow-production"])).expect("valid");
+        assert!(o.allow_production && o.load);
+        let mut step = crate::http_tests::HttpTestStep {
+            name: "List".into(),
+            enabled: true,
+            load: Some(crate::http_test_load::LoadProfile::default()),
+            ..Default::default()
+        };
+        step.request.url = "http://127.0.0.1:1/x".into();
+        let suite = HttpTestSuite {
+            steps: vec![step],
+            ..Default::default()
+        };
+        let err = check_load(&suite, true, o.load).unwrap_err();
+        assert!(err.contains("never run on a Production"), "{err}");
+        assert!(check_load(&suite, false, o.load).is_ok());
+        // Tanpa --load langkah load dilewati, jadi Production tidak diblokir di sini.
+        assert!(check_load(&suite, true, false).is_ok());
     }
 
     #[test]

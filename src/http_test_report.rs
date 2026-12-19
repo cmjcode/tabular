@@ -696,6 +696,7 @@ pub fn to_markdown(input: &ReportInput) -> String {
     }
 
     write_db_and_burst_sections(&mut o, run);
+    write_load_section(&mut o, run);
 
     let _ = writeln!(o, "\n## 6. Deviations and test data cleanup\n");
     if run.residue.is_empty() {
@@ -896,6 +897,101 @@ fn write_contract(o: &mut String, c: &crate::http_test_contract::ContractCoverag
 
 /// Bukti langkah DB (SQL + parameter, jumlah baris, contoh, polling) dan
 /// langkah concurrent (tabel respons per instance).
+/// Baris per detik paling banyak di laporan Markdown/HTML; sisanya di JSON.
+const LOAD_SECOND_ROWS: usize = 120;
+
+/// Bagian "Load": ringkasan tiap langkah load dan tabel per detik.
+fn write_load_section(o: &mut String, run: &TestRun) {
+    let loads: Vec<(&StepResult, &crate::http_test_load::LoadSummary)> = run
+        .results
+        .iter()
+        .filter_map(|r| r.load.as_ref().map(|l| (r, l)))
+        .collect();
+    if loads.is_empty() {
+        return;
+    }
+    let _ = writeln!(o, "\n## 5c. Load\n");
+    for (r, l) in loads {
+        let _ = writeln!(o, "### {} ({})\n", esc_md(&r.name), r.outcome().label());
+        if let Some(p) = &l.profile {
+            let _ = writeln!(
+                o,
+                "- Profile: {} s, ramp-up {} s, {} virtual users{}",
+                p.duration_s,
+                p.ramp_up_s,
+                p.vus,
+                p.target_rps
+                    .map(|x| format!(", target {x} rps"))
+                    .unwrap_or_default()
+            );
+        }
+        if l.stopped_early {
+            let _ = writeln!(o, "- Stopped early after {}", fmt_ms(l.elapsed_ms as u128));
+        }
+        let _ = writeln!(
+            o,
+            "\n| Requests | Failed | Error rate | RPS | p50 | p95 | p99 | Max |\n|---|---|---|---|---|---|---|---|"
+        );
+        let _ = writeln!(
+            o,
+            "| {} | {} | {:.2}% | {:.1} | {} ms | {} ms | {} ms | {} ms |",
+            crate::http_test_load::group_thousands(l.requests),
+            crate::http_test_load::group_thousands(l.failed),
+            l.error_rate,
+            l.rps,
+            l.p50_ms,
+            l.p95_ms,
+            l.p99_ms,
+            l.max_ms
+        );
+        if !l.status_counts.is_empty() {
+            let statuses: Vec<String> = l
+                .status_counts
+                .iter()
+                .map(|(s, n)| {
+                    let label = if *s == 0 {
+                        "no response".to_string()
+                    } else {
+                        s.to_string()
+                    };
+                    format!("{label}: {n}")
+                })
+                .collect();
+            let _ = writeln!(o, "\n- Status codes: {}", statuses.join(", "));
+        }
+        for a in &r.assertions {
+            let _ = writeln!(
+                o,
+                "- {} {}: actual {}",
+                if a.passed { "Passed" } else { "Failed" },
+                esc_md(&a.assertion.describe()),
+                esc_md(a.actual.as_deref().unwrap_or("(missing)"))
+            );
+        }
+        if !l.seconds.is_empty() {
+            let _ = writeln!(o, "\n| Second | Sent | Failed | p95 |\n|---|---|---|---|");
+            for b in l.seconds.iter().take(LOAD_SECOND_ROWS) {
+                let _ = writeln!(
+                    o,
+                    "| {} | {} | {} | {} ms |",
+                    b.second + 1,
+                    b.sent,
+                    b.failed,
+                    b.p95_ms
+                );
+            }
+            if l.seconds.len() > LOAD_SECOND_ROWS {
+                let _ = writeln!(
+                    o,
+                    "\n{} more seconds in the JSON report.",
+                    l.seconds.len() - LOAD_SECOND_ROWS
+                );
+            }
+        }
+        let _ = writeln!(o);
+    }
+}
+
 fn write_db_and_burst_sections(o: &mut String, run: &TestRun) {
     let db_steps: Vec<&StepResult> = run.results.iter().filter(|r| r.db.is_some()).collect();
     if !db_steps.is_empty() {
@@ -1278,28 +1374,35 @@ pub fn to_junit(run: &TestRun) -> String {
             r.time_ms as f64 / 1000.0
         );
         let details = esc_xml(&step_details_text(r));
-        match r.outcome() {
-            StepOutcome::Passed => o.push_str("/>\n"),
-            StepOutcome::Failed => {
-                let _ = writeln!(
-                    o,
-                    ">\n      <failure message=\"{details}\" type=\"AssertionFailed\">{}</failure>\n    </testcase>",
-                    esc_xml(&r.body_preview)
-                );
-            }
+        // Ringkasan load di <system-out> supaya CI menampilkannya.
+        let system_out = r
+            .load
+            .as_ref()
+            .map(|l| {
+                format!(
+                    "      <system-out>load: {}</system-out>\n",
+                    esc_xml(&l.one_line())
+                )
+            })
+            .unwrap_or_default();
+        let inner = match r.outcome() {
+            StepOutcome::Passed => String::new(),
+            StepOutcome::Failed => format!(
+                "      <failure message=\"{details}\" type=\"AssertionFailed\">{}</failure>\n",
+                esc_xml(&r.body_preview)
+            ),
             StepOutcome::Error => {
-                let _ = writeln!(
-                    o,
-                    ">\n      <error message=\"{details}\" type=\"RequestError\"/>\n    </testcase>"
-                );
+                format!("      <error message=\"{details}\" type=\"RequestError\"/>\n")
             }
-            StepOutcome::Blocked | StepOutcome::Skipped => {
-                let _ = writeln!(
-                    o,
-                    ">\n      <skipped message=\"{}: {details}\"/>\n    </testcase>",
-                    r.outcome().label()
-                );
-            }
+            StepOutcome::Blocked | StepOutcome::Skipped => format!(
+                "      <skipped message=\"{}: {details}\"/>\n",
+                r.outcome().label()
+            ),
+        };
+        if inner.is_empty() && system_out.is_empty() {
+            o.push_str("/>\n");
+        } else {
+            let _ = writeln!(o, ">\n{inner}{system_out}    </testcase>");
         }
     }
     o.push_str("  </testsuite>\n</testsuites>\n");
@@ -1501,6 +1604,70 @@ mod tests {
             .collect();
         let l = latency(&rs);
         assert_eq!((l.min, l.p50, l.p90, l.max), (10, 50, 90, 100));
+    }
+
+    #[test]
+    fn markdown_has_load_section() {
+        use crate::http_test_load::{LoadProfile, LoadSummary, SecondBucket};
+        let mut step = res("List items", "", StepPhase::Test, 200, true, 2000);
+        step.load = Some(LoadSummary {
+            profile: Some(LoadProfile {
+                duration_s: 200,
+                ramp_up_s: 10,
+                vus: 20,
+                target_rps: Some(100),
+            }),
+            requests: 12_345,
+            ok: 12_300,
+            failed: 45,
+            error_rate: 0.36,
+            rps: 61.7,
+            p50_ms: 12,
+            p95_ms: 48,
+            p99_ms: 90,
+            max_ms: 400,
+            seconds: (0..200)
+                .map(|s| SecondBucket {
+                    second: s,
+                    sent: 60,
+                    ok: 60,
+                    p95_ms: 48,
+                    ..Default::default()
+                })
+                .collect(),
+            status_counts: vec![(0, 5), (200, 12_300), (503, 40)],
+            stopped_early: false,
+            elapsed_ms: 200_000,
+        });
+        let r = run(vec![step]);
+        let suite = HttpTestSuite::default();
+        let input = ReportInput {
+            suite: &suite,
+            run: &r,
+            history: &[],
+            catalog: &[],
+            contract: None,
+        };
+        let md = to_markdown(&input);
+        assert!(md.contains("## 5c. Load"), "{md}");
+        assert!(md.contains("| p95"), "{md}");
+        assert!(md.contains("12,345"), "{md}");
+        assert!(md.contains("no response: 5"), "{md}");
+        assert!(md.contains("80 more seconds in the JSON report"), "{md}");
+        assert!(to_html(&input).contains("12,345"));
+        assert!(to_json(&input).contains("\"p95_ms\": 48"));
+        let junit = to_junit(&r);
+        assert!(
+            junit.contains("<system-out>load: 12,345 requests"),
+            "{junit}"
+        );
+        assert!(
+            !to_markdown(&ReportInput {
+                run: &run(vec![res("A", "", StepPhase::Test, 200, true, 1)]),
+                ..input
+            })
+            .contains("5c. Load")
+        );
     }
 
     #[test]

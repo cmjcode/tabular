@@ -572,6 +572,8 @@ impl HeadlessSession {
                         env_name.unwrap_or_default()
                     )));
                 }
+                // Load test tidak pernah ke Production, juga dengan persetujuan.
+                crate::http_test_load::load_allowed(&suite, true).map_err(AgentError::Refused)?;
                 Some("integration test run on a Production environment".to_string())
             }
             Some(_) => None,
@@ -589,6 +591,8 @@ impl HeadlessSession {
         }
         let mut scope = RunScope::groups(&suite, groups);
         scope.allow_production = allow_production && kind == Some(Environment::Production);
+        // MCP tidak pernah menjalankan langkah load: langkah itu dilewati.
+        debug_assert!(!scope.include_load);
         let vars = http_tests::initial_vars_with(&suite, &env_vars);
         Ok(PreparedSuiteRun {
             suite,
