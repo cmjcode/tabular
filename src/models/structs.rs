@@ -179,6 +179,10 @@ pub struct HttpClientState {
     /// Bagian file multipart: (nama field, path, aktif).
     #[serde(default)]
     pub form_files: Vec<(String, std::path::PathBuf, bool)>,
+    /// Body GraphQL (query, variables, operation name). Kosong pada request
+    /// lama; dimigrasi dari `body_text` saat dibuka.
+    #[serde(default)]
+    pub graphql: crate::graphql::GraphqlBody,
     /// Lingkup pewarisan auth: (workspace_id, folder_id) tempat request ini
     /// berada. Diisi saat request dibuka dari collection atau langkah suite;
     /// tetap ada walau `saved_*` dikosongkan (tab langkah suite).
@@ -442,6 +446,7 @@ impl Default for HttpClientState {
             form_data: vec![("".to_string(), "".to_string(), true)],
             body_file: None,
             form_files: Vec::new(),
+            graphql: Default::default(),
             inherit_scope: None,
             live_parent_auth: None,
             params: vec![("".to_string(), "".to_string(), true)],

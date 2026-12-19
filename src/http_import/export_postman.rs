@@ -161,17 +161,9 @@ fn body_json(r: &SavedRequest) -> Option<Value> {
             "file": {"src": r.body_file.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()}
         }),
         HttpBodyType::GraphQL => {
-            // Body GraphQL Tabular: teks query; variabel (bila ada) di JSON `{query, variables}`.
-            let (query, variables) = match serde_json::from_str::<Value>(&r.body_text) {
-                Ok(v) if v.get("query").is_some() => (
-                    v["query"].as_str().unwrap_or("").to_string(),
-                    v.get("variables")
-                        .map(|x| x.to_string())
-                        .unwrap_or_default(),
-                ),
-                _ => (r.body_text.clone(), String::new()),
-            };
-            json!({"mode": "graphql", "graphql": {"query": query, "variables": variables}})
+            // Body GraphQL Tabular: `graphql`, atau `body_text` lama (JSON / query polos).
+            let g = crate::graphql::GraphqlBody::effective(&r.graphql, &r.body_text);
+            json!({"mode": "graphql", "graphql": {"query": g.query, "variables": g.variables}})
         }
     })
 }

@@ -311,10 +311,26 @@ fn build_export(state: &HttpClientState, secrets: SecretMode) -> ReqExport {
             content_type: "application/json".to_string(),
             text: state.body_text.clone(),
         },
-        HttpBodyType::GraphQL => BodyExport::Raw {
-            content_type: "application/json".to_string(),
-            text: state.body_text.clone(),
-        },
+        HttpBodyType::GraphQL => {
+            // Body JSON sama dengan yang dikirim; variables rusak → body_text
+            // apa adanya plus catatan.
+            let g = crate::graphql::GraphqlBody::effective(&state.graphql, &state.body_text);
+            let text = if g.query.trim().is_empty() {
+                state.body_text.clone()
+            } else {
+                match g.to_json_body() {
+                    Ok(t) => t,
+                    Err(e) => {
+                        notes.push(e);
+                        state.body_text.clone()
+                    }
+                }
+            };
+            BodyExport::Raw {
+                content_type: "application/json".to_string(),
+                text,
+            }
+        }
         HttpBodyType::Xml => BodyExport::Raw {
             content_type: "application/xml".to_string(),
             text: state.body_text.clone(),

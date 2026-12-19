@@ -13,6 +13,9 @@ pub struct RequestSpec {
     pub method: HttpMethod,
     pub body_type: HttpBodyType,
     pub body_text: String,
+    /// Body GraphQL bila `body_type == GraphQL` dan query terisi; `None` =
+    /// `body_text` dikirim apa adanya.
+    pub graphql: Option<crate::graphql::GraphqlBody>,
     /// Field form yang aktif dan bernama.
     pub form_data: Vec<(String, String)>,
     /// File body "Binary".
@@ -32,6 +35,20 @@ pub struct RequestSpec {
     pub api_key_in_header: bool,
     /// Konfigurasi jenis auth lain (X-Internal-Token, OAuth, AWS, ...).
     pub auth: crate::http_auth::HttpAuthExtra,
+}
+
+/// Body GraphQL yang dikirim: hanya untuk body GraphQL dengan query terisi
+/// (termasuk request lama yang query-nya masih di `body_text`).
+fn graphql_for(
+    body_type: &HttpBodyType,
+    graphql: &crate::graphql::GraphqlBody,
+    body_text: &str,
+) -> Option<crate::graphql::GraphqlBody> {
+    if *body_type != HttpBodyType::GraphQL {
+        return None;
+    }
+    let g = crate::graphql::GraphqlBody::effective(graphql, body_text);
+    (!g.query.trim().is_empty()).then_some(g)
 }
 
 fn enabled(rows: &[(String, String, bool)]) -> Vec<(String, String)> {
@@ -150,6 +167,7 @@ impl RequestSpec {
             method: state.method.clone(),
             body_type: state.body_type.clone(),
             body_text: state.body_text.clone(),
+            graphql: graphql_for(&state.body_type, &state.graphql, &state.body_text),
             form_data: enabled(&state.form_data),
             body_file: state.body_file.clone(),
             form_files: enabled_files(&state.form_files),
@@ -172,6 +190,7 @@ impl RequestSpec {
             method: req.method.clone(),
             body_type: req.body_type.clone(),
             body_text: req.body_text.clone(),
+            graphql: graphql_for(&req.body_type, &req.graphql, &req.body_text),
             form_data: enabled(&req.form_data),
             body_file: req.body_file.clone(),
             form_files: enabled_files(&req.form_files),
@@ -199,6 +218,10 @@ impl RequestSpec {
         };
         self.url = sub(&self.url);
         self.body_text = sub(&self.body_text);
+        // Substitusi sebelum cek JSON variables (cek ada di `build_request`).
+        if let Some(g) = self.graphql.as_mut() {
+            g.map_text(&sub);
+        }
         self.form_data = rows(&self.form_data);
         self.params = rows(&self.params);
         self.headers = rows(&self.headers);
@@ -332,9 +355,19 @@ pub(crate) fn build_request(
     }
 
     req_builder = match &spec.body_type {
-        HttpBodyType::Json | HttpBodyType::GraphQL => req_builder
+        HttpBodyType::Json => req_builder
             .header("Content-Type", "application/json")
             .body(spec.body_text.clone()),
+        HttpBodyType::GraphQL => {
+            // Variables tidak valid menghentikan kirim sebelum ada koneksi.
+            let body = match &spec.graphql {
+                Some(g) => g.to_json_body()?,
+                None => spec.body_text.clone(),
+            };
+            req_builder
+                .header("Content-Type", "application/json")
+                .body(body)
+        }
         HttpBodyType::Xml => req_builder
             .header("Content-Type", "application/xml")
             .body(spec.body_text.clone()),
@@ -841,6 +874,74 @@ mod tests {
     }
 
     const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    #[test]
+    fn invalid_variables_fail_before_sending() {
+        let (url, rx) = capture_one();
+        let resp = send_test(RequestSpec {
+            url,
+            method: HttpMethod::POST,
+            body_type: HttpBodyType::GraphQL,
+            graphql: Some(crate::graphql::GraphqlBody {
+                query: "{ a }".into(),
+                variables: "{ not json".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let err = resp.error.expect("must fail");
+        assert!(
+            err.contains("GraphQL variables are not valid JSON: "),
+            "{err}"
+        );
+        // Tidak ada koneksi yang dibuat.
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(300))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn vars_substituted_before_json_check() {
+        let (url, rx) = capture_one();
+        let mut state = HttpClientState {
+            url,
+            method: HttpMethod::POST,
+            body_type: HttpBodyType::GraphQL,
+            ..Default::default()
+        };
+        state.graphql.query = "query($id: Int) { user(id: $id) { name } }".into();
+        state.graphql.variables = r#"{"id": {{id}}}"#.into();
+        let vars = std::collections::HashMap::from([("id".to_string(), "5".to_string())]);
+        let resp = send_test(RequestSpec::from_state(&state).with_vars(&vars));
+        assert_eq!(resp.error, None);
+        let (head, body) = rx.recv_timeout(WAIT).unwrap();
+        let sent: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(sent["variables"], serde_json::json!({"id": 5}));
+        assert!(sent["query"].as_str().unwrap().contains("user(id: $id)"));
+        assert_eq!(
+            header_values(&head, "content-type"),
+            vec!["application/json"]
+        );
+    }
+
+    #[test]
+    fn legacy_graphql_body_text_sends_once_wrapped() {
+        let (url, rx) = capture_one();
+        let req = SavedRequest {
+            url,
+            method: HttpMethod::POST,
+            body_type: HttpBodyType::GraphQL,
+            body_text: r#"{"query":"{ a }","variables":{"x":1}}"#.into(),
+            ..Default::default()
+        };
+        let resp = send_test(RequestSpec::from_saved(&req));
+        assert_eq!(resp.error, None);
+        let (_, body) = rx.recv_timeout(WAIT).unwrap();
+        let sent: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(sent["query"], "{ a }");
+        assert_eq!(sent["variables"]["x"], 1);
+    }
 
     #[test]
     fn binary_body_sends_file_bytes_with_content_length() {

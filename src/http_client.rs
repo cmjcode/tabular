@@ -1843,6 +1843,7 @@ fn render_save_dialog(
         let new_req = crate::http_collection::SavedRequest {
             body_file: state.body_file.clone(),
             form_files: state.form_files.clone(),
+            graphql: state.graphql.clone(),
             id: new_req_id,
             workspace_id: ws_id.clone(),
             folder_id: None,

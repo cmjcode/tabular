@@ -46,6 +46,9 @@ pub struct SavedRequest {
     /// Bagian file multipart: (nama field, path lokal, aktif).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub form_files: Vec<(String, std::path::PathBuf, bool)>,
+    /// Body GraphQL; tidak ditulis bila kosong supaya file lama tidak berubah.
+    #[serde(default, skip_serializing_if = "crate::graphql::GraphqlBody::is_empty")]
+    pub graphql: crate::graphql::GraphqlBody,
     #[serde(default)]
     pub auth_type: HttpAuthType,
     #[serde(default)]
@@ -1162,6 +1165,13 @@ pub fn apply_saved_request(saved: &SavedRequest, state: &mut HttpClientState) {
     state.form_data = saved.form_data.clone();
     state.body_file = saved.body_file.clone();
     state.form_files = saved.form_files.clone();
+    // Request GraphQL lama menyimpan body di `body_text`; `body_text` dibiarkan
+    // supaya versi lama tetap bisa membacanya.
+    state.graphql = if saved.body_type == HttpBodyType::GraphQL {
+        crate::graphql::GraphqlBody::effective(&saved.graphql, &saved.body_text)
+    } else {
+        saved.graphql.clone()
+    };
     state.inherit_scope = (!saved.workspace_id.trim().is_empty())
         .then(|| (saved.workspace_id.clone(), saved.folder_id.clone()));
     state.live_parent_auth = None;
@@ -1227,6 +1237,7 @@ pub fn update_request_from_state(req: &mut SavedRequest, state: &HttpClientState
     req.form_data = state.form_data.clone();
     req.body_file = state.body_file.clone();
     req.form_files = state.form_files.clone();
+    req.graphql = state.graphql.clone();
     req.auth_type = state.auth_type.clone();
     req.bearer_token = state.bearer_token.clone();
     req.basic_user = state.basic_user.clone();
@@ -1556,6 +1567,7 @@ fn parse_yaak_request(row: &sqlite_raw::Stmt, _warnings: &mut Vec<String>) -> Sa
     SavedRequest {
         body_file: None,
         form_files: Vec::new(),
+        graphql: Default::default(),
         id,
         workspace_id,
         folder_id,
@@ -1953,6 +1965,7 @@ fn parse_postman_request(
         return SavedRequest {
             body_file: None,
             form_files: Vec::new(),
+            graphql: Default::default(),
             id,
             workspace_id: workspace_id.to_string(),
             folder_id,
@@ -2033,6 +2046,7 @@ fn parse_postman_request(
     SavedRequest {
         body_file: postman_body_file(req_val.get("body")),
         form_files: postman_form_files(req_val.get("body")),
+        graphql: postman_graphql(req_val.get("body")),
         id,
         workspace_id: workspace_id.to_string(),
         folder_id,
@@ -2243,6 +2257,35 @@ fn parse_postman_body(
         }
         "file" => (HttpBodyType::BinaryFile, String::new(), default_form_data()),
         _ => (HttpBodyType::NoBody, String::new(), default_form_data()),
+    }
+}
+
+/// Body GraphQL Postman (`mode: graphql`): query dan variables. Variables
+/// Postman berupa string JSON; bentuk objek juga diterima.
+fn postman_graphql(body: Option<&serde_json::Value>) -> crate::graphql::GraphqlBody {
+    let Some(body) = body else {
+        return Default::default();
+    };
+    if body.get("mode").and_then(|m| m.as_str()) != Some("graphql") {
+        return Default::default();
+    }
+    let Some(g) = body.get("graphql") else {
+        return Default::default();
+    };
+    let query = g
+        .get("query")
+        .and_then(|q| q.as_str())
+        .unwrap_or("")
+        .to_string();
+    let variables = match g.get("variables") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        None | Some(serde_json::Value::Null) => String::new(),
+        Some(v) => serde_json::to_string_pretty(v).unwrap_or_default(),
+    };
+    crate::graphql::GraphqlBody {
+        query,
+        variables,
+        operation_name: String::new(),
     }
 }
 
@@ -3122,6 +3165,51 @@ mod tests {
         let e = parse_postman_auth_extra(Some(&plain)).unwrap();
         assert_eq!(e.auth.oauth2_grant, OAuth2Grant::AuthorizationCode);
         assert!(e.auth.oauth2_disable_pkce);
+    }
+
+    #[test]
+    fn postman_graphql_keeps_variables() {
+        let json = r#"{
+            "info": { "name": "G", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+            "item": [{
+                "name": "user",
+                "request": {
+                    "method": "POST",
+                    "url": "https://api.test/graphql",
+                    "body": {
+                        "mode": "graphql",
+                        "graphql": { "query": "query U($id: ID!) { user(id: $id) { name } }", "variables": "{\"id\": 7}" }
+                    }
+                }
+            }]
+        }"#;
+        let result = import_postman_json(json).unwrap();
+        let req = result.workspaces[0].all_requests()[0].clone();
+        assert_eq!(req.body_type, HttpBodyType::GraphQL);
+        assert!(req.graphql.query.contains("user(id: $id)"));
+        let vars: serde_json::Value = serde_json::from_str(&req.graphql.variables).unwrap();
+        assert_eq!(vars["id"], 7);
+        // Body terkirim sekali bungkus.
+        let body: serde_json::Value =
+            serde_json::from_str(&req.graphql.to_json_body().unwrap()).unwrap();
+        assert_eq!(body["variables"]["id"], 7);
+    }
+
+    #[test]
+    fn graphql_legacy_request_migrates_on_open() {
+        let saved = SavedRequest {
+            body_type: HttpBodyType::GraphQL,
+            body_text: r#"{"query":"{ a }","variables":{"x":1}}"#.into(),
+            ..Default::default()
+        };
+        let mut state = HttpClientState::default();
+        apply_saved_request(&saved, &mut state);
+        assert_eq!(state.graphql.query, "{ a }");
+        // body_text tidak diubah supaya versi lama tetap bisa membaca.
+        assert_eq!(state.body_text, saved.body_text);
+        // Request kosong tidak menulis field graphql.
+        let json = serde_json::to_string(&SavedRequest::default()).unwrap();
+        assert!(!json.contains("graphql"));
     }
 
     #[test]

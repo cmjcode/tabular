@@ -432,6 +432,10 @@ fn pack_request_details(
     if !req.examples.is_empty() {
         body_data["examples"] = serde_json::json!(req.examples);
     }
+    // Body GraphQL ikut blob body; tidak ditulis bila kosong (blob lama tetap).
+    if !req.graphql.is_empty() {
+        body_data["graphql"] = serde_json::json!(req.graphql);
+    }
     let auth_data = serde_json::json!({
         "auth_type": req.auth_type,
         "bearer_token": req.bearer_token,
@@ -475,6 +479,7 @@ fn unpack_remote_request_with(
     let mut req = SavedRequest {
         body_file: None,
         form_files: Vec::new(),
+        graphql: Default::default(),
         id: remote.id.clone(),
         workspace_id: String::new(),
         folder_id: None,
@@ -541,6 +546,12 @@ fn unpack_remote_request_with(
         // `RequestScript::from_sync_value`).
         if let Some(sc) = val.get("script") {
             req.script = crate::http_script::RequestScript::from_sync_value(sc);
+        }
+        if let Some(g) = val.get("graphql") {
+            match serde_json::from_value(g.clone()) {
+                Ok(g) => req.graphql = g,
+                Err(e) => log::warn!("[SYNC] ignoring unreadable GraphQL body: {e}"),
+            }
         }
         if let Some(ex) = val.get("examples") {
             match serde_json::from_value(ex.clone()) {

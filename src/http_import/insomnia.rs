@@ -139,6 +139,8 @@ impl Conv {
             }
         } else if mime == "application/graphql" {
             req.body_type = HttpBodyType::GraphQL;
+            // Insomnia menyimpan `{"query", "variables"}` sebagai teks.
+            req.graphql = crate::graphql::GraphqlBody::from_legacy_body_text(&text);
             req.body_text = text;
         } else if mime.contains("xml") {
             req.body_type = HttpBodyType::Xml;
