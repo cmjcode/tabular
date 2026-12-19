@@ -2,6 +2,22 @@
 
 ## 1.18.0
 
+### SSH file browser
+
+- **Browse Files over SSH** from a connection's right-click menu in the sidebar,
+  or Tools > Browse Files over SSH…, opens a Files window on the connection's
+  SSH host with the same host, port, user, key or password, jump host and
+  host-key setting as its SSH tunnel. Nothing to enter again.
+- Go up, home, type a path, or click the breadcrumbs. Double-click a folder to
+  open it and a file to open it in the File Viewer. Right-click for Download…,
+  Rename… and Delete…; upload with the toolbar button or by dropping files on
+  the window. Every upload, rename and delete asks first, and Production
+  connections show a red banner.
+- **Save back**: after you save an opened file, Tabular asks whether to upload
+  it, and refuses when the file changed on the server since you opened it.
+- **Open SSH Terminal** starts an `ssh` session to the same host in the
+  terminal panel.
+
 ### OAuth 2.0 sign-in, JWT keys and Copy as Code
 
 - **OAuth 2.0 Authorization Code (PKCE)**: sign in with your browser from the

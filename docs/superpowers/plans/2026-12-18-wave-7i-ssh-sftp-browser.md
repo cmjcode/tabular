@@ -114,3 +114,5 @@ Remote tail in the Log Viewer (7F), port-forward manager UI, SCP fallback for ho
 - Task 2: complete (commits b601cf45..b601cf45; build and tests deferred)
 - Task 3: complete (commits afd57242..afd57242; build and tests deferred)
 - Task 6: complete (commits 085115bc..085115bc; build and tests deferred) — done before Tasks 4-5 so the Files window could call `terminal_ui::open_launch`
+- Task 4: complete (commits 43cdff30..43cdff30; build and tests deferred)
+- Task 5: complete (commits 43cdff30..43cdff30, same commit as Task 4 — save back lives in `sftp_ui.rs`; build and tests deferred)

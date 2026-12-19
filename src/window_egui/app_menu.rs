@@ -188,6 +188,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Decrypt Exported File…", "Data: Decrypt Exported File", None),
         Item("Dev Toolbox", "Tools: Dev Toolbox", None),
         Item("New Terminal", "Tools: New Terminal", None),
+        Item("Browse Files over SSH…", "Tools: Browse Files over SSH", None),
         Separator,
         Item("Git: Fetch", "Git: Fetch", None),
         Item("Git: Pull", "Git: Pull", None),
@@ -460,6 +461,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Tools: New Terminal",
         "Open a new terminal in the project's repository folder",
+    ),
+    (
+        "Tools: Browse Files over SSH",
+        "Browse, download, upload and edit files on the SSH host of the active connection",
     ),
     (
         "History: Harness History",
@@ -1219,6 +1224,12 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "View: Toggle Terminal" => super::terminal_ui::toggle(t),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         "Tools: New Terminal" => super::terminal_ui::new_session(t),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        "Tools: Browse Files over SSH" => super::sftp_ui::open_for_active(t),
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        "Tools: Browse Files over SSH" => t
+            .toasts
+            .info("Browsing files over SSH is available in the desktop app"),
         #[cfg(any(target_os = "ios", target_os = "android"))]
         "View: Toggle Terminal" | "Tools: New Terminal" => t
             .toasts
@@ -1564,6 +1575,7 @@ mod tests {
         "File: Open Log File...",
         "File: Open as Log",
         "Diagram: Data Dictionary…",
+        "Tools: Browse Files over SSH",
     ];
 
     #[test]

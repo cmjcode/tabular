@@ -311,3 +311,30 @@ Terminal opens another session.
 
 The panel height is remembered; sessions are not restored after a restart.
 The terminal is not available in the mobile apps.
+
+## SSH File Browser
+
+Right-click a connection that has SSH settings and choose **Browse Files over
+SSH** (or Tools > Browse Files over SSH… for the active connection). The Files
+window uses the connection's SSH host, port, user, key or password, jump host
+and host-key setting, exactly like its SSH tunnel; it needs `sftp` on your
+computer, and `sshpass` for password sign-in.
+
+- The window starts in your home folder. Use the up and home buttons, the
+  breadcrumbs, or type an absolute path (`~` means home) and press Enter.
+- Double-click a folder to open it, or a file to open a copy in the File
+  Viewer. Right-click a file for **Download…**, **Rename…** and **Delete…**
+  (Delete removes files and empty folders).
+- Upload with the upload button or by dropping files on the window. Uploads,
+  renames and deletes always ask first; on a Production connection the window
+  shows a red banner.
+- After you save an opened file (Cmd+S), Tabular asks **Upload changes?**. The
+  upload is refused when the file's size or modification time on the server
+  changed since you opened it; open it again to get the new version. Copies are
+  kept in `sftp_cache` in the Tabular data folder.
+- **Open SSH Terminal** (terminal button) starts an `ssh` session to the same
+  host in the terminal panel; Restart reconnects.
+
+Passwords are passed to `sshpass` through its environment only, never on the
+command line or in logs. The SSH file browser is not available in the mobile
+apps.

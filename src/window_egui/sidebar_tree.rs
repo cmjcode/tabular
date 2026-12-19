@@ -2061,6 +2061,30 @@ impl super::Tabular {
             .collect();
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::new(ENV_SNAPSHOT_ID), env_snapshot));
+        // Wave 7I: koneksi dengan host SSH mendapat "Browse Files over SSH".
+        let ssh_snapshot: std::collections::HashSet<i64> = self
+            .connections
+            .iter()
+            .filter(|c| crate::sftp::args::has_ssh_settings(c))
+            .filter_map(|c| c.id)
+            .collect();
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new(SSH_FILES_SNAPSHOT_ID), ssh_snapshot));
+        let ssh_files_request: Option<i64> = ui
+            .ctx()
+            .data(|d| d.get_temp(egui::Id::new(SSH_FILES_REQUEST_ID)));
+        if let Some(conn_id) = ssh_files_request {
+            ui.ctx()
+                .data_mut(|d| d.remove_temp::<i64>(egui::Id::new(SSH_FILES_REQUEST_ID)));
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            crate::window_egui::sftp_ui::open(self, conn_id);
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            {
+                let _ = conn_id;
+                self.toasts
+                    .info("Browsing files over SSH is available in the desktop app");
+            }
+        }
 
         // Tangani permintaan buka Table Group dialog dari menu konteks
         let table_group_req: Option<(i64, String)> = ui
@@ -2931,6 +2955,7 @@ impl super::Tabular {
                         }
                         // M10: tandai environment koneksi (warna tab/toolbar).
                         if let Some(conn_id) = node.connection_id {
+                            render_ssh_files_item(ui, conn_id);
                             render_environment_menu(ui, conn_id);
                             render_safety_menu(ui, conn_id);
                         }
@@ -4939,6 +4964,29 @@ const ENV_REQUEST_ID: &str = "conn_set_environment";
 const ENV_SNAPSHOT_ID: &str = "conn_environment_snapshot";
 const SAFETY_REQUEST_ID: &str = "conn_set_safety_mode";
 const SAFETY_SNAPSHOT_ID: &str = "conn_safety_snapshot";
+const SSH_FILES_REQUEST_ID: &str = "conn_browse_files_ssh";
+const SSH_FILES_SNAPSHOT_ID: &str = "conn_ssh_files_snapshot";
+
+/// Item "Browse Files over SSH" untuk koneksi yang punya host SSH; aksinya
+/// dijalankan di frame yang sama lewat data temp egui (seperti Environment).
+fn render_ssh_files_item(ui: &mut egui::Ui, conn_id: i64) {
+    let has_ssh = ui.ctx().data(|d| {
+        d.get_temp::<std::collections::HashSet<i64>>(egui::Id::new(SSH_FILES_SNAPSHOT_ID))
+            .is_some_and(|s| s.contains(&conn_id))
+    });
+    if has_ssh
+        && ui
+            .button(format!(
+                "{} Browse Files over SSH",
+                egui_icons::icons::ICON_FOLDER_OPEN.codepoint
+            ))
+            .clicked()
+    {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new(SSH_FILES_REQUEST_ID), conn_id));
+        ui.close();
+    }
+}
 
 /// Submenu "Safety" di menu konteks koneksi: Standard / Confirm all writes /
 /// Read-only, atau kembali ke default (Production = Confirm all writes).
