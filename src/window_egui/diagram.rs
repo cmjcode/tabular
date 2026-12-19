@@ -290,6 +290,7 @@ impl super::Tabular {
                 }
             }
             DiagramAction::Save => self.save_diagram_with_defaults(conn_id, db_name, state),
+            DiagramAction::ExportImage(format) => self.start_diagram_image_export(state, format),
             DiagramAction::Info(msg) => self.toasts.success(msg),
             DiagramAction::Notice(msg) => self.toasts.info(msg),
             DiagramAction::Error(msg) => self.toasts.error(msg),

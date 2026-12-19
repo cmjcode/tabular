@@ -171,6 +171,9 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Show Keys Only", "Diagram: Show Keys Only", None),
         Item("Show All Columns", "Diagram: Show All Columns", None),
         Item("Minimap", "Diagram: Minimap", None),
+        Separator,
+        Item("Export as PNG…", "Diagram: Export as PNG…", None),
+        Item("Export as PDF…", "Diagram: Export as PDF…", None),
     ]),
     ("Tools", &[
         Item("Plugins…", "Plugins: Open Plugins Manager", None),
@@ -392,6 +395,14 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Diagram: Minimap",
         "Show or hide the overview map in the corner of the diagram (M)",
+    ),
+    (
+        "Diagram: Export as PNG…",
+        "Save the diagram as a PNG image (scaled down to fit 8192 px when very large)",
+    ),
+    (
+        "Diagram: Export as PDF…",
+        "Save the diagram as a one-page PDF on a light background",
     ),
     (
         "Tools: Agent Access",
@@ -1513,6 +1524,8 @@ mod tests {
         "Diagram: Minimap",
         "Query: Stop Fetching",
         "Git: Cancel Network Operation",
+        "Diagram: Export as PNG…",
+        "Diagram: Export as PDF…",
     ];
 
     #[test]

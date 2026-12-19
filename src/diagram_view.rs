@@ -62,6 +62,13 @@ const TOOLBAR_PADDING: f32 = 2.0;
 /// Opacity latar belakang floating toolbar diagram (60%).
 const TOOLBAR_OPACITY: f32 = 0.60;
 
+/// Format gambar ekspor diagram (bukan `ImageFormat`, bentrok dengan `image`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagramImageFormat {
+    Png,
+    Pdf,
+}
+
 /// Aksi dari toolbar diagram yang butuh state aplikasi (toast, vault, database).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiagramAction {
@@ -109,6 +116,8 @@ pub enum DiagramAction {
         card_ids: Vec<String>,
         force: bool,
     },
+    /// Ekspor PNG/PDF: aplikasi memilih path lalu render dan tulis di latar.
+    ExportImage(DiagramImageFormat),
     Info(String),
     /// Pemberitahuan netral (toast info, bukan sukses), mis. "Nothing to undo".
     Notice(String),
@@ -4402,6 +4411,26 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                             action = Some(DiagramAction::Info(
                                 "SVG copied to clipboard".to_string(),
                             ));
+                        }
+                        if ui
+                            .button(format!(
+                                "{} PNG image (.png)…",
+                                egui_icons::icons::ICON_IMAGE.codepoint
+                            ))
+                            .clicked()
+                        {
+                            ui.close();
+                            action = Some(DiagramAction::ExportImage(DiagramImageFormat::Png));
+                        }
+                        if ui
+                            .button(format!(
+                                "{} PDF document (.pdf)…",
+                                egui_icons::icons::ICON_PICTURE_AS_PDF.codepoint
+                            ))
+                            .clicked()
+                        {
+                            ui.close();
+                            action = Some(DiagramAction::ExportImage(DiagramImageFormat::Pdf));
                         }
                         if ui.button("Mermaid erDiagram (.mmd / .md)…").clicked() {
                             ui.close();

@@ -33,6 +33,7 @@ pub mod diagnostics_ui;
 pub mod diagram;
 pub(crate) mod diagram_command_route;
 pub mod diagram_db_sync;
+pub(crate) mod diagram_file_jobs;
 pub mod diagram_flow_jobs;
 pub(crate) mod diagram_merge_dialog;
 pub mod editor_info_card;

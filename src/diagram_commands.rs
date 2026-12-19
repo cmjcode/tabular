@@ -9,7 +9,7 @@
 
 use crate::diagram_layout::LayoutDirection;
 use crate::diagram_selection::{Align, Axis};
-use crate::diagram_view::DiagramAction;
+use crate::diagram_view::{DiagramAction, DiagramImageFormat};
 use crate::models::structs::DiagramState;
 use eframe::egui;
 
@@ -39,6 +39,8 @@ pub enum DiagramCommand {
     },
     /// Tampilkan/sembunyikan minimap.
     ToggleMinimap,
+    /// Ekspor diagram sebagai PNG atau PDF (aplikasi memilih berkas).
+    ExportImage(DiagramImageFormat),
 }
 
 /// Jarak minimum antar tabel saat align memisahkan yang bertumpuk (sama dengan
@@ -145,6 +147,13 @@ pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, view_size: egui::Vec
             state.save_requested = true;
             Applied::Done
         }
+        DiagramCommand::ExportImage(format) => {
+            if state.nodes.is_empty() {
+                Applied::NotApplicable("No tables to export")
+            } else {
+                Applied::App(DiagramAction::ExportImage(format))
+            }
+        }
         DiagramCommand::AutoArrange => {
             if state.nodes.is_empty() {
                 Applied::NotApplicable("No tables to arrange")
@@ -241,6 +250,8 @@ pub fn from_palette_key(key: &str) -> Option<DiagramCommand> {
         "Diagram: Show Keys Only" => Some(DiagramCommand::ColumnView { keys_only: true }),
         "Diagram: Show All Columns" => Some(DiagramCommand::ColumnView { keys_only: false }),
         "Diagram: Minimap" => Some(DiagramCommand::ToggleMinimap),
+        "Diagram: Export as PNG…" => Some(DiagramCommand::ExportImage(DiagramImageFormat::Png)),
+        "Diagram: Export as PDF…" => Some(DiagramCommand::ExportImage(DiagramImageFormat::Pdf)),
         _ => None,
     }
 }
@@ -661,6 +672,42 @@ mod tests {
         assert_eq!(
             from_palette_key("Diagram: Minimap"),
             Some(DiagramCommand::ToggleMinimap)
+        );
+    }
+
+    #[test]
+    fn export_image_command_returns_app_action() {
+        let size = egui::vec2(800.0, 600.0);
+        let mut empty = DiagramState::default();
+        assert_eq!(
+            apply(
+                &mut empty,
+                DiagramCommand::ExportImage(DiagramImageFormat::Png),
+                size
+            ),
+            Applied::NotApplicable("No tables to export")
+        );
+        let mut state = DiagramState::default();
+        state.nodes.push(DiagramNode {
+            id: "a".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            apply(
+                &mut state,
+                DiagramCommand::ExportImage(DiagramImageFormat::Pdf),
+                size
+            ),
+            Applied::App(DiagramAction::ExportImage(DiagramImageFormat::Pdf))
+        );
+        assert!(!state.save_requested, "export does not change the diagram");
+        assert_eq!(
+            from_palette_key("Diagram: Export as PNG…"),
+            Some(DiagramCommand::ExportImage(DiagramImageFormat::Png))
+        );
+        assert_eq!(
+            from_palette_key("Diagram: Export as PDF…"),
+            Some(DiagramCommand::ExportImage(DiagramImageFormat::Pdf))
         );
     }
 
