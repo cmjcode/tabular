@@ -81,6 +81,10 @@ struct State {
     accepting: Option<(String, String)>,
     export_job: Option<Slot<Result<PathBuf, String>>>,
     last_export: Option<PathBuf>,
+    /// Teks jam jadwal yang sedang diketik (HH:MM).
+    schedule_time: String,
+    /// Fokus ke baris jadwal pada frame berikutnya (menu Audit Schedule…).
+    focus_schedule: bool,
 }
 
 impl Default for State {
@@ -112,6 +116,8 @@ impl Default for State {
             accepting: None,
             export_job: None,
             last_export: None,
+            schedule_time: crate::data_checks::CheckSchedule::default().daily_at,
+            focus_schedule: false,
         }
     }
 }
@@ -464,6 +470,20 @@ pub fn open_for_active_project(t: &mut Tabular, ctx: &egui::Context) {
     open_for_project(t, ctx, &id);
 }
 
+/// Menu Project > Audit Schedule…: buka tab audit project aktif dengan
+/// baris jadwal difokuskan.
+pub fn open_schedule_for_active_project(t: &mut Tabular, ctx: &egui::Context) {
+    open_for_active_project(t, ctx);
+    let Some(id) = super::project_ui::active(t).map(|p| p.id.clone()) else {
+        return;
+    };
+    let mut st = load(ctx, &id);
+    if st.project_id.is_some() {
+        st.focus_schedule = true;
+        store_state(ctx, st);
+    }
+}
+
 /// Buka tab Security Audit untuk `project_id` (dipakai juga pemulihan sesi).
 /// `false` bila project itu tidak ada.
 pub fn open_for_project(t: &mut Tabular, ctx: &egui::Context, project_id: &str) -> bool {
@@ -507,6 +527,7 @@ enum Action {
     Cancel,
     ProductionAnswer(bool),
     SetUseAi(bool),
+    SetSchedule(crate::data_checks::CheckSchedule),
     Accept(String, String),
     Reopen(String),
     // Tombol ekspor tidak dirender di iOS (tidak ada dialog simpan file).
@@ -549,6 +570,9 @@ fn collect_jobs(t: &mut Tabular, st: &mut State) {
             {
                 st.env = Some(env.clone());
             }
+        }
+        if let Some(s) = &data.settings.schedule {
+            st.schedule_time = s.daily_at.clone();
         }
         st.data = data;
         st.loaded = true;
@@ -849,6 +873,89 @@ fn hint(ui: &mut egui::Ui, text: &str) {
     );
 }
 
+/// Jam jadwal: `H:MM` atau `HH:MM`, dinormalkan ke `HH:MM`.
+pub(crate) fn validate_daily_at(s: &str) -> Result<String, &'static str> {
+    crate::data_checks::parse_hhmm(s)
+        .map(|m| format!("{:02}:{:02}", m / 60, m % 60))
+        .ok_or("Use HH:MM, for example 06:00")
+}
+
+/// Baris jadwal harian: jam, aktif, environment. Disimpan saat jam selesai
+/// diketik, kotak centang berubah, atau environment dipilih.
+fn schedule_row(
+    ui: &mut egui::Ui,
+    st: &mut State,
+    project: &crate::project::Project,
+    actions: &mut Vec<Action>,
+) {
+    let saved = st.data.settings.schedule.clone().unwrap_or_default();
+    let mut enabled = saved.enabled;
+    let mut env = saved.environment.clone();
+    let mut changed = false;
+    let muted = style::theme_muted_text(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(ic::ICON_SCHEDULE.codepoint).color(muted));
+        ui.label(egui::RichText::new("Run daily at").strong());
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut st.schedule_time)
+                .hint_text("06:00")
+                .desired_width(52.0),
+        );
+        if std::mem::take(&mut st.focus_schedule) {
+            field.request_focus();
+            field.scroll_to_me(Some(egui::Align::Center));
+        }
+        if field.lost_focus() {
+            changed = true;
+        }
+        if ui.checkbox(&mut enabled, "Enabled").changed() {
+            changed = true;
+        }
+    });
+    let invalid = validate_daily_at(&st.schedule_time).err();
+    if let Some(e) = invalid {
+        ui.label(
+            egui::RichText::new(e)
+                .size(style::tokens::TEXT_CAPTION)
+                .color(style::tone_color(ui.ctx(), style::Tone::Warning)),
+        );
+    }
+    ui.add_space(4.0);
+    const SAME: &str = "Same as Audit setup";
+    egui::ComboBox::from_id_salt("security_audit_schedule_env")
+        .width(ui.available_width() - 8.0)
+        .selected_text(env.clone().unwrap_or_else(|| SAME.to_string()))
+        .show_ui(ui, |ui| {
+            changed |= ui.selectable_value(&mut env, None, SAME).changed();
+            for e in &project.environments {
+                changed |= ui
+                    .selectable_value(&mut env, Some(e.name.clone()), &e.name)
+                    .changed();
+            }
+        });
+    ui.add_space(4.0);
+    hint(
+        ui,
+        "Rules only, no AI. Runs while Tabular is open; use the tabular audit command from cron when it is closed.",
+    );
+    if !changed {
+        return;
+    }
+    // Jam tidak valid: tidak disimpan, pesan di atas tetap tampil.
+    let Ok(daily_at) = validate_daily_at(&st.schedule_time) else {
+        return;
+    };
+    st.schedule_time = daily_at.clone();
+    let next = crate::data_checks::CheckSchedule {
+        enabled,
+        daily_at,
+        environment: env,
+    };
+    if st.data.settings.schedule.as_ref() != Some(&next) {
+        actions.push(Action::SetSchedule(next));
+    }
+}
+
 /// Kolom kiri: environment, scope, repository, AI.
 fn setup_panel(
     ui: &mut egui::Ui,
@@ -1015,6 +1122,10 @@ fn setup_panel(
                     ui.indent("sa_ai_reason", |ui| hint(ui, reason));
                 }
             }
+            ui.add_space(12.0);
+
+            section_label(ui, "SCHEDULE");
+            schedule_row(ui, st, project, actions);
         });
         ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {
@@ -1703,6 +1814,12 @@ fn apply(t: &mut Tabular, st: &mut State, project: &crate::project::Project, a: 
             next.use_ai = v;
             save_settings(t, st, next);
         }
+        Action::SetSchedule(schedule) => {
+            let mut next = st.data.settings.clone();
+            next.project_id = project.id.clone();
+            next.schedule = Some(schedule);
+            save_settings(t, st, next);
+        }
         Action::Accept(fp, reason) => {
             if fp.is_empty() {
                 st.accepting = None;
@@ -1997,6 +2114,15 @@ fn start_run(t: &mut Tabular, st: &mut State, project: &crate::project::Project,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validate_daily_at_normalises_and_rejects() {
+        assert_eq!(validate_daily_at("6:00"), Ok("06:00".to_string()));
+        assert_eq!(validate_daily_at(" 18:30 "), Ok("18:30".to_string()));
+        assert!(validate_daily_at("24:00").is_err());
+        assert!(validate_daily_at("12:60").is_err());
+        assert_eq!(validate_daily_at("ab"), Err("Use HH:MM, for example 06:00"));
+    }
     use crate::security_audit::model::{Category, FindingSource, fingerprint};
 
     fn f(check: &str, scope: Scope, sev: Severity, target: &str, source: FindingSource) -> Finding {

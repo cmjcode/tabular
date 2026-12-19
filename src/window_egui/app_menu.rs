@@ -147,6 +147,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Data Health", "Project: Data Health", None),
         Item("Security Audit", "Project: Security Audit", None),
         Item("Active API Tests…", "Project: Active API Tests", None),
+        Item("Audit Schedule…", "Project: Security Audit Schedule", None),
         Item("API Documentation…", "Project: API Documentation", None),
         Item("Migrations", "Project: Migrations", None),
         Item("Run Test Suite", "Tests: Run Suite", None),
@@ -379,6 +380,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Project: Active API Tests",
         "Allow and run active security tests (two accounts, rate limits, injection) on a non-Production environment",
+    ),
+    (
+        "Project: Security Audit Schedule",
+        "Run the Security Audit of the active project every day, rules only",
     ),
     (
         "Project: API Documentation",
@@ -1262,6 +1267,11 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                 super::security_audit_ui::open_for_active_project(t, &ctx);
             }
         }
+        "Project: Security Audit Schedule" => {
+            if let Some(ctx) = t.egui_ctx.clone() {
+                super::security_audit_ui::open_schedule_for_active_project(t, &ctx);
+            }
+        }
         "Project: Set Up from Git Folder" => {
             super::repo_setup_jobs::pick_and_start(t);
         }
@@ -1912,6 +1922,7 @@ mod tests {
         "Editor: Next Bookmark",
         "Editor: Previous Bookmark",
         "Editor: Go to Bookmark...",
+        "Project: Security Audit Schedule",
         "HTTP: Compare Last Two Responses",
         "HTTP: Get OAuth 2.0 Token",
         "HTTP: Fetch GraphQL Schema",
