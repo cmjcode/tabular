@@ -21,6 +21,10 @@ OPTIONS:
                                severity: info, low, medium, high, critical (default: high)
   --report <file>              write a report; format from the extension
                                (.pdf, .md, .json, otherwise HTML); repeatable
+  --osv                        check dependencies against OSV.dev (sends only package
+                               names, versions and ecosystems; answers are cached 7 days)
+  --osv-db <path>              check dependencies against a local OSV database: a folder
+                               of OSV JSON files or an ecosystem all.zip
 
 Every check is read-only: database catalogs are read with SELECT statements, only the
 saved GET and HEAD requests are sent, and the project's local repository folders are
@@ -35,6 +39,8 @@ pub struct AuditArgs {
     pub allow_production: bool,
     pub fail_on: Severity,
     pub reports: Vec<String>,
+    /// `--osv` / `--osv-db`.
+    pub osv: crate::security_audit::osv::OsvChoice,
 }
 
 fn value(rest: &[String], i: &mut usize, name: &str) -> Result<String, String> {
@@ -54,7 +60,10 @@ pub fn parse_args(rest: &[String]) -> Result<AuditArgs, String> {
         allow_production: false,
         fail_on: Severity::High,
         reports: Vec::new(),
+        osv: crate::security_audit::osv::OsvChoice::Off,
     };
+    let mut osv_online = false;
+    let mut osv_db: Option<String> = None;
     let mut i = 0;
     while i < rest.len() {
         match rest[i].as_str() {
@@ -83,6 +92,8 @@ pub fn parse_args(rest: &[String]) -> Result<AuditArgs, String> {
                 })?;
             }
             "--report" => args.reports.push(value(rest, &mut i, "--report")?),
+            "--osv" => osv_online = true,
+            "--osv-db" => osv_db = Some(value(rest, &mut i, "--osv-db")?),
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown option {flag}\n\n{USAGE}"));
             }
@@ -98,6 +109,14 @@ pub fn parse_args(rest: &[String]) -> Result<AuditArgs, String> {
         i += 1;
     }
     args.project = project.ok_or_else(|| format!("name the project to audit\n\n{USAGE}"))?;
+    args.osv = match (osv_online, osv_db) {
+        (true, Some(_)) => {
+            return Err(format!("use either --osv or --osv-db, not both\n\n{USAGE}"));
+        }
+        (true, None) => crate::security_audit::osv::OsvChoice::Online,
+        (false, Some(p)) => crate::security_audit::osv::OsvChoice::Offline(p.into()),
+        (false, None) => crate::security_audit::osv::OsvChoice::Off,
+    };
     Ok(args)
 }
 
@@ -161,6 +180,7 @@ pub fn run(rest: &[String]) -> Result<(), String> {
         extra_skipped: repo_skips,
         previous: None,
         changed_code_only: false,
+        osv: args.osv.clone(),
     };
     let cancel = AtomicBool::new(false);
     let run = run_and_save(
@@ -279,6 +299,23 @@ mod tests {
             source,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn osv_flags_parse() {
+        use crate::security_audit::osv::OsvChoice;
+        assert_eq!(parse_args(&s(&["shop"])).unwrap().osv, OsvChoice::Off);
+        assert_eq!(
+            parse_args(&s(&["shop", "--osv"])).unwrap().osv,
+            OsvChoice::Online
+        );
+        assert_eq!(
+            parse_args(&s(&["shop", "--osv-db", "x"])).unwrap().osv,
+            OsvChoice::Offline("x".into())
+        );
+        let err = parse_args(&s(&["shop", "--osv", "--osv-db", "x"])).unwrap_err();
+        assert!(err.contains("not both"), "{err}");
+        assert!(parse_args(&s(&["shop", "--osv-db"])).is_err());
     }
 
     #[test]

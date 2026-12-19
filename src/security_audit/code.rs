@@ -655,6 +655,13 @@ pub const CODE_CHECKS: &[CheckInfo] = &[
         "Verify the JWT signature with a fixed algorithm list and keep expiry checks on.",
     ),
     c(
+        "CODE-DEP-001",
+        "Dependency with a known vulnerability",
+        Category::Dependencies,
+        "OWASP A06:2021 Vulnerable and Outdated Components; CWE-1395",
+        "Upgrade to a fixed version (listed in the evidence) or replace the package; if the vulnerable code path is not used, accept the finding with a reason.",
+    ),
+    c(
         "CODE-GOV-001",
         "Dependency manifest without a lockfile",
         Category::Governance,
@@ -759,6 +766,87 @@ fn manifests_without_lock(tracked: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// Kalimat satu kerentanan untuk bukti CODE-DEP-001.
+fn vuln_line(v: &super::osv::Vuln) -> String {
+    let cve = v.aliases.iter().find(|a| a.starts_with("CVE-"));
+    let id = match cve {
+        Some(c) if c != &v.id => format!("{}/{c}", v.id),
+        _ => v.id.clone(),
+    };
+    let summary: String = v.summary.chars().take(120).collect();
+    let mut s = format!("{id} ({}): {summary}", v.severity.label());
+    if !v.fixed.is_empty() {
+        s.push_str(&format!("; fixed in {}", v.fixed.join(", ")));
+    }
+    s
+}
+
+/// CODE-DEP-001: satu temuan per paket rentan, severity = kerentanan
+/// tertinggi. Paket yang tidak bisa dicek masuk "Not checked".
+pub fn check_dependencies(
+    repo: &str,
+    pkgs: &[super::deps::Package],
+    ans: &super::osv::OsvAnswer,
+) -> (Vec<Finding>, Vec<Skipped>) {
+    let i = info("CODE-DEP-001");
+    let mut by_pkg: std::collections::BTreeMap<usize, Vec<&super::osv::Vuln>> = Default::default();
+    for (idx, v) in &ans.found {
+        let list = by_pkg.entry(*idx).or_default();
+        if !list.iter().any(|x| x.id == v.id) {
+            list.push(v);
+        }
+    }
+    let mut out = Vec::new();
+    let mut skipped = Vec::new();
+    let total = by_pkg.len();
+    for (idx, mut vulns) in by_pkg {
+        let Some(p) = pkgs.get(idx) else { continue };
+        if out.len() >= MAX_HITS_PER_CHECK {
+            break;
+        }
+        vulns.sort_by(|a, b| b.severity.cmp(&a.severity).then_with(|| a.id.cmp(&b.id)));
+        let severity = vulns
+            .first()
+            .map(|v| v.severity)
+            .unwrap_or(Severity::Medium);
+        let mut evidence: Vec<String> = vulns.iter().take(5).map(|v| vuln_line(v)).collect();
+        if vulns.len() > 5 {
+            evidence.push(format!("and {} more", vulns.len() - 5));
+        }
+        let key = format!("{}@{}", p.name, p.version);
+        out.push(Finding {
+            check: i.id.to_string(),
+            fingerprint: code_fingerprint(i.id, repo, &p.lockfile, &key, 0),
+            scope: Scope::Code,
+            category: i.category,
+            severity,
+            title: i.title.to_string(),
+            target: format!("{repo} / {} # {key}", p.lockfile),
+            evidence: format!("{} {key}: {}", p.ecosystem.osv_name(), evidence.join(" | ")),
+            advice: i.advice.to_string(),
+            reference: i.reference.to_string(),
+            source: FindingSource::Rule,
+            ai: None,
+        });
+    }
+    if total > MAX_HITS_PER_CHECK {
+        skipped.push(Skipped {
+            check: i.id.to_string(),
+            target: repo.to_string(),
+            reason: format!("{} more matches are not listed", total - MAX_HITS_PER_CHECK),
+        });
+    }
+    if !ans.unchecked.is_empty() {
+        let note = ans.note.as_deref().unwrap_or("not checked");
+        skipped.push(Skipped {
+            check: i.id.to_string(),
+            target: repo.to_string(),
+            reason: format!("{note}: {} packages not checked", ans.unchecked.len()),
+        });
+    }
+    (out, skipped)
 }
 
 pub fn check_code(facts: &CodeFacts, hits: &[CodeHit]) -> (Vec<Finding>, Vec<Skipped>) {
@@ -1201,7 +1289,7 @@ mod tests {
         for c in CODE_CHECKS {
             assert!(seen.insert(c.id), "duplicate {}", c.id);
         }
-        assert_eq!(CODE_CHECKS.len(), 11);
+        assert_eq!(CODE_CHECKS.len(), 12);
         let text = "password = \"s3cret-Pa55w0rd\"\nq = \"SELECT * FROM t WHERE a = \" + b\nrequests.get(u, verify=False)\n";
         let mut f = facts("r");
         f.tracked = Some(vec![".env".into(), "package.json".into()]);

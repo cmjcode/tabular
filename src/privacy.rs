@@ -20,16 +20,19 @@ pub enum NetCategory {
     Ai,
     MapTiles,
     Handoff,
+    /// Pencarian kerentanan dependensi di OSV.dev (Security Audit, opt-in).
+    Osv,
 }
 
 impl NetCategory {
-    pub const ALL: [NetCategory; 6] = [
+    pub const ALL: [NetCategory; 7] = [
         NetCategory::UpdateCheck,
         NetCategory::UpdateDownload,
         NetCategory::CloudSync,
         NetCategory::Ai,
         NetCategory::MapTiles,
         NetCategory::Handoff,
+        NetCategory::Osv,
     ];
 
     /// Kunci stabil untuk preferensi dan kebijakan terkelola.
@@ -41,6 +44,7 @@ impl NetCategory {
             NetCategory::Ai => "ai",
             NetCategory::MapTiles => "map_tiles",
             NetCategory::Handoff => "handoff",
+            NetCategory::Osv => "osv",
         }
     }
 
@@ -52,6 +56,7 @@ impl NetCategory {
             NetCategory::Ai => "AI Assistant (API)",
             NetCategory::MapTiles => "Map tiles",
             NetCategory::Handoff => "Handoff",
+            NetCategory::Osv => "Dependency vulnerability lookup",
         }
     }
 
@@ -75,6 +80,9 @@ impl NetCategory {
             NetCategory::Handoff => {
                 "Shares the active connection name and query with your other Apple devices through Handoff (iCloud account, Bluetooth)."
             }
+            NetCategory::Osv => {
+                "Security Audit asks OSV.dev about known vulnerabilities, only when you turn on the online dependency check. Sends package names, versions and ecosystems; nothing else."
+            }
         }
     }
 
@@ -97,6 +105,7 @@ impl NetCategory {
             ],
             NetCategory::MapTiles => &["tile.openstreetmap.org"],
             NetCategory::Handoff => &["Apple Handoff (local devices)"],
+            NetCategory::Osv => &["api.osv.dev"],
         }
     }
 

@@ -110,6 +110,12 @@ pub(crate) const SETTINGS: &[SettingEntry] = &[
     e(
         PrefTab::Privacy,
         "Outbound connections",
+        "Dependency vulnerability lookup",
+        "network osv security audit",
+    ),
+    e(
+        PrefTab::Privacy,
+        "Outbound connections",
         "Handoff",
         "network",
     ),

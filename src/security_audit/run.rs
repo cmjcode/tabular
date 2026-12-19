@@ -40,6 +40,8 @@ pub struct AuditRequest {
     pub previous: Option<AuditRun>,
     /// AI hanya membaca file yang berubah sejak tinjauan AI sebelumnya.
     pub changed_code_only: bool,
+    /// Sumber kerentanan dependensi (OSV). MCP selalu `Off`.
+    pub osv: super::osv::OsvChoice,
 }
 
 pub struct AuditDeps<'a> {
@@ -56,6 +58,46 @@ pub struct AuditDeps<'a> {
     /// File yang berubah antara commit dan HEAD; None = tidak diketahui
     /// (AI lalu membaca seluruh repository).
     pub changed_since: ChangedFn<'a>,
+    /// Sumber OSV; None = pencarian kerentanan dependensi mati.
+    pub osv: Option<&'a dyn super::osv::OsvSource>,
+}
+
+/// Alasan "Not checked" bila pencarian OSV mati.
+pub const OSV_OFF_REASON: &str = "dependency vulnerability lookup is off (use --osv or --osv-db, or turn it on in the audit setup)";
+
+/// Tahap dependensi untuk satu repository: lockfile → OSV → CODE-DEP-001.
+fn dependency_stage(
+    facts: &CodeFacts,
+    osv: Option<&dyn super::osv::OsvSource>,
+    run: &mut AuditRun,
+    cancel: &AtomicBool,
+) {
+    let Some(tracked) = &facts.tracked else {
+        run.skipped.push(Skipped {
+            check: "CODE-DEP-001".into(),
+            target: facts.repo.clone(),
+            reason: "not a git repository".into(),
+        });
+        return;
+    };
+    let Some(source) = osv else {
+        run.skipped.push(Skipped {
+            check: "CODE-DEP-001".into(),
+            target: facts.repo.clone(),
+            reason: OSV_OFF_REASON.into(),
+        });
+        return;
+    };
+    let (pkgs, skipped) = super::deps::collect(&facts.root, tracked);
+    run.skipped.extend(skipped);
+    run.osv_mode = Some(source.mode().to_string());
+    if pkgs.is_empty() {
+        return;
+    }
+    let ans = source.lookup(&pkgs, cancel);
+    let (found, skipped) = super::code::check_dependencies(&facts.repo, &pkgs, &ans);
+    run.findings.extend(found);
+    run.skipped.extend(skipped);
 }
 
 /// (root repository, commit dasar) -> file yang berubah sejak commit itu.
@@ -251,6 +293,7 @@ pub fn run_audit(
                 let (found, skipped) = check_code(&facts, &hits);
                 run.findings.extend(found);
                 run.skipped.extend(skipped);
+                dependency_stage(&facts, deps.osv, &mut run, cancel);
             }
             repos.push((facts, hits));
         }
@@ -494,6 +537,7 @@ pub fn run_and_save(
     let requests = |project: &crate::project::Project| {
         super::api::project_requests(project, &crate::http_collection::load_workspaces())
     };
+    let osv = super::osv::source_for(&req.osv);
     let deps = AuditDeps {
         db_facts: &db_facts,
         requests: &requests,
@@ -502,6 +546,7 @@ pub fn run_and_save(
         ai,
         ai_code,
         changed_since: &crate::repo_scan::changed_files,
+        osv: osv.as_deref(),
     };
     let run = run_audit(
         req,
@@ -641,6 +686,7 @@ mod tests {
             ai,
             ai_code,
             changed_since: &|_, _, _| None,
+            osv: None,
         };
         let stages = RefCell::new(Vec::new());
         let run = run_audit(
@@ -756,6 +802,7 @@ mod tests {
             ai: None,
             ai_code: Some(("Agent", ai)),
             changed_since: changed,
+            osv: None,
         };
         run_audit(req, &deps, &mut |_| {}, &AtomicBool::new(false))
     }
@@ -870,6 +917,7 @@ mod tests {
             ai: None,
             ai_code: Some(("Agent", &ai_code)),
             changed_since: &|_, _, _| None,
+            osv: None,
         };
         let events = RefCell::new(Vec::new());
         run_audit(
@@ -1205,6 +1253,94 @@ mod tests {
         assert!(checks(&run).contains(&"API-EXP-001"));
     }
 
+    struct FakeOsv(super::super::osv::OsvAnswer);
+
+    impl super::super::osv::OsvSource for FakeOsv {
+        fn lookup(
+            &self,
+            _pkgs: &[super::super::deps::Package],
+            _cancel: &AtomicBool,
+        ) -> super::super::osv::OsvAnswer {
+            self.0.clone()
+        }
+    }
+
+    /// Repository palsu dengan satu Cargo.lock.
+    fn lock_repo(tag: &str) -> CodeFacts {
+        let root = std::env::temp_dir().join(format!("tabular-dep-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("Cargo.lock"),
+            "version = 3\n\n[[package]]\nname = \"time\"\nversion = \"0.1.40\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+        )
+        .unwrap();
+        CodeFacts {
+            repo: "shop".into(),
+            root,
+            tracked: Some(vec!["Cargo.lock".into()]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn dep_findings_from_fake_osv() {
+        let facts = lock_repo("found");
+        let fake = FakeOsv(super::super::osv::OsvAnswer {
+            found: vec![(
+                0,
+                super::super::osv::Vuln {
+                    id: "RUSTSEC-2020-0071".into(),
+                    aliases: vec!["CVE-2020-26235".into()],
+                    summary: "Potential segfault in the time crate".into(),
+                    severity: Severity::Medium,
+                    fixed: vec!["0.2.23".into()],
+                },
+            )],
+            ..Default::default()
+        });
+        let mut run = AuditRun::default();
+        dependency_stage(&facts, Some(&fake), &mut run, &AtomicBool::new(false));
+        assert_eq!(run.osv_mode.as_deref(), Some("offline"));
+        let f = run
+            .findings
+            .iter()
+            .find(|f| f.check == "CODE-DEP-001")
+            .expect("dependency finding");
+        assert_eq!(f.severity, Severity::Medium);
+        assert!(f.target.contains("Cargo.lock"), "{}", f.target);
+        assert!(f.target.contains("time@0.1.40"), "{}", f.target);
+        assert!(f.evidence.contains("RUSTSEC-2020-0071"), "{}", f.evidence);
+        assert!(!run.incomplete());
+        let _ = std::fs::remove_dir_all(&facts.root);
+    }
+
+    #[test]
+    fn lookup_off_is_not_incomplete() {
+        let facts = lock_repo("off");
+        let mut run = AuditRun::default();
+        dependency_stage(&facts, None, &mut run, &AtomicBool::new(false));
+        assert!(run.findings.is_empty());
+        assert!(run.osv_mode.is_none());
+        assert!(
+            run.skipped
+                .iter()
+                .any(|s| s.check == "CODE-DEP-001" && s.reason == OSV_OFF_REASON)
+        );
+        assert!(!run.incomplete());
+
+        // OSV tidak terjangkau: paket yang tidak dicek membuat run tidak lengkap.
+        let fake = FakeOsv(super::super::osv::OsvAnswer {
+            unchecked: vec![0],
+            note: Some(super::super::osv::OSV_UNREACHABLE.into()),
+            ..Default::default()
+        });
+        let mut run = AuditRun::default();
+        dependency_stage(&facts, Some(&fake), &mut run, &AtomicBool::new(false));
+        assert!(run.incomplete());
+        let _ = std::fs::remove_dir_all(&facts.root);
+    }
+
     #[test]
     fn cancelled_run_stops_between_stages() {
         let deps = AuditDeps {
@@ -1215,6 +1351,7 @@ mod tests {
             ai: None,
             ai_code: None,
             changed_since: &|_, _, _| None,
+            osv: None,
         };
         let cancel = AtomicBool::new(false);
         let run = run_audit(

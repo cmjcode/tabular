@@ -452,6 +452,270 @@ impl OsvSource for OfflineOsv {
     }
 }
 
+// ─── OSV.dev online ─────────────────────────────────────────────────────────
+
+/// Catatan untuk paket yang tidak terjawab karena jaringan.
+pub const OSV_UNREACHABLE: &str = "OSV.dev not reachable";
+const OSV_API: &str = "https://api.osv.dev/v1";
+/// Paling banyak query per panggilan `querybatch`.
+pub const OSV_BATCH: usize = 1_000;
+/// Jawaban cache yang lebih muda dari ini tidak ditanyakan ulang.
+pub const CACHE_FRESH_DAYS: i64 = 7;
+
+/// Pilihan sumber OSV untuk satu run (CLI `--osv`/`--osv-db`, setup UI).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OsvChoice {
+    /// Pencarian kerentanan dependensi mati.
+    #[default]
+    Off,
+    /// OSV.dev online (opt-in), dengan cache di data dir.
+    Online,
+    /// Basis data OSV lokal di path ini.
+    Offline(PathBuf),
+}
+
+/// OSV.dev online. Cache satu file per (ekosistem, nama, versi).
+pub struct OnlineOsv {
+    pub cache_dir: PathBuf,
+    /// Alamat dasar API; `OSV_API` kecuali di tes (server lokal).
+    pub api: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CacheEntry {
+    /// RFC 3339.
+    fetched_at: String,
+    records: Vec<Value>,
+}
+
+/// Karakter aman untuk nama file cache.
+fn sanitize(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Body `querybatch`: hanya ekosistem, nama dan versi. Path lockfile, nama
+/// repository atau project tidak pernah ikut.
+pub(crate) fn batch_body(pkgs: &[&Package]) -> Value {
+    let queries: Vec<Value> = pkgs
+        .iter()
+        .map(|p| {
+            serde_json::json!({
+                "package": {"ecosystem": p.ecosystem.osv_name(), "name": p.name},
+                "version": p.version,
+            })
+        })
+        .collect();
+    serde_json::json!({ "queries": queries })
+}
+
+impl OnlineOsv {
+    fn cache_path(&self, p: &Package) -> PathBuf {
+        self.cache_dir
+            .join(sanitize(p.ecosystem.osv_name()))
+            .join(format!(
+                "{}@{}.json",
+                sanitize(&p.name),
+                sanitize(&p.version)
+            ))
+    }
+
+    /// Entri cache dan umurnya dalam hari.
+    fn read_cache(&self, p: &Package) -> Option<(Vec<Value>, i64)> {
+        let text = std::fs::read_to_string(self.cache_path(p)).ok()?;
+        let e: CacheEntry = serde_json::from_str(&text).ok()?;
+        let at = chrono::DateTime::parse_from_rfc3339(&e.fetched_at).ok()?;
+        let age = (chrono::Utc::now() - at.with_timezone(&chrono::Utc)).num_days();
+        Some((e.records, age.max(0)))
+    }
+
+    fn write_cache(&self, p: &Package, records: &[Value]) {
+        let path = self.cache_path(p);
+        if let Some(dir) = path.parent()
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            log::warn!("[AUDIT] OSV cache folder could not be created: {e}");
+            return;
+        }
+        let entry = CacheEntry {
+            fetched_at: chrono::Utc::now().to_rfc3339(),
+            records: records.to_vec(),
+        };
+        if let Ok(text) = serde_json::to_string(&entry)
+            && let Err(e) = std::fs::write(&path, text)
+        {
+            log::warn!("[AUDIT] OSV cache could not be written: {e}");
+        }
+    }
+
+    /// Satu `querybatch` + `GET /vulns/{id}` per id baru. Err = jaringan.
+    fn fetch(
+        client: &reqwest::Client,
+        api: &str,
+        pkgs: &[&Package],
+        records: &mut HashMap<String, Value>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Vec<String>>, String> {
+        crate::privacy::check(
+            crate::privacy::NetCategory::Osv,
+            &format!("{api}/querybatch"),
+        )?;
+        let body = batch_body(pkgs);
+        let reply: Value = crate::runtime::block_on(async {
+            let resp = client
+                .post(format!("{api}/querybatch"))
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("HTTP {}", resp.status().as_u16()));
+            }
+            resp.json::<Value>().await.map_err(|e| e.to_string())
+        })
+        .ok_or_else(|| "async runtime unavailable".to_string())??;
+        let results = reply
+            .get("results")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut ids_per_pkg = Vec::with_capacity(pkgs.len());
+        for i in 0..pkgs.len() {
+            let ids: Vec<String> = results
+                .get(i)
+                .and_then(|r| r.get("vulns"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
+                .collect();
+            ids_per_pkg.push(ids);
+        }
+        for id in ids_per_pkg.iter().flatten() {
+            if records.contains_key(id) {
+                continue;
+            }
+            if cancel.load(Ordering::SeqCst) {
+                return Err(super::model::CANCELLED_REASON.into());
+            }
+            let url = format!("{api}/vulns/{}", sanitize(id));
+            crate::privacy::check(crate::privacy::NetCategory::Osv, &url)?;
+            let rec: Value = crate::runtime::block_on(async {
+                let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+                if !resp.status().is_success() {
+                    return Err(format!("HTTP {}", resp.status().as_u16()));
+                }
+                resp.json::<Value>().await.map_err(|e| e.to_string())
+            })
+            .ok_or_else(|| "async runtime unavailable".to_string())??;
+            records.insert(id.clone(), rec);
+        }
+        Ok(ids_per_pkg)
+    }
+}
+
+impl OsvSource for OnlineOsv {
+    fn mode(&self) -> &'static str {
+        "online"
+    }
+
+    fn lookup(&self, pkgs: &[Package], cancel: &AtomicBool) -> OsvAnswer {
+        let mut ans = OsvAnswer::default();
+        let mut oldest: Option<i64> = None;
+        let mut per_pkg: Vec<Option<Vec<Value>>> = vec![None; pkgs.len()];
+        let mut pending: Vec<usize> = Vec::new();
+        for (i, p) in pkgs.iter().enumerate() {
+            match self.read_cache(p) {
+                Some((recs, age)) if age < CACHE_FRESH_DAYS => {
+                    oldest = Some(oldest.map_or(age, |o| o.max(age)));
+                    per_pkg[i] = Some(recs);
+                }
+                _ => pending.push(i),
+            }
+        }
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .user_agent("tabular-audit")
+            .build();
+        let mut records: HashMap<String, Value> = HashMap::new();
+        let mut failure: Option<String> = None;
+        for chunk in pending.chunks(OSV_BATCH) {
+            if cancel.load(Ordering::SeqCst) {
+                failure.get_or_insert_with(|| super::model::CANCELLED_REASON.to_string());
+            }
+            if failure.is_some() {
+                break;
+            }
+            let refs: Vec<&Package> = chunk.iter().map(|&i| &pkgs[i]).collect();
+            let result = match &client {
+                Ok(c) => Self::fetch(c, &self.api, &refs, &mut records, cancel),
+                Err(e) => Err(e.to_string()),
+            };
+            match result {
+                Ok(ids) => {
+                    for (k, &i) in chunk.iter().enumerate() {
+                        let recs: Vec<Value> = ids[k]
+                            .iter()
+                            .filter_map(|id| records.get(id).cloned())
+                            .collect();
+                        self.write_cache(&pkgs[i], &recs);
+                        per_pkg[i] = Some(recs);
+                    }
+                }
+                Err(e) => {
+                    log::warn!("[AUDIT] OSV lookup failed: {e}");
+                    failure = Some(e);
+                }
+            }
+        }
+        // Gagal jaringan: jawaban cache umur berapa pun, sisanya tidak dicek.
+        if failure.is_some() {
+            for (i, p) in pkgs.iter().enumerate() {
+                if per_pkg[i].is_some() {
+                    continue;
+                }
+                match self.read_cache(p) {
+                    Some((recs, age)) => {
+                        oldest = Some(oldest.map_or(age, |o| o.max(age)));
+                        per_pkg[i] = Some(recs);
+                    }
+                    None => ans.unchecked.push(i),
+                }
+            }
+            if !ans.unchecked.is_empty() {
+                ans.note = Some(OSV_UNREACHABLE.to_string());
+            }
+        }
+        // OSV.dev sudah mencocokkan versi; setiap rekaman yang kembali berlaku.
+        for (i, recs) in per_pkg.iter().enumerate() {
+            for r in recs.iter().flatten() {
+                ans.found.push((i, vuln_from(r)));
+            }
+        }
+        ans.cache_age_days = oldest.map(|d| d as u32);
+        ans
+    }
+}
+
+/// Sumber OSV dari pilihan run; `None` bila mati.
+pub fn source_for(choice: &OsvChoice) -> Option<Box<dyn OsvSource>> {
+    match choice {
+        OsvChoice::Off => None,
+        OsvChoice::Online => Some(Box::new(OnlineOsv {
+            cache_dir: super::store::audit_dir().join("osv_cache"),
+            api: OSV_API.to_string(),
+        })),
+        OsvChoice::Offline(path) => Some(Box::new(OfflineOsv { path: path.clone() })),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,6 +786,24 @@ mod tests {
     }
 
     #[test]
+    fn online_request_body_has_only_name_version_ecosystem() {
+        let p = Package {
+            ecosystem: Ecosystem::Npm,
+            name: "lodash".into(),
+            version: "4.17.20".into(),
+            lockfile: "secret-project/app/package-lock.json".into(),
+        };
+        let body = batch_body(&[&p]).to_string();
+        assert!(!body.contains("secret-project"), "{body}");
+        assert!(!body.contains("package-lock"), "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            v,
+            json!({"queries": [{"package": {"ecosystem": "npm", "name": "lodash"}, "version": "4.17.20"}]})
+        );
+    }
+
+    #[test]
     fn severity_mapping() {
         assert_eq!(severity_of(&ghsa_versions()), Severity::High);
         assert_eq!(severity_of(&semver_only()), Severity::Medium);
@@ -586,6 +868,28 @@ mod tests {
         }
         .lookup(&pkgs, &cancel);
         assert_eq!(missing.unchecked.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn offline_uses_cache_then_reports_unchecked() {
+        let dir = std::env::temp_dir().join(format!("tabular-osv-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Port 1 di loopback: koneksi langsung ditolak, tanpa jaringan luar.
+        let src = OnlineOsv {
+            cache_dir: dir.clone(),
+            api: "http://127.0.0.1:1/v1".into(),
+        };
+        let cached = pkg(Ecosystem::Npm, "lodash", "4.17.20");
+        src.write_cache(&cached, &[ghsa_versions()]);
+        let pkgs = vec![cached, pkg(Ecosystem::Npm, "left-pad", "1.3.0")];
+        let ans = src.lookup(&pkgs, &AtomicBool::new(false));
+        assert_eq!(ans.found.len(), 1);
+        assert_eq!(ans.found[0].0, 0);
+        assert_eq!(ans.found[0].1.id, "GHSA-aaaa-bbbb-cccc");
+        assert_eq!(ans.unchecked, vec![1]);
+        assert_eq!(ans.note.as_deref(), Some(OSV_UNREACHABLE));
+        assert_eq!(ans.cache_age_days, Some(0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

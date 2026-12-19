@@ -231,6 +231,9 @@ pub struct AuditRun {
     /// Per repository: commit yang diaudit dan seberapa banyak yang dibaca AI.
     #[serde(default)]
     pub code_basis: Vec<CodeBasis>,
+    /// Sumber OSV yang dipakai ("online"/"offline"); None = tidak dicek.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub osv_mode: Option<String>,
 }
 
 /// Urutan tampilan temuan: severity turun, lalu check, lalu target.
@@ -251,6 +254,7 @@ impl AuditRun {
             s.check == "facts:connect"
                 || (s.check == "facts" && s.target == "databases")
                 || s.reason == CANCELLED_REASON
+                || (s.check == "CODE-DEP-001" && s.reason.starts_with(super::osv::OSV_UNREACHABLE))
         })
     }
 
@@ -424,6 +428,9 @@ pub struct AuditSetup {
     /// AI hanya membaca kode yang berubah sejak tinjauan AI terakhir.
     #[serde(default = "yes")]
     pub changed_code_only: bool,
+    /// Tanyakan kerentanan dependensi ke OSV.dev (opt-in; hanya nama dan versi paket).
+    #[serde(default)]
+    pub osv_online: bool,
 }
 
 impl Default for AuditSetup {
@@ -434,6 +441,7 @@ impl Default for AuditSetup {
             api: true,
             code: true,
             changed_code_only: true,
+            osv_online: false,
         }
     }
 }

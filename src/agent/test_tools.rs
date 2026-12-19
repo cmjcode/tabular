@@ -835,6 +835,8 @@ impl HeadlessSession {
                 extra_skipped: skipped,
                 previous: None,
                 changed_code_only: false,
+                // MCP tidak bisa meminta persetujuan user: tidak ada pencarian OSV.
+                osv: crate::security_audit::osv::OsvChoice::Off,
             };
             let db_facts = move |_: &Project, _: Option<&str>| Ok(db.clone());
             let requests =
@@ -847,6 +849,7 @@ impl HeadlessSession {
                 ai: None,
                 ai_code: None,
                 changed_since: &|_, _, _| None,
+                osv: None,
             };
             let run = run_audit(&req, &deps, &mut |_| {}, &AtomicBool::new(false));
             store::save_run_in(&dir, &run).map(|()| run)

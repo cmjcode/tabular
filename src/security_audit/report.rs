@@ -35,6 +35,8 @@ const METHOD_DB: &str =
 const METHOD_API: &str = "API checks send only the GET and HEAD requests saved in the project, once with and once without credentials, and inspect status, headers and JSON key names.";
 const METHOD_CODE: &str =
     "Source code checks read the files of the repository on this computer with fixed patterns.";
+/// Kalimat metode untuk pencarian kerentanan dependensi (`{mode}` = online/offline).
+const METHOD_DEPS: &str = "Dependencies were checked against the OSV database ({mode}); only package names and versions were sent.";
 const METHOD_AI: &str = "An AI assistant reviewed the findings and proposed further ones; it received names and settings, and read source code from a private copy of the last commit. Its proposals are listed separately and do not affect the verdict.";
 
 pub const LIMITATIONS: [&str; 4] = [
@@ -321,6 +323,9 @@ pub fn build(run: &AuditRun, settings: &AuditSettings, previous: Option<&AuditRu
     }
     if ran(Scope::Code) {
         method.push(METHOD_CODE.to_string());
+    }
+    if let Some(mode) = &run.osv_mode {
+        method.push(METHOD_DEPS.replace("{mode}", mode));
     }
     let ai_ran = |s: &AiStatus| !matches!(s, AiStatus::NotRequested);
     if ai_ran(&run.ai) || ai_ran(&run.ai_code) {
@@ -1226,6 +1231,7 @@ mod tests {
             ai: None,
             ai_code: None,
             changed_since: &|_, _, _| None,
+            osv: None,
         };
         let run = run_audit(&req, &deps, &mut |_| {}, &AtomicBool::new(false));
         assert!(run.findings.iter().any(|f| f.check.starts_with("CODE-SEC")));
