@@ -22,7 +22,7 @@ use crate::env_matrix::collect::{self, SourceKind};
 use crate::env_matrix::matrix::{self, CellState, EnvFinding, EnvMatrix};
 use crate::env_matrix::write::{self, AppSecrets, NewValue, SecretStore};
 use crate::env_matrix::{Salt, committed, normalize_key};
-use crate::project::{Project, secret_name};
+use crate::project::Project;
 
 /// Lama nilai yang di-reveal tetap terlihat.
 pub const REVEAL_SECONDS: u64 = 30;
@@ -233,6 +233,11 @@ pub fn open_for_project(t: &mut Tabular, project_id: &str) -> bool {
 /// Jalankan aksi tulis di thread latar: ubah project, simpan secret, simpan
 /// file project.
 fn start_action(t: &Tabular, inner: &mut Inner, project_id: &str, action: Action) {
+    // Satu aksi sekaligus: aksi kedua akan mulai dari salinan project yang
+    // belum memuat hasil aksi pertama dan menimpanya.
+    if inner.action_rx.is_some() {
+        return;
+    }
     let Some(project) = find_project(t, project_id) else {
         return;
     };
@@ -283,19 +288,29 @@ fn run_action(
 }
 
 /// Baca satu nilai untuk reveal (thread latar).
-fn start_reveal(inner: &mut Inner, project_id: &str, m: &EnvMatrix, row: usize, col: usize) {
+fn start_reveal(
+    inner: &mut Inner,
+    project: Option<Project>,
+    m: &EnvMatrix,
+    row: usize,
+    col: usize,
+) {
     let (Some(r), Some(c)) = (m.rows.get(row), m.columns.get(col)) else {
         return;
     };
     let key = r.key.clone();
     let source = c.source.clone();
-    let pid = project_id.to_string();
     let (tx, rx) = channel();
     let spawned = std::thread::Builder::new()
         .name("env-matrix-reveal".into())
         .spawn(move || {
             let res = match &source {
-                SourceKind::Project { env } => Ok(AppSecrets.get(&secret_name(&pid, env, &key))),
+                SourceKind::Project { env } => Ok(reveal_project_value(
+                    project.as_ref(),
+                    env,
+                    &key,
+                    &AppSecrets,
+                )),
                 SourceKind::File { .. } | SourceKind::Template { .. } => source
                     .file_path()
                     .map_or(Ok(None), |p| collect::read_file_value(&p, &key))
@@ -306,6 +321,18 @@ fn start_reveal(inner: &mut Inner, project_id: &str, m: &EnvMatrix, row: usize, 
     if spawned.is_ok() {
         inner.reveal_rx.push(((normalize_key(&r.key), col), rx));
     }
+}
+
+/// Nilai sel project untuk Reveal. Lewat `write::project_value`: kunci
+/// dinormalisasi (ejaan baris bisa berbeda dari ejaan di environment ini),
+/// nilai secret dibaca dari keychain, nilai biasa langsung dari project.
+fn reveal_project_value(
+    project: Option<&Project>,
+    env: &str,
+    key: &str,
+    store: &dyn SecretStore,
+) -> Option<String> {
+    write::project_value(project?, env, key, store).map(|(value, _)| value)
 }
 
 /// Ambil hasil job; kembalikan (project tersimpan, pesan sukses, error).
@@ -477,7 +504,7 @@ pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
                     });
             });
         if let (Some((row, col)), Some(m)) = (reveal, inner.matrix.clone()) {
-            start_reveal(&mut inner, &st.project_id, &m, row, col);
+            start_reveal(&mut inner, project.clone(), &m, row, col);
         }
         if let Some(a) = action.take() {
             start_action(t, &mut inner, &st.project_id, a);
@@ -648,6 +675,7 @@ fn render_grid(
                                     render_cell(
                                         ui,
                                         cell,
+                                        row.secret,
                                         shown.as_deref(),
                                         missing_here(&row.key, ci),
                                         col.is_template(),
@@ -662,8 +690,16 @@ fn render_grid(
                             if read_only {
                                 continue;
                             }
+                            let saving = inner.action_rx.is_some();
                             resp.context_menu(|ui| {
-                                cell_menu(ui, m, ri, ci, &project_envs, action);
+                                if saving {
+                                    ui.add_enabled(false, egui::Button::new("Saving…"))
+                                        .on_disabled_hover_text(
+                                            "Wait until the previous change is saved",
+                                        );
+                                } else {
+                                    cell_menu(ui, m, ri, ci, &project_envs, action);
+                                }
                             });
                         }
                         ui.end_row();
@@ -676,6 +712,7 @@ fn render_grid(
 fn render_cell(
     ui: &mut egui::Ui,
     cell: &CellState,
+    row_secret: bool,
     revealed: Option<&str>,
     missing_finding: bool,
     template: bool,
@@ -704,11 +741,12 @@ fn render_cell(
                 Tone::Muted,
             ));
         }
+        // Sel secret, atau sel biasa di baris yang secret di sumber lain:
+        // nilai hanya terlihat lewat Reveal.
         CellState::Present {
-            secret: true,
-            unreadable,
-            ..
-        } => {
+            secret, unreadable, ..
+        } if *secret || row_secret => {
+            let own_secret = *secret;
             ui.horizontal(|ui| {
                 if *unreadable {
                     ui.label(small("not in keychain", Tone::Warning))
@@ -734,7 +772,13 @@ fn render_cell(
                     }
                     None => {
                         ui.label(small(icons::ICON_LOCK.codepoint, Tone::Muted));
-                        ui.label(small("secret", Tone::Muted));
+                        if own_secret {
+                            ui.label(small("secret", Tone::Muted));
+                        } else {
+                            ui.label(small("hidden", Tone::Muted)).on_hover_text(
+                                "Stored as plain text here; hidden because this key is a secret in another source",
+                            );
+                        }
                         if !template
                             && style::ai_icon_button(
                                 ui,
@@ -882,6 +926,80 @@ mod tests {
             .count();
         assert_eq!(n, 1);
         assert!(!open_for_project(&mut t, "missing"));
+    }
+
+    struct MapStore(HashMap<String, String>);
+    impl SecretStore for MapStore {
+        fn get(&self, name: &str) -> Option<String> {
+            self.0.get(name).cloned()
+        }
+        fn set(&mut self, name: &str, value: &str) -> bool {
+            self.0.insert(name.to_string(), value.to_string());
+            true
+        }
+    }
+
+    #[test]
+    fn reveal_reads_plain_values_and_secrets_under_their_own_spelling() {
+        let mut p = Project::new("X");
+        p.id = "x".into();
+        p.environments = vec![
+            crate::project::ProjectEnv::new("Development", None),
+            crate::project::ProjectEnv::new("Production", None),
+        ];
+        p.environments[0].variables.push(crate::project::EnvVar {
+            key: "api_key".into(),
+            value: "dev-plain".into(),
+            ..Default::default()
+        });
+        p.environments[1].variables.push(crate::project::EnvVar {
+            key: "API_KEY".into(),
+            secret: true,
+            ..Default::default()
+        });
+        let store = MapStore(HashMap::from([(
+            crate::project::secret_name("x", "Production", "API_KEY"),
+            "prod-secret".to_string(),
+        )]));
+        // Baris memakai ejaan pertama ("api_key"); keduanya tetap terbaca.
+        assert_eq!(
+            reveal_project_value(Some(&p), "Development", "api_key", &store).as_deref(),
+            Some("dev-plain")
+        );
+        assert_eq!(
+            reveal_project_value(Some(&p), "Production", "api_key", &store).as_deref(),
+            Some("prod-secret")
+        );
+        assert_eq!(
+            reveal_project_value(None, "Production", "api_key", &store),
+            None
+        );
+    }
+
+    #[test]
+    fn second_action_waits_for_the_first() {
+        let mut t = Tabular::new();
+        let mut p = Project::new("Env Matrix Busy");
+        p.id = "env-matrix-busy".into();
+        t.projects.loaded = true;
+        t.projects.list.push(p);
+        let mut inner = Inner::default();
+        let first = Action::MarkSecret {
+            env: "Production".into(),
+            key: "A".into(),
+        };
+        let (_tx, rx) = channel();
+        inner.action_rx = Some((first.clone(), rx));
+        start_action(
+            &t,
+            &mut inner,
+            "env-matrix-busy",
+            Action::MarkSecret {
+                env: "Production".into(),
+                key: "B".into(),
+            },
+        );
+        assert_eq!(inner.action_rx.as_ref().map(|(a, _)| a), Some(&first));
     }
 
     #[test]
