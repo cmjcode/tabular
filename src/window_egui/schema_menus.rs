@@ -209,6 +209,24 @@ pub(crate) fn table_menu_items(ui: &mut egui::Ui, node: &TreeNode, db_type: Opti
             );
         }
     }
+    if crate::data_transfer::catalog::supports_sql(db_type)
+        && ui
+            .button(format!(
+                "{} Generate Test Data…",
+                egui_icons::icons::ICON_DATASET.codepoint
+            ))
+            .on_hover_text("Fill this table with fake rows that respect types and foreign keys")
+            .clicked()
+    {
+        push(
+            ui,
+            SchemaAction::GenerateTestData {
+                conn_id,
+                database: database.clone(),
+                table: name.clone(),
+            },
+        );
+    }
     if sql::supports_rename(db_type, RenameTarget::Table)
         && ui
             .button(format!(

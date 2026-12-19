@@ -115,6 +115,12 @@ pub enum SchemaAction {
         table: String,
         focus: super::trail_ui::TrailFocus,
     },
+    /// Jendela Generate Test Data untuk tabel ini.
+    GenerateTestData {
+        conn_id: i64,
+        database: Option<String>,
+        table: String,
+    },
 }
 
 const QUEUE_ID: &str = "tabular_schema_object_actions";
@@ -729,6 +735,11 @@ impl Tabular {
                 table,
                 focus,
             } => super::trail_ui::open_table(self, conn_id, database, table, focus),
+            SchemaAction::GenerateTestData {
+                conn_id,
+                database,
+                table,
+            } => super::test_data_ui::open(self, conn_id, database, Some(table)),
             SchemaAction::ToggleSystemObjects => {
                 let show = !self.show_system_objects;
                 self.apply_show_system_objects(show);
@@ -770,7 +781,8 @@ impl Tabular {
             } => (*conn_id, database.clone()),
             SchemaAction::ToggleSystemObjects
             | SchemaAction::RecommendQueries { .. }
-            | SchemaAction::ShowTrail { .. } => return,
+            | SchemaAction::ShowTrail { .. }
+            | SchemaAction::GenerateTestData { .. } => return,
         };
         let Some(db_type) = self.connection_type_of(conn_id) else {
             return;
@@ -924,7 +936,8 @@ impl Tabular {
             | SchemaAction::ExecuteRoutine { .. }
             | SchemaAction::ToggleSystemObjects
             | SchemaAction::RecommendQueries { .. }
-            | SchemaAction::ShowTrail { .. } => return,
+            | SchemaAction::ShowTrail { .. }
+            | SchemaAction::GenerateTestData { .. } => return,
         };
 
         let prepare =

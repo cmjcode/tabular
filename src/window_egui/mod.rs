@@ -125,6 +125,7 @@ pub mod table_group_dialog;
 pub mod table_wizard;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod terminal_ui;
+pub mod test_data_ui;
 pub mod trail_ui;
 pub(crate) mod transfer_compare_ui;
 pub(crate) mod transfer_dialogs;
@@ -1017,6 +1018,8 @@ pub struct Tabular {
     /// Jendela "Files" lewat SSH/SFTP per koneksi (Wave 7I, desktop saja).
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub sftp: sftp_ui::SftpUi,
+    /// Jendela "Generate Test Data" (Wave 7G).
+    pub test_data: test_data_ui::TestDataUi,
     /// State integrasi platform: deep link, Handoff, environment koneksi, Touch ID.
     pub platform_ui: platform_ui::PlatformUiState,
     // Visual data filter state for table browsing
