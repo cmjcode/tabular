@@ -1833,10 +1833,19 @@ pub fn create_branch(t: &mut Tabular, key: &str) {
 }
 
 /// Lanjutkan merge/rebase/cherry-pick yang berhenti.
+/// Hapus file pesan rebase interaktif setelah repo kembali bersih.
+fn cleanup_rebase_files(p: &std::path::Path) {
+    if crate::git::history_ops::state(p).ok() == Some(crate::git::history_ops::RepoState::Clean) {
+        crate::git::rebase_todo::cleanup(p);
+    }
+}
+
 pub fn continue_operation(t: &mut Tabular, key: &str) {
     let st = t.git.ui_mut(key).repo_state;
     run_op(t, key, "Continue", move |p, _| {
-        crate::git::history_ops::continue_op(p, st).map(|_| String::new())
+        crate::git::history_ops::continue_op(p, st)?;
+        cleanup_rebase_files(p);
+        Ok(String::new())
     });
 }
 
@@ -1858,7 +1867,9 @@ pub fn confirm_sidebar(t: &mut Tabular, key: &str, c: SidebarConfirm) {
         SidebarConfirm::Checkout { name, remote } => checkout(t, key, name, remote),
         SidebarConfirm::RemoveRepo => remove_repo(t, key),
         SidebarConfirm::AbortOperation(st) => run_op(t, key, "Abort", move |p, _| {
-            crate::git::history_ops::abort_op(p, st).map(|_| String::new())
+            crate::git::history_ops::abort_op(p, st)?;
+            cleanup_rebase_files(p);
+            Ok(String::new())
         }),
         SidebarConfirm::DiscardLines {
             path, shown, pick, ..

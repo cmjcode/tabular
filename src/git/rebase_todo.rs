@@ -235,6 +235,111 @@ pub fn render_todo(plan: &RebasePlan, msg_dir: &Path) -> (String, Vec<(PathBuf, 
     (todo, files)
 }
 
+/// Hasil [`run`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RebaseOutcome {
+    /// Selesai. `note` berisi peringatan autostash (kosong bila bersih).
+    Done { note: String },
+    /// Berhenti karena konflik atau baris `exec` gagal; repo dalam
+    /// `RepoState::Rebasing`.
+    Stopped { reason: String },
+}
+
+/// Folder file pesan dan todo di dalam git dir (absolut).
+fn msg_dir(repo: &Path) -> Result<PathBuf, GitError> {
+    let out = cli::run_text(repo, &["rev-parse", "--git-path", "tabular-rebase"])?;
+    let p = PathBuf::from(out.trim());
+    Ok(if p.is_absolute() { p } else { repo.join(p) })
+}
+
+/// Hapus file pesan sisa rebase sebelumnya. Kegagalan diabaikan: folder
+/// hanya berisi pesan commit milik pengguna sendiri di dalam `.git`.
+pub fn cleanup(repo: &Path) {
+    if let Ok(dir) = msg_dir(repo)
+        && dir.exists()
+        && let Err(e) = std::fs::remove_dir_all(&dir)
+    {
+        ::log::warn!("[GIT] rebase message folder not removed: {e}");
+    }
+}
+
+/// Peringatan bila perubahan lokal yang di-autostash bentrok saat
+/// dikembalikan (git tetap exit 0).
+fn autostash_note(repo: &Path) -> String {
+    let files =
+        cli::run_text(repo, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+    let files: Vec<&str> = files.lines().filter(|l| !l.is_empty()).collect();
+    if files.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Rebase completed, but your local changes conflict with it in: {}. Resolve the conflicts; the original changes are still in the stash (\"autostash\").",
+        files.join(", ")
+    )
+}
+
+/// Jalankan rencana dengan `git rebase -i` tanpa editor: todo disalin oleh
+/// `GIT_SEQUENCE_EDITOR`, pesan baru dipasang lewat baris `exec`.
+pub fn run(repo: &Path, plan: &RebasePlan) -> Result<RebaseOutcome, GitError> {
+    plan.validate()
+        .map_err(|e| GitError::Parse(e.to_string()))?;
+    let dir = msg_dir(repo)?;
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    std::fs::create_dir_all(&dir)?;
+    let (todo, files) = render_todo(plan, &dir);
+    for (rel, body) in &files {
+        std::fs::write(dir.join(rel), body)?;
+    }
+    let todo_path = dir.join("todo");
+    std::fs::write(&todo_path, todo)?;
+
+    let seq = format!("cp {}", sh_quote(&todo_path.to_string_lossy()));
+    let env = [
+        ("GIT_SEQUENCE_EDITOR", seq.as_str()),
+        ("GIT_EDITOR", "true"),
+    ];
+    let mut opts = cli::RunOpts {
+        env: &env,
+        ..Default::default()
+    };
+    let res = cli::run_opts(
+        Some(repo),
+        &[
+            "-c",
+            "core.editor=true",
+            "rebase",
+            "-i",
+            "--autostash",
+            &plan.base,
+        ],
+        &cli::NEVER,
+        cli::DEFAULT_TIMEOUT,
+        &mut opts,
+    );
+    match res {
+        Ok(_) => {
+            cleanup(repo);
+            Ok(RebaseOutcome::Done {
+                note: autostash_note(repo),
+            })
+        }
+        Err(GitError::Command { detail, .. })
+            if super::history_ops::state(repo).ok()
+                == Some(super::history_ops::RepoState::Rebasing) =>
+        {
+            // File pesan tetap ada: baris exec berikutnya masih membutuhkannya
+            // setelah Continue.
+            Ok(RebaseOutcome::Stopped { reason: detail })
+        }
+        Err(e) => {
+            cleanup(repo);
+            Err(e)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,5 +476,190 @@ mod tests {
             item("F", Squash),
         ]);
         assert_eq!(p.group_ends(), vec![3, 5]);
+    }
+
+    /// Base + c1..c5, satu file per commit. Mengembalikan hash base.
+    fn five(r: &Path) -> String {
+        use crate::git::test_support::commit_file;
+        let base = commit_file(r, "base.txt", "base\n", "base");
+        for n in 1..=5 {
+            commit_file(
+                r,
+                &format!("c{n}.txt"),
+                &format!("c{n}\n"),
+                &format!("c{n}"),
+            );
+        }
+        base
+    }
+
+    fn subjects(r: &Path, base: &str) -> Vec<String> {
+        crate::git::test_support::git(r, &["log", "--format=%s", &format!("{base}..HEAD")])
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn by_subject(p: &RebasePlan, s: &str) -> TodoItem {
+        p.items
+            .iter()
+            .find(|i| i.subject == s)
+            .cloned()
+            .expect("item")
+    }
+
+    #[test]
+    fn reorder_and_drop() {
+        use crate::git::test_support::temp_repo;
+        let Some(r) = temp_repo("rb-reorder") else {
+            return;
+        };
+        let base = five(&r.0);
+        let full = load_plan(&r.0, &base).expect("plan");
+        let mut p = full.clone();
+        let mut c4 = by_subject(&full, "c4");
+        c4.action = TodoAction::Drop;
+        let mut c5 = by_subject(&full, "c5");
+        c5.action = TodoAction::Drop;
+        p.items = vec![
+            by_subject(&full, "c2"),
+            by_subject(&full, "c1"),
+            by_subject(&full, "c3"),
+            c4,
+            c5,
+        ];
+        assert!(matches!(
+            run(&r.0, &p).expect("run"),
+            RebaseOutcome::Done { .. }
+        ));
+        assert_eq!(subjects(&r.0, &base), ["c3", "c1", "c2"]);
+        assert!(!msg_dir(&r.0).expect("dir").exists());
+    }
+
+    #[test]
+    fn squash_and_fixup() {
+        use crate::git::test_support::temp_repo;
+        let Some(r) = temp_repo("rb-squash") else {
+            return;
+        };
+        let base = commit_file_base(&r.0);
+        let mut p = load_plan(&r.0, &base).expect("plan");
+        p.items[1].action = TodoAction::Squash;
+        p.items[2].action = TodoAction::Fixup;
+        p.squash_messages.insert(2, "one+two".into());
+        // Grup berakhir di indeks 2; pesan gabungan disimpan di sana.
+        assert_eq!(p.group_ends(), vec![2]);
+        assert!(matches!(
+            run(&r.0, &p).expect("run"),
+            RebaseOutcome::Done { .. }
+        ));
+        assert_eq!(subjects(&r.0, &base), ["one+two"]);
+        let head = crate::git::test_support::git(&r.0, &["rev-parse", "HEAD"]);
+        assert_eq!(log::message(&r.0, head.trim()).expect("msg"), "one+two");
+        for f in ["c1.txt", "c2.txt", "c3.txt"] {
+            assert!(r.0.join(f).is_file(), "{f}");
+        }
+    }
+
+    /// Base + c1..c3.
+    fn commit_file_base(r: &Path) -> String {
+        use crate::git::test_support::commit_file;
+        let base = commit_file(r, "base.txt", "base\n", "base");
+        for n in 1..=3 {
+            commit_file(
+                r,
+                &format!("c{n}.txt"),
+                &format!("c{n}\n"),
+                &format!("c{n}"),
+            );
+        }
+        base
+    }
+
+    const TRICKY: &str = "Fix $HOME `id` \"q\" it's\nbody \u{fc}n\u{ef}code";
+
+    fn reword_first(tag: &str) {
+        use crate::git::test_support::temp_repo;
+        let Some(r) = temp_repo(tag) else {
+            return;
+        };
+        let base = commit_file_base(&r.0);
+        let mut p = load_plan(&r.0, &base).expect("plan");
+        p.items[0].action = TodoAction::Reword;
+        p.items[0].new_message = Some(TRICKY.into());
+        assert!(matches!(
+            run(&r.0, &p).expect("run"),
+            RebaseOutcome::Done { .. }
+        ));
+        let first = crate::git::test_support::git(
+            &r.0,
+            &["rev-list", "--reverse", &format!("{base}..HEAD")],
+        );
+        let first = first.lines().next().expect("first commit");
+        assert_eq!(log::message(&r.0, first).expect("msg"), TRICKY.trim_end());
+        assert_eq!(subjects(&r.0, &base).len(), 3);
+    }
+
+    #[test]
+    fn reword_message_with_shell_characters() {
+        reword_first("rb-reword");
+    }
+
+    #[test]
+    fn rebase_in_path_with_quote_and_space() {
+        reword_first("it's a dir");
+    }
+
+    #[test]
+    fn conflict_stops() {
+        use crate::git::history_ops::{RepoState, abort_op, state};
+        use crate::git::test_support::{commit_file, git, temp_repo};
+        let Some(r) = temp_repo("rb-conflict") else {
+            return;
+        };
+        let base = commit_file(&r.0, "base.txt", "base\n", "base");
+        commit_file(&r.0, "c1.txt", "c1\n", "c1");
+        commit_file(&r.0, "same.txt", "two\n", "c2");
+        commit_file(&r.0, "c3.txt", "c3\n", "c3");
+        commit_file(&r.0, "same.txt", "four\n", "c4");
+        let old = git(&r.0, &["rev-parse", "HEAD"]);
+        let full = load_plan(&r.0, &base).expect("plan");
+        let mut p = full.clone();
+        let mut c3 = by_subject(&full, "c3");
+        c3.action = TodoAction::Drop;
+        p.items = vec![
+            by_subject(&full, "c1"),
+            by_subject(&full, "c4"),
+            by_subject(&full, "c2"),
+            c3,
+        ];
+        let out = run(&r.0, &p).expect("run");
+        assert!(matches!(out, RebaseOutcome::Stopped { .. }), "{out:?}");
+        assert_eq!(state(&r.0).expect("state"), RepoState::Rebasing);
+        abort_op(&r.0, RepoState::Rebasing).expect("abort");
+        assert_eq!(git(&r.0, &["rev-parse", "HEAD"]), old);
+        cleanup(&r.0);
+        assert!(!msg_dir(&r.0).expect("dir").exists());
+    }
+
+    #[test]
+    fn dirty_tree_is_autostashed() {
+        use crate::git::test_support::temp_repo;
+        let Some(r) = temp_repo("rb-dirty") else {
+            return;
+        };
+        let base = commit_file_base(&r.0);
+        std::fs::write(r.0.join("base.txt"), "local edit\n").expect("edit");
+        let mut p = load_plan(&r.0, &base).expect("plan");
+        p.items.swap(0, 2);
+        match run(&r.0, &p).expect("run") {
+            RebaseOutcome::Done { note } => assert!(note.is_empty(), "{note}"),
+            o => panic!("{o:?}"),
+        }
+        assert_eq!(subjects(&r.0, &base), ["c1", "c2", "c3"]);
+        assert_eq!(
+            std::fs::read_to_string(r.0.join("base.txt")).expect("read"),
+            "local edit\n"
+        );
     }
 }
