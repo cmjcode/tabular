@@ -35,7 +35,7 @@ src/export_import_all.rs 11
 src/git/review/insights.rs 2
 src/http_auth/oauth2_code.rs 2
 src/http_collection.rs 2
-src/http_send.rs 1
+src/http_send.rs 2
 src/http_test_cli.rs 1
 src/http_test_db.rs 2
 src/migrate_cli.rs 1
