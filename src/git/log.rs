@@ -105,6 +105,80 @@ pub fn parse(raw: &str) -> Vec<CommitInfo> {
         .collect()
 }
 
+/// Satu revisi dalam riwayat satu file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRevision {
+    pub commit: CommitInfo,
+    /// Path file di revisi ini.
+    pub path: String,
+    /// Path lama bila commit ini me-rename file.
+    pub orig_path: Option<String>,
+    pub kind: ChangeKind,
+}
+
+const HISTORY_FORMAT: &str = "--format=%x1e%H%x1f%h%x1f%an%x1f%ae%x1f%at%x1f%P%x1f%D%x1f%s";
+
+/// Parse output `log --follow --name-status` dengan [`HISTORY_FORMAT`]:
+/// tiap record diawali `\x1e`, baris pertama field commit, lalu baris
+/// name-status (`M\tpath`, `R100\told\tnew`).
+pub fn parse_file_history(raw: &str) -> Vec<FileRevision> {
+    raw.split('\u{1e}')
+        .filter_map(|rec| {
+            let rec = rec.trim_start_matches('\n');
+            let (fields, rest) = rec.split_once('\n').unwrap_or((rec, ""));
+            let commit = parse(fields).into_iter().next()?;
+            // Ubah baris tab-separated ke format -z supaya parser yang sama dipakai.
+            let z: String = rest
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| format!("{}\0", l.replace('\t', "\0")))
+                .collect();
+            let change = parse_name_status(&z).into_iter().next()?;
+            Some(FileRevision {
+                commit,
+                path: change.path,
+                orig_path: change.orig_path,
+                kind: change.kind,
+            })
+        })
+        .collect()
+}
+
+/// Riwayat `path` (relatif terhadap root repo) mengikuti rename, terbaru
+/// dulu, dengan path file di tiap revisi. Repo tanpa commit = daftar kosong.
+pub fn file_history(
+    repo: &Path,
+    path: &str,
+    skip: usize,
+    limit: usize,
+) -> Result<Vec<FileRevision>, GitError> {
+    let n = format!("-n{limit}");
+    let skip = format!("--skip={skip}");
+    let args = [
+        "-c",
+        "core.quotePath=false",
+        "log",
+        HISTORY_FORMAT,
+        "--follow",
+        "--name-status",
+        "-M",
+        n.as_str(),
+        skip.as_str(),
+        "--",
+        path,
+    ];
+    match cli::run_text(repo, &args) {
+        Ok(out) => Ok(parse_file_history(&out)),
+        Err(GitError::Command { detail, .. })
+            if detail.contains("does not have any commits")
+                || detail.contains("bad default revision") =>
+        {
+            Ok(Vec::new())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Pesan commit lengkap.
 pub fn message(repo: &Path, hash: &str) -> Result<String, GitError> {
     cli::run_text(repo, &["show", "-s", "--format=%B", hash, "--"])
@@ -186,6 +260,54 @@ bbbb\u{1f}bb\u{1f}Bob\u{1f}b@x\u{1f}1690000000\u{1f}\u{1f}\u{1f}first\u{1e}\n";
         assert_eq!(c[0].refs, "HEAD -> main");
         assert!(c[1].parents.is_empty());
         assert_eq!(c[1].subject, "first");
+    }
+
+    #[test]
+    fn parse_history_fixture() {
+        let raw = "\u{1e}cccc\u{1f}cc\u{1f}Ann\u{1f}a@x\u{1f}1700000200\u{1f}bbbb\u{1f}\u{1f}edit\n\nM\tnew.txt\n\u{1e}bbbb\u{1f}bb\u{1f}Ann\u{1f}a@x\u{1f}1700000100\u{1f}aaaa\u{1f}\u{1f}rename\n\nR100\told.txt\tnew.txt\n";
+        let h = parse_file_history(raw);
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[0].path, "new.txt");
+        assert_eq!(h[0].kind, ChangeKind::Modified);
+        assert_eq!(h[1].path, "new.txt");
+        assert_eq!(h[1].orig_path.as_deref(), Some("old.txt"));
+        assert_eq!(h[1].commit.subject, "rename");
+    }
+
+    #[test]
+    fn history_follows_rename() {
+        use crate::git::test_support::{commit_file, git, temp_repo};
+        let Some(r) = temp_repo("hist-follow") else {
+            return;
+        };
+        commit_file(&r.0, "old.txt", "one\n", "one");
+        commit_file(&r.0, "old.txt", "one\ntwo\n", "two");
+        git(&r.0, &["mv", "old.txt", "new.txt"]);
+        git(&r.0, &["commit", "-q", "-m", "rename"]);
+        let h = file_history(&r.0, "new.txt", 0, 50).expect("history");
+        let subjects: Vec<&str> = h.iter().map(|e| e.commit.subject.as_str()).collect();
+        assert_eq!(subjects, ["rename", "two", "one"]);
+        assert_eq!(h[0].path, "new.txt");
+        assert_eq!(h[0].orig_path.as_deref(), Some("old.txt"));
+        assert_eq!(h[2].path, "old.txt");
+
+        let mid = file_history(&r.0, "new.txt", 1, 1).expect("page");
+        assert_eq!(mid.len(), 1);
+        assert_eq!(mid[0].commit.subject, "two");
+    }
+
+    #[test]
+    fn history_pages() {
+        use crate::git::test_support::{commit_file, temp_repo};
+        let Some(r) = temp_repo("hist-page") else {
+            return;
+        };
+        for (i, m) in ["a", "b", "c"].iter().enumerate() {
+            commit_file(&r.0, "f.txt", &"x\n".repeat(i + 1), m);
+        }
+        let mid = file_history(&r.0, "f.txt", 1, 1).expect("page");
+        assert_eq!(mid.len(), 1);
+        assert_eq!(mid[0].commit.subject, "b");
     }
 
     #[test]
