@@ -833,12 +833,31 @@ pub(crate) fn request_save_review(t: &mut Tabular) {
             return;
         }
     };
-    if t.grid_ext.skip_review {
+    // Statement grid dinilai mode keamanan koneksi seperti query editor:
+    // Block → ditolak, Confirm → review wajib tampil dengan alasannya.
+    let verdict = t
+        .connections
+        .iter()
+        .find(|c| c.id == Some(connection_id))
+        .map(|c| c.connection_type.clone())
+        .map(|db| {
+            crate::connection_safety::assess(&db, &sql, t.connection_safety_mode(connection_id))
+        })
+        .unwrap_or(crate::connection_safety::Verdict::Allow);
+    let safety_reason = match verdict {
+        crate::connection_safety::Verdict::Allow => None,
+        crate::connection_safety::Verdict::Confirm { reason, .. } => Some(reason),
+        crate::connection_safety::Verdict::Block { reason } => {
+            t.toasts.error(reason);
+            return;
+        }
+    };
+    if t.grid_ext.skip_review && safety_reason.is_none() {
         commit_pending_changes(t);
         return;
     }
     let summary = gm::summarize_ops(&t.spreadsheet_state.pending_operations);
-    let mut warnings = Vec::new();
+    let mut warnings: Vec<String> = safety_reason.into_iter().collect();
     let has_meta_pk = t
         .current_column_metadata
         .as_ref()
@@ -854,7 +873,7 @@ pub(crate) fn request_save_review(t: &mut Tabular) {
         .is_some_and(|tab| tab.tx_mode)
     {
         warnings.push(
-            "Manual commit is on for this tab, but grid changes are saved on a separate connection and committed immediately (outside the open transaction)."
+            "Changes are written inside the open transaction. Commit or roll back from the toolbar."
                 .to_string(),
         );
     }
@@ -1865,6 +1884,39 @@ mod tests {
         t.all_table_data = t.current_table_data.clone();
         t.total_rows = 3;
         t
+    }
+
+    #[test]
+    fn grid_review_respects_confirm_writes() {
+        let mut t = tabular_with_rows();
+        t.connections
+            .push(crate::models::structs::ConnectionConfig {
+                id: Some(5),
+                connection_type: crate::models::enums::DatabaseType::SQLite,
+                database: "sqlite::memory:".into(),
+                ..Default::default()
+            });
+        t.current_connection_id = Some(5);
+        t.current_table_name = "Table: t".into();
+        t.spreadsheet_state.primary_key_columns = vec!["id".into()];
+        t.platform_ui
+            .connection_safety
+            .insert(5, crate::connection_safety::SafetyMode::ConfirmWrites);
+        // Lewati review pun tidak melewati konfirmasi mode keamanan.
+        t.grid_ext.skip_review = true;
+        t.spreadsheet_start_cell_edit(0, 1);
+        t.spreadsheet_state.cell_edit_text = "A".into();
+        t.spreadsheet_finish_cell_edit(true);
+        request_save_review(&mut t);
+        let review = t.grid_ext.review.as_ref().expect("review shown");
+        assert!(
+            review
+                .warnings
+                .iter()
+                .any(|w| w.contains("asks before every change")),
+            "{:?}",
+            review.warnings
+        );
     }
 
     #[test]

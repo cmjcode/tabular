@@ -9,6 +9,13 @@ impl super::Tabular {
         self.prune_cancelled_jobs();
         self.jobs.handles.remove(&message.job_id);
         self.jobs.stop_flags.remove(&message.job_id);
+        // Simpan grid di sesi manual-commit: perubahan baru tertulis di
+        // transaksi terbuka, belum di-commit.
+        if let Some((tab_id, changes)) = self.jobs.grid_batches.remove(&message.job_id)
+            && message.success
+        {
+            *self.jobs.tx_grid_pending.entry(tab_id).or_default() += changes;
+        }
         if !message.success {
             self.jobs.history_text.remove(&message.query);
         }
@@ -617,6 +624,17 @@ impl super::Tabular {
             .map(|s| s.sql.as_str())
             .collect::<Vec<_>>()
             .join(";\n");
+        // Tab manual-commit: perubahan grid ikut transaksi sesi yang terbuka
+        // (savepoint di sesi), bukan di-commit lewat koneksi pool lain.
+        let tx_tab = self
+            .query_tabs
+            .get(self.active_tab_index)
+            .filter(|t| t.tx_mode && t.connection_id == Some(connection_id))
+            .is_some();
+        if tx_tab {
+            self.run_grid_save_in_session(connection_id, statements, joined, callback);
+            return;
+        }
         let pool = self
             .connection_pools
             .get(&connection_id)
@@ -716,6 +734,78 @@ impl super::Tabular {
         );
         self.jobs.handles.insert(job_id, handle);
         self.jobs.callbacks.insert(job_id, callback);
+        self.query_execution_in_progress = true;
+        self.extend_query_icon_hold();
+    }
+
+    /// [`Self::run_grid_save`] untuk tab manual-commit: kirim `ExecuteBatch`
+    /// ke sesi tab (dibuat bila belum ada). Hasilnya memanggil `callback`.
+    fn run_grid_save_in_session(
+        &mut self,
+        connection_id: i64,
+        statements: Vec<connection::atomic::TransactionalStatement>,
+        joined: String,
+        callback: super::QueryCallback,
+    ) {
+        let needs_new = self
+            .query_tabs
+            .get(self.active_tab_index)
+            .map(|t| match &t.session {
+                Some(s) => s.connection_id != connection_id || s.sender.is_closed(),
+                None => true,
+            })
+            .unwrap_or(true);
+        if needs_new {
+            let database_name = self
+                .query_tabs
+                .get(self.active_tab_index)
+                .and_then(|t| t.database_name.clone());
+            if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index)
+                && let Some(old) = tab.session.take()
+            {
+                old.close();
+                tab.tx_active = false;
+            }
+            let session = connection::session::spawn_session(self, connection_id, database_name);
+            if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index) {
+                tab.session = session;
+            }
+        }
+        let Some((tab_id, session)) = self
+            .query_tabs
+            .get(self.active_tab_index)
+            .and_then(|t| t.session.clone().map(|s| (t.id, s)))
+        else {
+            connection::ensure_background_pool_creation(self, connection_id);
+            self.toasts.warning(
+                "Still connecting to the database. Nothing was saved; press Save again in a moment.",
+            );
+            return;
+        };
+        let job_id = self.jobs.allocate_id();
+        let changes = statements.len();
+        self.jobs.active.insert(
+            job_id,
+            connection::QueryJobStatus {
+                job_id,
+                connection_id,
+                query_preview: format!("[tx] {}", joined.chars().take(72).collect::<String>()),
+                started_at: std::time::Instant::now(),
+                completed: false,
+            },
+        );
+        if !session.send(connection::session::SessionCommand::ExecuteBatch { job_id, statements }) {
+            self.jobs.active.remove(&job_id);
+            self.toasts.error(
+                "Nothing was saved: the session connection is gone. Turn manual commit off and on again.",
+            );
+            return;
+        }
+        self.jobs.callbacks.insert(job_id, callback);
+        self.jobs.grid_batches.insert(job_id, (tab_id, changes));
+        if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index) {
+            tab.tx_active = true;
+        }
         self.query_execution_in_progress = true;
         self.extend_query_icon_hold();
     }
@@ -895,6 +985,11 @@ impl super::Tabular {
             let open = tab.session.as_ref().is_some_and(|s| s.tx_open());
             if idle {
                 tab.tx_active = open;
+                // Commit/Rollback (tombol atau diketik) menutup transaksi:
+                // perubahan grid tidak lagi menunggu.
+                if !open {
+                    self.jobs.tx_grid_pending.remove(&tab.id);
+                }
             } else {
                 tab.tx_active |= open;
             }
@@ -1339,8 +1434,109 @@ mod server_message_tests {
 }
 
 /// Status setelah Stop: berapa baris yang disimpan.
+/// Label toolbar transaksi: perubahan grid yang menunggu Commit/Rollback.
+pub(crate) fn grid_pending_label(changes: usize) -> String {
+    match changes {
+        1 => "1 grid change pending in transaction".to_string(),
+        n => format!("{n} grid changes pending in transaction"),
+    }
+}
+
 pub(crate) fn stopped_status(rows: usize) -> String {
     format!("Stopped after {rows} rows (more rows were available)")
+}
+
+#[cfg(test)]
+mod grid_tx_tests {
+    use super::*;
+    use crate::connection::atomic::TransactionalStatement;
+    use crate::connection::session::{SessionCommand, SessionHandle};
+
+    fn app(
+        tx_mode: bool,
+    ) -> (
+        super::super::Tabular,
+        tokio::sync::mpsc::UnboundedReceiver<SessionCommand>,
+    ) {
+        let mut t = super::super::Tabular::new();
+        t.connections.push(models::structs::ConnectionConfig {
+            id: Some(41),
+            connection_type: models::enums::DatabaseType::SQLite,
+            // Bila pool dibuat di latar belakang: database di memori saja.
+            database: "sqlite::memory:".into(),
+            ..Default::default()
+        });
+        let rt = crate::runtime::shared().expect("runtime");
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let abort = rt.spawn(async {}).abort_handle();
+        let idx = t.active_tab_index;
+        t.query_tabs[idx].connection_id = Some(41);
+        t.query_tabs[idx].tx_mode = tx_mode;
+        t.query_tabs[idx].session = Some(SessionHandle {
+            connection_id: 41,
+            sender: tx,
+            abort,
+            backend_pid: Default::default(),
+            tx_open: Default::default(),
+        });
+        (t, rx)
+    }
+
+    fn update() -> Vec<TransactionalStatement> {
+        vec![TransactionalStatement {
+            sql: "UPDATE t SET name = 'b' WHERE id = 1".into(),
+            expected_rows: Some(1),
+        }]
+    }
+
+    #[test]
+    fn grid_save_in_tx_mode_targets_session() {
+        let (mut t, mut rx) = app(true);
+        t.run_grid_save(41, update(), Box::new(|_, _| {}));
+        let Ok(SessionCommand::ExecuteBatch { job_id, statements }) = rx.try_recv() else {
+            panic!("expected ExecuteBatch");
+        };
+        assert_eq!(statements, update());
+        assert!(t.jobs.callbacks.contains_key(&job_id));
+        assert!(t.jobs.handles.is_empty(), "no pool job");
+        let tab_id = t.query_tabs[t.active_tab_index].id;
+        assert_eq!(t.jobs.grid_batches.get(&job_id), Some(&(tab_id, 1)));
+    }
+
+    #[test]
+    fn grid_save_outside_tx_mode_uses_pool() {
+        let (mut t, mut rx) = app(false);
+        t.run_grid_save(41, update(), Box::new(|_, _| {}));
+        assert!(rx.try_recv().is_err(), "the session is not used");
+        assert!(t.jobs.grid_batches.is_empty());
+    }
+
+    #[test]
+    fn grid_batch_result_counts_pending_changes() {
+        let (mut t, _rx) = app(true);
+        let tab_id = t.query_tabs[t.active_tab_index].id;
+        t.jobs.grid_batches.insert(7, (tab_id, 3));
+        let mut ok = failed_query_message(7, 41, "UPDATE", String::new());
+        ok.success = true;
+        ok.error = None;
+        t.handle_query_result_message(ok);
+        assert_eq!(t.jobs.tx_grid_pending.get(&tab_id), Some(&3));
+        // Transaksi sudah tidak terbuka (Commit/Rollback): hitungan hilang.
+        t.sync_tab_tx_state();
+        assert!(t.jobs.tx_grid_pending.is_empty());
+    }
+
+    #[test]
+    fn grid_pending_label_text() {
+        assert_eq!(
+            grid_pending_label(1),
+            "1 grid change pending in transaction"
+        );
+        assert_eq!(
+            grid_pending_label(4),
+            "4 grid changes pending in transaction"
+        );
+    }
 }
 
 #[cfg(test)]

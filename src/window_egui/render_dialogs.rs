@@ -1070,6 +1070,11 @@ impl super::Tabular {
                     .get(self.active_tab_index)
                     .map(|t| (t.tx_mode, t.tx_active))
                     .unwrap_or((false, false));
+                let grid_pending = self
+                    .query_tabs
+                    .get(self.active_tab_index)
+                    .and_then(|t| self.jobs.tx_grid_pending.get(&t.id).copied())
+                    .unwrap_or(0);
 
                 let mut toggle_changed = false;
                 let mut commit_clicked = false;
@@ -1150,6 +1155,10 @@ impl super::Tabular {
                                         if tx_active {
                                             ui.colored_label(egui::Color32::from_rgb(255, 165, 0), "●")
                                                 .on_hover_text("Transaction open (uncommitted)");
+                                        }
+                                        if grid_pending > 0 {
+                                            ui.small(super::query_jobs::grid_pending_label(grid_pending))
+                                                .on_hover_text("Commit or roll back to finish them");
                                         }
                                         if ui
                                             .add_enabled(tx_active, egui::Button::new("Commit").small())

@@ -32,9 +32,15 @@ commit membutuhkan satu koneksi yang dipegang selama transaksi.
 5. **Konversi hasil ringan.** Session memakai konverter row→string driver
    yang sudah ada (`convert_mysql_rows_to_table_data`,
    `convert_sqlite_rows_to_table_data`; PG memakai pola decode executor).
-   Tanpa inferensi metadata/PK yang berat — grid hasil mode transaksi
-   bersifat baca (edit inline butuh jalur pool terpisah yang justru tidak
-   melihat transaksi yang sedang terbuka).
+   Tanpa inferensi metadata/PK yang berat.
+6. **Edit grid ikut transaksi (Wave 3D).** Simpan grid di tab manual-commit
+   dikirim ke sesi tab sebagai `SessionCommand::ExecuteBatch`: dibungkus
+   savepoint `tabular_grid_<job>` di dalam transaksi yang terbuka (dibuka
+   bila belum), jumlah baris diperiksa, gagal → `ROLLBACK TO SAVEPOINT`
+   (MsSQL: `ROLLBACK TRANSACTION <nama>`), sukses → `RELEASE`. Batch tidak
+   pernah commit; toolbar menampilkan jumlah perubahan grid yang menunggu
+   sampai Commit/Rollback. Sebelumnya grid disimpan lewat koneksi pool lain
+   dan langsung di-commit, di luar transaksi yang terbuka.
 
 ## Konsekuensi
 

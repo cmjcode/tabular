@@ -161,6 +161,11 @@ pub struct QueryJobsState {
     /// SQL ber-placeholder yang dijalankan → teks riwayat (`:nama` + `-- params:`),
     /// supaya riwayat tidak memuat `$1` maupun nilai parameter.
     pub history_text: std::collections::HashMap<String, String>,
+    /// Simpan grid yang dikirim ke sesi manual-commit: job → (tab id, jumlah perubahan).
+    pub grid_batches: std::collections::HashMap<u64, (usize, usize)>,
+    /// Perubahan grid yang sudah tertulis di transaksi terbuka per tab (id
+    /// tab), sampai Commit/Rollback.
+    pub tx_grid_pending: std::collections::HashMap<usize, usize>,
     last_id: u64,
 }
 
