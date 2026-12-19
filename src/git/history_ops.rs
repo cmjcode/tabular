@@ -603,8 +603,8 @@ mod tests {
         let list = stash::list(r).expect("list");
         assert_eq!(list.len(), 1);
         assert!(list[0].message.contains("wip"));
-        stash::apply(r, &list[0].selector, false).expect("apply");
-        stash::drop(r, &list[0].selector).expect("drop stash");
+        stash::apply(r, &list[0].selector, &list[0].hash, false).expect("apply");
+        stash::drop(r, &list[0].selector, &list[0].hash).expect("drop stash");
         assert!(stash::list(r).expect("list").is_empty());
 
         // Konflik merge → state Merging → abort.

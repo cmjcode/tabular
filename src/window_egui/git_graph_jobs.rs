@@ -870,16 +870,21 @@ pub enum GraphDialog {
         name: String,
         remote: String,
     },
+    /// `hash` = hash stash saat menu dibuka; job menolak bila `selector`
+    /// sudah menunjuk stash lain.
     StashApply {
         selector: String,
+        hash: String,
         pop: bool,
         index: bool,
     },
     StashDrop {
         selector: String,
+        hash: String,
     },
     StashBranch {
         selector: String,
+        hash: String,
         name: String,
     },
     StashPush {
@@ -1082,6 +1087,7 @@ pub fn execute(t: &mut Tabular, tab_id: usize, d: GraphDialog) -> bool {
         }),
         GraphDialog::StashApply {
             selector,
+            hash,
             pop,
             index,
         } => run_op(
@@ -1090,21 +1096,23 @@ pub fn execute(t: &mut Tabular, tab_id: usize, d: GraphDialog) -> bool {
             if pop { "Pop stash" } else { "Apply stash" },
             move |p, _| {
                 if pop {
-                    stash::pop(p, &selector, index)
+                    stash::pop(p, &selector, &hash, index)
                 } else {
-                    stash::apply(p, &selector, index)
+                    stash::apply(p, &selector, &hash, index)
                 }
                 .map(done)
             },
         ),
-        GraphDialog::StashDrop { selector } => run_op(t, &key, "Drop stash", move |p, _| {
-            stash::drop(p, &selector).map(done)
+        GraphDialog::StashDrop { selector, hash } => run_op(t, &key, "Drop stash", move |p, _| {
+            stash::drop(p, &selector, &hash).map(done)
         }),
-        GraphDialog::StashBranch { selector, name } => {
-            run_op(t, &key, "Create branch from stash", move |p, _| {
-                stash::branch(p, name.trim(), &selector).map(done)
-            })
-        }
+        GraphDialog::StashBranch {
+            selector,
+            hash,
+            name,
+        } => run_op(t, &key, "Create branch from stash", move |p, _| {
+            stash::branch(p, name.trim(), &selector, &hash).map(done)
+        }),
         GraphDialog::StashPush { message, untracked } => run_op(t, &key, "Stash", move |p, _| {
             stash::push(p, &message, untracked).map(done)
         }),
