@@ -220,9 +220,90 @@ pub fn push(
 /// Clone `url` ke `dest` (validasi URL dan tujuan dari `repo_scan`, `--`
 /// sebelum URL), dengan prompt dan progres dari `ctx`.
 pub fn clone(url: &str, dest: &Path, ctx: &cli::NetCtx) -> Result<(), GitError> {
-    let args = crate::repo_scan::clone_args(url, dest).map_err(clone_error)?;
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    cli::run_network(None, &args, ctx).map(|_| ())
+    // Dicatat sebelum `clone_args` (yang membuat folder induk): batal/timeout
+    // mematikan git dengan SIGKILL dan meninggalkan folder setengah jadi
+    // yang membuat percobaan ulang gagal.
+    let probe = CloneDest::probe(dest);
+    let res = crate::repo_scan::clone_args(url, dest)
+        .map_err(clone_error)
+        .and_then(|args| {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            cli::run_network(None, &args, ctx).map(|_| ())
+        });
+    if res.is_err() {
+        probe.cleanup();
+    }
+    res
+}
+
+/// Keadaan tujuan clone sebelum dimulai: hanya yang dibuat Tabular/git
+/// sendiri yang boleh dihapus bila clone gagal (pola `worktree::add`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CloneDest {
+    /// Tujuan belum ada; `root` = leluhur teratas yang belum ada (folder
+    /// induk yang ikut dibuat juga dibuang).
+    Created { root: std::path::PathBuf },
+    /// Folder kosong milik pengguna: foldernya dipertahankan, isinya dibuang.
+    EmptyDir(std::path::PathBuf),
+    /// Sudah berisi (clone ditolak) atau tidak bisa dibaca: jangan disentuh.
+    Untouched,
+}
+
+impl CloneDest {
+    fn probe(dest: &Path) -> Self {
+        if dest.exists() {
+            let empty = dest.is_dir()
+                && std::fs::read_dir(dest)
+                    .map(|mut d| d.next().is_none())
+                    .unwrap_or(false);
+            return if empty {
+                Self::EmptyDir(dest.to_path_buf())
+            } else {
+                Self::Untouched
+            };
+        }
+        let mut root = None;
+        for a in dest.ancestors() {
+            if a.as_os_str().is_empty() || a.exists() {
+                break;
+            }
+            root = Some(a.to_path_buf());
+        }
+        match root {
+            Some(root) => Self::Created { root },
+            None => Self::Untouched,
+        }
+    }
+
+    fn cleanup(&self) {
+        match self {
+            Self::Created { root } => {
+                if root.exists()
+                    && let Err(e) = std::fs::remove_dir_all(root)
+                {
+                    ::log::warn!("[GIT] cannot remove the failed clone folder: {e}");
+                }
+            }
+            Self::EmptyDir(dir) => {
+                let Ok(entries) = std::fs::read_dir(dir) else {
+                    return;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+                    let res = if is_dir {
+                        std::fs::remove_dir_all(&path)
+                    } else {
+                        std::fs::remove_file(&path)
+                    };
+                    if let Err(e) = res {
+                        ::log::warn!("[GIT] cannot clean the failed clone folder: {e}");
+                    }
+                }
+            }
+            Self::Untouched => {}
+        }
+    }
 }
 
 fn clone_error(e: crate::repo_scan::RepoScanError) -> GitError {
@@ -282,6 +363,82 @@ mod tests {
         run(&dir, &["config", "user.name", "Tester"]).expect("cfg");
         run(&dir, &["config", "commit.gpgsign", "false"]).expect("cfg");
         Some(TempRepo(dir))
+    }
+
+    fn scratch(tag: &str) -> TempRepo {
+        let dir = std::env::temp_dir().join(format!(
+            "tabular-clone-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        TempRepo(dir)
+    }
+
+    #[test]
+    fn clone_dest_cleanup_removes_only_what_tabular_created() {
+        let s = scratch("probe");
+        // Tujuan baru beserta induknya: semuanya dibuang.
+        let dest = s.0.join("new").join("sub").join("repo");
+        let probe = CloneDest::probe(&dest);
+        assert_eq!(
+            probe,
+            CloneDest::Created {
+                root: s.0.join("new")
+            }
+        );
+        std::fs::create_dir_all(dest.join(".git").join("objects")).expect("half");
+        std::fs::write(dest.join(".git").join("HEAD"), "x").expect("half");
+        probe.cleanup();
+        assert!(!s.0.join("new").exists());
+        assert!(s.0.exists());
+
+        // Folder kosong milik pengguna: tetap ada, isinya dibuang.
+        let empty = s.0.join("empty");
+        std::fs::create_dir_all(&empty).expect("mkdir");
+        let probe = CloneDest::probe(&empty);
+        assert_eq!(probe, CloneDest::EmptyDir(empty.clone()));
+        std::fs::create_dir_all(empty.join(".git")).expect("half");
+        std::fs::write(empty.join("README"), "x").expect("half");
+        probe.cleanup();
+        assert!(empty.is_dir());
+        assert!(std::fs::read_dir(&empty).expect("read").next().is_none());
+
+        // Folder berisi: tidak disentuh.
+        let full = s.0.join("full");
+        std::fs::create_dir_all(&full).expect("mkdir");
+        std::fs::write(full.join("mine.txt"), "keep").expect("write");
+        let probe = CloneDest::probe(&full);
+        assert_eq!(probe, CloneDest::Untouched);
+        probe.cleanup();
+        assert!(full.join("mine.txt").is_file());
+    }
+
+    #[test]
+    fn failed_clone_leaves_no_folder_behind() {
+        if harness::resolve_binary("git").is_none() {
+            return;
+        }
+        let s = scratch("fail");
+        let url = format!("file://{}", s.0.join("no-such-repo.git").display());
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let ctx = cli::NetCtx::silent(&cancel);
+
+        let dest = s.0.join("parent").join("repo");
+        assert!(clone(&url, &dest, &ctx).is_err());
+        assert!(!s.0.join("parent").exists(), "half-written folder left");
+
+        let empty = s.0.join("empty");
+        std::fs::create_dir_all(&empty).expect("mkdir");
+        assert!(clone(&url, &empty, &ctx).is_err());
+        assert!(empty.is_dir());
+        assert!(std::fs::read_dir(&empty).expect("read").next().is_none());
+
+        // Percobaan ulang ke tujuan yang sama tidak terhalang folder sisa.
+        assert!(!dest.exists());
     }
 
     #[test]
