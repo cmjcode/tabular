@@ -189,6 +189,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Separator,
         Item("New HTTP Request", "HTTP: New Request", None),
         Item("Send HTTP Request", "HTTP: Send Request", None),
+        Item("Mock Server", "HTTP: Mock Server", None),
         Item("HTTP Client Settings…", "HTTP: Client Settings", None),
         Item("Manage Cookies…", "HTTP: Manage Cookies", None),
         Item("Import API Collection…", "HTTP: Import Collection", None),
@@ -497,6 +498,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "HTTP: Send Request",
         "Send the request in the active HTTP tab",
+    ),
+    (
+        "HTTP: Mock Server",
+        "Serve the project's API collection as a local mock using saved examples",
     ),
     (
         "HTTP: Client Settings",
@@ -1124,6 +1129,12 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "Project: Home" => super::project_home_ui::open_for_active_project(t),
         "Tools: Dev Toolbox" => super::dev_toolbox_ui::open(t, None),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        "HTTP: Mock Server" => super::mock_server_ui::open_for_active_project(t),
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        "HTTP: Mock Server" => t
+            .toasts
+            .info("The mock server is available in the desktop app"),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         "View: Toggle Terminal" => super::terminal_ui::toggle(t),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         "Tools: New Terminal" => super::terminal_ui::new_session(t),
@@ -1523,6 +1534,41 @@ mod tests {
             .map(|s| s.tool);
         assert_eq!(tool, Some(crate::window_egui::dev_toolbox_ui::Tool::Cron));
         assert!(run_extra_command(&mut t, "Tools: Decode JWT"));
+    }
+
+    #[test]
+    fn mock_command_is_handled() {
+        let mut t = Tabular::new();
+        t.mock_servers.clear();
+        t.projects.loaded = true;
+        t.projects.list.clear();
+        t.projects.ui.active_id = None;
+        assert!(command_keys().any(|k| k == "HTTP: Mock Server"));
+        // Lebih dari satu collection tanpa project aktif: tidak ada tab, hanya toast.
+        t.yaak_workspaces = vec![
+            crate::http_collection::HttpWorkspace {
+                id: "a".into(),
+                name: "A".into(),
+                ..Default::default()
+            },
+            crate::http_collection::HttpWorkspace {
+                id: "b".into(),
+                name: "B".into(),
+                ..Default::default()
+            },
+        ];
+        let mock_tabs = |t: &Tabular| {
+            t.query_tabs
+                .iter()
+                .filter(|q| q.mock_server_state.is_some())
+                .count()
+        };
+        assert!(run_extra_command(&mut t, "HTTP: Mock Server"));
+        assert_eq!(mock_tabs(&t), 0);
+        t.yaak_workspaces.truncate(1);
+        assert!(run_extra_command(&mut t, "HTTP: Mock Server"));
+        assert_eq!(mock_tabs(&t), 1);
+        assert!(t.mock_servers.is_empty(), "never started automatically");
     }
 
     #[test]
