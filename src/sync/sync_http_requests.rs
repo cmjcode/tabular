@@ -380,7 +380,7 @@ fn collect_flat_requests(workspaces: &[HttpWorkspace]) -> Vec<FlatLocalRequest> 
             out.push(FlatLocalRequest {
                 workspace_name: ws.name.clone(),
                 folder_path: root_path.clone(),
-                request: req.clone(),
+                request: without_oauth_tokens(req),
             });
         }
         for folder in &ws.folders {
@@ -401,12 +401,22 @@ fn collect_folder_requests(
         out.push(FlatLocalRequest {
             workspace_name: ws_name.to_string(),
             folder_path: current_path.clone(),
-            request: req.clone(),
+            request: without_oauth_tokens(req),
         });
     }
     for child in &folder.children {
         collect_folder_requests(ws_name, &current_path, child, out);
     }
+}
+
+/// Salinan request tanpa token OAuth 2.0 (refresh token dan access token
+/// hasil sign-in browser): token itu milik perangkat ini dan tidak pernah
+/// ikut sync (ADR 0020). Checksum juga dihitung tanpa token, jadi rotasi
+/// token tidak memicu upload ulang.
+fn without_oauth_tokens(req: &SavedRequest) -> SavedRequest {
+    let mut req = req.clone();
+    crate::http_collection::strip_oauth_tokens(&mut req.auth);
+    req
 }
 
 /// Encrypts each of the three JSON blobs independently with `key` (AES-256-GCM).
@@ -440,6 +450,10 @@ fn pack_request_details(
     if !req.kind.is_http() {
         body_data["kind"] = serde_json::json!(req.kind);
     }
+    // Penjaga kedua: token OAuth tidak pernah masuk blob auth, apa pun
+    // pemanggilnya (termasuk migrasi baris legacy).
+    let mut auth = req.auth.clone();
+    crate::http_collection::strip_oauth_tokens(&mut auth);
     let auth_data = serde_json::json!({
         "auth_type": req.auth_type,
         "bearer_token": req.bearer_token,
@@ -448,7 +462,7 @@ fn pack_request_details(
         "api_key_name": req.api_key_name,
         "api_key_value": req.api_key_value,
         "api_key_in_header": req.api_key_in_header,
-        "auth": req.auth,
+        "auth": auth,
     });
 
     Ok((
@@ -601,6 +615,9 @@ fn unpack_remote_request_with(
         if let Some(extra) = val.get("auth") {
             if let Ok(a) = serde_json::from_value(extra.clone()) {
                 req.auth = a;
+                // Blob lama mungkin masih memuat token; token tidak pernah
+                // diambil dari server (token lokal tetap dipakai).
+                crate::http_collection::strip_oauth_tokens(&mut req.auth);
             }
         }
     }
@@ -900,5 +917,105 @@ mod tests {
         let sent2: serde_json::Value =
             serde_json::from_str(&vault_crypto::decrypt_str(&key, &b2).unwrap()).unwrap();
         assert_eq!(sent2["script"], script);
+    }
+
+    #[test]
+    fn oauth_tokens_never_sync_and_pull_keeps_local_tokens() {
+        use crate::http_auth::{HttpAuthExtra, OAuth2Grant};
+        let key = SymKey::generate();
+        let local = SavedRequest {
+            id: "r1".into(),
+            name: "Me".into(),
+            url: "https://api.test/me".into(),
+            auth_type: HttpAuthType::OAuth2,
+            auth: HttpAuthExtra {
+                oauth2_grant: OAuth2Grant::AuthorizationCode,
+                oauth2_access_token: "ACCESS-SECRET".into(),
+                oauth2_refresh_token: "REFRESH-SECRET".into(),
+                oauth2_client_id: "cid".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut folder = HttpFolder {
+            id: "f1".into(),
+            name: "Auth".into(),
+            ..Default::default()
+        };
+        folder.requests.push(local.clone());
+        let workspaces = vec![HttpWorkspace {
+            id: "ws1".into(),
+            name: "W".into(),
+            requests: vec![local.clone()],
+            folders: vec![folder],
+            ..Default::default()
+        }];
+
+        // Push: request yang dikumpulkan dan blob auth tidak memuat token.
+        let flat = collect_flat_requests(&workspaces);
+        assert_eq!(flat.len(), 2);
+        let mut auth_blob = None;
+        for f in &flat {
+            assert!(f.request.auth.oauth2_refresh_token.is_empty());
+            assert!(f.request.auth.oauth2_access_token.is_empty());
+            let (h, b, a) = pack_request_details(&key, &f.request).unwrap();
+            for blob in [&h, &b, &a] {
+                let text = vault_crypto::decrypt_str(&key, blob).unwrap();
+                assert!(!text.contains("SECRET"), "{text}");
+            }
+            auth_blob = Some((h, b, a));
+        }
+        // Penjaga kedua di pack_request_details sendiri.
+        let (_, _, a) = pack_request_details(&key, &local).unwrap();
+        let text = vault_crypto::decrypt_str(&key, &a).unwrap();
+        assert!(!text.contains("SECRET"), "{text}");
+        assert!(text.contains("cid"), "{text}");
+
+        // Pull: request lokal yang sama tetap memakai token lokal.
+        let (h, b, a) = auth_blob.unwrap();
+        let remote = RemoteHttpRequest {
+            id: "r1".into(),
+            user_id: "u".into(),
+            workspace_name: "W".into(),
+            folder_path: "/W".into(),
+            name: "Me".into(),
+            method: "GET".into(),
+            url: local.url.clone(),
+            headers_json: Some(h),
+            body_json: Some(b),
+            auth_json: Some(a),
+            client_checksum: None,
+            updated_at: String::new(),
+            access: String::new(),
+            crypto_version: 1,
+        };
+        let unpacked = unpack_remote_request(&key, &remote).unwrap();
+        let mut merged = workspaces.clone();
+        assert!(!merge_remote_request(&mut merged, &remote, unpacked));
+        assert_eq!(
+            merged[0].requests[0].auth.oauth2_refresh_token,
+            "REFRESH-SECRET"
+        );
+        assert_eq!(
+            merged[0].requests[0].auth.oauth2_access_token,
+            "ACCESS-SECRET"
+        );
+
+        // Blob lama yang masih memuat token: token tidak diambil.
+        let legacy = serde_json::json!({
+            "auth_type": "OAuth2",
+            "auth": {"oauth2_grant": "AuthorizationCode",
+                     "oauth2_refresh_token": "OLD-REFRESH",
+                     "oauth2_access_token": "OLD-ACCESS"},
+        });
+        let remote = RemoteHttpRequest {
+            auth_json: Some(vault_crypto::encrypt_str(&key, &legacy.to_string()).unwrap()),
+            headers_json: None,
+            body_json: None,
+            ..remote
+        };
+        let back = unpack_remote_request(&key, &remote).unwrap();
+        assert!(back.auth.oauth2_refresh_token.is_empty());
+        assert!(back.auth.oauth2_access_token.is_empty());
     }
 }

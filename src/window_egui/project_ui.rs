@@ -219,6 +219,23 @@ pub fn http_vars_for_workspace(t: &mut Tabular, ws_id: Option<&str>) -> HashMap<
     vars
 }
 
+/// Nama variabel secret environment aktif untuk request HTTP di workspace
+/// `ws_id` (atau project aktif); project yang sama dengan
+/// [`http_vars_for_workspace`].
+pub fn http_secret_keys_for_workspace(
+    t: &Tabular,
+    ws_id: Option<&str>,
+) -> std::collections::HashSet<String> {
+    if !t.projects.loaded {
+        return Default::default();
+    }
+    ws_id
+        .and_then(|id| project_of_workspace(t, id))
+        .or_else(|| active(t))
+        .map(|p| p.active_secret_keys())
+        .unwrap_or_default()
+}
+
 /// Project dan nama environment aktif untuk request HTTP di workspace
 /// `ws_id` (atau project aktif), sebagai bagian kunci variabel sesi.
 pub fn http_vars_context(t: &Tabular, ws_id: Option<&str>) -> (Option<String>, Option<String>) {

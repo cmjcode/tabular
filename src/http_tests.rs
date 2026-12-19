@@ -1956,6 +1956,66 @@ pub struct RunSummary {
     pub residue: Vec<Residue>,
     /// Server tidak terjangkau sebelum langkah pertama; tidak ada yang dikirim.
     pub preflight_error: Option<String>,
+    /// Token OAuth 2.0 yang di-refresh selama run; sudah disimpan ke file
+    /// collection, GUI menerapkannya juga ke salinan di memori.
+    pub oauth_rotations: OAuthRotations,
+}
+
+/// Rotasi token OAuth 2.0 selama run: (refresh token lama, token baru).
+/// `Debug` hanya menulis jumlahnya, token tidak pernah masuk log.
+#[derive(Clone, Default)]
+pub struct OAuthRotations(pub Vec<(String, crate::http_auth::OAuthUpdate)>);
+
+impl std::fmt::Debug for OAuthRotations {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OAuthRotations({})", self.0.len())
+    }
+}
+
+/// Pengirim yang meneruskan token hasil refresh ke langkah berikutnya:
+/// dengan refresh token yang berotasi, refresh token lama sudah tidak
+/// berlaku setelah dipakai sekali.
+struct RotatingSender<'a> {
+    send: &'a (dyn Fn(RequestSpec) -> HttpClientResponse + Sync),
+    rotations: std::sync::Mutex<Vec<(String, crate::http_auth::OAuthUpdate)>>,
+}
+
+impl RotatingSender<'_> {
+    fn send(&self, mut spec: RequestSpec) -> HttpClientResponse {
+        if spec.auth_type == HttpAuthType::OAuth2 {
+            let known = self
+                .rotations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(u) = crate::http_collection::latest_oauth_rotation(
+                &known,
+                &spec.auth.oauth2_refresh_token,
+            ) {
+                spec.auth.oauth2_access_token = u.access_token.clone();
+                spec.auth.oauth2_refresh_token = u.refresh_token.clone();
+                spec.auth.oauth2_expires_at = u.expires_at;
+            }
+        }
+        let old_refresh = spec.auth.oauth2_refresh_token.clone();
+        let resp = (self.send)(spec);
+        if let Some(u) = &resp.oauth_update
+            && !old_refresh.trim().is_empty()
+        {
+            let mut known = self
+                .rotations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            known.retain(|(old, _)| *old != old_refresh);
+            known.push((old_refresh, u.clone()));
+        }
+        resp
+    }
+
+    fn into_rotations(self) -> Vec<(String, crate::http_auth::OAuthUpdate)> {
+        self.rotations
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 #[derive(Debug)]
@@ -3018,6 +3078,7 @@ pub fn run_suite_with(
         results: order.iter().filter_map(|&i| results[i].clone()).collect(),
         residue,
         preflight_error: None,
+        oauth_rotations: Default::default(),
     }
 }
 
@@ -3113,11 +3174,17 @@ pub fn run_with_session_as(
     let portable_ctx = crate::http_send::SendContext::default();
     let portable_send =
         |spec: RequestSpec| crate::http_send::send_blocking_with(&portable_ctx, spec);
-    let send: &(dyn Fn(RequestSpec) -> HttpClientResponse + Sync) = if scope.portable {
+    let base_send: &(dyn Fn(RequestSpec) -> HttpClientResponse + Sync) = if scope.portable {
         &portable_send
     } else {
         &crate::http_send::send_blocking
     };
+    let rotating = RotatingSender {
+        send: base_send,
+        rotations: Default::default(),
+    };
+    let rotating_send = |spec: RequestSpec| rotating.send(spec);
+    let send: &(dyn Fn(RequestSpec) -> HttpClientResponse + Sync) = &rotating_send;
     let executor = if scope.needs_db(suite) {
         match crate::http_test_db::SessionDbExecutor::open(scope.allow_production) {
             Ok(e) => Some(match db_agent_client(scope, agent_client) {
@@ -3158,12 +3225,22 @@ pub fn run_with_session_as(
         contract_enforce: suite.contract.as_ref().is_some_and(|c| c.enforce),
         load_ctx,
     };
-    match rows {
+    let mut summary = match rows {
         Some(rows) => crate::http_test_data::run_iterations(
             suite, scope, vars, &rows, &io, cancel, abort, emit,
         ),
         None => run_suite_with(suite, scope, vars, &io, cancel, abort, emit),
+    };
+    let rotations = rotating.into_rotations();
+    // Token baru disimpan ke sumber auth-nya (file collection); run portabel
+    // tidak punya collection.
+    if !rotations.is_empty() && !scope.portable {
+        if let Err(e) = crate::http_collection::persist_oauth_rotations(&rotations) {
+            log::warn!("[HTTP_TESTS] could not save the refreshed OAuth 2.0 token: {e}");
+        }
     }
+    summary.oauth_rotations = OAuthRotations(rotations);
+    summary
 }
 
 /// Ada langkah yang memilih "Inherit from Parent" sehingga auth folder atau
@@ -6946,5 +7023,53 @@ mod tests {
         let s = parse_step_value(&v, &[]).expect("http step");
         let c = s.concurrency.unwrap();
         assert_eq!((c.count, c.rounds, c.barrier), (MAX_CONCURRENCY, 3, true));
+    }
+
+    #[test]
+    fn rotated_refresh_token_reaches_later_steps_and_summary() {
+        use crate::http_auth::OAuthUpdate;
+        let seen = std::sync::Mutex::new(Vec::new());
+        let fake = |spec: RequestSpec| {
+            seen.lock()
+                .unwrap()
+                .push(spec.auth.oauth2_refresh_token.clone());
+            // Provider merotasi: R1 hanya berlaku sekali.
+            let oauth_update = (spec.auth.oauth2_refresh_token == "R1").then(|| OAuthUpdate {
+                access_token: "A2".into(),
+                refresh_token: "R2".into(),
+                expires_at: 7,
+            });
+            HttpClientResponse {
+                status: 200,
+                oauth_update,
+                ..Default::default()
+            }
+        };
+        let sender = RotatingSender {
+            send: &fake,
+            rotations: Default::default(),
+        };
+        let spec = || {
+            let mut s = RequestSpec {
+                auth_type: HttpAuthType::OAuth2,
+                ..Default::default()
+            };
+            s.auth.oauth2_refresh_token = "R1".into();
+            s.auth.oauth2_access_token = "A1".into();
+            s
+        };
+        sender.send(spec());
+        sender.send(spec());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["R1".to_string(), "R2".to_string()]
+        );
+        let rotations = sender.into_rotations();
+        assert_eq!(rotations.len(), 1);
+        assert_eq!(rotations[0].0, "R1");
+        assert_eq!(rotations[0].1.refresh_token, "R2");
+        // Debug tidak pernah menulis token.
+        let dbg = format!("{:?}", OAuthRotations(rotations));
+        assert!(!dbg.contains("R2") && !dbg.contains("A2"), "{dbg}");
     }
 }

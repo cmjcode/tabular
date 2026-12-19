@@ -696,7 +696,14 @@ pub fn save_workspaces(workspaces: &[HttpWorkspace]) -> Result<(), String> {
         // Token OAuth 2.0 (hasil sign-in/refresh) disimpan di secret store,
         // file collection hanya memuat sentinel.
         let mut ws = ws.clone();
-        protect_oauth_tokens(&mut ws, &mut crate::secrets::store_or_keep);
+        // Secret yang sudah ada menurut file lama: hanya itu yang perlu
+        // dihapus bila tokennya kini kosong (bukan satu delete per auth).
+        let had_secret = stored_oauth_secret_names(&path);
+        protect_oauth_tokens(
+            &mut ws,
+            &|name: &str| had_secret.contains(name),
+            &mut crate::secrets::store_or_keep,
+        );
         let ws = &ws;
         let result = serde_json::to_string_pretty(ws)
             .map_err(|e| e.to_string())
@@ -734,6 +741,35 @@ fn oauth_token_fields(a: &mut crate::http_auth::HttpAuthExtra) -> Vec<(&'static 
     out
 }
 
+/// Kosongkan token OAuth 2.0 milik perangkat ini (lihat [`oauth_token_fields`]),
+/// mis. sebelum request dikirim ke sync.
+pub(crate) fn strip_oauth_tokens(a: &mut crate::http_auth::HttpAuthExtra) {
+    for (_, value) in oauth_token_fields(a) {
+        value.clear();
+    }
+}
+
+/// Nama secret token OAuth yang tercatat sebagai sentinel di file collection
+/// `path` (versi tersimpan sebelumnya). File tidak ada/rusak = himpunan kosong.
+fn stored_oauth_secret_names(path: &std::path::Path) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return out;
+    };
+    let Ok(mut old) = serde_json::from_str::<HttpWorkspace>(&text) else {
+        return out;
+    };
+    let ws_id = old.id.clone();
+    for_each_auth(&mut old, &mut |scope, a| {
+        for (field, value) in oauth_token_fields(a) {
+            if value.as_str() == crate::secrets::SECRET_SENTINEL {
+                out.insert(oauth_secret_name(&ws_id, scope, field));
+            }
+        }
+    });
+    out
+}
+
 /// Kunjungi setiap auth di workspace beserta lingkup secret-nya.
 fn for_each_auth(
     ws: &mut HttpWorkspace,
@@ -767,17 +803,93 @@ fn for_each_auth(
 }
 
 /// Ganti token OAuth 2.0 dengan hasil `store(nama, nilai)` (sentinel bila
-/// tersimpan di secret store).
+/// tersimpan di secret store). Secret store hanya disentuh bila token terisi
+/// atau `had_secret(nama)` (secret lama perlu dihapus); auth tanpa token,
+/// mis. semua auth non-OAuth, tidak memicu akses keychain sama sekali.
 pub(crate) fn protect_oauth_tokens(
     ws: &mut HttpWorkspace,
+    had_secret: &dyn Fn(&str) -> bool,
     store: &mut dyn FnMut(&str, &str) -> String,
 ) {
     let ws_id = ws.id.clone();
     for_each_auth(ws, &mut |scope, a| {
         for (field, value) in oauth_token_fields(a) {
-            *value = store(&oauth_secret_name(&ws_id, scope, field), value);
+            let name = oauth_secret_name(&ws_id, scope, field);
+            if !value.is_empty() || had_secret(&name) {
+                *value = store(&name, value);
+            }
         }
     });
+}
+
+/// Token terbaru untuk auth yang memegang refresh token `refresh`, mengikuti
+/// rantai rotasi `(refresh token lama, token baru)`. `None` bila tidak ada.
+pub(crate) fn latest_oauth_rotation<'a>(
+    rotations: &'a [(String, crate::http_auth::OAuthUpdate)],
+    refresh: &str,
+) -> Option<&'a crate::http_auth::OAuthUpdate> {
+    let mut key = refresh.trim();
+    let mut found = None;
+    // Paling banyak sepanjang daftar: rantai melingkar tidak membuat macet.
+    for _ in 0..rotations.len() {
+        if key.is_empty() {
+            break;
+        }
+        let Some((_, u)) = rotations.iter().rev().find(|(old, _)| old.trim() == key) else {
+            break;
+        };
+        found = Some(u);
+        if u.refresh_token.trim() == key {
+            break;
+        }
+        key = u.refresh_token.trim();
+    }
+    found
+}
+
+/// Tulis token hasil rotasi ke setiap auth (request, folder, collection)
+/// yang masih memegang refresh token lama. Mengembalikan indeks workspace
+/// yang berubah.
+pub fn rotate_oauth_tokens(
+    workspaces: &mut [HttpWorkspace],
+    rotations: &[(String, crate::http_auth::OAuthUpdate)],
+) -> Vec<usize> {
+    let mut changed = Vec::new();
+    if rotations.is_empty() {
+        return changed;
+    }
+    for (i, ws) in workspaces.iter_mut().enumerate() {
+        let mut hit = false;
+        for_each_auth(ws, &mut |_, a| {
+            if let Some(u) = latest_oauth_rotation(rotations, &a.oauth2_refresh_token) {
+                a.oauth2_access_token = u.access_token.clone();
+                a.oauth2_refresh_token = u.refresh_token.clone();
+                a.oauth2_expires_at = u.expires_at;
+                hit = true;
+            }
+        });
+        if hit {
+            changed.push(i);
+        }
+    }
+    changed
+}
+
+/// Simpan token hasil rotasi ke file collection sumber auth-nya (headless:
+/// CLI, MCP, runner). Hanya workspace yang berubah yang ditulis ulang.
+pub fn persist_oauth_rotations(
+    rotations: &[(String, crate::http_auth::OAuthUpdate)],
+) -> Result<(), String> {
+    if rotations.is_empty() {
+        return Ok(());
+    }
+    let mut workspaces = load_workspaces();
+    let changed = rotate_oauth_tokens(&mut workspaces, rotations);
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let list: Vec<HttpWorkspace> = changed.iter().map(|&i| workspaces[i].clone()).collect();
+    save_workspaces(&list)
 }
 
 /// Kebalikan [`protect_oauth_tokens`]: sentinel diganti nilai asli.
@@ -3125,7 +3237,7 @@ mod tests {
         };
         let original = ws.clone();
         let mut vault = std::collections::HashMap::new();
-        protect_oauth_tokens(&mut ws, &mut |name: &str, value: &str| {
+        protect_oauth_tokens(&mut ws, &|_| false, &mut |name: &str, value: &str| {
             vault.insert(name.to_string(), value.to_string());
             crate::secrets::SECRET_SENTINEL.to_string()
         });
@@ -3147,6 +3259,160 @@ mod tests {
             serde_json::to_value(&ws).unwrap(),
             serde_json::to_value(&original).unwrap()
         );
+    }
+
+    #[test]
+    fn save_touches_secret_store_only_for_oauth_tokens() {
+        use crate::http_auth::{HttpAuthExtra, OAuth2Grant};
+        let bearer = |i: usize| SavedRequest {
+            id: format!("b{i}"),
+            auth_type: HttpAuthType::BearerToken,
+            bearer_token: "tok".into(),
+            ..Default::default()
+        };
+        let oauth = |id: &str, refresh: &str| SavedRequest {
+            id: id.into(),
+            auth_type: HttpAuthType::OAuth2,
+            auth: HttpAuthExtra {
+                oauth2_grant: OAuth2Grant::AuthorizationCode,
+                oauth2_refresh_token: refresh.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut requests: Vec<SavedRequest> = (0..200).map(bearer).collect();
+        requests.push(oauth("signed_in", "REFRESH"));
+        requests.push(oauth("signed_out", ""));
+        let mut ws = HttpWorkspace {
+            id: "ws1".into(),
+            requests,
+            folders: vec![HttpFolder {
+                id: "f1".into(),
+                requests: (200..300).map(bearer).collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut calls = Vec::new();
+        let had = |name: &str| name == "httpcol:ws1:r:signed_out:oauth2_refresh_token";
+        protect_oauth_tokens(&mut ws, &had, &mut |name: &str, value: &str| {
+            calls.push((name.to_string(), value.to_string()));
+            if value.is_empty() {
+                String::new()
+            } else {
+                crate::secrets::SECRET_SENTINEL.to_string()
+            }
+        });
+        // Satu simpan token + satu hapus secret lama; 300 auth Bearer tidak
+        // menyentuh secret store.
+        assert_eq!(
+            calls,
+            vec![
+                (
+                    "httpcol:ws1:r:signed_in:oauth2_refresh_token".to_string(),
+                    "REFRESH".to_string()
+                ),
+                (
+                    "httpcol:ws1:r:signed_out:oauth2_refresh_token".to_string(),
+                    String::new()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn rotated_oauth_tokens_follow_the_chain_to_every_auth() {
+        use crate::http_auth::{HttpAuthExtra, OAuthUpdate};
+        let up = |access: &str, refresh: &str| OAuthUpdate {
+            access_token: access.into(),
+            refresh_token: refresh.into(),
+            expires_at: 42,
+        };
+        let rotations = vec![
+            ("R1".to_string(), up("A2", "R2")),
+            ("R2".to_string(), up("A3", "R3")),
+        ];
+        assert_eq!(
+            latest_oauth_rotation(&rotations, "R1").map(|u| u.access_token.as_str()),
+            Some("A3")
+        );
+        assert!(latest_oauth_rotation(&rotations, "").is_none());
+        assert!(latest_oauth_rotation(&rotations, "OTHER").is_none());
+        // Rantai melingkar tidak membuat macet.
+        let ring = vec![
+            ("X".to_string(), up("a", "Y")),
+            ("Y".to_string(), up("b", "X")),
+        ];
+        assert!(latest_oauth_rotation(&ring, "X").is_some());
+
+        let auth = |refresh: &str| HttpAuthExtra {
+            oauth2_refresh_token: refresh.into(),
+            ..Default::default()
+        };
+        let mut workspaces = vec![
+            HttpWorkspace {
+                id: "ws1".into(),
+                auth: Some(ParentAuth {
+                    auth_type: HttpAuthType::OAuth2,
+                    auth: auth("R1"),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            HttpWorkspace {
+                id: "ws2".into(),
+                requests: vec![SavedRequest {
+                    id: "r".into(),
+                    auth: auth("UNRELATED"),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ];
+        assert_eq!(rotate_oauth_tokens(&mut workspaces, &rotations), vec![0]);
+        let a = &workspaces[0].auth.as_ref().unwrap().auth;
+        assert_eq!(
+            (
+                a.oauth2_access_token.as_str(),
+                a.oauth2_refresh_token.as_str(),
+                a.oauth2_expires_at
+            ),
+            ("A3", "R3", 42)
+        );
+        assert_eq!(
+            workspaces[1].requests[0].auth.oauth2_refresh_token,
+            "UNRELATED"
+        );
+    }
+
+    #[test]
+    fn stored_secret_names_come_from_previous_file() {
+        use crate::http_auth::{HttpAuthExtra, OAuth2Grant};
+        let dir = std::env::temp_dir().join(format!("tabular_oauth_names_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ws1.json");
+        let _ = std::fs::remove_file(&path);
+        assert!(stored_oauth_secret_names(&path).is_empty());
+        let ws = HttpWorkspace {
+            id: "ws1".into(),
+            requests: vec![SavedRequest {
+                id: "r1".into(),
+                auth_type: HttpAuthType::OAuth2,
+                auth: HttpAuthExtra {
+                    oauth2_grant: OAuth2Grant::AuthorizationCode,
+                    oauth2_refresh_token: crate::secrets::SECRET_SENTINEL.into(),
+                    oauth2_access_token: "plain".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        std::fs::write(&path, serde_json::to_string(&ws).unwrap()).unwrap();
+        let names = stored_oauth_secret_names(&path);
+        assert_eq!(names.len(), 1);
+        assert!(names.contains("httpcol:ws1:r:r1:oauth2_refresh_token"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

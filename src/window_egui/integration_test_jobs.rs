@@ -1405,6 +1405,7 @@ fn active_step(text: String) -> Vec<ProgressStep> {
 
 fn poll_runs(t: &mut Tabular) {
     let mut done: Vec<(String, TestRun, Vec<DbCheckTarget>, Vec<String>)> = Vec::new();
+    let mut rotated = Vec::new();
     for (suite_id, job) in t.integration_tests.runs.iter_mut() {
         if !job.is_running() {
             continue;
@@ -1416,7 +1417,8 @@ fn poll_runs(t: &mut Tabular) {
                 Ok(TestEvent::StepFinished(r)) => job.live.step_finished(*r),
                 Ok(TestEvent::CleanupStarted) => job.live.cleanup_started(),
                 Ok(TestEvent::LoadTick { index, bucket }) => job.live.load_tick(index, bucket),
-                Ok(TestEvent::Finished(summary)) => {
+                Ok(TestEvent::Finished(mut summary)) => {
+                    rotated.append(&mut summary.oauth_rotations.0);
                     let mut run = TestRun::from_summary(
                         &job.suite,
                         &job.scope,
@@ -1445,6 +1447,7 @@ fn poll_runs(t: &mut Tabular) {
             job.steps = active_step(job.progress_text());
         }
     }
+    apply_oauth_rotations(t, &rotated);
     for (suite_id, run, targets, tables) in done {
         if !tables.is_empty() && !targets.is_empty() && !run.aborted {
             let rx = spawn_db_check(targets, tables, run.run_id.clone());
@@ -1455,6 +1458,53 @@ fn poll_runs(t: &mut Tabular) {
             finalize(t, &suite_id, run);
         }
     }
+}
+
+/// Token OAuth 2.0 yang di-refresh selama run: runner sudah menyimpannya ke
+/// file collection; salinan di memori (collection dan tab HTTP yang terbuka)
+/// ikut diperbarui supaya simpan berikutnya tidak menulis token lama.
+fn apply_oauth_rotations(t: &mut Tabular, rotations: &[(String, crate::http_auth::OAuthUpdate)]) {
+    if rotations.is_empty() {
+        return;
+    }
+    let changed = crate::http_collection::rotate_oauth_tokens(&mut t.yaak_workspaces, rotations);
+    for tab in &mut t.query_tabs {
+        let Some(state) = tab.http_client_state.as_mut() else {
+            continue;
+        };
+        if let Some(u) = crate::http_collection::latest_oauth_rotation(
+            rotations,
+            &state.auth.oauth2_refresh_token,
+        ) {
+            state.auth.oauth2_access_token = u.access_token.clone();
+            state.auth.oauth2_refresh_token = u.refresh_token.clone();
+            state.auth.oauth2_expires_at = u.expires_at;
+        }
+        if !changed.is_empty() {
+            state.workspaces = t.yaak_workspaces.clone();
+        }
+    }
+    if changed.is_empty() {
+        return;
+    }
+    // Simpan lagi dari memori: menutup celah bila GUI sempat menyimpan
+    // salinan lama setelah runner menulis file.
+    let snapshot: Vec<_> = changed
+        .iter()
+        .filter_map(|&i| t.yaak_workspaces.get(i).cloned())
+        .collect();
+    t.spawn_then(
+        async move {
+            tokio::task::spawn_blocking(move || crate::http_collection::save_workspaces(&snapshot))
+                .await
+                .unwrap_or_else(|e| Err(format!("the save task failed: {e}")))
+        },
+        |t, result: Result<(), String>| {
+            if let Err(e) = result {
+                t.toasts.error(format!("Could not save the new token: {e}"));
+            }
+        },
+    );
 }
 
 /// Jalankan pemeriksaan sisa data di thread terpisah dengan runtime sendiri.

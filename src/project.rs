@@ -278,6 +278,19 @@ impl Project {
         }
     }
 
+    /// Nama variabel environment aktif yang ditandai secret.
+    pub fn active_secret_keys(&self) -> std::collections::HashSet<String> {
+        self.active_environment()
+            .map(|env| {
+                env.variables
+                    .iter()
+                    .filter(|v| v.secret && !v.key.trim().is_empty())
+                    .map(|v| v.key.trim().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Nilai semua secret project (untuk disensor dari memory agent).
     pub fn secret_values(&self) -> Vec<String> {
         self.environments
