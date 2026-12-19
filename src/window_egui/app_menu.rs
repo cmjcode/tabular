@@ -96,6 +96,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Refresh", "View: Refresh", Some(Action::Refresh)),
         Item("Color Theme…", "Preferences: Color Theme", None),
         Item("Match System Appearance", "View: Match System Appearance", None),
+        Item("Liquid Glass", "View: Toggle Liquid Glass", None),
         Separator,
         Item("Zoom In", "View: Zoom In", None),
         Item("Zoom Out", "View: Zoom Out", None),
@@ -670,6 +671,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
         "View: Match System Appearance",
         "Follow the system light or dark appearance",
     ),
+    (
+        "View: Toggle Liquid Glass",
+        "Turn the translucent glass look on or off",
+    ),
     ("Settings: Search", "Search all preferences by name"),
     ("Help: Welcome", "Open the Welcome tab"),
     (
@@ -925,7 +930,9 @@ impl Tabular {
         let show_menus = header_shows_menus(self.auto_hide_menu_bar, self.menu_bar_revealed);
 
         const SIDE_MARGIN: i8 = 8;
+        let panel_fill = ctx.global_style().visuals.panel_fill;
         let frame = egui::Frame::side_top_panel(&ctx.global_style())
+            .fill(super::style::chrome_fill(ctx, panel_fill))
             .inner_margin(egui::Margin::symmetric(SIDE_MARGIN, 0));
         egui::Panel::top("app_menu_bar")
             .exact_size(height)
@@ -1591,6 +1598,11 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "View: Match System Appearance" => {
             // Tema diterapkan oleh `sync_system_theme` + `apply_theme` di frame berikutnya.
             t.follow_system_theme = !t.follow_system_theme;
+            t.prefs_dirty = true;
+        }
+        "View: Toggle Liquid Glass" => {
+            // Diterapkan `window_chrome::sync_glass` + `apply_theme` di frame berikutnya.
+            t.liquid_glass = !t.liquid_glass;
             t.prefs_dirty = true;
         }
         "Project: Table Trail" => super::trail_ui::open_for_active_tab(t),

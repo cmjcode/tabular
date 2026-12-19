@@ -42,6 +42,9 @@ use eframe::egui;
 
 #[cfg(target_os = "macos")]
 mod appkit;
+mod glass;
+
+pub use glass::{sync as sync_glass, translucent as glass_translucent};
 
 /// Tinggi header (baris menu) dalam point egui; ikut skala zoom egui.
 pub const HEADER_HEIGHT: f32 = 38.0;
@@ -90,6 +93,9 @@ pub fn apply_viewport(viewport: egui::ViewportBuilder) -> egui::ViewportBuilder 
             .with_fullsize_content_view(true)
             .with_titlebar_shown(false)
             .with_title_shown(false)
+            // Selalu dibuat dengan alpha supaya Liquid Glass bisa dinyalakan
+            // tanpa restart; `glass::sync` membuat jendela opak lagi saat mati.
+            .with_transparent(true)
     } else {
         viewport
     }
@@ -416,5 +422,6 @@ mod tests {
         assert_eq!(v.titlebar_shown, expected);
         assert_eq!(v.title_shown, expected);
         assert_eq!(v.fullsize_content_view, expected.map(|b| !b));
+        assert_eq!(v.transparent, expected.map(|b| !b));
     }
 }

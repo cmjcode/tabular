@@ -68,9 +68,13 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let terminal_visible = t.terminal.visible;
     let mut open_home = false;
+    let panel_fill = root_ui.ctx().global_style().visuals.panel_fill;
+    let frame = egui::Frame::side_top_panel(&root_ui.ctx().global_style())
+        .fill(super::style::chrome_fill(root_ui.ctx(), panel_fill));
     egui::Panel::bottom("status_bar")
         .resizable(false)
         .exact_size(22.0)
+        .frame(frame)
         .show(root_ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;

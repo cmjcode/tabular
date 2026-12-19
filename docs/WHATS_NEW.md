@@ -2,6 +2,18 @@
 
 ## 1.18.0
 
+### Liquid Glass
+
+- A new glass look, on by default: rounded glass cards and dialogs with soft
+  shadows, capsule buttons, tabs and search fields, and a lighter backdrop
+  behind dialogs.
+- On macOS the sidebar, activity bar, menu bar and status bar are translucent
+  and blur the desktop behind the window. Editors, result grids and diagrams
+  stay solid so dense data reads as before.
+- Turn it off in **Preferences > Appearance > Liquid Glass** or with
+  **View > Liquid Glass**. macOS falls back to solid surfaces when
+  **Reduce transparency** is on in System Settings > Accessibility > Display.
+
 ### Scheduled audits, audit trend and team sharing
 
 - **Project > Audit Schedule…** runs the Security Audit once a day while

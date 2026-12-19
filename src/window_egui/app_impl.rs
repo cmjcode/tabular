@@ -1091,11 +1091,7 @@ impl Tabular {
                 // Reduce default inner padding so tree rows (connection/database/table) start closer to the left edge
                 .frame(
                     egui::Frame::default()
-                        .fill(if ctx.global_style().visuals.dark_mode {
-                            egui::Color32::from_rgb(20, 20, 20)
-                        } else {
-                            egui::Color32::from_rgb(245, 245, 245)
-                        })
+                        .fill(super::style::nav_surface(ctx))
                         .inner_margin(egui::Margin { left: 4, right: 4, top: 0, bottom: 6 }),
                 )
                 .show(root_ui, |ui| {
@@ -3069,6 +3065,9 @@ impl Tabular {
                         } else {
                             egui::Color32::from_rgb(250, 250, 250)
                         })
+                        // Kaca: konten tetap solid, sudut kirinya membulat seperti
+                        // lembar di atas chrome tembus.
+                        .corner_radius(super::style::content_sheet_radius())
                         .inner_margin(egui::Margin::ZERO),
                 )
                 .show(root_ui, |ui| {
@@ -4619,6 +4618,7 @@ impl Tabular {
                     ui_scale: self.ui_scale,
                     show_welcome_on_startup: self.show_welcome_on_startup,
                     last_seen_version: self.last_seen_version.clone(),
+                    liquid_glass: self.liquid_glass,
                     sidebar_menu: self.selected_menu.clone(),
                     sidebar_visible: self.intended_sidebar_visible(),
                 };
@@ -4711,11 +4711,14 @@ impl App for Tabular {
             crate::window_egui::device_profile::DeviceUiMetrics::compute(ctx, self.ui_mode);
         // Ensure theme/style is applied for current `app_theme` and `ui_mode` each frame (idempotent)
         self.sync_system_theme(ctx);
+        // Latar kaca OS lebih dulu: tema membaca `glass_translucent()`.
+        crate::window_chrome::sync_glass(frame, ctx, self.liquid_glass, self.app_theme.is_dark());
         crate::window_egui::style::apply_theme(
             ctx,
             self.app_theme,
             &metrics,
             self.follow_system_theme,
+            self.liquid_glass,
         );
         crate::window_egui::ui_scale::tick(self, ctx);
 
@@ -6173,6 +6176,10 @@ impl App for Tabular {
     } // end update
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        // Latar kaca OS hanya terlihat bila backbuffer kosong (alpha nol).
+        if crate::window_chrome::glass_translucent() {
+            return [0.0; 4];
+        }
         visuals.window_fill.to_normalized_gamma_f32()
     }
 

@@ -232,19 +232,26 @@ objc2-foundation = { version = "0.3", features = [
        "NSUserActivity",
        "NSUserDefaults",
 ] }
-# Title bar terintegrasi (src/window_chrome/): memindah traffic lights dan drag
-# jendela. Keduanya sudah ditarik eframe/winit pada versi yang sama.
+# Title bar terintegrasi (src/window_chrome/): memindah traffic lights, drag
+# jendela, dan latar kaca (NSVisualEffectView). objc2-app-kit dan raw-window-handle
+# sudah ditarik eframe/winit pada versi yang sama.
 objc2-app-kit = { version = "0.3", default-features = false, features = [
        "std",
        "block2",
+       "NSAppearance",
        "NSApplication",
        "NSButton",
        "NSControl",
        "NSEvent",
+       "NSGraphics",
        "NSGraphicsContext",
        "NSResponder",
        "NSView",
+       "NSVisualEffectView",
        "NSWindow",
+       # Liquid Glass (src/window_chrome/glass.rs): setelan Reduce transparency.
+       "NSAccessibility",
+       "NSWorkspace",
 ] }
 raw-window-handle = "0.6"
 

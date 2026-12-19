@@ -141,6 +141,136 @@ fn theme_visuals(theme: AppTheme) -> egui::Visuals {
 
 use crate::window_egui::device_profile::DeviceUiMetrics;
 
+// ── Liquid Glass ─────────────────────────────────────────────────────────────
+// Satu status per proses (hanya jendela root yang memakai latar kaca OS), diisi
+// `apply_theme` tiap frame. Disimpan atomik supaya helper tanpa `ctx`
+// (mis. `btn_secondary`) ikut membaca bentuk kaca.
+
+/// Tingkat tampilan Liquid Glass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Glass {
+    /// Tampilan lama: permukaan buram, radius standar.
+    #[default]
+    Off,
+    /// Bentuk kaca (radius besar, kapsul, highlight tepi, bayangan lembut)
+    /// tanpa latar OS: platform lain, renderer glow, Reduce transparency.
+    Styled,
+    /// Bentuk kaca dan chrome tembus ke latar blur macOS.
+    Translucent,
+}
+
+static GLASS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Tingkat kaca dari preferensi pengguna dan status latar OS.
+pub fn glass_level(preference: bool, os_translucent: bool) -> Glass {
+    match (preference, os_translucent) {
+        (false, _) => Glass::Off,
+        (true, false) => Glass::Styled,
+        (true, true) => Glass::Translucent,
+    }
+}
+
+/// Tingkat kaca yang sedang berlaku.
+pub fn glass() -> Glass {
+    match GLASS.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Glass::Styled,
+        2 => Glass::Translucent,
+        _ => Glass::Off,
+    }
+}
+
+fn set_glass(level: Glass) {
+    let raw = match level {
+        Glass::Off => 0,
+        Glass::Styled => 1,
+        Glass::Translucent => 2,
+    };
+    GLASS.store(raw, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `true` bila bentuk kaca dipakai (dengan atau tanpa latar OS).
+pub fn glass_on() -> bool {
+    glass() != Glass::Off
+}
+
+/// `true` bila chrome boleh tembus ke latar blur OS.
+pub fn glass_translucent() -> bool {
+    glass() == Glass::Translucent
+}
+
+/// Garis highlight kaca: putih tipis di gelap, gelap tipis di terang.
+fn glass_highlight(dark: bool, alpha: u8) -> egui::Color32 {
+    if dark {
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(0, 0, 0, alpha)
+    }
+}
+
+/// Timpa `v` dengan bentuk Liquid Glass. Warna teks, aksen, dan seleksi tidak
+/// diubah; hanya bentuk, isi widget, jendela, dan bayangan.
+pub fn apply_glass_visuals(v: &mut egui::Visuals, is_touch: bool) {
+    let dark = v.dark_mode;
+    let radius = egui::CornerRadius::same(if is_touch {
+        tokens::RADIUS_GLASS + 4
+    } else {
+        tokens::RADIUS_GLASS - 2
+    });
+    for w in [
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        w.corner_radius = radius;
+    }
+
+    // Widget tembus tipis: terbaca di atas chrome kaca maupun konten solid.
+    let fill = |a: u8| {
+        if dark {
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, a)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(0, 0, 0, a)
+        }
+    };
+    let (inactive, hovered, active) = if dark { (20, 32, 46) } else { (12, 20, 30) };
+    v.widgets.inactive.bg_fill = fill(inactive);
+    v.widgets.inactive.weak_bg_fill = fill(inactive);
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, glass_highlight(dark, 22));
+    v.widgets.hovered.bg_fill = fill(hovered);
+    v.widgets.hovered.weak_bg_fill = fill(hovered);
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, glass_highlight(dark, 40));
+    v.widgets.active.bg_fill = fill(active);
+    v.widgets.active.weak_bg_fill = fill(active);
+    v.widgets.active.bg_stroke = egui::Stroke::new(1.0, glass_highlight(dark, 56));
+    v.widgets.open.bg_fill = fill(active);
+    v.widgets.open.weak_bg_fill = fill(active);
+    v.widgets.open.bg_stroke = egui::Stroke::new(1.0, glass_highlight(dark, 56));
+
+    // Jendela, menu, dan tooltip: kaca beku. egui tidak bisa mem-blur isi di
+    // belakangnya, jadi alpha dibuat tinggi supaya teks tetap terbaca.
+    v.window_fill = if dark {
+        egui::Color32::from_rgba_unmultiplied(30, 30, 34, 242)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(252, 252, 253, 242)
+    };
+    v.window_stroke = egui::Stroke::new(1.0, glass_highlight(dark, if dark { 30 } else { 22 }));
+    v.window_corner_radius = egui::CornerRadius::same(tokens::RADIUS_GLASS + 4);
+    v.menu_corner_radius = egui::CornerRadius::same(tokens::RADIUS_GLASS);
+    v.window_shadow = egui::Shadow {
+        offset: [0, 14],
+        blur: 44,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(if dark { 150 } else { 60 }),
+    };
+    v.popup_shadow = egui::Shadow {
+        offset: [0, 6],
+        blur: 22,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(if dark { 110 } else { 40 }),
+    };
+}
+
 /// Tema jendela OS: `SystemDefault` saat mengikuti sistem supaya macOS tetap
 /// melaporkan tampilan sistem yang sebenarnya (tema paksa akan dilaporkan
 /// balik sebagai tema "sistem" dan aplikasi tidak pernah berganti lagi).
@@ -159,7 +289,10 @@ pub fn apply_theme(
     theme: AppTheme,
     metrics: &DeviceUiMetrics,
     follow_system: bool,
+    liquid_glass: bool,
 ) {
+    let level = glass_level(liquid_glass, crate::window_chrome::glass_translucent());
+    set_glass(level);
     let visuals = theme_visuals(theme);
 
     ctx.all_styles_mut(|style| {
@@ -188,6 +321,9 @@ pub fn apply_theme(
         style.visuals.widgets.hovered.corner_radius = radius.into();
         style.visuals.widgets.active.corner_radius = radius.into();
         style.visuals.widgets.open.corner_radius = radius.into();
+        if level != Glass::Off {
+            apply_glass_visuals(&mut style.visuals, metrics.is_touch);
+        }
 
         // Typography dynamically sized for desktop or touch tablet.
         style.override_font_id = Some(egui::FontId::new(
@@ -226,6 +362,15 @@ pub fn theme_accent(_ctx: &egui::Context) -> egui::Color32 {
     egui::Color32::from_rgb(255, 0, 0)
 }
 
+/// Radius tombol standar: kapsul saat Liquid Glass, `RADIUS_MD` bila tidak.
+pub fn button_radius() -> egui::CornerRadius {
+    if glass_on() {
+        egui::CornerRadius::same(tokens::RADIUS_CAPSULE)
+    } else {
+        egui::CornerRadius::same(tokens::RADIUS_MD)
+    }
+}
+
 // Standardized Button Builders for Professional UI Theme Consistency
 pub fn btn_primary_ctx<'a>(ctx: &egui::Context, text: impl Into<String>) -> egui::Button<'a> {
     let accent = theme_accent(ctx);
@@ -235,11 +380,11 @@ pub fn btn_primary_ctx<'a>(ctx: &egui::Context, text: impl Into<String>) -> egui
             .strong(),
     )
     .fill(accent)
-    .corner_radius(tokens::RADIUS_MD)
+    .corner_radius(button_radius())
 }
 
 pub fn btn_secondary<'a>(text: impl Into<String>) -> egui::Button<'a> {
-    egui::Button::new(text.into()).corner_radius(tokens::RADIUS_MD)
+    egui::Button::new(text.into()).corner_radius(button_radius())
 }
 
 /// Tombol aksi pendamping text field (mis. Apply, Detect, Default, Browse).
@@ -250,7 +395,7 @@ pub fn btn_field_action<'a>(ui: &egui::Ui, text: impl Into<String>) -> egui::But
     let font_size = if is_touch { 14.5 } else { 12.5 };
     egui::Button::new(egui::RichText::new(text.into()).size(font_size))
         .min_size(egui::vec2(0.0, height))
-        .corner_radius(tokens::RADIUS_MD)
+        .corner_radius(button_radius())
 }
 
 /// Tombol aksi utama pendamping text field dengan warna aksen (primary).
@@ -267,7 +412,7 @@ pub fn btn_field_action_primary<'a>(ui: &egui::Ui, text: impl Into<String>) -> e
     )
     .fill(accent)
     .min_size(egui::vec2(0.0, height))
-    .corner_radius(tokens::RADIUS_MD)
+    .corner_radius(button_radius())
 }
 
 pub fn btn_danger_ctx<'a>(ctx: &egui::Context, text: impl Into<String>) -> egui::Button<'a> {
@@ -278,7 +423,7 @@ pub fn btn_danger_ctx<'a>(ctx: &egui::Context, text: impl Into<String>) -> egui:
             .strong(),
     )
     .fill(danger)
-    .corner_radius(tokens::RADIUS_MD)
+    .corner_radius(button_radius())
 }
 
 pub fn btn_success_ctx<'a>(ctx: &egui::Context, text: impl Into<String>) -> egui::Button<'a> {
@@ -289,19 +434,79 @@ pub fn btn_success_ctx<'a>(ctx: &egui::Context, text: impl Into<String>) -> egui
             .strong(),
     )
     .fill(success)
-    .corner_radius(tokens::RADIUS_MD)
+    .corner_radius(button_radius())
 }
 
 // ── Token warna navigasi sidebar ─────────────────────────────────────────────
 // Satu palet abu netral (tanpa campuran abu kebiruan) supaya sidebar, tab,
 // segmented control, dan search box terasa satu keluarga dengan editor.
 
-/// Permukaan dasar sidebar.
+/// Permukaan dasar sidebar dan activity bar.
 pub fn nav_surface(ctx: &egui::Context) -> egui::Color32 {
-    if ctx.global_style().visuals.dark_mode {
+    let solid = if ctx.global_style().visuals.dark_mode {
         egui::Color32::from_rgb(20, 20, 20)
     } else {
         egui::Color32::from_rgb(245, 245, 245)
+    };
+    chrome_fill(ctx, solid)
+}
+
+/// Isi permukaan chrome (sidebar, activity bar, menu bar, status bar): tint
+/// tembus di atas latar blur OS saat kaca aktif, `solid` bila tidak. Jangan
+/// dipakai untuk area konten (editor, grid, diagram); area itu tetap solid.
+pub fn chrome_fill(ctx: &egui::Context, solid: egui::Color32) -> egui::Color32 {
+    chrome_fill_for(glass(), ctx.global_style().visuals.dark_mode, solid)
+}
+
+fn chrome_fill_for(level: Glass, dark: bool, solid: egui::Color32) -> egui::Color32 {
+    if level != Glass::Translucent {
+        return solid;
+    }
+    if dark {
+        egui::Color32::from_rgba_unmultiplied(16, 16, 20, 120)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(250, 250, 252, 110)
+    }
+}
+
+/// Garis specular 1 px di tepi atas `rect`, pantulan cahaya khas kaca.
+/// Tidak menggambar apa pun bila kaca mati.
+pub fn paint_glass_edge(painter: &egui::Painter, rect: egui::Rect, dark: bool) {
+    if !glass_on() {
+        return;
+    }
+    let color = if dark {
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 160)
+    };
+    painter.hline(
+        rect.x_range(),
+        rect.top() + 0.5,
+        egui::Stroke::new(1.0, color),
+    );
+}
+
+/// Sudut panel konten utama: kiri membulat saat kaca tembus, siku bila tidak.
+pub fn content_sheet_radius() -> egui::CornerRadius {
+    if glass_translucent() {
+        egui::CornerRadius {
+            nw: tokens::RADIUS_GLASS,
+            sw: tokens::RADIUS_GLASS,
+            ne: 0,
+            se: 0,
+        }
+    } else {
+        egui::CornerRadius::ZERO
+    }
+}
+
+/// Isi segmen/tab aktif yang "terangkat" di atas kaca.
+fn glass_raised(dark: bool) -> egui::Color32 {
+    if dark {
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 30)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 235)
     }
 }
 
@@ -368,6 +573,27 @@ pub fn render_custom_tab(
             nav_text_muted(&ctx)
         };
 
+        let dark = ctx.global_style().visuals.dark_mode;
+        if glass_on() && (is_active || response.hovered()) {
+            // Kaca: tab aktif berupa kapsul terangkat, bukan garis bawah.
+            let capsule = rect.shrink2(egui::vec2(2.0, (rect.height() * 0.16).max(3.0)));
+            let fill = if is_active {
+                glass_raised(dark)
+            } else {
+                glass_highlight(dark, 10)
+            };
+            ui.painter()
+                .rect_filled(capsule, tokens::RADIUS_CAPSULE, fill);
+            if is_active {
+                ui.painter().rect_stroke(
+                    capsule,
+                    tokens::RADIUS_CAPSULE,
+                    egui::Stroke::new(1.0, glass_highlight(dark, 24)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+
         let font_size = (size.y * 0.30).clamp(13.0, 15.0);
         let font_id = egui::FontId::new(font_size, egui::FontFamily::Proportional);
         let galley = ui
@@ -376,7 +602,7 @@ pub fn render_custom_tab(
         let text_pos = rect.center() - galley.size() / 2.0;
         ui.painter().galley(text_pos, galley, text_color);
 
-        if is_active {
+        if is_active && !glass_on() {
             let line_height = 2.0;
             let accent_rect = egui::Rect::from_min_max(
                 egui::pos2(rect.left() + 6.0, rect.bottom() - line_height),
@@ -403,20 +629,37 @@ pub fn render_text_field(
     width: f32,
     icon: Option<&str>,
 ) -> egui::Response {
+    render_text_field_shaped(ui, edit, width, icon, false)
+}
+
+/// `render_text_field` dengan pilihan bentuk kapsul (field pencarian kaca).
+fn render_text_field_shaped(
+    ui: &mut egui::Ui,
+    edit: egui::TextEdit<'_>,
+    width: f32,
+    icon: Option<&str>,
+    capsule: bool,
+) -> egui::Response {
     let visuals = ui.visuals().clone();
     // Mode touch memakai interact_size yang lebih besar (lihat DeviceUiMetrics).
     let is_touch = ui.spacing().interact_size.y >= 30.0;
     let height = if is_touch { 40.0 } else { 30.0 };
     let font_size = if is_touch { 15.5 } else { 13.0 };
     let width = width.min(ui.available_width()).max(40.0);
-    let radius = visuals.widgets.inactive.corner_radius;
+    let radius = if capsule {
+        egui::CornerRadius::same(tokens::RADIUS_CAPSULE)
+    } else {
+        visuals.widgets.inactive.corner_radius
+    };
     let muted = nav_text_muted(ui.ctx());
+    // Kapsul: teks digeser menjauhi lengkungan ujung kiri dan kanan.
+    let end_pad = if capsule { height * 0.25 } else { 0.0 };
 
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     ui.painter()
         .rect_filled(rect, radius, visuals.text_edit_bg_color());
 
-    let mut text_left = 9.0;
+    let mut text_left = 9.0 + end_pad;
     if let Some(icon) = icon {
         let icon_galley = ui.painter().layout_no_wrap(
             icon.to_string(),
@@ -437,7 +680,7 @@ pub fn render_text_field(
 
     let edit_rect = egui::Rect::from_min_max(
         egui::pos2(rect.left() + text_left, rect.top()),
-        egui::pos2(rect.right() - 8.0, rect.bottom()),
+        egui::pos2(rect.right() - 8.0 - end_pad, rect.bottom()),
     );
     let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect).layout(
         egui::Layout::centered_and_justified(egui::Direction::TopDown),
@@ -561,13 +804,14 @@ pub fn render_search_field_with_id(
 ) -> egui::Response {
     let muted = nav_text_muted(ui.ctx());
     commit_search_on_enter(ui, id, text, |ui, draft| {
-        render_text_field(
+        render_text_field_shaped(
             ui,
             egui::TextEdit::singleline(draft)
                 .id(id)
                 .hint_text(egui::RichText::new(hint).color(muted)),
             width,
             Some(egui_icons::icons::ICON_SEARCH.codepoint),
+            glass_on(),
         )
     })
 }
@@ -653,8 +897,18 @@ pub fn render_segmented_nav<'a>(
         (vec![inner_w / n as f32; n], vec![false; n])
     };
 
-    // Track.
-    painter.rect_filled(track_rect, 6.0, nav_track(&ctx));
+    // Track: kapsul saat kaca, segmen aktif berupa kapsul terangkat.
+    let glass = glass_on();
+    let dark = ctx.global_style().visuals.dark_mode;
+    let (track_radius, seg_radius) = if glass {
+        (
+            egui::CornerRadius::same(tokens::RADIUS_CAPSULE),
+            egui::CornerRadius::same(tokens::RADIUS_CAPSULE),
+        )
+    } else {
+        (egui::CornerRadius::same(6), egui::CornerRadius::same(4))
+    };
+    painter.rect_filled(track_rect, track_radius, nav_track(&ctx));
 
     let mut clicked = None;
     let mut x = inner.left();
@@ -681,11 +935,16 @@ pub fn render_segmented_nav<'a>(
 
         let is_active = seg.key == selected;
         if is_active {
-            painter.rect_filled(seg_rect, 4.0, nav_raised(&ctx));
+            let (fill, stroke) = if glass {
+                (glass_raised(dark), glass_highlight(dark, 24))
+            } else {
+                (nav_raised(&ctx), nav_border(&ctx))
+            };
+            painter.rect_filled(seg_rect, seg_radius, fill);
             painter.rect_stroke(
                 seg_rect,
-                4.0,
-                egui::Stroke::new(1.0, nav_border(&ctx)),
+                seg_radius,
+                egui::Stroke::new(1.0, stroke),
                 egui::StrokeKind::Inside,
             );
         } else if resp.hovered() {
@@ -694,7 +953,7 @@ pub fn render_segmented_nav<'a>(
             } else {
                 egui::Color32::from_rgba_unmultiplied(0, 0, 0, 8)
             };
-            painter.rect_filled(seg_rect, 4.0, hover);
+            painter.rect_filled(seg_rect, seg_radius, hover);
         }
 
         let color = if is_active || resp.hovered() {
@@ -758,6 +1017,10 @@ pub mod tokens {
     /// Kartu, toast.
     pub const RADIUS_LG: u8 = 8;
     pub const RADIUS_PILL: u8 = 10;
+    /// Radius dasar Liquid Glass (kartu, menu); jendela memakai +4.
+    pub const RADIUS_GLASS: u8 = 12;
+    /// Kapsul penuh: epaint memotong radius ke setengah sisi terpendek.
+    pub const RADIUS_CAPSULE: u8 = 255;
 }
 
 /// Nada status bersama (teks status, callout, toast).
@@ -853,6 +1116,9 @@ pub fn theme_muted_text(ctx: &egui::Context) -> egui::Color32 {
 }
 
 pub fn theme_card_frame(ctx: &egui::Context) -> egui::Frame {
+    if glass_on() {
+        return glass_card_frame(ctx).inner_margin(egui::Margin::same(10));
+    }
     let visuals = &ctx.global_style().visuals;
     let bg = if visuals.dark_mode {
         egui::Color32::from_rgb(32, 34, 40)
@@ -1248,7 +1514,13 @@ pub fn render_modal_backdrop(ctx: &egui::Context, id_source: &str, open: bool) -
     let progress = animate_modal_progress(ctx, id_source, open, 0.18);
     if progress > 0.01 {
         let is_dark = ctx.global_style().visuals.dark_mode;
-        let max_alpha = if is_dark { 200 } else { 130 };
+        // Kaca: latar diredupkan lebih ringan supaya lapisan di belakang tetap terasa.
+        let max_alpha = match (glass_on(), is_dark) {
+            (false, true) => 200,
+            (false, false) => 130,
+            (true, true) => 140,
+            (true, false) => 70,
+        };
         let alpha = (max_alpha as f32 * progress) as u8;
         let screen_rect = ctx.content_rect();
         let fill_color = if is_dark {
@@ -1271,6 +1543,15 @@ pub fn render_modal_backdrop(ctx: &egui::Context, id_source: &str, open: bool) -
 /// Polos tanpa bar atas bawaan, sudut 12px, border tipis elegan, dan bayangan mendalam.
 pub fn modal_window_frame(ctx: &egui::Context) -> egui::Frame {
     let dark = ctx.global_style().visuals.dark_mode;
+    if glass_on() {
+        // Visuals kaca sudah membawa isi, highlight tepi, dan bayangan lembut.
+        return egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin {
+            left: 20,
+            right: 20,
+            top: 16,
+            bottom: 18,
+        });
+    }
     egui::Frame::window(&ctx.global_style())
         .corner_radius(egui::CornerRadius::same(12))
         .inner_margin(egui::Margin {
@@ -1297,6 +1578,9 @@ pub fn modal_window_frame(ctx: &egui::Context) -> egui::Frame {
 
 /// Frame kontainer (card) untuk mengelompokkan elemen/data berkategori sama di dalam modal.
 pub fn modal_card_frame(ctx: &egui::Context) -> egui::Frame {
+    if glass_on() {
+        return glass_card_frame(ctx).inner_margin(egui::Margin::same(14));
+    }
     let dark = ctx.global_style().visuals.dark_mode;
     let card_bg = if dark {
         egui::Color32::from_rgb(28, 31, 40)
@@ -1313,6 +1597,21 @@ pub fn modal_card_frame(ctx: &egui::Context) -> egui::Frame {
         .stroke(egui::Stroke::new(1.0, card_stroke))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::same(14))
+}
+
+/// Kartu kaca: lapisan tembus tipis dengan highlight tepi, untuk mengelompokkan
+/// isi di dalam modal atau panel. Tanpa margin dalam; pemanggil menambahkannya.
+pub fn glass_card_frame(ctx: &egui::Context) -> egui::Frame {
+    let dark = ctx.global_style().visuals.dark_mode;
+    let fill = if dark {
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 10)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 190)
+    };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, glass_highlight(dark, 20)))
+        .corner_radius(tokens::RADIUS_GLASS)
 }
 
 /// Hasil [`confirm_dialog`] pada frame ini.
@@ -2116,6 +2415,50 @@ mod theme_tests {
     use super::*;
 
     #[test]
+    fn glass_level_follows_preference_and_os() {
+        assert_eq!(glass_level(false, true), Glass::Off);
+        assert_eq!(glass_level(false, false), Glass::Off);
+        assert_eq!(glass_level(true, false), Glass::Styled);
+        assert_eq!(glass_level(true, true), Glass::Translucent);
+    }
+
+    #[test]
+    fn glass_visuals_keep_text_and_accent_colours() {
+        for base in [dark_visuals(), light_visuals(), light_soft_visuals()] {
+            let mut v = base.clone();
+            apply_glass_visuals(&mut v, false);
+            assert_eq!(v.override_text_color, base.override_text_color);
+            assert_eq!(v.selection, base.selection);
+            assert_eq!(v.panel_fill, base.panel_fill);
+            assert_eq!(v.text_edit_bg_color, base.text_edit_bg_color);
+            assert_eq!(
+                v.widgets.inactive.fg_stroke,
+                base.widgets.inactive.fg_stroke
+            );
+            // Bentuk kaca: sudut lebih besar dan jendela sedikit tembus.
+            assert!(v.widgets.inactive.corner_radius.nw > base.widgets.inactive.corner_radius.nw);
+            assert!(v.window_corner_radius.nw >= tokens::RADIUS_GLASS);
+            assert!(v.window_fill.a() < 255 && v.window_fill.a() > 200);
+        }
+        let mut touch = dark_visuals();
+        apply_glass_visuals(&mut touch, true);
+        let mut desk = dark_visuals();
+        apply_glass_visuals(&mut desk, false);
+        assert!(touch.widgets.inactive.corner_radius.nw > desk.widgets.inactive.corner_radius.nw);
+    }
+
+    #[test]
+    fn chrome_is_translucent_only_over_os_glass() {
+        let solid = egui::Color32::from_rgb(20, 20, 20);
+        assert_eq!(chrome_fill_for(Glass::Off, true, solid), solid);
+        assert_eq!(chrome_fill_for(Glass::Styled, false, solid), solid);
+        for dark in [true, false] {
+            let fill = chrome_fill_for(Glass::Translucent, dark, solid);
+            assert!(fill.a() > 0 && fill.a() < 200, "{fill:?}");
+        }
+    }
+
+    #[test]
     fn confirm_dialog_escape_cancels_and_tone_controls_note() {
         let spec = ConfirmSpec {
             title: "Check out branch?",
@@ -2174,7 +2517,14 @@ mod theme_tests {
             TEXT_TITLE,
             TEXT_HEADING,
         ];
-        let radius = [RADIUS_SM, RADIUS_MD, RADIUS_LG, RADIUS_PILL];
+        let radius = [
+            RADIUS_SM,
+            RADIUS_MD,
+            RADIUS_LG,
+            RADIUS_PILL,
+            RADIUS_GLASS,
+            RADIUS_CAPSULE,
+        ];
         assert!(space.windows(2).all(|w| w[0] < w[1]));
         assert!(text.windows(2).all(|w| w[0] < w[1]));
         assert!(radius.windows(2).all(|w| w[0] < w[1]));

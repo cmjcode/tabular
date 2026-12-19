@@ -15,6 +15,8 @@ const NAV_WIDTH: f32 = 184.0;
 const FOOTER_HEIGHT: f32 = 44.0;
 /// Lama pesan umpan balik di footer tetap tampil.
 const FEEDBACK_SECS: f32 = 4.0;
+/// Keterangan toggle Liquid Glass di Appearance.
+const LIQUID_GLASS_HINT: &str = "Rounded glass controls. On macOS the sidebar and toolbars also blur the desktop behind the window, unless Reduce transparency is on.";
 
 impl PrefTab {
     /// Urutan tab di navigasi. Tab Update disembunyikan bila self-update
@@ -885,7 +887,13 @@ impl Tabular {
         self.app_theme = theme;
         let metrics =
             crate::window_egui::device_profile::DeviceUiMetrics::compute(ctx, self.ui_mode);
-        style::apply_theme(ctx, self.app_theme, &metrics, self.follow_system_theme);
+        style::apply_theme(
+            ctx,
+            self.app_theme,
+            &metrics,
+            self.follow_system_theme,
+            self.liquid_glass,
+        );
         if self.link_editor_theme {
             self.advanced_editor.theme = linked_editor_theme(self.app_theme);
         }
@@ -926,6 +934,15 @@ impl Tabular {
             ) {
                 self.sync_system_theme(&ctx);
                 self.apply_app_theme(&ctx, self.app_theme);
+            }
+            if toggle_row(
+                ui,
+                &mut self.liquid_glass,
+                "Liquid Glass",
+                Some(LIQUID_GLASS_HINT),
+            ) {
+                self.apply_app_theme(&ctx, self.app_theme);
+                ctx.request_repaint();
             }
             let gap = 10.0;
             let w = card_width(ui, themes.len(), gap, 150.0);
@@ -990,7 +1007,13 @@ impl Tabular {
                         &ctx,
                         self.ui_mode,
                     );
-                    style::apply_theme(&ctx, self.app_theme, &metrics, self.follow_system_theme);
+                    style::apply_theme(
+                        &ctx,
+                        self.app_theme,
+                        &metrics,
+                        self.follow_system_theme,
+                        self.liquid_glass,
+                    );
                     self.save_prefs_now();
                     ctx.request_repaint();
                 }

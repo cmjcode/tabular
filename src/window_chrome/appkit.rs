@@ -4,8 +4,13 @@
 
 use std::collections::HashMap;
 
+use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSEvent, NSView, NSWindowButton};
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    NSAutoresizingMaskOptions, NSEvent, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindowButton, NSWindowOrderingMode, NSWorkspace,
+};
 use objc2_foundation::{NSString, NSUserDefaults};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -92,6 +97,78 @@ pub(super) fn window_number(frame: &eframe::Frame) -> Option<isize> {
     // SAFETY: eframe memberi NSView yang masih hidup, di main thread.
     let view = unsafe { &*handle.ns_view.as_ptr().cast::<NSView>() };
     Some(view.window()?.windowNumber())
+}
+
+thread_local! {
+    /// Latar kaca jendela root, dibuat sekali saat kaca pertama kali dinyalakan.
+    static GLASS_VIEW: std::cell::RefCell<Option<Retained<NSVisualEffectView>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Tampilkan (`on`) atau sembunyikan latar kaca di belakang isi jendela milik
+/// `frame`, dengan material gelap (`dark`) atau terang. Tampilan diset
+/// eksplisit: tema aplikasi bisa berbeda dari tampilan sistem. `false` bila
+/// view efek tidak bisa dipasang (jendela belum ada).
+pub(super) fn set_glass(frame: &eframe::Frame, on: bool, dark: bool) -> bool {
+    GLASS_VIEW.with_borrow_mut(|slot| {
+        if slot.is_none() && on {
+            *slot = install_glass(frame);
+        }
+        match slot {
+            Some(view) => {
+                // SAFETY: nama tampilan adalah konstanta AppKit yang selalu ada.
+                let name = unsafe {
+                    if dark {
+                        NSAppearanceNameDarkAqua
+                    } else {
+                        NSAppearanceNameAqua
+                    }
+                };
+                view.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+                view.setHidden(!on);
+                true
+            }
+            None => !on,
+        }
+    })
+}
+
+/// Pasang `NSVisualEffectView` sebagai saudara content view di frame view
+/// jendela, tepat di bawahnya. Bukan subview view winit: layer Metal wgpu
+/// adalah sublayer view itu, jadi urutan gambar di dalamnya tidak terjamin.
+fn install_glass(frame: &eframe::Frame) -> Option<Retained<NSVisualEffectView>> {
+    let mtm = MainThreadMarker::new()?;
+    let handle = frame.window_handle().ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    // SAFETY: eframe memberi NSView yang masih hidup, di main thread.
+    let view = unsafe { &*handle.ns_view.as_ptr().cast::<NSView>() };
+    let window = view.window()?;
+    let content = window.contentView()?;
+    // SAFETY: frame view milik jendela yang masih hidup, dipakai di main thread.
+    let theme_frame = unsafe { content.superview() }?;
+
+    let effect = NSVisualEffectView::new(mtm);
+    effect.setFrame(theme_frame.bounds());
+    effect.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    effect.setMaterial(NSVisualEffectMaterial::Sidebar);
+    effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+    effect.setState(NSVisualEffectState::FollowsWindowActiveState);
+    theme_frame.addSubview_positioned_relativeTo(
+        &effect,
+        NSWindowOrderingMode::Below,
+        Some(&content),
+    );
+    log::info!("[CHROME] Liquid Glass backdrop installed");
+    Some(effect)
+}
+
+/// Setelan Accessibility > Display > Reduce transparency.
+pub(super) fn reduce_transparency() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
 }
 
 /// Tampilan sistem saat ini (`AppleInterfaceStyle` = "Dark"), dibaca langsung

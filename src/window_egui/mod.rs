@@ -862,6 +862,8 @@ pub struct Tabular {
     pub show_welcome_on_startup: bool,
     /// Versi terakhir yang What's New-nya sudah ditampilkan.
     pub last_seen_version: String,
+    /// Preferensi Liquid Glass (lihat `window_chrome::glass`).
+    pub liquid_glass: bool,
     /// Jendela Notifications (riwayat toast) terbuka.
     pub show_notification_center: bool,
     /// Jendela Background Tasks dari status bar terbuka.

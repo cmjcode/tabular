@@ -90,6 +90,16 @@ database matches a design, the design is cleared on the next schema reload.
 **Discard Design…** drops one design, **Discard All Designs** drops them all
 (both can be undone). Tables from linked databases cannot be designed.
 
+### Appearance and Liquid Glass
+
+**Preferences > Appearance** chooses the theme (Dark, Light, Light Soft) and
+whether it follows the system. **Liquid Glass** (on by default, also in
+**View > Liquid Glass**) gives controls a rounded glass shape. On macOS it also
+makes the sidebar, activity bar, menu bar and status bar translucent, so the
+desktop shows through them blurred; editors, result grids and diagrams stay
+solid. With **Reduce transparency** on in System Settings > Accessibility >
+Display, Tabular keeps the glass shapes and draws solid surfaces.
+
 ## Running SQL queries
 
 **Folding.** Hover the line-number gutter to see a chevron next to every

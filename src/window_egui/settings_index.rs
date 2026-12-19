@@ -167,6 +167,12 @@ pub(crate) const SETTINGS: &[SettingEntry] = &[
         "Match system appearance",
         "dark mode light mode auto os follow",
     ),
+    e(
+        PrefTab::ApplicationTheme,
+        "Theme",
+        "Liquid Glass",
+        "glass translucent transparency blur vibrancy frosted rounded",
+    ),
     e(PrefTab::ApplicationTheme, "Interface", "", ""),
     e(
         PrefTab::ApplicationTheme,

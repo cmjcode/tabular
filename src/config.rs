@@ -728,6 +728,9 @@ pub struct AppPreferences {
     /// Versi aplikasi terakhir yang What's New-nya sudah ditampilkan.
     #[serde(default)]
     pub last_seen_version: String,
+    /// Tampilan Liquid Glass: chrome tembus-blur di macOS, bentuk kaca di semua platform.
+    #[serde(default = "default_true")]
+    pub liquid_glass: bool,
 }
 
 fn default_system_light_theme() -> AppTheme {
@@ -832,6 +835,7 @@ impl Default for AppPreferences {
             ui_scale: default_ui_scale(),
             show_welcome_on_startup: true,
             last_seen_version: String::new(),
+            liquid_glass: true,
         }
     }
 }
@@ -954,6 +958,7 @@ pub(crate) fn apply_kv_pair(
         "ui_scale" => prefs.ui_scale = clamp_ui_scale(v.parse().unwrap_or(1.0)),
         "show_welcome_on_startup" => prefs.show_welcome_on_startup = v != "0",
         "last_seen_version" => prefs.last_seen_version = v.trim().to_string(),
+        "liquid_glass" => prefs.liquid_glass = v != "0",
         "sidebar_menu" if !v.is_empty() => prefs.sidebar_menu = v.to_string(),
         "sidebar_visible" => prefs.sidebar_visible = v != "0",
         "ai_panel_width" => {
@@ -1144,6 +1149,7 @@ impl ConfigStore {
                 ui_scale: default_ui_scale(),
                 show_welcome_on_startup: true,
                 last_seen_version: String::new(),
+                liquid_glass: true,
             };
 
             // Set when a legacy plaintext AI key was migrated to the secret
@@ -1265,7 +1271,7 @@ impl ConfigStore {
             let terminal_height_str = prefs.terminal_height.to_string();
             let ui_scale_str = prefs.ui_scale.to_string();
             let notify_threshold_secs = prefs.notify_threshold_secs.to_string();
-            let entries: [(&str, &str); 49] = [
+            let entries: [(&str, &str); 50] = [
                 ("theme", prefs.theme.as_str()),
                 ("ui_mode", prefs.ui_mode.as_str()),
                 (
@@ -1410,6 +1416,7 @@ impl ConfigStore {
                     },
                 ),
                 ("last_seen_version", prefs.last_seen_version.as_str()),
+                ("liquid_glass", if prefs.liquid_glass { "1" } else { "0" }),
             ];
 
             let mut first_error: Option<String> = None;
@@ -1853,6 +1860,18 @@ mod tests {
         let p = preferences_from_kv([("system_light_theme", "DARK"), ("ui_scale", "9")]);
         assert_eq!(p.system_light_theme, AppTheme::Light);
         assert_eq!(p.ui_scale, 2.0);
+    }
+
+    #[test]
+    fn liquid_glass_defaults_on_and_round_trips() {
+        assert!(AppPreferences::default().liquid_glass);
+        assert!(preferences_from_kv([("ui_scale", "1")]).liquid_glass);
+        assert!(!preferences_from_kv([("liquid_glass", "0")]).liquid_glass);
+        assert!(preferences_from_kv([("liquid_glass", "1")]).liquid_glass);
+        let mut v = serde_json::to_value(AppPreferences::default()).unwrap();
+        assert!(v.as_object_mut().unwrap().remove("liquid_glass").is_some());
+        let p: AppPreferences = serde_json::from_value(v).unwrap();
+        assert!(p.liquid_glass);
     }
 
     #[test]

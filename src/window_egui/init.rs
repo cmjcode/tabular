@@ -77,6 +77,7 @@ impl super::Tabular {
         self.ui_scale = crate::config::clamp_ui_scale(prefs.ui_scale);
         self.show_welcome_on_startup = prefs.show_welcome_on_startup;
         self.last_seen_version = prefs.last_seen_version.clone();
+        self.liquid_glass = prefs.liquid_glass;
         self.selected_menu = prefs.sidebar_menu.clone();
         self.sidebar_visible = prefs.sidebar_visible;
         crate::schema_objects::set_show_system_objects(prefs.show_system_objects);
@@ -675,6 +676,7 @@ impl super::Tabular {
             ui_scale_settling: false,
             show_welcome_on_startup: fast_prefs.show_welcome_on_startup,
             last_seen_version: fast_prefs.last_seen_version.clone(),
+            liquid_glass: fast_prefs.liquid_glass,
             show_notification_center: false,
             show_tasks_popup: false,
             menu_bar_revealed: false,

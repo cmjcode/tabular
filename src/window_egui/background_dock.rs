@@ -58,7 +58,12 @@ pub fn render_background_dock(registry: &mut BackgroundTasks, ui: &mut egui::Ui)
         .resizable(false)
         .show_separator_line(false)
         .exact_size(height)
-        .frame(egui::Frame::NONE.fill(style::nav_surface(&ctx)))
+        // Saat kaca tembus, sidebar induknya sudah memberi tint; jangan dobel.
+        .frame(egui::Frame::NONE.fill(if style::glass_translucent() {
+            egui::Color32::TRANSPARENT
+        } else {
+            style::nav_surface(&ctx)
+        }))
         .show(ui, |ui| {
             ui.painter().hline(
                 ui.max_rect().x_range(),
