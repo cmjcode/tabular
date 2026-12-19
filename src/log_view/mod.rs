@@ -3,6 +3,7 @@
 //! `egui`/`window_egui`; UI ada di `window_egui::log_viewer_ui`.
 
 pub mod buffer;
+pub mod links;
 pub mod parse;
 pub mod source;
 
