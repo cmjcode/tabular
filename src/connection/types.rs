@@ -32,6 +32,21 @@ impl Drop for BackendPidGuard {
     }
 }
 
+/// Penanda "berhenti membaca, simpan baris yang sudah terbaca" per job
+/// (tombol Stop). Berbeda dengan Cancel yang membuang job beserta hasilnya.
+#[derive(Clone, Debug, Default)]
+pub struct StopFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl StopFlag {
+    pub fn stop(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct QueryExecutionOptions {
     pub connection_id: i64,
@@ -62,6 +77,8 @@ pub struct QueryExecutionOptions {
     /// (SQLite), sehingga tulisan yang lolos dari classifier tetap ditolak
     /// server. Engine lain mengabaikan flag ini.
     pub read_only: bool,
+    /// Tombol Stop: pembacaan baris berhenti dan baris yang sudah ada dikirim.
+    pub stop: StopFlag,
 }
 
 /// Dipanggil dari task eksekusi setelah sebuah hasil masuk ke channel, supaya
@@ -130,6 +147,8 @@ pub struct QueryResultMessage {
     /// MongoDB find: database, koleksi, teks find dan `_id` tiap baris dari
     /// job ini, untuk editor dokumen. `None` untuk hasil lain.
     pub mongo_find: Option<crate::data_transfer::mongo_source::MongoFindSource>,
+    /// Pembacaan dihentikan user (Stop); `rows` berisi baris yang sudah terbaca.
+    pub stopped: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +163,8 @@ pub struct QueryJobOutput {
     pub truncated: bool,
     /// Lihat [`QueryResultMessage::mongo_find`].
     pub mongo_find: Option<crate::data_transfer::mongo_source::MongoFindSource>,
+    /// Lihat [`QueryResultMessage::stopped`].
+    pub stopped: bool,
 }
 
 #[derive(Debug)]

@@ -312,12 +312,14 @@ async fn validate_mssql(
         return ValidationOutcome::Verdict(ServerVerdict::Unavailable);
     }
     let batch = mssql_noexec_batch(stmt);
+    let stop = crate::connection::types::StopFlag::default();
     let run = crate::driver_mssql::execute_query_bounded(
         pool,
         &batch,
         1,
         Some(Duration::from_secs(3)),
         None,
+        &stop,
     );
     match tokio::time::timeout(VALIDATE_TIMEOUT, run).await {
         Err(_) => ValidationOutcome::Busy,

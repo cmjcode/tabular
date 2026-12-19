@@ -661,6 +661,7 @@ impl super::Tabular {
             };
             let message = connection::QueryResultMessage {
                 mongo_find: None,
+                stopped: false,
                 job_id,
                 tab_id,
                 connection_id,
@@ -1187,6 +1188,7 @@ pub(crate) fn failed_query_message(
 ) -> connection::QueryResultMessage {
     connection::QueryResultMessage {
         mongo_find: None,
+        stopped: false,
         job_id,
         tab_id: None,
         connection_id,
