@@ -100,6 +100,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Edit Connection…", "Database: Edit Connection", None),
         Item("Refresh Connection", "Database: Refresh Connection", None),
         Item("New MongoDB Query", "Database: New MongoDB Query", None),
+        Item("Redis Pub/Sub Monitor", "Redis: Pub/Sub Monitor", None),
         Separator,
         Item("Run Query", "Query: Run", Some(Action::RunQuery)),
         Item("Explain Query", "Query: Explain", Some(Action::ExplainQuery)),
@@ -318,6 +319,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Database: Copy Database",
         "Copy the active database to another connection",
+    ),
+    (
+        "Redis: Pub/Sub Monitor",
+        "Subscribe to Redis channels or patterns and watch messages live",
     ),
     (
         "Database: Schema Compare",
@@ -1099,6 +1104,29 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             t.import_dbeaver_connections();
         }
         "Database: New MongoDB Query" => new_mongo_query(t),
+        "Redis: Pub/Sub Monitor" => {
+            let target = t.menu_target().filter(|(conn_id, _)| {
+                t.connections.iter().any(|c| {
+                    c.id == Some(*conn_id)
+                        && matches!(c.connection_type, crate::models::enums::DatabaseType::Redis)
+                })
+            });
+            match target {
+                Some((conn_id, _)) => {
+                    // Keyspace dari Redis browser tab aktif bila ada.
+                    let keyspace = t
+                        .query_tabs
+                        .get(t.active_tab_index)
+                        .and_then(|tab| tab.redis_browser_state.as_ref())
+                        .map(|s| s.keyspace_label.clone())
+                        .unwrap_or_default();
+                    super::redis_pubsub_ui::open_tab(t, conn_id, keyspace);
+                }
+                None => {
+                    t.toasts.info("Select a Redis connection first");
+                }
+            }
+        }
         "Query: Stop Fetching" => {
             t.stop_active_tab_jobs();
         }
@@ -1844,6 +1872,7 @@ mod tests {
         "HTTP: Send Request",
         "Tests: Run Suite",
         "Database: Schema Compare",
+        "Redis: Pub/Sub Monitor",
         "Diagram: Undo",
         "Diagram: Redo",
         "Project: Migrations",

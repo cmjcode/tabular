@@ -210,6 +210,7 @@ pub(crate) fn is_plain_query_tab(tab: &crate::models::structs::QueryTab) -> bool
         && tab.mock_server_state.is_none()
         && tab.log_viewer_state.is_none()
         && tab.env_matrix_state.is_none()
+        && tab.redis_pubsub_state.is_none()
         && tab.welcome_state.is_none()
         && !tab.is_table_browse_mode
 }
@@ -296,6 +297,10 @@ fn tab_kind(tab: &crate::models::structs::QueryTab) -> Result<Option<SessionTabK
     use crate::window_egui::git_jobs::GitView;
     // Tab Welcome dibuka ulang oleh aturan startup, bukan dari sesi.
     if tab.welcome_state.is_some() {
+        return Err(());
+    }
+    // Pub/Sub Monitor tidak dipulihkan: langganan tidak pernah dibuka otomatis.
+    if tab.redis_pubsub_state.is_some() {
         return Err(());
     }
     if let Some(state) = &tab.http_client_state {

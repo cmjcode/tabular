@@ -29,6 +29,8 @@ pub enum RedisBrowserAction {
     LoadMore {
         key: String,
     },
+    /// Buka Pub/Sub Monitor untuk koneksi ini.
+    OpenPubSub,
 }
 
 /// Teks hover kontrol edit yang nonaktif di koneksi read-only.
@@ -797,6 +799,13 @@ pub fn render_redis_browser(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Refresh").clicked() {
                     action = Some(RedisBrowserAction::Refresh);
+                }
+                if ui
+                    .button("Pub/Sub")
+                    .on_hover_text("Open the Pub/Sub monitor for this connection")
+                    .clicked()
+                {
+                    action = Some(RedisBrowserAction::OpenPubSub);
                 }
             });
         });

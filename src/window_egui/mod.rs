@@ -103,6 +103,7 @@ pub mod query_jobs;
 pub mod query_stats_ui;
 mod redis_edit_jobs;
 mod redis_preview_jobs;
+pub(crate) mod redis_pubsub_ui;
 pub mod render_dialogs;
 pub mod repo_setup_jobs;
 pub mod schema_actions;
@@ -1012,6 +1013,9 @@ pub struct Tabular {
     /// Drop handle = listener berhenti.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub mock_servers: std::collections::HashMap<String, crate::mock_server::MockServerHandle>,
+    /// Langganan Redis Pub/Sub per id tab. Drop handle = task berhenti dan
+    /// koneksi langganan lepas.
+    pub redis_pubsub: std::collections::HashMap<usize, crate::redis_pubsub::PubSubHandle>,
     /// Jendela jejak lintas alat (tabel/endpoint).
     pub trail: trail_ui::TrailState,
     /// Jendela "API Documentation" (Wave 7D).

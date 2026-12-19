@@ -2419,6 +2419,9 @@ pub struct QueryTab {
     pub log_viewer_state: Option<crate::window_egui::log_viewer_ui::LogViewerTabState>,
     /// Tab Environments Matrix satu project (nilai secret tidak pernah ke sesi).
     pub env_matrix_state: Option<crate::window_egui::env_matrix_ui::EnvMatrixTabState>,
+    /// Tab Redis Pub/Sub Monitor (koneksi langganan di `Tabular::redis_pubsub`,
+    /// tidak pernah ke sesi).
+    pub redis_pubsub_state: Option<crate::window_egui::redis_pubsub_ui::RedisPubSubState>,
     /// Tab Welcome (tidak pernah disimpan ke sesi).
     pub welcome_state: Option<crate::window_egui::welcome_ui::WelcomeTabState>,
 
@@ -3714,6 +3717,7 @@ mod tests {
             mock_server_state: None,
             log_viewer_state: None,
             env_matrix_state: None,
+            redis_pubsub_state: None,
             welcome_state: None,
             tx_mode: false,
             tx_active: false,

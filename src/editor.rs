@@ -104,6 +104,7 @@ pub(crate) fn create_new_tab(
         mock_server_state: None,
         log_viewer_state: None,
         env_matrix_state: None,
+        redis_pubsub_state: None,
         welcome_state: None,
         tx_mode: false,
         tx_active: false,
@@ -347,6 +348,7 @@ pub(crate) fn remember_closed_tab(tabular: &mut window_egui::Tabular, index: usi
         || tab.mock_server_state.is_some()
         || tab.log_viewer_state.is_some()
         || tab.env_matrix_state.is_some()
+        || tab.redis_pubsub_state.is_some()
         || tab.welcome_state.is_some()
         || tab.dba_special_mode.is_some();
     // Isi tab aktif hidup di buffer editor, bukan di `tab.content`.
@@ -512,6 +514,7 @@ pub(crate) fn close_tab(tabular: &mut window_egui::Tabular, tab_index: usize) {
             tab.mock_server_state = None;
             tab.log_viewer_state = None;
             tab.env_matrix_state = None;
+            tab.redis_pubsub_state = None;
             tab.welcome_state = None;
         }
         tabular.editor.set_text(String::new());
@@ -932,6 +935,7 @@ pub(crate) fn find_unsaved_query_tab_for_connection(
             && tab.mock_server_state.is_none()
             && tab.log_viewer_state.is_none()
             && tab.env_matrix_state.is_none()
+            && tab.redis_pubsub_state.is_none()
             && tab.welcome_state.is_none()
     })
 }

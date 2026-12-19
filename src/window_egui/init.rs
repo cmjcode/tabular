@@ -759,6 +759,7 @@ impl super::Tabular {
             terminal: super::terminal_ui::TerminalUi::new(),
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             mock_servers: Default::default(),
+            redis_pubsub: Default::default(),
             trail: Default::default(),
             api_docs: Default::default(),
             #[cfg(not(any(target_os = "ios", target_os = "android")))]

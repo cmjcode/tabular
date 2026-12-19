@@ -2225,6 +2225,15 @@ impl Tabular {
                             self.start_redis_edit(tab_id, conn_id, edits, true);
                         }
                     }
+                    crate::redis_browser::RedisBrowserAction::OpenPubSub => {
+                        let keyspace = self
+                            .query_tabs
+                            .get(self.active_tab_index)
+                            .and_then(|tab| tab.redis_browser_state.as_ref())
+                            .map(|state| state.keyspace_label.clone())
+                            .unwrap_or_default();
+                        super::redis_pubsub_ui::open_tab(self, conn_id, keyspace);
+                    }
                     crate::redis_browser::RedisBrowserAction::LoadMore { key } => {
                         if let Some(tab_id) =
                             self.query_tabs.get(self.active_tab_index).map(|tab| tab.id)
@@ -2788,6 +2797,17 @@ impl Tabular {
                     .is_some_and(|t| t.schema_compare_state.is_some())
             {
                 crate::window_egui::schema_compare_ui::render_active_tab(self, ui);
+                rendered_compare = true;
+            }
+
+            // Tab Redis Pub/Sub Monitor.
+            if !rendered_compare
+                && self
+                    .query_tabs
+                    .get(self.active_tab_index)
+                    .is_some_and(|t| t.redis_pubsub_state.is_some())
+            {
+                crate::window_egui::redis_pubsub_ui::render_active_tab(self, ui);
                 rendered_compare = true;
             }
 
@@ -4545,6 +4565,8 @@ impl App for Tabular {
             // Mock server tanpa tab lagi dihentikan.
             super::mock_server_ui::reap_orphans(self);
         }
+        // Event Pub/Sub ke tab-nya; langganan tanpa tab dilepas.
+        super::redis_pubsub_ui::pump(self);
         self.window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
 
         // Track user interaction for idle detection (> 3 min)

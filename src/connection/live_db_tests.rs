@@ -997,3 +997,42 @@ async fn stream_preview_reads_entries() {
     );
     redis_cleanup(&manager, &[key]).await;
 }
+
+/// Pesan yang di-PUBLISH sampai ke task langganan.
+#[test]
+fn pubsub_receives_published_message() {
+    let Some(url) = env_url("TABULAR_TEST_REDIS_URL") else {
+        return;
+    };
+    use crate::redis_pubsub::{PubSubCommand, PubSubEvent};
+    let channel = temp_table("redis_pubsub");
+    let client = redis::Client::open(url.as_str()).expect("client");
+    let handle = crate::redis_pubsub::start(client.clone(), || {});
+    let wait = |pred: &dyn Fn(&PubSubEvent) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if let Ok(event) = handle
+                .events
+                .recv_timeout(std::time::Duration::from_millis(200))
+                && pred(&event)
+            {
+                return true;
+            }
+        }
+        false
+    };
+    assert!(wait(&|e| matches!(e, PubSubEvent::Subscribed { .. })));
+    assert!(handle.send(PubSubCommand::Subscribe(vec![channel.clone()])));
+    assert!(wait(
+        &|e| matches!(e, PubSubEvent::Subscribed { channels, .. } if channels.contains(&channel))
+    ));
+    let mut conn = client.get_connection().expect("connect");
+    let _: i64 = redis::cmd("PUBLISH")
+        .arg(&channel)
+        .arg("hello world")
+        .query(&mut conn)
+        .expect("PUBLISH");
+    assert!(wait(
+        &|e| matches!(e, PubSubEvent::Message(m) if m.channel == channel && m.payload == "hello world")
+    ));
+}

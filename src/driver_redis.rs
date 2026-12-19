@@ -222,6 +222,28 @@ pub(crate) async fn open_redis_manager(
     }
 }
 
+/// Indeks db dari nama keyspace (`db3`), `None` untuk keyspace cluster.
+fn keyspace_db_index(database_name: &str) -> Result<Option<i64>, String> {
+    if database_name.starts_with("db") {
+        parse_redis_db_index(database_name)
+            .map(Some)
+            .ok_or_else(|| format!("Invalid Redis database '{}'", database_name))
+    } else {
+        Ok(None)
+    }
+}
+
+/// `Client` Redis untuk koneksi tersimpan (target SSH ikut di-resolve),
+/// dipakai Pub/Sub Monitor yang butuh koneksi langganan sendiri.
+pub(crate) async fn open_redis_client(
+    connection: &models::structs::ConnectionConfig,
+    database_name: &str,
+) -> Result<Client, String> {
+    let (host, port) = crate::connection::pool::resolve_connection_target_async(connection).await?;
+    let db = keyspace_db_index(database_name)?;
+    redis_client(&host, &port, &connection.username, &connection.password, db)
+}
+
 async fn create_redis_manager_for_target(
     connection: &models::structs::ConnectionConfig,
     database_name: &str,
@@ -234,14 +256,7 @@ async fn create_redis_manager_for_target(
 
     // Indeks db masuk ke info koneksi, bukan lewat `SELECT` setelah konek:
     // reconnect otomatis manager tetap berada di db yang benar.
-    let db = if database_name.starts_with("db") {
-        Some(
-            parse_redis_db_index(database_name)
-                .ok_or_else(|| format!("Invalid Redis database '{}'", database_name))?,
-        )
-    } else {
-        None
-    };
+    let db = keyspace_db_index(database_name)?;
 
     open_redis_manager(&host, &port, &connection.username, &connection.password, db).await
 }
@@ -327,6 +342,36 @@ pub(crate) async fn apply_redis_edit(
         (_, Ok(redis::Value::ServerError(e))) => Err(format!("Redis {} failed: {e:?}", argv[0])),
         (_, Ok(_)) => Ok(EditOutcome::Done),
         (_, Err(e)) => Err(e),
+    }
+}
+
+/// `PUBLISH channel message` lewat koneksi biasa (bukan koneksi langganan),
+/// dengan kontrak Safety mode yang sama seperti [`apply_redis_edit`].
+/// Mengembalikan jumlah penerima.
+pub(crate) async fn publish_redis_message(
+    connection: &models::structs::ConnectionConfig,
+    database_name: &str,
+    channel: &str,
+    message: &str,
+    mode: crate::connection_safety::SafetyMode,
+    confirmed: bool,
+) -> Result<i64, String> {
+    use crate::connection_safety::{Verdict, assess};
+    let argv = ["PUBLISH", channel, message].map(str::to_string);
+    match assess(
+        &models::enums::DatabaseType::Redis,
+        &crate::redis_ops::render_command(&argv),
+        mode,
+    ) {
+        Verdict::Block { reason } => return Err(reason),
+        Verdict::Confirm { .. } if !confirmed => {
+            return Err(crate::redis_ops::NEEDS_CONFIRMATION.to_string());
+        }
+        _ => {}
+    }
+    match retry_on_moved_value_command(connection, database_name, &argv).await? {
+        redis::Value::Int(receivers) => Ok(receivers),
+        other => Err(format!("Unexpected PUBLISH reply: {other:?}")),
     }
 }
 

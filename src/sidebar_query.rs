@@ -579,6 +579,7 @@ pub(crate) fn open_query_file(
         mock_server_state: None,
         log_viewer_state: None,
         env_matrix_state: None,
+        redis_pubsub_state: None,
         welcome_state: None,
         tx_mode: false,
         tx_active: false,
