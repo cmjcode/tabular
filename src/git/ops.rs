@@ -2,7 +2,6 @@
 //! Semua path dikirim setelah `--` supaya nama file tidak dibaca sebagai opsi.
 
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 
 use super::patch::{Direction, FilePatch, PartialBlock, Pick};
 use super::{GitError, cli, diff};
@@ -175,27 +174,16 @@ pub fn remove_branch(repo: &Path, name: &str, force: bool) -> Result<(), GitErro
     run(repo, &["branch", flag, "--", name]).map(|_| ())
 }
 
-pub fn fetch(repo: &Path, cancel: &AtomicBool) -> Result<(), GitError> {
-    cli::run(
-        Some(repo),
-        &["fetch", "--all", "--prune"],
-        cancel,
-        cli::DEFAULT_TIMEOUT,
-    )
-    .map(|_| ())
+pub fn fetch(repo: &Path, ctx: &cli::NetCtx) -> Result<(), GitError> {
+    cli::run_network(Some(repo), &["fetch", "--all", "--prune"], ctx).map(|_| ())
 }
 
 /// Pull tanpa membuat merge commit diam-diam; `rebase` memakai `--rebase`.
 /// Perubahan lokal disimpan dulu lewat `--autostash` supaya tidak memblokir
 /// pull. Mengembalikan catatan peringatan (lihat [`autostash_note`]).
-pub fn pull(repo: &Path, rebase: bool, cancel: &AtomicBool) -> Result<String, GitError> {
+pub fn pull(repo: &Path, rebase: bool, ctx: &cli::NetCtx) -> Result<String, GitError> {
     let mode = if rebase { "--rebase" } else { "--ff-only" };
-    cli::run(
-        Some(repo),
-        &["pull", mode, "--autostash"],
-        cancel,
-        cli::DEFAULT_TIMEOUT,
-    )?;
+    cli::run_network(Some(repo), &["pull", mode, "--autostash"], ctx)?;
     Ok(autostash_note(repo))
 }
 
@@ -219,24 +207,26 @@ pub fn push(
     repo: &Path,
     branch: &str,
     has_upstream: bool,
-    cancel: &AtomicBool,
+    ctx: &cli::NetCtx,
 ) -> Result<(), GitError> {
     if has_upstream {
-        cli::run(Some(repo), &["push"], cancel, cli::DEFAULT_TIMEOUT).map(|_| ())
+        cli::run_network(Some(repo), &["push"], ctx).map(|_| ())
     } else {
-        cli::run(
-            Some(repo),
-            &["push", "-u", "origin", branch],
-            cancel,
-            cli::DEFAULT_TIMEOUT,
-        )
-        .map(|_| ())
+        cli::run_network(Some(repo), &["push", "-u", "origin", branch], ctx).map(|_| ())
     }
 }
 
 /// Clone `url` ke `dest` (folder belum ada atau kosong).
-pub fn clone(url: &str, dest: &Path, cancel: &AtomicBool) -> Result<(), GitError> {
-    crate::repo_scan::clone_into(url, dest, cancel).map_err(|e| match e {
+/// Clone `url` ke `dest` (validasi URL dan tujuan dari `repo_scan`, `--`
+/// sebelum URL), dengan prompt dan progres dari `ctx`.
+pub fn clone(url: &str, dest: &Path, ctx: &cli::NetCtx) -> Result<(), GitError> {
+    let args = crate::repo_scan::clone_args(url, dest).map_err(clone_error)?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    cli::run_network(None, &args, ctx).map(|_| ())
+}
+
+fn clone_error(e: crate::repo_scan::RepoScanError) -> GitError {
+    match e {
         crate::repo_scan::RepoScanError::GitMissing => GitError::GitMissing,
         crate::repo_scan::RepoScanError::Cancelled => GitError::Cancelled,
         other => {
@@ -253,7 +243,7 @@ pub fn clone(url: &str, dest: &Path, cancel: &AtomicBool) -> Result<(), GitError
                 }
             }
         }
-    })
+    }
 }
 
 /// Validasi nama branch memakai aturan git sendiri.
@@ -402,7 +392,7 @@ mod tests {
         // Perubahan lokal pada file yang juga berubah di remote: pull tetap
         // jalan, konfliknya dilaporkan lewat catatan dan stash dipertahankan.
         std::fs::write(c.join("a.txt"), "local\n").expect("write");
-        let note = pull(c, false, &cli::NEVER).expect("pull");
+        let note = pull(c, false, &cli::NetCtx::silent(&cli::NEVER)).expect("pull");
         assert!(note.contains("a.txt"), "{note}");
         assert_eq!(
             std::fs::read_to_string(c.join("b.txt")).expect("read"),

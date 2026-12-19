@@ -6,7 +6,6 @@
 //! dibaca sebagai opsi; hash selalu berasal dari git sendiri.
 
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 
 use super::{GitError, cli};
 
@@ -14,9 +13,8 @@ fn run(repo: &Path, args: &[&str]) -> Result<String, GitError> {
     cli::run_text(repo, args)
 }
 
-fn net(repo: &Path, args: &[&str], cancel: &AtomicBool) -> Result<String, GitError> {
-    cli::run(Some(repo), args, cancel, cli::DEFAULT_TIMEOUT)
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
+fn net(repo: &Path, args: &[&str], ctx: &cli::NetCtx) -> Result<String, GitError> {
+    cli::run_network(Some(repo), args, ctx).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 fn check_name(what: &str, name: &str) -> Result<(), GitError> {
@@ -271,11 +269,11 @@ pub fn delete_remote_branch(
     repo: &Path,
     remote: &str,
     branch: &str,
-    cancel: &AtomicBool,
+    ctx: &cli::NetCtx,
 ) -> Result<(), GitError> {
     check_name("remote", remote)?;
     check_name("branch", branch)?;
-    net(repo, &["push", remote, "--delete", branch], cancel).map(|_| ())
+    net(repo, &["push", remote, "--delete", branch], ctx).map(|_| ())
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -293,7 +291,7 @@ pub fn push_branch(
     branch: &str,
     set_upstream: bool,
     force: ForceMode,
-    cancel: &AtomicBool,
+    ctx: &cli::NetCtx,
 ) -> Result<(), GitError> {
     check_name("remote", remote)?;
     check_name("branch", branch)?;
@@ -307,7 +305,7 @@ pub fn push_branch(
         ForceMode::Force => args.push("--force"),
     }
     args.extend([remote, branch]);
-    net(repo, &args, cancel).map(|_| ())
+    net(repo, &args, ctx).map(|_| ())
 }
 
 /// Pull `remote/branch` ke branch aktif. Perubahan lokal di-autostash;
@@ -317,7 +315,7 @@ pub fn pull_into_current(
     remote: &str,
     branch: &str,
     opt: MergeOptions,
-    cancel: &AtomicBool,
+    ctx: &cli::NetCtx,
 ) -> Result<String, GitError> {
     check_name("remote", remote)?;
     check_name("branch", branch)?;
@@ -328,7 +326,7 @@ pub fn pull_into_current(
         args.push("--no-ff");
     }
     args.extend([remote, branch]);
-    net(repo, &args, cancel)?;
+    net(repo, &args, ctx)?;
     Ok(super::ops::autostash_note(repo))
 }
 
@@ -339,13 +337,13 @@ pub fn fetch_into_local(
     branch: &str,
     local: &str,
     force: bool,
-    cancel: &AtomicBool,
+    ctx: &cli::NetCtx,
 ) -> Result<(), GitError> {
     check_name("remote", remote)?;
     check_name("branch", branch)?;
     check_name("branch", local)?;
     let spec = format!("{}{branch}:{local}", if force { "+" } else { "" });
-    net(repo, &["fetch", remote, &spec], cancel).map(|_| ())
+    net(repo, &["fetch", remote, &spec], ctx).map(|_| ())
 }
 
 /// Fetch semua remote (atau satu remote) dengan pilihan prune.
@@ -354,7 +352,7 @@ pub fn fetch(
     remote: Option<&str>,
     prune: bool,
     prune_tags: bool,
-    cancel: &AtomicBool,
+    ctx: &cli::NetCtx,
 ) -> Result<(), GitError> {
     let mut args = vec!["fetch"];
     match remote {
@@ -370,7 +368,7 @@ pub fn fetch(
     if prune_tags {
         args.push("--prune-tags");
     }
-    net(repo, &args, cancel).map(|_| ())
+    net(repo, &args, ctx).map(|_| ())
 }
 
 // ─── Tag ────────────────────────────────────────────────────────────────────
@@ -400,28 +398,23 @@ pub fn delete_tag(repo: &Path, name: &str) -> Result<(), GitError> {
     run(repo, &["tag", "-d", name]).map(|_| ())
 }
 
-pub fn push_tag(
-    repo: &Path,
-    remote: &str,
-    name: &str,
-    cancel: &AtomicBool,
-) -> Result<(), GitError> {
+pub fn push_tag(repo: &Path, remote: &str, name: &str, ctx: &cli::NetCtx) -> Result<(), GitError> {
     check_name("remote", remote)?;
     check_name("tag", name)?;
     let spec = format!("refs/tags/{name}");
-    net(repo, &["push", remote, &spec], cancel).map(|_| ())
+    net(repo, &["push", remote, &spec], ctx).map(|_| ())
 }
 
 pub fn delete_remote_tag(
     repo: &Path,
     remote: &str,
     name: &str,
-    cancel: &AtomicBool,
+    ctx: &cli::NetCtx,
 ) -> Result<(), GitError> {
     check_name("remote", remote)?;
     check_name("tag", name)?;
     let spec = format!("refs/tags/{name}");
-    net(repo, &["push", remote, "--delete", &spec], cancel).map(|_| ())
+    net(repo, &["push", remote, "--delete", &spec], ctx).map(|_| ())
 }
 
 // ─── Remote ─────────────────────────────────────────────────────────────────
@@ -466,9 +459,9 @@ pub fn remote_set_url(
     Ok(())
 }
 
-pub fn remote_prune(repo: &Path, name: &str, cancel: &AtomicBool) -> Result<(), GitError> {
+pub fn remote_prune(repo: &Path, name: &str, ctx: &cli::NetCtx) -> Result<(), GitError> {
     check_name("remote", name)?;
-    net(repo, &["remote", "prune", name], cancel).map(|_| ())
+    net(repo, &["remote", "prune", name], ctx).map(|_| ())
 }
 
 // ─── Archive ────────────────────────────────────────────────────────────────

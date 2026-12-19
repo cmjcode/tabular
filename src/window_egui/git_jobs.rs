@@ -1491,7 +1491,14 @@ pub fn fetch(t: &mut Tabular, key: &str) {
     let s = &t.git.store.settings;
     let (prune, prune_tags) = (s.fetch_prune, s.fetch_prune_tags);
     run_op(t, key, "Fetch", move |p, c| {
-        crate::git::history_ops::fetch(p, None, prune, prune_tags, c).map(|_| String::new())
+        crate::git::history_ops::fetch(
+            p,
+            None,
+            prune,
+            prune_tags,
+            &crate::git::cli::NetCtx::silent(c),
+        )
+        .map(|_| String::new())
     });
 }
 
@@ -1507,7 +1514,9 @@ pub fn fetch_all(t: &mut Tabular) {
 
 pub fn pull(t: &mut Tabular, key: &str) {
     let rebase = t.git.store.settings.pull_rebase;
-    run_op(t, key, "Pull", move |p, c| ops::pull(p, rebase, c));
+    run_op(t, key, "Pull", move |p, c| {
+        ops::pull(p, rebase, &crate::git::cli::NetCtx::silent(c))
+    });
 }
 
 pub fn push(t: &mut Tabular, key: &str) {
@@ -1520,7 +1529,13 @@ pub fn push(t: &mut Tabular, key: &str) {
     };
     let has_upstream = st.upstream.is_some();
     run_op(t, key, "Push", move |p, c| {
-        ops::push(p, &branch, has_upstream, c).map(|_| String::new())
+        ops::push(
+            p,
+            &branch,
+            has_upstream,
+            &crate::git::cli::NetCtx::silent(c),
+        )
+        .map(|_| String::new())
     });
 }
 
@@ -1627,7 +1642,7 @@ pub fn start_clone(t: &mut Tabular, dlg: CloneDialog) {
         dest.display()
     );
     git.spawn(move || JobResult::Cloned {
-        res: ops::clone(&url, &dest, &cancel),
+        res: ops::clone(&url, &dest, &crate::git::cli::NetCtx::silent(&cancel)),
         entry_key,
         project,
         dest,

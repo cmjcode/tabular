@@ -252,7 +252,9 @@ pub fn choose_source(path: Option<&str>, url: Option<&str>) -> Result<RepoSource
 /// Clone penuh `url` ke folder project `dest` milik user (bukan cache), mis.
 /// saat folder yang tercatat di group belum ada di komputer ini. `dest` harus
 /// belum ada atau masih kosong.
-pub fn clone_into(url: &str, dest: &Path, cancel: &AtomicBool) -> Result<(), RepoScanError> {
+/// Argumen `git clone` yang sudah divalidasi: URL remote yang didukung,
+/// tujuan kosong (folder induk dibuat), `--` sebelum URL.
+pub fn clone_args(url: &str, dest: &Path) -> Result<Vec<String>, RepoScanError> {
     let RepoSource::Remote(url) = RepoSource::parse(url)? else {
         return Err(RepoScanError::Unsupported(url.trim().to_string()));
     };
@@ -270,7 +272,14 @@ pub fn clone_into(url: &str, dest: &Path, cancel: &AtomicBool) -> Result<(), Rep
     }
     let dest_s = dest.to_string_lossy().to_string();
     log::info!("[REPO_SCAN] cloning {} into {dest_s}", redact(&url));
-    run_git(&["clone", "--quiet", "--", &url, &dest_s], cancel).map_err(|detail| {
+    Ok(vec!["clone".into(), "--".into(), url, dest_s])
+}
+
+pub fn clone_into(url: &str, dest: &Path, cancel: &AtomicBool) -> Result<(), RepoScanError> {
+    let mut args = clone_args(url, dest)?;
+    args.insert(1, "--quiet".into());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_git(&args, cancel).map_err(|detail| {
         if cancel.load(Ordering::SeqCst) {
             RepoScanError::Cancelled
         } else {

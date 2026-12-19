@@ -49,6 +49,57 @@ pub fn run_with_codes(
     run_opts(cwd, args, cancel, timeout, &mut opts)
 }
 
+/// Proses git jaringan yang sedang berjalan (pid; di unix juga id grup
+/// prosesnya). Dimatikan saat aplikasi keluar lewat [`shutdown_network`].
+static NET_CHILDREN: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+fn register_child(pid: u32) {
+    if let Ok(mut v) = NET_CHILDREN.lock() {
+        v.push(pid);
+    }
+}
+
+fn unregister_child(pid: u32) {
+    if let Ok(mut v) = NET_CHILDREN.lock() {
+        v.retain(|p| *p != pid);
+    }
+}
+
+/// Matikan pohon proses git (git, ssh, klien askpass). Di unix git
+/// berjalan di grup proses sendiri sehingga seluruh grup bisa dimatikan.
+fn kill_tree(pid: u32) {
+    #[cfg(unix)]
+    {
+        // SAFETY: kill(2) dengan pid negatif mengirim sinyal ke grup proses;
+        // tidak ada memori yang disentuh.
+        unsafe {
+            libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Matikan semua proses git jaringan yang masih berjalan (dipanggil saat
+/// aplikasi keluar). Mengembalikan jumlah proses.
+pub fn shutdown_network() -> usize {
+    let pids: Vec<u32> = NET_CHILDREN
+        .lock()
+        .map(|mut v| std::mem::take(&mut *v))
+        .unwrap_or_default();
+    for pid in &pids {
+        kill_tree(*pid);
+    }
+    pids.len()
+}
+
 /// Opsi tambahan untuk [`run_opts`].
 pub struct RunOpts<'a> {
     /// Isi stdin git (mis. patch untuk `git apply -`); `None` = stdin kosong.
@@ -64,6 +115,9 @@ pub struct RunOpts<'a> {
     pub stderr_lines: Option<&'a std::sync::mpsc::Sender<String>>,
     /// Dipanggil di thread pemanggil pada setiap putaran tunggu (~20 ms).
     pub on_tick: Option<&'a mut dyn FnMut()>,
+    /// Jalankan git di grup proses sendiri dan daftarkan untuk
+    /// [`shutdown_network`]; batal/timeout mematikan seluruh pohon proses.
+    pub own_group: bool,
 }
 
 impl Default for RunOpts<'_> {
@@ -74,6 +128,7 @@ impl Default for RunOpts<'_> {
             ok_codes: &[0],
             stderr_lines: None,
             on_tick: None,
+            own_group: false,
         }
     }
 }
@@ -131,6 +186,11 @@ pub fn run_opts(
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
+    #[cfg(unix)]
+    if opts.own_group {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             GitError::GitMissing
@@ -141,6 +201,19 @@ pub fn run_opts(
             }
         }
     })?;
+    let pid = child.id();
+    if opts.own_group {
+        register_child(pid);
+    }
+    let own_group = opts.own_group;
+    let stop = |child: &mut std::process::Child| {
+        if own_group {
+            kill_tree(pid);
+            unregister_child(pid);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    };
     // Tulis stdin di thread sendiri; pipe ditutup saat `input` di-drop.
     let stdin_writer = match (opts.stdin, child.stdin.take()) {
         (Some(data), Some(mut input)) => {
@@ -198,13 +271,11 @@ pub fn run_opts(
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if cancel.load(Ordering::SeqCst) {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    stop(&mut child);
                     return Err(GitError::Cancelled);
                 }
                 if start.elapsed() > timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    stop(&mut child);
                     return Err(GitError::Command {
                         action,
                         detail: format!("timed out after {}s", timeout.as_secs()),
@@ -213,6 +284,7 @@ pub fn run_opts(
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(e) => {
+                stop(&mut child);
                 return Err(GitError::Command {
                     action,
                     detail: format!("wait failed: {e}"),
@@ -220,6 +292,9 @@ pub fn run_opts(
             }
         }
     };
+    if own_group {
+        unregister_child(pid);
+    }
     if let Some(h) = stdin_writer {
         let _ = h.join();
     }
@@ -248,6 +323,124 @@ pub fn run_opts(
         ));
     }
     Err(GitError::Command { action, detail })
+}
+
+/// Kejadian selama operasi jaringan: progres atau pertanyaan untuk pengguna.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetEvent {
+    Progress(super::progress::Progress),
+    Ask(super::askpass::AskRequest),
+}
+
+/// Jawaban pengguna untuk satu pertanyaan askpass. Isi ditimpa nol saat
+/// di-drop; `Debug` sengaja tidak diturunkan supaya nilainya tidak tercetak.
+pub struct AskAnswer {
+    pub id: String,
+    pub value: Option<String>,
+}
+
+impl Drop for AskAnswer {
+    fn drop(&mut self) {
+        if let Some(v) = self.value.as_mut() {
+            zeroize::Zeroize::zeroize(v);
+        }
+    }
+}
+
+/// Konteks operasi jaringan. [`NetCtx::silent`] = tanpa prompt dan tanpa
+/// progres (perilaku lama, untuk git di latar yang tidak dimulai pengguna).
+pub struct NetCtx<'a> {
+    pub cancel: &'a AtomicBool,
+    pub events: Option<&'a std::sync::mpsc::Sender<NetEvent>>,
+    pub answers: Option<&'a std::sync::mpsc::Receiver<AskAnswer>>,
+    /// Executable Tabular (`std::env::current_exe()`) sebagai askpass.
+    pub askpass_exe: Option<&'a Path>,
+}
+
+impl<'a> NetCtx<'a> {
+    pub fn silent(cancel: &'a AtomicBool) -> Self {
+        Self {
+            cancel,
+            events: None,
+            answers: None,
+            askpass_exe: None,
+        }
+    }
+}
+
+/// Subperintah yang mengenal `--progress`.
+fn takes_progress(args: &[&str]) -> bool {
+    matches!(args.first(), Some(&("fetch" | "pull" | "push" | "clone")))
+}
+
+/// Argumen akhir: `--progress` disisipkan setelah subperintah bila progres
+/// diminta dan subperintahnya mendukung.
+pub fn network_args<'s>(args: &[&'s str], with_progress: bool) -> Vec<&'s str> {
+    let mut full = args.to_vec();
+    if with_progress && takes_progress(args) {
+        full.insert(1, "--progress");
+    }
+    full
+}
+
+/// Jalankan operasi jaringan git (fetch/pull/push/clone/remote). Dengan
+/// `events` progres dikirim; dengan `answers` + `askpass_exe` git boleh
+/// bertanya lewat Tabular. Pohon proses selalu dimatikan saat batal.
+pub fn run_network(cwd: Option<&Path>, args: &[&str], ctx: &NetCtx) -> Result<Vec<u8>, GitError> {
+    let full = network_args(args, ctx.events.is_some());
+    let session = match (ctx.askpass_exe, ctx.answers) {
+        (Some(_), Some(_)) => match super::askpass::AskpassSession::new() {
+            Ok(s) => Some(s),
+            Err(e) => {
+                log::warn!("[GIT] askpass session unavailable: {e}");
+                None
+            }
+        },
+        _ => None,
+    };
+    let env_owned: Vec<(String, String)> = match (&session, ctx.askpass_exe) {
+        (Some(s), Some(exe)) => s.env(exe),
+        _ => Vec::new(),
+    };
+    let env: Vec<(&str, &str)> = env_owned
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let (line_tx, line_rx) = std::sync::mpsc::channel::<String>();
+    let mut tick = || {
+        if let (Some(s), Some(ev)) = (&session, ctx.events) {
+            while let Some(req) = s.poll() {
+                let _ = ev.send(NetEvent::Ask(req));
+            }
+        }
+        if let (Some(s), Some(rx)) = (&session, ctx.answers) {
+            while let Ok(a) = rx.try_recv() {
+                // Jawaban untuk pertanyaan yang sudah kedaluwarsa diabaikan.
+                let _ = s.answer(&a.id, a.value.as_deref());
+            }
+        }
+        if let Some(ev) = ctx.events {
+            while let Ok(line) = line_rx.try_recv() {
+                if let Some(p) = super::progress::parse_line(&line) {
+                    let _ = ev.send(NetEvent::Progress(p));
+                }
+            }
+        }
+    };
+    let mut opts = RunOpts {
+        env: &env,
+        stderr_lines: ctx.events.map(|_| &line_tx),
+        on_tick: Some(&mut tick),
+        own_group: true,
+        ..Default::default()
+    };
+    let res = run_opts(cwd, &full, ctx.cancel, DEFAULT_TIMEOUT, &mut opts).map(|(out, _)| out);
+    drop(opts);
+    // Pertanyaan yang belum dijawab dibatalkan; klien askpass keluar.
+    if let Some(s) = &session {
+        s.cancel_all();
+    }
+    res
 }
 
 /// Ringkas stderr git menjadi penyebab gagalnya saja: peringatan ssh dan
@@ -434,6 +627,84 @@ Please commit your changes or stash them before you merge.\nAborting\n";
         assert!(count >= 1, "tick {count}");
         drop(tx);
         assert!(rx.iter().count() >= 1);
+    }
+
+    #[test]
+    fn network_args_add_progress_only_where_supported() {
+        assert_eq!(
+            network_args(&["fetch", "--all"], true),
+            vec!["fetch", "--progress", "--all"]
+        );
+        assert_eq!(
+            network_args(&["fetch", "--all"], false),
+            vec!["fetch", "--all"]
+        );
+        assert_eq!(
+            network_args(&["remote", "prune", "o"], true),
+            vec!["remote", "prune", "o"]
+        );
+        assert_eq!(network_args(&["push"], true), vec!["push", "--progress"]);
+    }
+
+    #[test]
+    fn clone_with_progress_events() {
+        use crate::git::test_support::{commit_file, temp_repo};
+        let Some(src) = temp_repo("net-src") else {
+            return;
+        };
+        let Some(dst) = temp_repo("net-dst") else {
+            return;
+        };
+        commit_file(&src.0, "a.txt", "a\n", "one");
+        let url = format!("file://{}", src.0.display());
+        let dest = dst.0.join("clone");
+        let dest_s = dest.display().to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = NetCtx {
+            events: Some(&tx),
+            ..NetCtx::silent(&NEVER)
+        };
+        run_network(None, &["clone", "--no-local", "--", &url, &dest_s], &ctx).expect("clone");
+        drop(tx);
+        assert!(dest.join("a.txt").exists());
+        let progress = rx
+            .iter()
+            .filter(|e| matches!(e, NetEvent::Progress(_)))
+            .count();
+        if progress == 0 {
+            eprintln!("git printed no progress for a local clone");
+        }
+        // Proses sudah selesai: tidak ada yang tertinggal di daftar shutdown.
+        assert!(NET_CHILDREN.lock().map(|v| v.is_empty()).unwrap_or(true));
+    }
+
+    #[test]
+    fn askpass_env_debug_has_no_answer() {
+        use crate::git::askpass::{AskpassSession, ENV_ADDR, ENV_TOKEN, run_client};
+        let s = AskpassSession::new().expect("sesi");
+        let env = s.env(Path::new("/x/tabular"));
+        let get = |k: &str| {
+            env.iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        let (addr, token) = (get(ENV_ADDR), get(ENV_TOKEN));
+        let client = std::thread::spawn(move || {
+            run_client(&addr, &token, "Password: ", Duration::from_secs(5))
+        });
+        let start = Instant::now();
+        let req = loop {
+            if let Some(r) = s.poll() {
+                break r;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        s.answer(&req.id, Some("answer-9f3k")).expect("jawab");
+        assert_eq!(client.join().expect("join").as_deref(), Ok("answer-9f3k"));
+        let shown = format!("{:?} {:?} {:?}", s.env(Path::new("/x/tabular")), s, req);
+        assert!(!shown.contains("answer-9f3k"));
     }
 
     #[test]

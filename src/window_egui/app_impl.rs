@@ -5993,6 +5993,11 @@ impl Tabular {
         crate::connection::cancel_all_connection_attempts(self);
         // Matikan semua proses `ssh` tunnel secara sinkron; thread detached
         // tidak dijamin sempat berjalan setelah proses mulai keluar.
+        // Proses git jaringan (beserta ssh dan klien askpass-nya) ikut dimatikan.
+        let killed_git = crate::git::cli::shutdown_network();
+        if killed_git > 0 {
+            log::info!("[GIT] killed {killed_git} git process(es) at exit");
+        }
         let closed_tunnels = crate::ssh_tunnel::shutdown_all();
         if closed_tunnels > 0 {
             log::info!("[SSH] closed {} tunnel(s) at exit", closed_tunnels);
