@@ -26,10 +26,18 @@ pub(crate) enum FoldClick {
 
 /// Ubah section `job` pada byte range tersembunyi menjadi baris tanpa tinggi:
 /// `line_height` 0, font sangat kecil, warna transparan. Teks tidak berubah.
+/// Rentang di luar `job.text` atau tidak di batas karakter (teks berubah sejak
+/// rentang dihitung) dilewati: epaint memotong teks per section dan akan panic.
 pub(crate) fn collapse_job(job: &mut egui::text::LayoutJob, hidden: &[Range<usize>]) {
-    if hidden.is_empty() {
+    let valid: Vec<Range<usize>> = hidden
+        .iter()
+        .filter(|r| crate::editor_folding::valid_byte_range(&job.text, r))
+        .cloned()
+        .collect();
+    if valid.is_empty() {
         return;
     }
+    let hidden = &valid;
     let mut out: Vec<egui::text::LayoutSection> = Vec::with_capacity(job.sections.len() + 4);
     for section in job.sections.drain(..) {
         let mut cursor = section.byte_range.start.0;
@@ -128,8 +136,8 @@ pub(crate) fn paint(
     let weak = ui.visuals().weak_text_color();
     let accent = ui.visuals().selection.bg_fill;
     let gutter_hovered = gutter.is_some_and(|g| ui.rect_contains_pointer(g));
-    let hidden_bytes =
-        crate::editor_folding::hidden_byte_ranges(&tabular.editor.text, &folds.hidden_lines());
+    // Dari awal baris yang di-cache `FoldState::refresh`; kosong tanpa lipatan.
+    let hidden_bytes = folds.hidden_bytes(&tabular.editor.text);
 
     for (row_idx, (line, first)) in row_lines(galley).into_iter().enumerate() {
         if !first {
@@ -327,6 +335,22 @@ mod tests {
             .collect();
         assert_eq!(ranges, vec![0..2, 2..8, 8..9]);
         assert_eq!(job.sections[1].format.line_height, Some(0.0));
+        assert_eq!(job.sections[0].format.line_height, None);
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn collapse_job_skips_ranges_inside_a_char() {
+        let mut job = egui::text::LayoutJob::default();
+        // "é" = byte 1..3: byte 2 bukan batas karakter.
+        job.append("a\u{e9}\nb", 0.0, egui::TextFormat::default());
+        collapse_job(&mut job, &[2..4, 3..99]);
+        let ranges: Vec<_> = job
+            .sections
+            .iter()
+            .map(|s| s.byte_range.start.0..s.byte_range.end.0)
+            .collect();
+        assert_eq!(ranges, vec![0..5]);
         assert_eq!(job.sections[0].format.line_height, None);
     }
 

@@ -352,38 +352,84 @@ pub fn fold_regions(text: &str, hash_is_comment: bool) -> Vec<FoldRegion> {
     out
 }
 
-/// State lipatan milik satu tab. Region dihitung ulang hanya bila hash teks
-/// berubah, tidak tiap frame.
+/// State lipatan milik satu tab. Region dihitung ulang hanya bila teks
+/// berubah (revisi buffer atau sidik jari murah berbeda), tidak tiap frame.
 #[derive(Clone, Debug, Default)]
 pub struct FoldState {
     /// Baris awal region yang sedang terlipat.
     pub folded: BTreeSet<usize>,
     regions: Vec<FoldRegion>,
-    text_hash: u64,
+    /// Revisi + sidik jari teks saat region terakhir dihitung.
+    stamp: u64,
     computed: bool,
+    /// Awal baris (byte) teks saat region terakhir dihitung; dipakai untuk
+    /// rentang tersembunyi tanpa memindai ulang teks tiap frame.
+    line_starts: Vec<usize>,
 }
 
-fn hash_text(text: &str, hash_is_comment: bool) -> u64 {
+/// Jumlah sampel dan lebar tiap sampel untuk [`text_fingerprint`].
+const FINGERPRINT_SAMPLES: usize = 64;
+const FINGERPRINT_WINDOW: usize = 16;
+
+/// Sidik jari murah (O(1)) teks: panjang ditambah sampel byte yang tersebar
+/// rata. Teks pendek di-hash utuh. Dipakai bersama revisi buffer untuk
+/// mendeteksi perubahan tanpa meng-hash seluruh teks setiap frame.
+pub fn text_fingerprint(text: &str) -> u64 {
+    let bytes = text.as_bytes();
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut h);
-    hash_is_comment.hash(&mut h);
+    bytes.len().hash(&mut h);
+    if bytes.len() <= FINGERPRINT_SAMPLES * FINGERPRINT_WINDOW {
+        bytes.hash(&mut h);
+    } else {
+        let step = (bytes.len() - FINGERPRINT_WINDOW) / (FINGERPRINT_SAMPLES - 1);
+        for i in 0..FINGERPRINT_SAMPLES {
+            let a = i * step;
+            if let Some(w) = bytes.get(a..a + FINGERPRINT_WINDOW) {
+                w.hash(&mut h);
+            }
+        }
+    }
     h.finish()
 }
 
 impl FoldState {
     /// Hitung ulang region bila teks berubah; lipatan yang awalnya bukan lagi
     /// awal region dibuang supaya tidak ada yang terlipat di tempat salah.
-    pub fn refresh(&mut self, text: &str, hash_is_comment: bool) {
-        let hash = hash_text(text, hash_is_comment);
-        if self.computed && hash == self.text_hash {
+    /// `revision` adalah revisi buffer editor (`EditorBuffer::revision`);
+    /// bersama sidik jari teks, cek ini O(1) saat teks tidak berubah.
+    pub fn refresh(&mut self, text: &str, revision: u64, hash_is_comment: bool) {
+        let stamp = {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            revision.hash(&mut h);
+            text_fingerprint(text).hash(&mut h);
+            hash_is_comment.hash(&mut h);
+            h.finish()
+        };
+        if self.computed && stamp == self.stamp {
             return;
         }
-        self.text_hash = hash;
+        self.stamp = stamp;
         self.computed = true;
         self.regions = fold_regions(text, hash_is_comment);
+        self.line_starts = line_starts(text);
         let regions = &self.regions;
         self.folded
             .retain(|l| regions.iter().any(|r| r.start_line == *l));
+    }
+
+    /// Byte range baris tersembunyi untuk `text`, dari awal baris yang
+    /// di-cache saat `refresh`. Kosong (tanpa kerja) bila tidak ada lipatan.
+    /// Rentang yang tidak valid untuk `text` (di luar teks atau tidak di batas
+    /// karakter, mis. teks berubah setelah `refresh`) dibuang.
+    pub fn hidden_bytes(&self, text: &str) -> Vec<Range<usize>> {
+        if self.folded.is_empty() {
+            return Vec::new();
+        }
+        let hidden = self.hidden_lines();
+        ranges_from_starts(&self.line_starts, text.len(), &hidden)
+            .into_iter()
+            .filter(|r| valid_byte_range(text, r))
+            .collect()
     }
 
     pub fn regions(&self) -> &[FoldRegion] {
@@ -492,15 +538,32 @@ pub fn hidden_byte_ranges(text: &str, hidden: &[RangeInclusive<usize>]) -> Vec<R
     if hidden.is_empty() {
         return Vec::new();
     }
-    let starts = line_starts(text);
+    ranges_from_starts(&line_starts(text), text.len(), hidden)
+}
+
+fn ranges_from_starts(
+    starts: &[usize],
+    text_len: usize,
+    hidden: &[RangeInclusive<usize>],
+) -> Vec<Range<usize>> {
     hidden
         .iter()
         .filter_map(|r| {
             let a = *starts.get(*r.start())?;
-            let b = starts.get(*r.end() + 1).copied().unwrap_or(text.len());
+            let b = starts.get(*r.end() + 1).copied().unwrap_or(text_len);
             (b > a).then_some(a..b)
         })
         .collect()
+}
+
+/// True bila `r` tidak kosong, berada di dalam `text`, dan kedua ujungnya di
+/// batas karakter UTF-8 (epaint memotong teks per section; potongan di tengah
+/// karakter membuat panic).
+pub fn valid_byte_range(text: &str, r: &Range<usize>) -> bool {
+    r.start < r.end
+        && r.end <= text.len()
+        && text.is_char_boundary(r.start)
+        && text.is_char_boundary(r.end)
 }
 
 /// Nomor baris (0-based) yang tampil di gutter.
@@ -600,7 +663,7 @@ mod tests {
 
     fn proc_state() -> FoldState {
         let mut s = FoldState::default();
-        s.refresh(PROC, false);
+        s.refresh(PROC, 0, false);
         s
     }
 
@@ -626,7 +689,7 @@ mod tests {
     fn fold_state_prunes_on_text_change() {
         let mut s = proc_state();
         s.toggle(1);
-        s.refresh("select 1;\nselect 2;", false);
+        s.refresh("select 1;\nselect 2;", 1, false);
         assert!(s.folded.is_empty());
         assert!(s.hidden_lines().is_empty());
     }
@@ -644,7 +707,7 @@ mod tests {
     #[test]
     fn restored_folds_are_pruned_on_refresh() {
         let mut s = FoldState::restore(&[0, 3]);
-        s.refresh(PROC, false);
+        s.refresh(PROC, 0, false);
         assert_eq!(s.folded_lines(), vec![0]);
     }
 
@@ -666,6 +729,54 @@ mod tests {
         assert_eq!(&text[2..8], "bb\ncc\n");
         // Baris terakhir tanpa newline penutup.
         assert_eq!(hidden_byte_ranges(text, &[3..=3]), vec![8..9]);
+    }
+
+    #[test]
+    fn refresh_skips_unchanged_text_and_sees_same_length_edit() {
+        let mut s = proc_state();
+        s.toggle(0);
+        // Revisi dan teks sama: tidak dihitung ulang, lipatan tetap.
+        s.refresh(PROC, 0, false);
+        assert_eq!(s.folded_lines(), vec![0]);
+        // Edit dengan panjang sama tetapi revisi baru: region dihitung ulang.
+        let same_len: String = "x".repeat(PROC.len());
+        s.refresh(&same_len, 1, false);
+        assert!(s.regions().is_empty());
+        assert!(s.folded.is_empty());
+    }
+
+    #[test]
+    fn hidden_bytes_drop_ranges_off_char_boundary() {
+        let mut s = proc_state();
+        assert!(s.toggle(0));
+        assert_eq!(s.hidden_bytes(PROC), vec![6..50]);
+        // Teks berubah setelah refresh dengan panjang sama: "\n " di byte 5..7
+        // menjadi "é", sehingga byte 6 (awal baris yang di-cache) berada di
+        // tengah karakter. Rentang itu dibuang, bukan dipotong.
+        let mut bytes = PROC.as_bytes().to_vec();
+        bytes[5] = 0xC3;
+        bytes[6] = 0xA9;
+        let edited = String::from_utf8(bytes).unwrap_or_default();
+        assert_eq!(edited.len(), PROC.len());
+        assert!(s.hidden_bytes(&edited).is_empty());
+        // Teks lebih pendek dari rentang: dibuang.
+        assert!(s.hidden_bytes("begin").is_empty());
+    }
+
+    #[test]
+    fn valid_byte_range_rejects_split_chars() {
+        let text = "aé\nb";
+        assert!(!valid_byte_range(text, &(2..4)));
+        assert!(valid_byte_range(text, &(1..3)));
+        assert!(!valid_byte_range(text, &(3..9)));
+        assert!(!valid_byte_range(text, &(3..3)));
+    }
+
+    #[test]
+    fn fingerprint_is_cheap_and_sees_length() {
+        let big = "a".repeat(10_000);
+        assert_eq!(text_fingerprint(&big), text_fingerprint(&big.clone()));
+        assert_ne!(text_fingerprint(&big), text_fingerprint(&big[1..]));
     }
 
     #[test]

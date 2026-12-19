@@ -1528,7 +1528,7 @@ mod tests {
         let idx = t.query_tabs.len() - 1;
         t.active_tab_index = idx;
         t.editor.text = text.into();
-        t.editor_folds.refresh(text, false);
+        t.editor_folds.refresh(text, t.editor.revision, false);
         assert!(t.editor_folds.toggle(0));
         t.editor_bookmarks.insert(3);
         let tab = session_tab(&t, idx, true).expect("tab query");
