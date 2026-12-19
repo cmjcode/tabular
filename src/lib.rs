@@ -183,6 +183,7 @@ pub mod query_stats;
 pub mod query_tools;
 pub mod quick_open;
 pub mod redis_browser;
+pub mod redis_ops;
 pub mod repo_endpoints;
 pub mod repo_links;
 pub mod repo_scan;
