@@ -1245,3 +1245,102 @@ OpenAPI 3…**.
   its tag, query and header parameters, the body as an example, and the auth
   types as security schemes. It never writes credentials. A second request with
   the same method and path is left out and listed in `info.x-tabular-skipped`.
+
+## Mock server
+
+The mock server answers your app's requests from the examples saved on a
+collection, so a frontend or mobile app can run before the backend exists.
+
+### Examples
+
+Each collection request can keep **examples**: a status, headers and a body.
+
+- **Save response as example**: after you send a request that is saved in a
+  collection, the save button in the response bar stores the response as an
+  example. The name starts as the status (`200 OK`); tick **Use as default** to
+  make it the answer the mock gives when the caller does not pick one. The first
+  example of a request is the default.
+- `Set-Cookie`, `Cookie`, `Authorization`, `Proxy-Authorization` and headers
+  whose names look secret (`X-Api-Key`, `X-Auth-Token`, anything with `token`,
+  `secret`, `password` or `key`) are not saved.
+- **OpenAPI import** fills examples from the spec: `example` and `examples` of
+  each response, or a sample built from the response schema. The first 2xx
+  response is the default. **Re-sync from OpenAPI** gives spec examples only to
+  requests that have none, so your own examples are never replaced.
+- Examples are part of the collection: they are saved with it and synced like
+  the rest of the request (inside the encrypted body).
+
+### Starting it
+
+Open the mock from **Tools > Mock Server** (the active project's collection),
+the command palette (`HTTP: Mock Server`), or the context menu of a collection
+in the APIs sidebar. The tab shows every route with its examples, requests that
+are not served, and a log of the last 500 requests.
+
+- The server never starts by itself. Press **Start**; a tab restored after a
+  restart is stopped.
+- It listens on `127.0.0.1` only, port 4010 by default. **Allow other devices
+  on the network** listens on all interfaces and shows "Anyone on your network
+  can read these responses". This choice is never remembered.
+- Closing the tab or quitting Tabular stops the server.
+- Changes to the collection (a new example, an edited URL) apply within a
+  second without a restart. **CORS** and **Delay (ms)** also apply while it
+  runs.
+
+### Route matching
+
+- A request's path comes from its route template (`/users/{id}`, generated or
+  imported), or from its URL path without the host and a leading
+  `{{base_url}}`. When the URL has a longer path ending in the route, such as
+  `/v1/users/{id}` from a spec server URL, the URL path is used.
+- `{id}`, `{{id}}`, `:id` and `<id>` match any single segment. Matching ignores
+  case, a trailing slash, doubled slashes and the query string, and decodes
+  `%XX` escapes.
+- When several routes match, the one with more literal segments wins
+  (`/users/me` before `/users/{id}`), then the one whose first literal segment
+  comes earlier, then collection order. A second request with the same method
+  and path is not served and is listed under "requests not served".
+- `HEAD` uses the `GET` route when there is no `HEAD` request.
+
+### Picking an example
+
+1. The `X-Mock-Example: <name>` header or the `?__example=<name>` query
+   parameter picks an example by name (case does not matter).
+2. Otherwise `X-Mock-Status: <code>` picks the first example with that status.
+3. Otherwise the default example, else the first one.
+
+A route without examples answers `501` with
+`{"error": "No example saved for GET /users/{id}", "hint": "Send the request in Tabular and use Save as Example"}`.
+An unknown path answers `404` with up to ten similar routes; a known path with
+another method answers `405` with an `Allow` header. Request bodies over 10 MB
+answer `413`.
+
+The answer uses the example's status, headers and body. Without a
+`Content-Type` header in the example, it is `application/json` when the body is
+JSON and `text/plain; charset=utf-8` otherwise. `Content-Length`,
+`Content-Encoding` and connection headers from the example are not sent.
+
+### CORS
+
+CORS is on by default, so a web app on another port can call the mock:
+
+- Every answer has `Access-Control-Allow-Origin` (the caller's `Origin`, or
+  `*` without one), `Access-Control-Allow-Credentials: true` when there is an
+  `Origin`, and `Vary: Origin`.
+- A preflight `OPTIONS` request for a known path answers `204` with
+  `Access-Control-Allow-Methods` (the methods of that path) and
+  `Access-Control-Allow-Headers` (the headers the browser asked for).
+
+Untick **CORS** to send none of these.
+
+### Command line
+
+```bash
+tabular mock "Shop API"                 # collection name or id, or a project name or id
+tabular mock Shop --port 4011 --no-cors
+tabular mock Shop --host 0.0.0.0        # other devices on the network; prints a warning
+```
+
+The command prints the URL and one line per request
+(`GET /users/1 -> 200 (200 OK)`) and stops with Ctrl+C.
+
