@@ -232,22 +232,38 @@ fn parse_ssh_port(ssh_port: &str) -> String {
     }
 }
 
-/// Builds the argument list for standard OpenSSH client, supporting multi-hop jump hosts.
-pub fn build_ssh_args(
-    connection: &models::structs::ConnectionConfig,
-    local_port: u16,
-    ssh_port: &str,
-) -> Result<Vec<String>, String> {
-    let remote_port = parse_remote_port(connection)?;
-    let use_password = matches!(
+/// `true` bila koneksi memakai autentikasi password SSH (lewat `sshpass -e`).
+pub fn uses_password(connection: &models::structs::ConnectionConfig) -> bool {
+    matches!(
         connection.ssh_auth_method,
         models::enums::SshAuthMethod::Password
-    );
+    )
+}
 
+/// Port SSH koneksi (`22` bila kosong).
+pub fn ssh_port(connection: &models::structs::ConnectionConfig) -> String {
+    parse_ssh_port(&connection.ssh_port)
+}
+
+/// Tujuan SSH `user@host`.
+pub fn ssh_destination(connection: &models::structs::ConnectionConfig) -> String {
+    format!(
+        "{}@{}",
+        connection.ssh_username.trim(),
+        connection.ssh_host.trim()
+    )
+}
+
+/// Opsi OpenSSH yang sama untuk tunnel, `sftp`, dan terminal SSH: keep-alive,
+/// batas waktu koneksi, cara autentikasi, kebijakan host key, jump host
+/// (`-J`), dan kunci (`-i`).
+///
+/// Tidak berisi `-N`/`-L`, flag port, maupun tujuan: `ssh` memakai `-p`,
+/// `sftp` memakai `-P`, jadi setiap pemanggil menambahkannya sendiri.
+/// Password tidak pernah ada di sini; ia hanya lewat env `SSHPASS`.
+pub fn common_ssh_options(connection: &models::structs::ConnectionConfig) -> Vec<String> {
+    let use_password = uses_password(connection);
     let mut args: Vec<String> = [
-        "-N",
-        "-o",
-        "ExitOnForwardFailure=yes",
         "-o",
         "ServerAliveInterval=30",
         "-o",
@@ -285,6 +301,28 @@ pub fn build_ssh_args(
         args.push(jump_host.to_string());
     }
 
+    if !use_password && !connection.ssh_private_key.trim().is_empty() {
+        args.push("-i".to_string());
+        args.push(connection.ssh_private_key.trim().to_string());
+    }
+
+    args
+}
+
+/// Builds the argument list for standard OpenSSH client, supporting multi-hop jump hosts.
+pub fn build_ssh_args(
+    connection: &models::structs::ConnectionConfig,
+    local_port: u16,
+    ssh_port: &str,
+) -> Result<Vec<String>, String> {
+    let remote_port = parse_remote_port(connection)?;
+
+    let mut args: Vec<String> = ["-N", "-o", "ExitOnForwardFailure=yes"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    args.extend(common_ssh_options(connection));
+
     args.push("-L".to_string());
     args.push(format!(
         "{}:{}:{}",
@@ -296,16 +334,7 @@ pub fn build_ssh_args(
     args.push("-p".to_string());
     args.push(ssh_port.to_string());
 
-    if !use_password && !connection.ssh_private_key.trim().is_empty() {
-        args.push("-i".to_string());
-        args.push(connection.ssh_private_key.trim().to_string());
-    }
-
-    args.push(format!(
-        "{}@{}",
-        connection.ssh_username.trim(),
-        connection.ssh_host.trim()
-    ));
+    args.push(ssh_destination(connection));
 
     Ok(args)
 }
@@ -763,6 +792,36 @@ mod tests {
         assert_eq!(tunnel_state_by_id(id), TunnelState::Dead);
         // Entry mati sudah dibuang, jadi berikutnya terbaca tidak ada.
         assert_eq!(tunnel_state_by_id(id), TunnelState::Missing);
+    }
+
+    #[test]
+    fn common_options_match_tunnel_options() {
+        let mut conn = models::structs::ConnectionConfig::default();
+        conn.host = "db.internal".to_string();
+        conn.port = "5432".to_string();
+        conn.ssh_host = "app.example.com".to_string();
+        conn.ssh_port = "2200".to_string();
+        conn.ssh_username = "deploy".to_string();
+        conn.ssh_auth_method = SshAuthMethod::Key;
+        conn.ssh_private_key = "/keys/app.pem".to_string();
+        conn.ssh_jump_host = "bastion:2222".to_string();
+        conn.ssh_accept_unknown_host_keys = true;
+
+        let common = common_ssh_options(&conn);
+        let tunnel = build_ssh_args(&conn, 40001, &ssh_port(&conn)).unwrap();
+        // Opsi bersama muncul berurutan di argumen tunnel.
+        let pos = tunnel
+            .windows(common.len())
+            .position(|w| w == common.as_slice());
+        assert!(pos.is_some(), "{tunnel:?} lacks {common:?}");
+        for flag in ["-N", "-L", "-p"] {
+            assert!(!common.contains(&flag.to_string()), "{flag} is tunnel-only");
+        }
+        assert!(common.contains(&"-J".to_string()));
+        assert!(common.contains(&"/keys/app.pem".to_string()));
+        assert_eq!(ssh_port(&conn), "2200");
+        assert_eq!(ssh_destination(&conn), "deploy@app.example.com");
+        assert_eq!(tunnel.last().map(String::as_str), Some("deploy@app.example.com"));
     }
 
     #[test]
