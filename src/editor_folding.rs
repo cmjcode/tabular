@@ -485,6 +485,31 @@ impl FoldState {
     }
 }
 
+/// Byte range baris tersembunyi. Satu rentang mencakup baris utuh termasuk
+/// newline penutupnya, sehingga row yang dikempiskan tidak punya tinggi dan
+/// baris pertama lipatan (beserta newline-nya) tetap tampil utuh.
+pub fn hidden_byte_ranges(text: &str, hidden: &[RangeInclusive<usize>]) -> Vec<Range<usize>> {
+    if hidden.is_empty() {
+        return Vec::new();
+    }
+    let starts = line_starts(text);
+    hidden
+        .iter()
+        .filter_map(|r| {
+            let a = *starts.get(*r.start())?;
+            let b = starts.get(*r.end() + 1).copied().unwrap_or(text.len());
+            (b > a).then_some(a..b)
+        })
+        .collect()
+}
+
+/// Nomor baris (0-based) yang tampil di gutter.
+pub fn visible_line_numbers(line_count: usize, hidden: &[RangeInclusive<usize>]) -> Vec<usize> {
+    (0..line_count)
+        .filter(|l| !hidden.iter().any(|r| r.contains(l)))
+        .collect()
+}
+
 /// Baris (0-based) untuk offset byte.
 pub fn line_for_byte(text: &str, byte: usize) -> usize {
     let byte = byte.min(text.len());
@@ -621,5 +646,30 @@ mod tests {
         let mut s = FoldState::restore(&[0, 3]);
         s.refresh(PROC, false);
         assert_eq!(s.folded_lines(), vec![0]);
+    }
+
+    #[test]
+    fn cursor_in_folded_region_unfolds() {
+        let mut s = proc_state();
+        s.toggle(0);
+        let cursor_line = line_for_byte(PROC, PROC.find("when").unwrap_or(0));
+        assert!(s.is_hidden(cursor_line));
+        assert!(s.unfold_containing(cursor_line));
+        assert!(!s.is_hidden(cursor_line));
+    }
+
+    #[test]
+    fn hidden_byte_ranges_cover_whole_lines() {
+        let text = "a\nbb\ncc\nd";
+        let r = hidden_byte_ranges(text, &[1..=2]);
+        assert_eq!(r, vec![2..8]);
+        assert_eq!(&text[2..8], "bb\ncc\n");
+        // Baris terakhir tanpa newline penutup.
+        assert_eq!(hidden_byte_ranges(text, &[3..=3]), vec![8..9]);
+    }
+
+    #[test]
+    fn visible_line_numbers_skip_folded() {
+        assert_eq!(visible_line_numbers(6, &[1..=2, 4..=4]), vec![0, 3, 5]);
     }
 }

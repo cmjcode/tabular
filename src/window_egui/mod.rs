@@ -31,6 +31,7 @@ pub mod dev_toolbox_ui;
 pub mod device_profile;
 pub mod diagnostics_jobs;
 pub mod diagnostics_ui;
+pub(crate) mod editor_folds_ui;
 pub mod diagram;
 pub(crate) mod diagram_command_route;
 pub mod diagram_db_sync;

@@ -3750,11 +3750,29 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
         tabular.advanced_editor.font_size
     };
     let editor_font = egui::FontId::monospace(effective_font_size);
+    // Lipatan: region dihitung ulang hanya bila teks berubah (hash).
+    let fold_hash_comment = tabular
+        .current_connection_id
+        .and_then(|id| tabular.connections.iter().find(|c| c.id == Some(id)))
+        .is_some_and(|c| matches!(c.connection_type, models::enums::DatabaseType::MySQL));
+    tabular
+        .editor_folds
+        .refresh(&tabular.editor.text, fold_hash_comment);
+    let hidden_bytes = crate::editor_folding::hidden_byte_ranges(
+        &tabular.editor.text,
+        &tabular.editor_folds.hidden_lines(),
+    );
+    let fold_text_len = tabular.editor.text.len();
     // Capture a mutable handle to the highlight cache for this frame to avoid recomputing
     let cache = &mut tabular.highlight_cache;
     let mut layouter = move |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
         let mut job = cache.get_or_highlight(text.as_str(), lang, dark);
         crate::syntax_ts::apply_font(&mut job, &editor_font);
+        // Rentang tersembunyi dihitung dari teks awal frame; bila teks
+        // berubah di frame ini, lipatan diterapkan lagi di frame berikutnya.
+        if text.as_str().len() == fold_text_len {
+            window_egui::editor_folds_ui::collapse_job(&mut job, &hidden_bytes);
+        }
         job.wrap.max_width = if word_wrap { wrap_width } else { f32::INFINITY };
         ui.fonts_mut(|f| f.layout_job(job))
     };
@@ -3774,7 +3792,10 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
     let gutter_width = if tabular.advanced_editor.show_line_numbers {
         let digits = (pre_line_count as f32).log10().floor() as usize + 1;
         // Base gutter on configured editor font size for consistent alignment
-        (digits as f32) * (effective_font_size * 0.6) + 20.0
+        (digits as f32) * (effective_font_size * 0.6)
+            + 20.0
+            + window_egui::editor_folds_ui::FOLD_COLUMN
+            + window_egui::editor_folds_ui::BOOKMARK_COLUMN
     } else {
         0.0
     };
@@ -4254,10 +4275,14 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
             if y > final_rect.bottom() + 20.0 {
                 break;
             }
-            // Only render if within visible gutter area
-            if y >= final_rect.top() {
+            // Only render if within visible gutter area; baris di dalam
+            // lipatan (tinggi 0) tidak diberi nomor.
+            if y >= final_rect.top() && row.rect().height() >= 1.0 {
                 painter.text(
-                    egui::pos2(final_rect.right() - 8.0, y + 1.5),
+                    egui::pos2(
+                        final_rect.right() - 8.0 - window_egui::editor_folds_ui::FOLD_COLUMN,
+                        y + 1.5,
+                    ),
                     egui::Align2::RIGHT_TOP,
                     line_num.to_string(),
                     egui::TextStyle::Monospace.resolve(ui.style()),
@@ -4296,6 +4321,33 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
             gutter,
         );
         window_egui::diagnostics_ui::hover(tabular, ui, &galley, galley_pos, &response);
+        // Chevron lipat, bookmark gutter, dan badge lipatan.
+        match window_egui::editor_folds_ui::paint(
+            tabular,
+            ui,
+            &galley,
+            galley_pos,
+            text_clip_rect,
+            gutter,
+        ) {
+            Some(window_egui::editor_folds_ui::FoldClick::Toggle(line)) => {
+                tabular.editor_folds.toggle(line);
+                ui.ctx().request_repaint();
+            }
+            Some(window_egui::editor_folds_ui::FoldClick::ToggleBookmark(line)) => {
+                crate::editor_bookmarks::toggle(&mut tabular.editor_bookmarks, line);
+                ui.ctx().request_repaint();
+            }
+            None => {}
+        }
+        // Kursor masuk ke baris terlipat (panah, klik, cari) -> buka lipatannya.
+        if let Some(range) = cursor_range {
+            window_egui::editor_folds_ui::unfold_at_cursor(
+                tabular,
+                range.primary.index.0,
+                ui.ctx(),
+            );
+        }
         let visible = ui.clip_rect().intersect(response.rect);
         window_egui::diagnostics_ui::render_problems(tabular, ui, &galley, galley_pos, visible);
     }

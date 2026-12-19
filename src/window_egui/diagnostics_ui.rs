@@ -137,7 +137,8 @@ pub(crate) fn paint(
                 break;
             };
             let rect = row.rect().translate(galley_pos.to_vec2());
-            if rect.bottom() < clip.top() || rect.top() > clip.bottom() {
+            // Baris di dalam lipatan (tinggi 0): penandanya pindah ke badge lipatan.
+            if rect.height() < 1.0 || rect.bottom() < clip.top() || rect.top() > clip.bottom() {
                 continue;
             }
             let x0 = if row_idx == start.row {
@@ -167,7 +168,7 @@ pub(crate) fn paint(
                 continue;
             };
             let rect = row.rect().translate(galley_pos.to_vec2());
-            if rect.bottom() < clip.top() || rect.top() > clip.bottom() {
+            if rect.height() < 1.0 || rect.bottom() < clip.top() || rect.top() > clip.bottom() {
                 continue;
             }
             let center = egui::pos2(gutter.left() + 7.0, rect.center().y);
