@@ -246,6 +246,90 @@ async fn create_redis_manager_for_target(
     open_redis_manager(&host, &port, &connection.username, &connection.password, db).await
 }
 
+/// Jalankan satu argv pada key-nya, mengikuti satu redirect `MOVED` di
+/// cluster (pola yang sama dengan `retry_on_moved_*_command` lain).
+async fn retry_on_moved_value_command(
+    connection: &models::structs::ConnectionConfig,
+    database_name: &str,
+    argv: &[String],
+) -> Result<redis::Value, String> {
+    let build = || {
+        let mut cmd = redis::cmd(&argv[0]);
+        for arg in &argv[1..] {
+            cmd.arg(arg.as_bytes());
+        }
+        cmd
+    };
+    let command = argv[0].to_ascii_uppercase();
+    let mut conn = create_redis_manager_for_target(connection, database_name, None).await?;
+    match build().query_async::<redis::Value>(&mut conn).await {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            if let Some((host, port)) = parse_moved_target(&error.to_string()) {
+                let mut redirected = create_redis_manager_for_target(
+                    connection,
+                    database_name,
+                    Some((&host, &port)),
+                )
+                .await?;
+                build()
+                    .query_async::<redis::Value>(&mut redirected)
+                    .await
+                    .map_err(|redirect_error| {
+                        format!(
+                            "Redis {} failed after MOVED redirect to {}:{}: {}",
+                            command, host, port, redirect_error
+                        )
+                    })
+            } else {
+                Err(format!("Redis {} failed: {}", command, error))
+            }
+        }
+    }
+}
+
+/// Terapkan satu perubahan dari browser. Urutan: nilai Safety mode lebih
+/// dulu (Block selalu ditolak; Confirm atau perubahan destruktif butuh
+/// `confirmed`), baru kemudian koneksi dibuka. Kontrak sama dengan
+/// `apply_statements` Wave 3A: UI menampilkan `confirm_dialog` saat error
+/// [`crate::redis_ops::NEEDS_CONFIRMATION`] lalu memanggil ulang.
+pub(crate) async fn apply_redis_edit(
+    connection: &models::structs::ConnectionConfig,
+    database_name: &str,
+    edit: &crate::redis_ops::RedisEdit,
+    mode: crate::connection_safety::SafetyMode,
+    confirmed: bool,
+) -> Result<crate::redis_ops::EditOutcome, String> {
+    use crate::connection_safety::{Verdict, assess};
+    use crate::redis_ops::{EditOutcome, NEEDS_CONFIRMATION, RedisEdit, render_command};
+
+    let argv = edit.argv();
+    match assess(
+        &models::enums::DatabaseType::Redis,
+        &render_command(&argv),
+        mode,
+    ) {
+        Verdict::Block { reason } => return Err(reason),
+        Verdict::Confirm { .. } if !confirmed => return Err(NEEDS_CONFIRMATION.to_string()),
+        _ => {}
+    }
+    if edit.is_destructive() && !confirmed {
+        return Err(NEEDS_CONFIRMATION.to_string());
+    }
+    let result = retry_on_moved_value_command(connection, database_name, &argv).await;
+    let no_such_key = |e: &str| e.to_ascii_lowercase().contains("no such key");
+    match (edit, result) {
+        (RedisEdit::Rename { .. }, Ok(redis::Value::Int(0))) => Ok(EditOutcome::RenameTargetExists),
+        (RedisEdit::Expire { .. }, Ok(redis::Value::Int(0))) => Ok(EditOutcome::KeyMissing),
+        (RedisEdit::ListSet { .. } | RedisEdit::Rename { .. }, Err(e)) if no_such_key(&e) => {
+            Ok(EditOutcome::KeyMissing)
+        }
+        (_, Ok(redis::Value::ServerError(e))) => Err(format!("Redis {} failed: {e:?}", argv[0])),
+        (_, Ok(_)) => Ok(EditOutcome::Done),
+        (_, Err(e)) => Err(e),
+    }
+}
+
 async fn retry_on_moved_string_command(
     connection: &models::structs::ConnectionConfig,
     database_name: &str,
@@ -1513,5 +1597,58 @@ mod tests {
             started.elapsed()
                 < crate::connection::pool::DRIVER_TIMEOUT + std::time::Duration::from_secs(5)
         );
+    }
+
+    /// Koneksi read-only menolak perubahan sebelum membuka koneksi apa pun:
+    /// port 1 tidak didengarkan, jadi error koneksi berarti Safety dilewati.
+    #[tokio::test]
+    async fn edit_is_blocked_on_read_only() {
+        use crate::connection_safety::SafetyMode;
+        use crate::redis_ops::RedisEdit;
+        let connection = models::structs::ConnectionConfig {
+            host: "127.0.0.1".to_string(),
+            port: "1".to_string(),
+            connection_type: models::enums::DatabaseType::Redis,
+            ..Default::default()
+        };
+        for edit in [
+            RedisEdit::SetString {
+                key: "k".into(),
+                value: "a b".into(),
+                keep_ttl: false,
+            },
+            RedisEdit::Delete { key: "k".into() },
+            RedisEdit::Rename {
+                key: "k".into(),
+                new_key: "n".into(),
+            },
+        ] {
+            let err = apply_redis_edit(&connection, "db0", &edit, SafetyMode::ReadOnly, true)
+                .await
+                .expect_err("read-only blocks");
+            assert!(err.contains("read-only"), "{edit:?}: {err}");
+        }
+        // Confirm-all-writes tanpa konfirmasi: ditolak sebelum konek juga.
+        let err = apply_redis_edit(
+            &connection,
+            "db0",
+            &RedisEdit::Persist { key: "k".into() },
+            SafetyMode::ConfirmWrites,
+            false,
+        )
+        .await
+        .expect_err("needs confirmation");
+        assert_eq!(err, crate::redis_ops::NEEDS_CONFIRMATION);
+        // Hapus key selalu butuh konfirmasi, juga di mode Standard.
+        let err = apply_redis_edit(
+            &connection,
+            "db0",
+            &RedisEdit::Delete { key: "k".into() },
+            SafetyMode::Standard,
+            false,
+        )
+        .await
+        .expect_err("delete needs confirmation");
+        assert_eq!(err, crate::redis_ops::NEEDS_CONFIRMATION);
     }
 }

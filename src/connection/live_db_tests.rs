@@ -821,3 +821,102 @@ async fn redis_editor_runs_lines_in_order() {
     assert!(!blocked.success);
     redis_cleanup(&manager, &[key]).await;
 }
+
+/// Config + nama keyspace (`dbN`) untuk `apply_redis_edit` dari URL tes.
+fn redis_edit_target() -> Option<(ConnectionConfig, String)> {
+    let url = env_url("TABULAR_TEST_REDIS_URL")?;
+    let config = config_from(&url, DatabaseType::Redis);
+    let keyspace = if config.database.is_empty() {
+        "db0".to_string()
+    } else {
+        format!("db{}", config.database)
+    };
+    let config = ConnectionConfig {
+        database: String::new(),
+        port: if config.port.is_empty() {
+            "6379".to_string()
+        } else {
+            config.port
+        },
+        ..config
+    };
+    Some((config, keyspace))
+}
+
+/// `RENAMENX` ke key yang sudah ada tidak menimpa apa pun.
+#[tokio::test(flavor = "multi_thread")]
+async fn rename_reports_existing_target() {
+    use crate::connection_safety::SafetyMode;
+    use crate::redis_ops::{EditOutcome, RedisEdit};
+    let Some((manager, prefix)) = redis_fixture("redis_rename").await else {
+        return;
+    };
+    let Some((config, keyspace)) = redis_edit_target() else {
+        return;
+    };
+    let (a, b) = (format!("{prefix}:a"), format!("{prefix}:b"));
+    let set = redis_editor(&manager, &format!("SET {a} 1\nSET {b} 2")).await;
+    assert!(set.success, "{:?}", set.error);
+    let rename = RedisEdit::Rename {
+        key: a.clone(),
+        new_key: b.clone(),
+    };
+    let outcome = crate::driver_redis::apply_redis_edit(
+        &config,
+        &keyspace,
+        &rename,
+        SafetyMode::Standard,
+        false,
+    )
+    .await
+    .expect("rename runs");
+    assert_eq!(outcome, EditOutcome::RenameTargetExists);
+    let get = redis_editor(&manager, &format!("GET {b}")).await;
+    assert_eq!(get.rows[0][0], "2");
+    redis_cleanup(&manager, &[a, b]).await;
+}
+
+/// TTL dipasang lalu dilepas lagi.
+#[tokio::test(flavor = "multi_thread")]
+async fn expire_then_persist() {
+    use crate::connection_safety::SafetyMode;
+    use crate::redis_ops::{EditOutcome, RedisEdit};
+    let Some((manager, prefix)) = redis_fixture("redis_ttl").await else {
+        return;
+    };
+    let Some((config, keyspace)) = redis_edit_target() else {
+        return;
+    };
+    let key = format!("{prefix}:t");
+    assert!(
+        redis_editor(&manager, &format!("SET {key} v"))
+            .await
+            .success
+    );
+    let apply = |edit: RedisEdit| {
+        let (config, keyspace) = (config.clone(), keyspace.clone());
+        async move {
+            crate::driver_redis::apply_redis_edit(
+                &config,
+                &keyspace,
+                &edit,
+                SafetyMode::Standard,
+                false,
+            )
+            .await
+        }
+    };
+    let expire = apply(RedisEdit::Expire {
+        key: key.clone(),
+        seconds: 60,
+    })
+    .await;
+    assert_eq!(expire, Ok(EditOutcome::Done));
+    let ttl = redis_editor(&manager, &format!("TTL {key}")).await;
+    assert!(ttl.rows[0][0].parse::<i64>().unwrap() > 0);
+    let persist = apply(RedisEdit::Persist { key: key.clone() }).await;
+    assert_eq!(persist, Ok(EditOutcome::Done));
+    let ttl = redis_editor(&manager, &format!("TTL {key}")).await;
+    assert_eq!(ttl.rows[0][0], "-1");
+    redis_cleanup(&manager, &[key]).await;
+}

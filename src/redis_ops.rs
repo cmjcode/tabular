@@ -308,6 +308,176 @@ pub fn refuse_blocking(argv: &[String]) -> Option<&'static str> {
     }
 }
 
+/// Satu perubahan pada key Redis dari browser. Setiap varian menjadi satu
+/// command (`argv`) yang dinilai `connection_safety::assess` lewat teksnya
+/// (`render_command`), sama seperti command yang diketik di editor.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RedisEdit {
+    /// `SET key value [KEEPTTL]`
+    SetString {
+        key: String,
+        value: String,
+        keep_ttl: bool,
+    },
+    /// `HSET key field value`
+    HashSet {
+        key: String,
+        field: String,
+        value: String,
+    },
+    /// `HDEL key field`
+    HashDelete { key: String, field: String },
+    /// `LSET key index value`
+    ListSet {
+        key: String,
+        index: i64,
+        value: String,
+    },
+    /// `LPUSH` / `RPUSH key value`
+    ListPush {
+        key: String,
+        value: String,
+        left: bool,
+    },
+    /// `LREM key count value`
+    ListRemove {
+        key: String,
+        value: String,
+        count: i64,
+    },
+    /// `SADD key member`
+    SetAdd { key: String, member: String },
+    /// `SREM key member`
+    SetRemove { key: String, member: String },
+    /// `ZADD key score member`
+    ZAdd {
+        key: String,
+        member: String,
+        score: f64,
+    },
+    /// `ZREM key member`
+    ZRemove { key: String, member: String },
+    /// `XADD key * field value …`
+    StreamAdd {
+        key: String,
+        fields: Vec<(String, String)>,
+    },
+    /// `XDEL key id`
+    StreamDelete { key: String, id: String },
+    /// `EXPIRE key seconds`
+    Expire { key: String, seconds: i64 },
+    /// `PERSIST key`
+    Persist { key: String },
+    /// `UNLINK key` (hapus tanpa memblokir server)
+    Delete { key: String },
+    /// `RENAMENX key new_key` (tidak pernah menimpa key lain)
+    Rename { key: String, new_key: String },
+}
+
+/// Skor sorted set dalam bentuk yang diterima Redis (`1`, `1.5`, `inf`, `-inf`).
+pub fn format_score(score: f64) -> String {
+    if score.is_infinite() {
+        if score > 0.0 { "+inf" } else { "-inf" }.to_string()
+    } else {
+        format!("{score}")
+    }
+}
+
+impl RedisEdit {
+    /// Argumen command yang dikirim ke server, persis apa adanya.
+    pub fn argv(&self) -> Vec<String> {
+        let v = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        match self {
+            RedisEdit::SetString {
+                key,
+                value,
+                keep_ttl,
+            } => {
+                let mut argv = v(&["SET", key, value]);
+                if *keep_ttl {
+                    argv.push("KEEPTTL".to_string());
+                }
+                argv
+            }
+            RedisEdit::HashSet { key, field, value } => v(&["HSET", key, field, value]),
+            RedisEdit::HashDelete { key, field } => v(&["HDEL", key, field]),
+            RedisEdit::ListSet { key, index, value } => {
+                v(&["LSET", key, &index.to_string(), value])
+            }
+            RedisEdit::ListPush { key, value, left } => {
+                v(&[if *left { "LPUSH" } else { "RPUSH" }, key, value])
+            }
+            RedisEdit::ListRemove { key, value, count } => {
+                v(&["LREM", key, &count.to_string(), value])
+            }
+            RedisEdit::SetAdd { key, member } => v(&["SADD", key, member]),
+            RedisEdit::SetRemove { key, member } => v(&["SREM", key, member]),
+            RedisEdit::ZAdd { key, member, score } => {
+                v(&["ZADD", key, &format_score(*score), member])
+            }
+            RedisEdit::ZRemove { key, member } => v(&["ZREM", key, member]),
+            RedisEdit::StreamAdd { key, fields } => {
+                let mut argv = v(&["XADD", key, "*"]);
+                for (f, val) in fields {
+                    argv.push(f.clone());
+                    argv.push(val.clone());
+                }
+                argv
+            }
+            RedisEdit::StreamDelete { key, id } => v(&["XDEL", key, id]),
+            RedisEdit::Expire { key, seconds } => v(&["EXPIRE", key, &seconds.to_string()]),
+            RedisEdit::Persist { key } => v(&["PERSIST", key]),
+            RedisEdit::Delete { key } => v(&["UNLINK", key]),
+            RedisEdit::Rename { key, new_key } => v(&["RENAMENX", key, new_key]),
+        }
+    }
+
+    /// Key yang diubah (untuk routing cluster dan refresh preview).
+    pub fn key(&self) -> &str {
+        match self {
+            RedisEdit::SetString { key, .. }
+            | RedisEdit::HashSet { key, .. }
+            | RedisEdit::HashDelete { key, .. }
+            | RedisEdit::ListSet { key, .. }
+            | RedisEdit::ListPush { key, .. }
+            | RedisEdit::ListRemove { key, .. }
+            | RedisEdit::SetAdd { key, .. }
+            | RedisEdit::SetRemove { key, .. }
+            | RedisEdit::ZAdd { key, .. }
+            | RedisEdit::ZRemove { key, .. }
+            | RedisEdit::StreamAdd { key, .. }
+            | RedisEdit::StreamDelete { key, .. }
+            | RedisEdit::Expire { key, .. }
+            | RedisEdit::Persist { key }
+            | RedisEdit::Delete { key }
+            | RedisEdit::Rename { key, .. } => key,
+        }
+    }
+
+    /// Perubahan yang selalu dikonfirmasi lewat `style::confirm_dialog`:
+    /// menghapus key, atau `LREM` dengan count 0 (semua kemunculan).
+    pub fn is_destructive(&self) -> bool {
+        matches!(
+            self,
+            RedisEdit::Delete { .. } | RedisEdit::ListRemove { count: 0, .. }
+        )
+    }
+}
+
+/// Hasil `apply_redis_edit` yang berhasil sampai ke server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditOutcome {
+    Done,
+    /// `RENAMENX` mengembalikan 0: key tujuan sudah ada, tidak ada yang diubah.
+    RenameTargetExists,
+    /// Key sudah tidak ada (dihapus/kedaluwarsa sejak preview dimuat).
+    KeyMissing,
+}
+
+/// Error `apply_redis_edit` saat Safety mode meminta konfirmasi dan
+/// pemanggil belum mengonfirmasi.
+pub const NEEDS_CONFIRMATION: &str = "needs confirmation";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,5 +614,161 @@ mod tests {
             parse_lines("GET a\nSET b \"open").unwrap_err(),
             "Line 2: Unclosed double quote"
         );
+    }
+
+    #[test]
+    fn argv_per_edit() {
+        let k = || "k".to_string();
+        let cases: Vec<(RedisEdit, Vec<&str>)> = vec![
+            (
+                RedisEdit::SetString {
+                    key: k(),
+                    value: "a b".into(),
+                    keep_ttl: true,
+                },
+                vec!["SET", "k", "a b", "KEEPTTL"],
+            ),
+            (
+                RedisEdit::SetString {
+                    key: k(),
+                    value: "v".into(),
+                    keep_ttl: false,
+                },
+                vec!["SET", "k", "v"],
+            ),
+            (
+                RedisEdit::HashSet {
+                    key: k(),
+                    field: "f".into(),
+                    value: "v".into(),
+                },
+                vec!["HSET", "k", "f", "v"],
+            ),
+            (
+                RedisEdit::HashDelete {
+                    key: k(),
+                    field: "f".into(),
+                },
+                vec!["HDEL", "k", "f"],
+            ),
+            (
+                RedisEdit::ListSet {
+                    key: k(),
+                    index: -1,
+                    value: "v".into(),
+                },
+                vec!["LSET", "k", "-1", "v"],
+            ),
+            (
+                RedisEdit::ListPush {
+                    key: k(),
+                    value: "v".into(),
+                    left: true,
+                },
+                vec!["LPUSH", "k", "v"],
+            ),
+            (
+                RedisEdit::ListPush {
+                    key: k(),
+                    value: "v".into(),
+                    left: false,
+                },
+                vec!["RPUSH", "k", "v"],
+            ),
+            (
+                RedisEdit::ListRemove {
+                    key: k(),
+                    value: "v".into(),
+                    count: 0,
+                },
+                vec!["LREM", "k", "0", "v"],
+            ),
+            (
+                RedisEdit::SetAdd {
+                    key: k(),
+                    member: "m".into(),
+                },
+                vec!["SADD", "k", "m"],
+            ),
+            (
+                RedisEdit::SetRemove {
+                    key: k(),
+                    member: "m".into(),
+                },
+                vec!["SREM", "k", "m"],
+            ),
+            (
+                RedisEdit::ZAdd {
+                    key: k(),
+                    member: "m".into(),
+                    score: 1.5,
+                },
+                vec!["ZADD", "k", "1.5", "m"],
+            ),
+            (
+                RedisEdit::ZAdd {
+                    key: k(),
+                    member: "m".into(),
+                    score: 2.0,
+                },
+                vec!["ZADD", "k", "2", "m"],
+            ),
+            (
+                RedisEdit::ZRemove {
+                    key: k(),
+                    member: "m".into(),
+                },
+                vec!["ZREM", "k", "m"],
+            ),
+            (
+                RedisEdit::StreamAdd {
+                    key: k(),
+                    fields: vec![("a".into(), "1".into()), ("b".into(), "2".into())],
+                },
+                vec!["XADD", "k", "*", "a", "1", "b", "2"],
+            ),
+            (
+                RedisEdit::StreamDelete {
+                    key: k(),
+                    id: "1-0".into(),
+                },
+                vec!["XDEL", "k", "1-0"],
+            ),
+            (
+                RedisEdit::Expire {
+                    key: k(),
+                    seconds: 60,
+                },
+                vec!["EXPIRE", "k", "60"],
+            ),
+            (RedisEdit::Persist { key: k() }, vec!["PERSIST", "k"]),
+            (RedisEdit::Delete { key: k() }, vec!["UNLINK", "k"]),
+            (
+                RedisEdit::Rename {
+                    key: k(),
+                    new_key: "n".into(),
+                },
+                vec!["RENAMENX", "k", "n"],
+            ),
+        ];
+        for (edit, expected) in cases {
+            assert_eq!(edit.argv(), s(&expected), "{edit:?}");
+            assert_eq!(edit.key(), "k");
+            // Teks yang dinilai Safety mode terbaca kembali menjadi argv yang sama.
+            assert_eq!(
+                tokenize(&render_command(&edit.argv())).unwrap(),
+                edit.argv()
+            );
+        }
+        assert!(RedisEdit::Delete { key: k() }.is_destructive());
+        assert!(
+            !RedisEdit::ListRemove {
+                key: k(),
+                value: "v".into(),
+                count: 1
+            }
+            .is_destructive()
+        );
+        assert_eq!(format_score(f64::INFINITY), "+inf");
     }
 }
