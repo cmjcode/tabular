@@ -9,6 +9,8 @@
 //! dalam satu transaksi lewat `connection_safety::assess`.
 
 pub mod plan;
+pub mod values;
+pub mod words;
 
 /// Batas baris per tabel per run (D4).
 pub const MAX_ROWS: usize = 100_000;
