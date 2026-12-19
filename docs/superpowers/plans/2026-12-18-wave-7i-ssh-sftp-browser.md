@@ -111,3 +111,4 @@ Remote tail in the Log Viewer (7F), port-forward manager UI, SCP fallback for ho
 
 ## Ledger
 - Task 1: complete (commits 63f21948..63f21948; build and tests deferred)
+- Task 2: complete (commits b601cf45..b601cf45; build and tests deferred)

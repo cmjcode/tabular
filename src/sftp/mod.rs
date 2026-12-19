@@ -14,7 +14,7 @@
 
 pub mod args;
 pub mod batch;
-
+pub mod ops;
 
 /// Galat operasi SFTP. Pesannya ditampilkan ke user (bahasa Inggris).
 #[derive(Debug, thiserror::Error)]
