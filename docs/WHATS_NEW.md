@@ -256,6 +256,16 @@
   you are looking at; click or drag in it to move there. Press M (or use
   Diagram > Minimap, or the Layout button) to show or hide it.
 
+### Export and import diagrams
+
+- Export a diagram as a **PNG** image, a **PDF** page or **DBML** from the
+  toolbar Export menu or the Diagram menu. Large diagrams are scaled down to
+  fit 8192 px, and the export runs in the background.
+- **Import DBML** (dbdiagram.io) and **SQL DDL** (`CREATE TABLE`, `ALTER TABLE
+  … ADD CONSTRAINT … FOREIGN KEY`, pg_dump and mysqldump files) to add tables
+  and relations. The SQL is parsed, never run; unknown lines are skipped and
+  counted.
+
 ### A workspace that remembers where you were
 
 - Tabular reopens every kind of tab on startup: queries, HTTP requests, Redis

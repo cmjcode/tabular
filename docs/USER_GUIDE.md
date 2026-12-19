@@ -41,6 +41,27 @@ Hiding is for the picture only: search, exports and DDL keep every column. The
 minimap in the bottom-right corner shows the whole diagram; click or drag in it
 to move the view, and press M to show or hide it.
 
+The diagram toolbar's **Export** menu (and the Diagram menu) saves the diagram
+as a **PNG** image, a one-page **PDF** or **DBML** for dbdiagram.io, next to
+JSON, SVG and Mermaid. PNG is drawn at twice the canvas size; a very large
+diagram is scaled down so neither side exceeds 8192 px, and the message says
+so. The PDF holds the same picture as an image on a light background, on a
+page the size of the diagram. Export runs in the background, so the window
+stays responsive; a file that could not be written is reported as an error.
+
+The **Import** menu adds tables and relations from **DBML** or **SQL DDL**
+files, up to 20 MB. DBML import reads tables (with `as` aliases and schema
+names), columns with `pk`, `not null` and inline `ref:` settings, `Ref` lines
+and blocks, and `TableGroup`; `Enum`, `Project`, `Note` and `indexes` are
+skipped. SQL DDL import reads `CREATE TABLE` (columns, primary keys and
+foreign keys) and `ALTER TABLE … ADD CONSTRAINT` primary and foreign keys, as
+written by `pg_dump --schema-only`, `mysqldump --no-data` or SQL Server
+scripts with `GO`; the SQL dialect follows the diagram's connection. The SQL
+is only read, never run. Statements and lines that are not understood are
+skipped and listed in the log; the message counts them. New tables are placed
+beside the diagram, existing tables keep their place, and an import is one
+undo step.
+
 ## Running SQL queries
 
 **Stop and Cancel.** The first 500 rows of a long result show while the rest is

@@ -191,7 +191,7 @@ file extension. All four come from the same document and have the same sections:
 9. Not checked.
 10. Appendix A (checks performed) and Appendix B (severity scale).
 
-The PDF is written by Tabular with the standard PDF fonts (Helvetica and Courier). These fonts
+The PDF is written by Tabular's own PDF writer (`src/pdf_writer.rs`, shared with API docs and the diagram export) with the standard PDF fonts (Helvetica and Courier). These fonts
 cover Latin-1 only: other characters, such as CJK table names, print as `?` in the PDF. Markdown,
 HTML and JSON keep every character. The HTML file is self-contained and prints cleanly from a
 browser.
