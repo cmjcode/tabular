@@ -1633,6 +1633,31 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
         ui.ctx().request_repaint();
     }
 
+    // Lipatan dan bookmark.
+    for (action, cmd) in [
+        (crate::keymap::Action::ToggleFold, FoldCommand::ToggleFold),
+        (crate::keymap::Action::FoldAll, FoldCommand::FoldAll),
+        (crate::keymap::Action::UnfoldAll, FoldCommand::UnfoldAll),
+        (
+            crate::keymap::Action::ToggleBookmark,
+            FoldCommand::ToggleBookmark,
+        ),
+        (
+            crate::keymap::Action::NextBookmark,
+            FoldCommand::NextBookmark,
+        ),
+        (
+            crate::keymap::Action::PrevBookmark,
+            FoldCommand::PrevBookmark,
+        ),
+    ] {
+        if crate::keymap::consume(ui.ctx(), &tabular.keymap, action) {
+            run_fold_command(tabular, cmd);
+            request_scroll_to_cursor = true;
+            ui.ctx().request_repaint();
+        }
+    }
+
     // Navigasi statement, run-and-advance, dan Go to Line.
     if crate::keymap::consume(ui.ctx(), &tabular.keymap, crate::keymap::Action::GoToLine) {
         tabular.advanced_editor.show_goto_line = true;
@@ -5524,6 +5549,9 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
     }
     if tabular.advanced_editor.show_goto_line {
         render_goto_line_popup(tabular, ui);
+    }
+    if tabular.show_bookmark_list {
+        render_bookmark_list_popup(tabular, ui);
     }
 }
 
@@ -11647,6 +11675,106 @@ fn prev_statement_start(spans: &[(usize, usize)], cursor: usize) -> Option<usize
         .rev()
         .find(|(s, _)| *s < cursor)
         .map(|(s, _)| *s)
+}
+
+/// Perintah lipatan dan bookmark (shortcut, menu, palette).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FoldCommand {
+    ToggleFold,
+    FoldAll,
+    UnfoldAll,
+    ToggleBookmark,
+    NextBookmark,
+    PrevBookmark,
+    GoToBookmark,
+}
+
+/// Jalankan perintah lipatan/bookmark pada tab aktif.
+pub(crate) fn run_fold_command(tabular: &mut window_egui::Tabular, cmd: FoldCommand) {
+    let cursor = tabular.cursor_position.min(tabular.editor.text.len());
+    let line = crate::editor_folding::line_for_byte(&tabular.editor.text, cursor);
+    match cmd {
+        FoldCommand::ToggleFold => {
+            if !tabular.editor_folds.toggle_at_cursor(line) {
+                tabular.toasts.info("Nothing to fold at the cursor");
+            }
+        }
+        FoldCommand::FoldAll => tabular.editor_folds.fold_all(),
+        FoldCommand::UnfoldAll => tabular.editor_folds.unfold_all(),
+        FoldCommand::ToggleBookmark => {
+            crate::editor_bookmarks::toggle(&mut tabular.editor_bookmarks, line);
+        }
+        FoldCommand::NextBookmark | FoldCommand::PrevBookmark => {
+            let target = if cmd == FoldCommand::NextBookmark {
+                crate::editor_bookmarks::next_after(&tabular.editor_bookmarks, line)
+            } else {
+                crate::editor_bookmarks::prev_before(&tabular.editor_bookmarks, line)
+            };
+            match target {
+                Some(l) => jump_to_line(tabular, l),
+                None => tabular.toasts.info("There are no bookmarks in this tab"),
+            }
+        }
+        FoldCommand::GoToBookmark => {
+            if tabular.editor_bookmarks.is_empty() {
+                tabular.toasts.info("There are no bookmarks in this tab");
+            } else {
+                tabular.show_bookmark_list = true;
+            }
+        }
+    }
+}
+
+/// Pindahkan kursor ke awal baris (0-based); lipatan yang menutupinya dibuka.
+fn jump_to_line(tabular: &mut window_egui::Tabular, line: usize) {
+    tabular.editor_folds.unfold_containing(line);
+    let pos = tabular.editor.line_start(line);
+    move_cursor_to(tabular, pos);
+}
+
+/// Daftar bookmark tab aktif sebagai `line N: <teks>`; klik melompat.
+fn render_bookmark_list_popup(tabular: &mut window_egui::Tabular, ui: &egui::Ui) {
+    let mut open = tabular.show_bookmark_list;
+    let mut jump: Option<usize> = None;
+    let rows: Vec<(usize, String)> = tabular
+        .editor_bookmarks
+        .iter()
+        .map(|&l| {
+            let text = tabular.editor.text.lines().nth(l).unwrap_or("").trim();
+            let short: String = text.chars().take(80).collect();
+            (l, short)
+        })
+        .collect();
+    egui::Window::new("Bookmarks")
+        .id(egui::Id::new("bookmark_list_popup"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 48.0))
+        .open(&mut open)
+        .show(ui.ctx(), |ui| {
+            if rows.is_empty() {
+                ui.label("There are no bookmarks in this tab.");
+            }
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for (l, text) in &rows {
+                        let label = format!("line {}: {}", l + 1, text);
+                        if ui.add(egui::Button::new(label).frame(false)).clicked() {
+                            jump = Some(*l);
+                        }
+                    }
+                });
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                jump = None;
+                tabular.show_bookmark_list = false;
+            }
+        });
+    if let Some(l) = jump {
+        jump_to_line(tabular, l);
+        open = false;
+    }
+    tabular.show_bookmark_list = open && tabular.show_bookmark_list;
 }
 
 /// Popup "Go to line": Enter melompat, Esc menutup.

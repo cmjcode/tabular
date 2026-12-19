@@ -56,6 +56,14 @@ const MENUS: &[(&str, &[Entry])] = &[
         Separator,
         Item("Toggle Word Wrap", "Editor: Toggle Word Wrap", None),
         Item("Toggle Line Numbers", "Editor: Toggle Line Numbers", None),
+        Separator,
+        Item("Fold / Unfold at Cursor", "Editor: Toggle Fold", Some(Action::ToggleFold)),
+        Item("Fold All", "Editor: Fold All", Some(Action::FoldAll)),
+        Item("Unfold All", "Editor: Unfold All", Some(Action::UnfoldAll)),
+        Item("Toggle Bookmark", "Editor: Toggle Bookmark", Some(Action::ToggleBookmark)),
+        Item("Next Bookmark", "Editor: Next Bookmark", Some(Action::NextBookmark)),
+        Item("Previous Bookmark", "Editor: Previous Bookmark", Some(Action::PrevBookmark)),
+        Item("Go to Bookmark…", "Editor: Go to Bookmark...", None),
         Item("Edit SQL Snippets…", "Editor: Edit SQL Snippets...", None),
         Separator,
         Item("Preferences…", "Preferences: Settings", Some(Action::OpenSettings)),
@@ -323,6 +331,25 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Redis: Pub/Sub Monitor",
         "Subscribe to Redis channels or patterns and watch messages live",
+    ),
+    (
+        "Editor: Toggle Fold",
+        "Fold or unfold the region at the cursor",
+    ),
+    (
+        "Editor: Fold All",
+        "Fold every statement, block and comment",
+    ),
+    ("Editor: Unfold All", "Show every folded region again"),
+    ("Editor: Toggle Bookmark", "Bookmark the line at the cursor"),
+    ("Editor: Next Bookmark", "Jump to the next bookmarked line"),
+    (
+        "Editor: Previous Bookmark",
+        "Jump to the previous bookmarked line",
+    ),
+    (
+        "Editor: Go to Bookmark...",
+        "List this tab's bookmarks and jump to one",
     ),
     (
         "Database: Schema Compare",
@@ -1104,6 +1131,27 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             t.import_dbeaver_connections();
         }
         "Database: New MongoDB Query" => new_mongo_query(t),
+        "Editor: Toggle Fold" => {
+            crate::editor::run_fold_command(t, crate::editor::FoldCommand::ToggleFold)
+        }
+        "Editor: Fold All" => {
+            crate::editor::run_fold_command(t, crate::editor::FoldCommand::FoldAll)
+        }
+        "Editor: Unfold All" => {
+            crate::editor::run_fold_command(t, crate::editor::FoldCommand::UnfoldAll)
+        }
+        "Editor: Toggle Bookmark" => {
+            crate::editor::run_fold_command(t, crate::editor::FoldCommand::ToggleBookmark)
+        }
+        "Editor: Next Bookmark" => {
+            crate::editor::run_fold_command(t, crate::editor::FoldCommand::NextBookmark)
+        }
+        "Editor: Previous Bookmark" => {
+            crate::editor::run_fold_command(t, crate::editor::FoldCommand::PrevBookmark)
+        }
+        "Editor: Go to Bookmark..." => {
+            crate::editor::run_fold_command(t, crate::editor::FoldCommand::GoToBookmark)
+        }
         "Redis: Pub/Sub Monitor" => {
             let target = t.menu_target().filter(|(conn_id, _)| {
                 t.connections.iter().any(|c| {
@@ -1846,6 +1894,13 @@ mod tests {
 
     const NEW_COMMANDS: &[&str] = &[
         "Git: Create Pull Request…",
+        "Editor: Toggle Fold",
+        "Editor: Fold All",
+        "Editor: Unfold All",
+        "Editor: Toggle Bookmark",
+        "Editor: Next Bookmark",
+        "Editor: Previous Bookmark",
+        "Editor: Go to Bookmark...",
         "HTTP: Compare Last Two Responses",
         "HTTP: Get OAuth 2.0 Token",
         "HTTP: Fetch GraphQL Schema",

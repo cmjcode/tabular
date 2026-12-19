@@ -1021,6 +1021,8 @@ pub struct Tabular {
     pub editor_folds: crate::editor_folding::FoldState,
     /// Bookmark baris tab aktif (ditukar dengan `QueryTab::bookmarks`).
     pub editor_bookmarks: std::collections::BTreeSet<usize>,
+    /// Popup daftar bookmark (Editor: Go to Bookmark…).
+    pub show_bookmark_list: bool,
     /// Jendela jejak lintas alat (tabel/endpoint).
     pub trail: trail_ui::TrailState,
     /// Jendela "API Documentation" (Wave 7D).

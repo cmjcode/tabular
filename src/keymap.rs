@@ -43,6 +43,12 @@ pub enum Action {
     FocusOtherPane,
     ToggleTerminal,
     StopQuery,
+    ToggleFold,
+    FoldAll,
+    UnfoldAll,
+    ToggleBookmark,
+    NextBookmark,
+    PrevBookmark,
 }
 
 /// Deskripsi statis sebuah aksi.
@@ -76,6 +82,12 @@ pub const ACTIONS: &[ActionSpec] = &[
     ActionSpec { action: Action::QuickFix, id: "quick_fix", label: "Quick fix at cursor", category: "Editor", defaults: &["Cmd+Period"] },
     ActionSpec { action: Action::StopQuery, id: "stop_query", label: "Stop fetching (keep rows)", category: "Query", defaults: &["Cmd+Shift+Period"] },
     ActionSpec { action: Action::ShowHover, id: "show_hover", label: "Show hover info at cursor", category: "Editor", defaults: &["Cmd+Shift+Space"] },
+    ActionSpec { action: Action::ToggleFold, id: "toggle_fold", label: "Fold / unfold at cursor", category: "Editor", defaults: &["Cmd+Alt+OpenBracket"] },
+    ActionSpec { action: Action::FoldAll, id: "fold_all", label: "Fold all", category: "Editor", defaults: &["Cmd+Alt+Shift+OpenBracket"] },
+    ActionSpec { action: Action::UnfoldAll, id: "unfold_all", label: "Unfold all", category: "Editor", defaults: &["Cmd+Alt+Shift+CloseBracket"] },
+    ActionSpec { action: Action::ToggleBookmark, id: "toggle_bookmark", label: "Toggle bookmark", category: "Editor", defaults: &["Cmd+Alt+K"] },
+    ActionSpec { action: Action::NextBookmark, id: "next_bookmark", label: "Next bookmark", category: "Editor", defaults: &["Cmd+Alt+Period"] },
+    ActionSpec { action: Action::PrevBookmark, id: "prev_bookmark", label: "Previous bookmark", category: "Editor", defaults: &["Cmd+Alt+Comma"] },
     ActionSpec { action: Action::ToggleAiPanel, id: "toggle_ai_panel", label: "Toggle AI assistant", category: "Editor", defaults: &["Cmd+Shift+A"] },
     ActionSpec { action: Action::NewTab, id: "new_tab", label: "New query tab", category: "Tabs", defaults: &["Cmd+T"] },
     ActionSpec { action: Action::CloseTab, id: "close_tab", label: "Close tab", category: "Tabs", defaults: &["Cmd+W"] },
