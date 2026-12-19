@@ -12,7 +12,8 @@ pub const USAGE: &str = "\
 USAGE:
   tabular test list [--project <name|id>] [--json]
   tabular test run <suite id|name> [options]
-  tabular test run --file <suite.json> [--env-file <.env>]... [--var NAME=VALUE]... [options]
+  tabular test run --file <suite.json> [--env-file <.env>]... [--var-from-env NAME]...
+                   [--var NAME=VALUE]... [options]
   tabular test export <suite id|name> --out <suite.json>
 
 OPTIONS for `run`:
@@ -28,6 +29,9 @@ OPTIONS for `run`:
   --file <path>          run a suite file (from `tabular test export`) without Tabular's
                          data directory; no project, no saved runs
   --env-file <path>      variables for --file runs (repeatable, later files win)
+  --var-from-env NAME    variable NAME for --file runs, read from the environment variable
+                         NAME (repeatable); use this or --env-file for secrets, because
+                         --var values are visible in the process list and shell history
   --var NAME=VALUE       one variable for --file runs (repeatable, wins over env files)
   --with-saved-connections
                          let a --file run use Tabular's saved connections for database steps
@@ -178,6 +182,14 @@ fn check_load(suite: &HttpTestSuite, production: bool, load_flag: bool) -> Resul
 }
 
 fn parse_run(rest: &[String]) -> Result<RunOptions, String> {
+    parse_run_with(rest, &|name| std::env::var(name).ok())
+}
+
+/// [`parse_run`] dengan pembaca variabel lingkungan yang bisa diganti (tes).
+fn parse_run_with(
+    rest: &[String],
+    read_env: &dyn Fn(&str) -> Option<String>,
+) -> Result<RunOptions, String> {
     let mut o = RunOptions {
         db_check: true,
         ..Default::default()
@@ -200,6 +212,19 @@ fn parse_run(rest: &[String]) -> Result<RunOptions, String> {
                     .filter(|(k, _)| !k.trim().is_empty())
                     .ok_or_else(|| format!("--var needs NAME=VALUE, got \"{pair}\""))?;
                 o.vars.push((k.trim().to_string(), v.to_string()));
+            }
+            "--var-from-env" => {
+                // Nilai dibaca dari lingkungan proses, tidak lewat argv.
+                let name = arg_value(rest, &mut i, "--var-from-env")?;
+                let name = name.trim().to_string();
+                if name.is_empty() || name.contains('=') {
+                    return Err(format!(
+                        "--var-from-env needs the name of an environment variable, got \"{name}\""
+                    ));
+                }
+                let value = read_env(&name)
+                    .ok_or_else(|| format!("environment variable {name} is not set"))?;
+                o.vars.push((name, value));
             }
             "--with-saved-connections" => o.saved_connections = true,
             "--load" => o.load = true,
@@ -230,7 +255,7 @@ fn parse_run(rest: &[String]) -> Result<RunOptions, String> {
     }
     if !o.env_files.is_empty() || !o.vars.is_empty() || o.saved_connections {
         return Err(format!(
-            "--env-file, --var and --with-saved-connections need --file\n\n{USAGE}"
+            "--env-file, --var, --var-from-env and --with-saved-connections need --file\n\n{USAGE}"
         ));
     }
     if o.suite.is_empty() {
@@ -278,7 +303,7 @@ fn export(rest: &[String]) -> Result<(), String> {
     if report.required_vars.is_empty() {
         println!("No variables or files need to be provided in CI.");
     } else {
-        println!("Provide these in the CI environment (--env-file or --var):");
+        println!("Provide these in the CI environment (--var-from-env or --env-file):");
         for v in &report.required_vars {
             println!("  - {v}");
         }
@@ -665,6 +690,54 @@ mod tests {
         );
         assert!(o.saved_connections);
         assert!(o.suite.is_empty());
+    }
+
+    #[test]
+    fn parses_var_from_env() {
+        let env = |name: &str| match name {
+            "API_TOKEN" => Some("tok-from-env".to_string()),
+            "BASE" => Some("http://h".to_string()),
+            _ => None,
+        };
+        let o = super::parse_run_with(
+            &argv(&[
+                "--file",
+                "s.json",
+                "--var-from-env",
+                "API_TOKEN",
+                "--var-from-env",
+                "BASE",
+                "--var",
+                "x=1",
+            ]),
+            &env,
+        )
+        .unwrap();
+        assert_eq!(
+            o.vars,
+            [
+                ("API_TOKEN".to_string(), "tok-from-env".to_string()),
+                ("BASE".to_string(), "http://h".to_string()),
+                ("x".to_string(), "1".to_string()),
+            ]
+        );
+        let err = super::parse_run_with(
+            &argv(&["--file", "s.json", "--var-from-env", "MISSING"]),
+            &env,
+        )
+        .unwrap_err();
+        assert!(err.contains("MISSING is not set"), "{err}");
+        assert!(
+            super::parse_run_with(&argv(&["--file", "s.json", "--var-from-env"]), &env).is_err()
+        );
+        assert!(
+            super::parse_run_with(&argv(&["--file", "s.json", "--var-from-env", "A=b"]), &env)
+                .is_err()
+        );
+        // Tanpa --file ditolak, seperti --var.
+        let err = super::parse_run_with(&argv(&["orders", "--var-from-env", "API_TOKEN"]), &env)
+            .unwrap_err();
+        assert!(err.contains("need --file"), "{err}");
     }
 
     #[test]

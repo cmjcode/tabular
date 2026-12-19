@@ -36,6 +36,10 @@ pub struct MockOptions {
     pub cors: bool,
     /// Jeda buatan sebelum menjawab (diterapkan oleh server).
     pub delay_ms: u64,
+    /// Mode LAN yang dipilih eksplisit: Host dan Origin apa pun diterima.
+    /// `false` = hanya localhost, 127.0.0.1 dan [::1] (menahan DNS
+    /// rebinding dan situs lain yang membaca contoh dari 127.0.0.1).
+    pub allow_remote: bool,
 }
 
 impl Default for MockOptions {
@@ -43,6 +47,7 @@ impl Default for MockOptions {
         Self {
             cors: true,
             delay_ms: 0,
+            allow_remote: false,
         }
     }
 }
@@ -132,14 +137,49 @@ fn infer_content_type(body: &str) -> &'static str {
     }
 }
 
-fn add_cors(resp: &mut MockResponse, req: &MockRequest) {
+/// Nama host loopback yang selalu diterima (tanpa port).
+fn is_loopback_name(host: &str) -> bool {
+    matches!(
+        host.trim().to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "[::1]"
+    )
+}
+
+/// Header `Host` (`nama[:port]`) menunjuk ke loopback.
+fn is_local_host_header(value: &str) -> bool {
+    let v = value.trim();
+    let host = if v.starts_with('[') {
+        match v.find(']') {
+            Some(end) => &v[..=end],
+            None => return false,
+        }
+    } else {
+        match v.rsplit_once(':') {
+            Some((h, port)) if port.chars().all(|c| c.is_ascii_digit()) => h,
+            Some(_) => return false,
+            None => v,
+        }
+    };
+    is_loopback_name(host)
+}
+
+/// Origin (`skema://host[:port]`) berasal dari halaman loopback.
+fn is_local_origin(origin: &str) -> bool {
+    url::Url::parse(origin.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(is_loopback_name))
+        .unwrap_or(false)
+}
+
+fn add_cors(resp: &mut MockResponse, req: &MockRequest, opts: &MockOptions) {
+    // Tanpa Allow-Credentials: contoh tidak pernah dibaca dengan cookie
+    // pengguna. Origin di luar loopback hanya dipantulkan di mode LAN.
     match header(req, "origin").filter(|o| !o.is_empty()) {
-        Some(origin) => {
+        Some(origin) if opts.allow_remote || is_local_origin(origin) => {
             resp.headers
                 .push(("Access-Control-Allow-Origin".into(), origin.to_string()));
-            resp.headers
-                .push(("Access-Control-Allow-Credentials".into(), "true".into()));
         }
+        Some(_) => {}
         None => resp
             .headers
             .push(("Access-Control-Allow-Origin".into(), "*".into())),
@@ -157,9 +197,26 @@ fn method_list(methods: &[HttpMethod]) -> String {
 
 /// Jawab satu permintaan mock.
 pub fn respond(routes: &MockRoutes, req: &MockRequest, opts: &MockOptions) -> MockResponse {
+    // Host di luar loopback (DNS rebinding) ditolak kecuali mode LAN.
+    // Permintaan tanpa Host (HTTP/1.0) tidak berasal dari browser.
+    if !opts.allow_remote
+        && let Some(host) = header(req, "host")
+        && !is_local_host_header(host)
+    {
+        let mut resp = json_response(
+            421,
+            serde_json::json!({
+                "error": "This mock server only answers requests for localhost, 127.0.0.1 or [::1]",
+            }),
+        );
+        if req.method.eq_ignore_ascii_case("HEAD") {
+            resp.body.clear();
+        }
+        return resp;
+    }
     let mut resp = respond_inner(routes, req, opts);
     if opts.cors {
-        add_cors(&mut resp, req);
+        add_cors(&mut resp, req, opts);
     }
     if req.method.eq_ignore_ascii_case("HEAD") {
         resp.body.clear();
@@ -344,6 +401,7 @@ mod tests {
         MockOptions {
             cors: false,
             delay_ms: 0,
+            allow_remote: false,
         }
     }
 
@@ -443,10 +501,7 @@ mod tests {
             h(&resp, "Access-Control-Allow-Origin").as_deref(),
             Some("http://localhost:5173")
         );
-        assert_eq!(
-            h(&resp, "Access-Control-Allow-Credentials").as_deref(),
-            Some("true")
-        );
+        assert_eq!(h(&resp, "Access-Control-Allow-Credentials"), None);
         let simple = respond(&r, &get("/users/1", "", &[]), &o);
         assert_eq!(
             h(&simple, "Access-Control-Allow-Origin").as_deref(),
@@ -460,6 +515,104 @@ mod tests {
             &no_cors(),
         );
         assert_eq!(h(&off, "Access-Control-Allow-Origin"), None);
+    }
+
+    fn header_of(resp: &MockResponse, k: &str) -> Option<String> {
+        resp.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(k))
+            .map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn cors_echoes_only_loopback_origins_without_credentials() {
+        let r = routes();
+        let o = MockOptions::default();
+        for origin in [
+            "http://localhost:5173",
+            "http://127.0.0.1:8080",
+            "http://[::1]:3000",
+            "https://LOCALHOST",
+        ] {
+            let resp = respond(&r, &get("/users/1", "", &[("Origin", origin)]), &o);
+            assert_eq!(
+                header_of(&resp, "Access-Control-Allow-Origin").as_deref(),
+                Some(origin),
+                "{origin}"
+            );
+            assert_eq!(header_of(&resp, "Access-Control-Allow-Credentials"), None);
+        }
+        for origin in [
+            "https://evil.example",
+            "http://localhost.evil.example",
+            "http://127.0.0.1.nip.io",
+            "null",
+        ] {
+            let resp = respond(&r, &get("/users/1", "", &[("Origin", origin)]), &o);
+            assert_eq!(
+                header_of(&resp, "Access-Control-Allow-Origin"),
+                None,
+                "{origin}"
+            );
+            assert_eq!(header_of(&resp, "Access-Control-Allow-Credentials"), None);
+        }
+        // Mode LAN eksplisit: origin apa pun dipantulkan, tetap tanpa kredensial.
+        let lan = MockOptions {
+            allow_remote: true,
+            ..MockOptions::default()
+        };
+        let resp = respond(
+            &r,
+            &get("/users/1", "", &[("Origin", "http://192.168.1.20:5173")]),
+            &lan,
+        );
+        assert_eq!(
+            header_of(&resp, "Access-Control-Allow-Origin").as_deref(),
+            Some("http://192.168.1.20:5173")
+        );
+        assert_eq!(header_of(&resp, "Access-Control-Allow-Credentials"), None);
+    }
+
+    #[test]
+    fn rejects_foreign_host_unless_lan() {
+        let r = routes();
+        let o = MockOptions::default();
+        for host in ["localhost:8080", "127.0.0.1", "[::1]:3000", "LocalHost"] {
+            let resp = respond(&r, &get("/users/1", "", &[("Host", host)]), &o);
+            assert_eq!(resp.status, 418, "{host}");
+        }
+        for host in [
+            "evil.example",
+            "evil.example:8080",
+            "127.0.0.1.nip.io:80",
+            "localhost.evil.example",
+            "[::2]:80",
+        ] {
+            let resp = respond(
+                &r,
+                &get(
+                    "/users/1",
+                    "",
+                    &[("Host", host), ("Origin", "http://localhost")],
+                ),
+                &o,
+            );
+            assert_eq!(resp.status, 421, "{host}");
+            assert_eq!(resp.example, None);
+            assert_eq!(header_of(&resp, "Access-Control-Allow-Origin"), None);
+            let body = String::from_utf8_lossy(&resp.body);
+            assert!(!body.contains("stout"), "{body}");
+        }
+        let lan = MockOptions {
+            allow_remote: true,
+            ..MockOptions::default()
+        };
+        let resp = respond(
+            &r,
+            &get("/users/1", "", &[("Host", "192.168.1.5:4000")]),
+            &lan,
+        );
+        assert_eq!(resp.status, 418);
     }
 
     #[test]

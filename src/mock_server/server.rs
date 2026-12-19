@@ -344,7 +344,7 @@ mod tests {
     fn get(addr: SocketAddr, path: &str) -> String {
         raw(
             addr,
-            &format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"),
+            &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
         )
     }
 
@@ -368,7 +368,7 @@ mod tests {
         let out = raw(
             h.addr,
             &format!(
-                "POST /users HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                "POST /users HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                 MAX_REQUEST_BODY + 1
             ),
         );

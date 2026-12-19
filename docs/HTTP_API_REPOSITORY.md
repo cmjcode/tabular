@@ -637,11 +637,13 @@ tabular test run --file tests/api/orders.suite.json --env-file .env.ci --junit j
 |---|---|
 | `--file <path>` | Run a suite file instead of a saved suite. |
 | `--env-file <path>` | `NAME=value` lines (dotenv syntax). Repeatable; a later file wins. |
-| `--var NAME=VALUE` | One variable; wins over env files. Repeatable. |
+| `--var-from-env NAME` | Variable `NAME`, read from the environment variable `NAME` of the `tabular` process. Repeatable. Use this or an env file for secrets. |
+| `--var NAME=VALUE` | One variable; wins over env files. Repeatable. The value is visible in the process list and shell history, so do not use it for secrets. |
 | `--with-saved-connections` | Let database steps use this machine's saved Tabular connections. |
 | `--group`, `--report`, `--junit` | As for a saved suite. |
 
-Variables are taken in this order, first wins: `--var`, then the env files
+Variables are taken in this order, first wins: `--var` and `--var-from-env`
+(the last one on the command line wins between them), then the env files
 (a later file wins), then the values in the suite file. Env files are read
 strictly: one `NAME=value` per line, `#` comments, an optional `export`
 prefix, single or double quotes, Windows line endings. Nothing is expanded:
@@ -674,8 +676,18 @@ GitHub Actions example:
   run: tabular test run --file tests/api/orders.suite.json --env-file .env.ci --junit junit.xml
 ```
 
-Write `.env.ci` in an earlier step from the repository's secrets, or pass
-them with `--var`.
+Write `.env.ci` in an earlier step from the repository's secrets, or map them
+to environment variables and pass `--var-from-env`:
+
+```yaml
+- name: API tests
+  env:
+    API_TOKEN: ${{ secrets.API_TOKEN }}
+  run: tabular test run --file tests/api/orders.suite.json --var-from-env API_TOKEN --junit junit.xml
+```
+
+Avoid `--var` for secrets: command-line arguments show up in the process
+list and in logs.
 
 ### Contract tests
 
@@ -805,7 +817,7 @@ Give a read-only HTTP step a load profile (step panel > **Load profile**):
 | `duration_s` | 1..600 | how long requests are sent |
 | `ramp_up_s` | 0..duration | virtual users start one after another over this time |
 | `vus` | 1..200 | virtual users (parallel senders) |
-| `target_rps` | 1..2,000, optional | total requests per second; without it every virtual user sends as fast as the server answers |
+| `target_rps` | 1..2,000, optional | total requests per second; without it every virtual user sends as fast as the server answers, capped at 2,000 requests per second in total. A virtual user that keeps getting connection errors waits 100 ms, then longer, up to 1 s, before it sends again |
 
 Rules that keep load away from places it does harm:
 
@@ -1598,9 +1610,15 @@ JSON and `text/plain; charset=utf-8` otherwise. `Content-Length`,
 
 CORS is on by default, so a web app on another port can call the mock:
 
-- Every answer has `Access-Control-Allow-Origin` (the caller's `Origin`, or
-  `*` without one), `Access-Control-Allow-Credentials: true` when there is an
-  `Origin`, and `Vary: Origin`.
+- `Access-Control-Allow-Origin` repeats the caller's `Origin` only when that
+  page runs on `localhost`, `127.0.0.1` or `[::1]` (any port), and is `*` when
+  there is no `Origin`. Other websites get no CORS header, so they cannot read
+  your saved examples. With **Allow other devices on the network** (or a
+  non-loopback `--host`) any `Origin` is repeated. Every answer has
+  `Vary: Origin`; `Access-Control-Allow-Credentials` is never sent.
+- Requests whose `Host` header is not `localhost`, `127.0.0.1` or `[::1]`
+  (any port) are answered `421` unless network access is on. This blocks DNS
+  rebinding.
 - A preflight `OPTIONS` request for a known path answers `204` with
   `Access-Control-Allow-Methods` (the methods of that path) and
   `Access-Control-Allow-Headers` (the headers the browser asked for).
@@ -1648,8 +1666,11 @@ holds about the API.
   "API key in header `X-Api-Key`" or "Inherited from folder 'Shop': Bearer token".
 - Values of the `Authorization`, `Proxy-Authorization`, `Cookie` and
   `Set-Cookie` headers, and of any header or parameter whose name looks secret
-  (`token`, `password`, `secret`, `api_key`, …). They print as `<redacted>`.
-  `Bearer …` and `Basic …` values print as `<redacted>` under any name.
+  (`token`, `password`, `secret`, `api_key`, `key`, `sig`, `signature`,
+  `X-Amz-Signature`, `jwt`, `sid`, `session`, …). They print as `<redacted>`.
+  `Bearer …` and `Basic …` values, and values that look like a JWT
+  (`eyJ….….…`), print as `<redacted>` under any name, also in query
+  parameters and bodies.
 - In JSON bodies and examples, values under a secret-looking key, at any depth.
   Other bodies are scanned for `key=value`, `"key": "value"` and
   `<key>value</key>`. A value that is only a `{{variable}}` stays, because it

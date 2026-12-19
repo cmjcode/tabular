@@ -397,6 +397,16 @@ fn sleep_until(until: Instant, stop: &AtomicBool) {
     }
 }
 
+/// Jeda setelah `errs` error transport berturut-turut: 100 ms, 200 ms,
+/// 400 ms, ... paling lama 1 detik. 0 = tanpa jeda.
+fn transport_backoff(errs: u32) -> Duration {
+    if errs == 0 {
+        return Duration::ZERO;
+    }
+    let ms = 100u64.saturating_mul(1u64 << (errs - 1).min(10));
+    Duration::from_millis(ms.min(1_000))
+}
+
 /// Jalankan profil. `tick` dipanggil sekali per detik selesai (dari thread
 /// pemanggil). Worker berhenti mengirim begitu `cancel` atau batas waktu
 /// tercapai; request yang sedang berjalan diselesaikan dan tetap dihitung.
@@ -412,7 +422,9 @@ pub fn run_load(
     let duration = Duration::from_secs(p.duration_s as u64);
     let deadline = start + duration;
     let duration_ns = duration.as_nanos() as u64;
-    let interval_ns = p.target_rps.map(|r| 1_000_000_000 / r as u64);
+    // Tanpa target, MAX_RPS tetap menjadi batas pacing global supaya 200 VU
+    // tidak berputar tanpa jeda.
+    let interval_ns = 1_000_000_000 / p.target_rps.unwrap_or(MAX_RPS).max(1) as u64;
     // Slot kirim berikutnya (ns sejak mulai) untuk pacing global.
     let next_slot = AtomicU64::new(0);
     let stop = AtomicBool::new(false);
@@ -424,6 +436,8 @@ pub fn run_load(
             let tx = tx.clone();
             let (stop, next_slot, spec) = (&stop, &next_slot, spec);
             s.spawn(move || {
+                // Error transport berturut-turut di VU ini (untuk back-off).
+                let mut transport_errs: u32 = 0;
                 loop {
                     if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
                         return;
@@ -437,9 +451,10 @@ pub fn run_load(
                         std::thread::sleep(Duration::from_millis(20));
                         continue;
                     }
-                    if let Some(step_ns) = interval_ns {
+                    {
                         // Ambil slot: tidak pernah lebih awal dari sekarang, jadi
                         // server yang lambat tidak memicu ledakan susulan.
+                        let step_ns = interval_ns;
                         let now_ns = elapsed.as_nanos() as u64;
                         let slot = next_slot
                             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
@@ -463,6 +478,15 @@ pub fn run_load(
                     let sample = sample_of(second, sent_at, &send(spec.clone()));
                     if tx.send(sample).is_err() {
                         return;
+                    }
+                    transport_errs = if sample.2 == 0 {
+                        transport_errs.saturating_add(1)
+                    } else {
+                        0
+                    };
+                    let pause = transport_backoff(transport_errs);
+                    if !pause.is_zero() {
+                        sleep_until((Instant::now() + pause).min(deadline), stop);
                     }
                 }
             });
@@ -517,9 +541,9 @@ pub fn run_load_serial(
     };
     let start = Instant::now();
     let deadline = start + Duration::from_secs(p.duration_s as u64);
-    let interval = p
-        .target_rps
-        .map(|r| Duration::from_nanos(1_000_000_000 / r as u64));
+    let interval =
+        Duration::from_nanos(1_000_000_000 / p.target_rps.unwrap_or(MAX_RPS).max(1) as u64);
+    let mut transport_errs: u32 = 0;
     let mut samples: Vec<LoadSample> = Vec::new();
     let mut per: Vec<SecondAcc> = vec![(Vec::new(), 0, 0); p.duration_s as usize];
     let mut next_tick = 0u32;
@@ -528,10 +552,8 @@ pub fn run_load_serial(
         if cancel.load(Ordering::Relaxed) {
             break true;
         }
-        if let Some(iv) = interval {
-            sleep_until(next_send.min(deadline), cancel);
-            next_send = next_send.max(Instant::now()) + iv;
-        }
+        sleep_until(next_send.min(deadline), cancel);
+        next_send = next_send.max(Instant::now()) + interval;
         let sent_at = Instant::now();
         if sent_at >= deadline || cancel.load(Ordering::Relaxed) {
             break cancel.load(Ordering::Relaxed);
@@ -540,6 +562,15 @@ pub fn run_load_serial(
         let sample = sample_of(second, sent_at, &send(spec.clone()));
         record(&mut per, sample);
         samples.push(sample);
+        transport_errs = if sample.2 == 0 {
+            transport_errs.saturating_add(1)
+        } else {
+            0
+        };
+        let pause = transport_backoff(transport_errs);
+        if !pause.is_zero() {
+            next_send = next_send.max((Instant::now() + pause).min(deadline));
+        }
         let done = ((start.elapsed().as_millis() / 1000) as u32).min(p.duration_s);
         emit_ticks(done, &mut per, &mut next_tick, &p, tick);
     };
@@ -605,11 +636,27 @@ pub(crate) fn run_load_step(
             bucket: b.clone(),
         })
     };
-    let summary = match io.send_parallel {
-        Some(par) => run_load(&spec, &profile, par, cancel, &mut tick),
+    // Satu klien per langkah, dibangun sebelum thread VU mulai, supaya
+    // koneksi dipakai ulang dan pengaturan/keychain tidak dibaca per request.
+    let shared = match io.load_ctx {
+        Some(ctx) => match crate::http_send::SharedClient::build(ctx, &spec.full_url()) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                result.error = Some(e);
+                return result;
+            }
+        },
+        None => None,
+    };
+    let summary = match (&shared, io.send_parallel) {
+        (Some(client), _) => {
+            let par = |s: RequestSpec| client.send_blocking(s);
+            run_load(&spec, &profile, &par, cancel, &mut tick)
+        }
+        (None, Some(par)) => run_load(&spec, &profile, par, cancel, &mut tick),
         // `io.send` tidak `Sync`: tanpa pengirim paralel profil berjalan
         // berurutan di thread run (satu VU).
-        None => run_load_serial(&spec, &profile, io.send, cancel, &mut tick),
+        (None, None) => run_load_serial(&spec, &profile, io.send, cancel, &mut tick),
     };
     result.assertions = step
         .assertions
@@ -880,6 +927,97 @@ mod tests {
         assert!((8..=10).contains(&s.requests), "{}", s.requests);
         assert_eq!(ticks, 1);
         assert_eq!(s.most_frequent_status(), 204);
+    }
+
+    #[test]
+    fn unpaced_run_is_capped_at_max_rps() {
+        let s = run_load(
+            &RequestSpec::default(),
+            &profile(1, 0, 8, None),
+            &ok_after(0),
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        assert!(s.requests > 0);
+        assert!(s.requests <= MAX_RPS as u64 + 8, "{}", s.requests);
+    }
+
+    #[test]
+    fn transport_errors_back_off() {
+        assert_eq!(transport_backoff(0), Duration::ZERO);
+        assert_eq!(transport_backoff(1), Duration::from_millis(100));
+        assert_eq!(transport_backoff(2), Duration::from_millis(200));
+        assert_eq!(transport_backoff(5), Duration::from_secs(1));
+        assert_eq!(transport_backoff(60), Duration::from_secs(1));
+        let dead = |_: RequestSpec| HttpClientResponse {
+            error: Some("connection refused".into()),
+            ..Default::default()
+        };
+        // Tanpa back-off 4 VU akan mengirim ~2.000 request dalam 1 detik.
+        let s = run_load(
+            &RequestSpec::default(),
+            &profile(1, 0, 4, None),
+            &dead,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        assert!(s.requests > 0);
+        assert!(s.requests <= 40, "{}", s.requests);
+        let s = run_load_serial(
+            &RequestSpec::default(),
+            &profile(1, 0, 1, None),
+            &dead,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        assert!(s.requests <= 10, "{}", s.requests);
+    }
+
+    #[test]
+    fn load_step_with_context_uses_one_shared_client() {
+        // Port 1 di loopback menolak koneksi: tanpa jaringan nyata.
+        let step = load_step("list", HttpMethod::GET, profile(1, 0, 2, Some(10)));
+        let fake_calls = std::sync::atomic::AtomicUsize::new(0);
+        let fake = |_: RequestSpec| {
+            fake_calls.fetch_add(1, Ordering::SeqCst);
+            HttpClientResponse {
+                status: 200,
+                ..Default::default()
+            }
+        };
+        let ctx = crate::http_send::SendContext::default();
+        let io = RunIo {
+            send_parallel: Some(&fake),
+            load_ctx: Some(&ctx),
+            ..RunIo::http(&fake)
+        };
+        let r = run_load_step(
+            0,
+            &step,
+            &HashMap::new(),
+            &io,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        assert_eq!(fake_calls.load(Ordering::SeqCst), 0);
+        let summary = r.load.expect("load summary");
+        assert!(summary.requests > 0);
+        assert_eq!(summary.status_counts, vec![(0, summary.requests)]);
+        // Tanpa konteks, pengirim palsu tetap dipakai.
+        let io = RunIo {
+            send_parallel: Some(&fake),
+            ..RunIo::http(&fake)
+        };
+        let r = run_load_step(
+            0,
+            &step,
+            &HashMap::new(),
+            &io,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        assert!(fake_calls.load(Ordering::SeqCst) > 0);
+        assert_eq!(r.load.expect("load summary").most_frequent_status(), 200);
     }
 
     #[test]

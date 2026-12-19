@@ -998,6 +998,7 @@ pub fn probe_mass_assignment(
         db: io.db,
         contract: None,
         contract_enforce: false,
+        load_ctx: None,
     };
     let scope = RunScope {
         include: Some(crate::http_tests::select_for_step(&copy, idx)),
@@ -1306,6 +1307,7 @@ pub fn run_active(
             db: None,
             contract: None,
             contract_enforce: false,
+            load_ctx: None,
         };
         let (fact, sk) = probe_mass_assignment(suite, step, env_vars, &io, cancel);
         facts.mass_assignment.extend(fact);

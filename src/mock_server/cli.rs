@@ -111,6 +111,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         MockOptions {
             cors: args.cors,
             delay_ms: 0,
+            // `--host` non-loopback = mode LAN eksplisit.
+            allow_remote: !args.host.is_loopback(),
         },
     )
     .map_err(|e| e.to_string())?;

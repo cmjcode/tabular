@@ -3289,7 +3289,14 @@ fn add_db_step(st: &mut IntegrationTestTabState) {
 }
 
 /// Tambah langkah ke group yang sedang dipilih.
-fn add_step(st: &mut IntegrationTestTabState, request: SavedRequest, request_id: Option<String>) {
+fn add_step(
+    st: &mut IntegrationTestTabState,
+    mut request: SavedRequest,
+    request_id: Option<String>,
+) {
+    // Contoh respons tersimpan (body mentah) milik collection, bukan langkah:
+    // jangan ikut ke suite, file suite, atau ekspor portabel.
+    request.examples.clear();
     let group = match &st.filter {
         GroupFilter::Group(g) => g.clone(),
         GroupFilter::All => String::new(),
@@ -6106,5 +6113,25 @@ mod command_tests {
             .as_ref()
             .unwrap();
         assert!(st.run_requested);
+    }
+
+    #[test]
+    fn add_step_drops_saved_examples() {
+        let mut st = IntegrationTestTabState::new(HttpTestSuite::default());
+        let req = SavedRequest {
+            url: "http://h/users".into(),
+            examples: vec![crate::http_collection::SavedExample {
+                id: "ex1".into(),
+                name: "200 OK".into(),
+                status: 200,
+                body: "{\"email\":\"real@customer\"}".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        add_step(&mut st, req, Some("r1".into()));
+        assert_eq!(st.suite.steps.len(), 1);
+        assert!(st.suite.steps[0].request.examples.is_empty());
+        assert_eq!(st.suite.steps[0].request.url, "http://h/users");
     }
 }
