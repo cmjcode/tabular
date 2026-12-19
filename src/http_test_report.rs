@@ -854,6 +854,7 @@ fn capped_contract(
         exercised: cap(&c.exercised),
         missing: cap(&c.missing),
         undocumented: cap(&c.undocumented),
+        error: c.error.clone(),
     }
 }
 
@@ -861,6 +862,10 @@ fn capped_contract(
 /// panggilan di luar kontrak.
 fn write_contract(o: &mut String, c: &crate::http_test_contract::ContractCoverage) {
     let _ = writeln!(o, "\n## Contract\n");
+    if let Some(e) = &c.error {
+        let _ = writeln!(o, "{}\n", esc_md(e));
+        return;
+    }
     let _ = writeln!(
         o,
         "{} of {} documented operations were exercised; {} call(s) went to operations that are not in the contract.\n",
@@ -1207,9 +1212,11 @@ pub fn to_junit(run: &TestRun) -> String {
     let st = compute(run);
     let t = &st.tests;
     let c = &st.cleanup;
-    let tests = t.planned + c.planned;
+    // Preflight yang gagal menjadi satu testcase error supaya CI melihat sebabnya.
+    let preflight = usize::from(run.preflight_error.is_some());
+    let tests = t.planned + c.planned + preflight;
     let failures = t.failed + c.failed;
-    let errors = t.error + c.error;
+    let errors = t.error + c.error + preflight;
     let skipped = t.skipped + t.blocked + c.skipped + c.blocked;
     let secs = run.duration_ms as f64 / 1000.0;
     let mut o = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -1241,6 +1248,14 @@ pub fn to_junit(run: &TestRun) -> String {
         );
     }
     o.push_str("    </properties>\n");
+    if let Some(e) = &run.preflight_error {
+        let _ = writeln!(
+            o,
+            "    <testcase classname=\"{}.preflight\" name=\"preflight\" time=\"0.000\">\n      <error message=\"{}\" type=\"PreflightError\"/>\n    </testcase>",
+            esc_xml(&run.suite_name),
+            esc_xml(e)
+        );
+    }
     for r in &run.results {
         let class = if r.group.is_empty() {
             format!("{}.{}", run.suite_name, r.phase.label())
@@ -1495,6 +1510,7 @@ mod tests {
             exercised: vec!["GET /users/{id}".into()],
             missing: vec!["DELETE /users/{id}".into(), "POST /users".into()],
             undocumented: vec!["POST /internal/reset".into()],
+            error: None,
         };
         let input = |contract| ReportInput {
             suite: &suite,
@@ -1552,6 +1568,19 @@ mod tests {
         let (md, html) = input(&run(vec![res("A", "", StepPhase::Test, 201, true, 10)]));
         assert!(!md.contains("Iteration"));
         assert!(!html.contains("Iteration"));
+    }
+
+    #[test]
+    fn junit_reports_a_preflight_error() {
+        let mut r = run(vec![]);
+        r.preflight_error = Some("Cannot read the OpenAPI contract x.yaml".into());
+        let x = to_junit(&r);
+        assert!(x.contains("name=\"preflight\""), "{x}");
+        assert!(
+            x.contains("<error message=\"Cannot read the OpenAPI contract"),
+            "{x}"
+        );
+        assert!(x.contains("errors=\"1\""), "{x}");
     }
 
     #[test]

@@ -630,6 +630,14 @@ pub(crate) fn contract_coverage_card(
             ui.label(egui::RichText::new("Contract coverage").strong());
         });
         ui.add_space(tokens::SPACE_XS);
+        if let Some(e) = &cov.error {
+            ui.label(
+                egui::RichText::new(e)
+                    .size(tokens::TEXT_SMALL)
+                    .color(style::tone_color(ui.ctx(), style::Tone::Danger)),
+            );
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             let muted = style::tone_color(ui.ctx(), style::Tone::Muted);
             for (n, label, tone) in [

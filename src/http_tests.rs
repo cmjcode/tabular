@@ -932,6 +932,16 @@ pub struct AssertResult {
     pub actual: Option<String>,
 }
 
+/// Pemeriksaan langkah yang gagal: assertion lalu hasil kontrak OpenAPI.
+/// Dipakai temuan, detail MCP, dan prompt perbaikan AI supaya kegagalan yang
+/// hanya dari kontrak tetap punya penyebab.
+pub fn failed_checks(r: &StepResult) -> impl Iterator<Item = &AssertResult> {
+    r.assertions
+        .iter()
+        .chain(r.contract.iter())
+        .filter(|a| !a.passed)
+}
+
 fn as_number(s: &str) -> Option<f64> {
     s.trim().parse::<f64>().ok()
 }
@@ -2487,6 +2497,17 @@ pub fn initial_vars_with(
     vars
 }
 
+/// Klien agent untuk langkah DB. Run portabel (`--with-saved-connections`)
+/// berjalan sebagai klien CLI, sehingga Agent Access (Blocked, allowlist)
+/// berlaku: file suite yang memilih koneksi dan SELECT-nya.
+fn db_agent_client<'a>(scope: &RunScope, agent_client: Option<&'a str>) -> Option<&'a str> {
+    agent_client.or(scope.portable.then_some(CLI_AGENT_CLIENT))
+}
+
+/// Nama klien agent terminal; sama dengan `agent::query_cli::CLIENT` (modul
+/// itu tidak ada di iOS/Android).
+const CLI_AGENT_CLIENT: &str = "tabular-cli";
+
 /// Variabel awal satu run tanpa environment project.
 pub fn initial_vars(suite: &HttpTestSuite) -> HashMap<String, String> {
     initial_vars_with(suite, &HashMap::new())
@@ -3006,7 +3027,7 @@ pub fn run_with_session_as(
     };
     let executor = if scope.needs_db(suite) {
         match crate::http_test_db::SessionDbExecutor::open(scope.allow_production) {
-            Ok(e) => Some(match agent_client {
+            Ok(e) => Some(match db_agent_client(scope, agent_client) {
                 Some(c) => e.for_agent(c),
                 None => e,
             }),
@@ -5262,6 +5283,21 @@ mod tests {
         };
         assert_eq!(common_origin(&[&a, &b, &b]), "https://b");
         assert_eq!(common_origin(&[]), "http://localhost:3000");
+    }
+
+    #[test]
+    fn portable_db_steps_run_as_the_cli_agent() {
+        let mut scope = RunScope::default();
+        assert_eq!(db_agent_client(&scope, None), None);
+        assert_eq!(db_agent_client(&scope, Some("claude")), Some("claude"));
+        scope.portable = true;
+        scope.saved_connections = true;
+        assert_eq!(
+            db_agent_client(&scope, None),
+            Some(crate::agent::query_cli::CLIENT)
+        );
+        assert_eq!(CLI_AGENT_CLIENT, crate::agent::query_cli::CLIENT);
+        assert_eq!(db_agent_client(&scope, Some("claude")), Some("claude"));
     }
 
     #[test]

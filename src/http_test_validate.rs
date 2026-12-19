@@ -432,7 +432,7 @@ pub fn build_repair_prompts(
                 }
             }
         }
-        for a in r.assertions.iter().filter(|a| !a.passed) {
+        for a in http_tests::failed_checks(r) {
             user.push_str(&format!(
                 "failed: {} (actual {})\n",
                 a.assertion.describe(),
@@ -1058,6 +1058,15 @@ mod tests {
                     passed: false,
                     actual: Some("422".into()),
                 }],
+                contract: vec![crate::http_tests::AssertResult {
+                    assertion: crate::http_tests::Assertion {
+                        target: "contract:status".into(),
+                        op: crate::http_tests::AssertOp::Exists,
+                        value: "POST /api/auth/register".into(),
+                    },
+                    passed: false,
+                    actual: Some("HTTP 422 is not documented".into()),
+                }],
                 ..Default::default()
             }],
             ..Default::default()
@@ -1065,6 +1074,7 @@ mod tests {
         let mut ctx = HashMap::new();
         ctx.insert("s1".to_string(), "pub nama: String".to_string());
         let (_, user) = build_repair_prompts(&s, &run, &ctx, &[]);
+        assert!(user.contains("HTTP 422 is not documented"), "{user}");
         assert!(user.contains("missing field `nama`"));
         assert!(user.contains("HTTP 422"));
         assert!(user.contains("pub nama: String"));

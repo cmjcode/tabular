@@ -35,47 +35,11 @@ pub struct ImportResult {
     pub warnings: Vec<String>,
 }
 
-/// Pesan untuk YAML yang tidak terbaca parser subset.
-const UNREADABLE_YAML: &str =
-    "Could not read this YAML file; export the spec as JSON and try again";
-
-/// Kunci tingkat atas yang dikenali detektor; YAML tanpa salah satunya
-/// dianggap tidak terbaca (bukan collection kosong yang tampak sukses).
-const KNOWN_KEYS: &[&str] = &["openapi", "swagger", "_type", "type", "log", "info", "item"];
-
-/// Teks file → JSON (JSON langsung, selain itu YAML subset).
+/// Teks file → JSON (JSON langsung, selain itu YAML subset). Lapisan
+/// dokumen milik [`crate::openapi_spec::load_document`], dipakai bersama
+/// contract test supaya kedua jalur membaca file yang sama dengan cara sama.
 pub fn parse_document(text: &str) -> Result<Value, String> {
-    let trimmed = text.trim_start_matches('\u{feff}').trim();
-    if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        return serde_json::from_str(trimmed).map_err(|e| format!("Invalid JSON: {e}"));
-    }
-    let yaml = crate::repo_setup::yaml::parse(trimmed);
-    let known = match &yaml {
-        crate::repo_setup::yaml::Yaml::Map(entries) => entries
-            .iter()
-            .any(|(k, _)| KNOWN_KEYS.contains(&k.as_str())),
-        _ => false,
-    };
-    if !known {
-        return Err(UNREADABLE_YAML.to_string());
-    }
-    Ok(yaml_to_json(&yaml))
-}
-
-/// YAML subset → JSON; semua scalar menjadi string.
-pub fn yaml_to_json(y: &crate::repo_setup::yaml::Yaml) -> Value {
-    use crate::repo_setup::yaml::Yaml;
-    match y {
-        Yaml::Null => Value::Null,
-        Yaml::Str(s) => Value::String(s.clone()),
-        Yaml::List(items) => Value::Array(items.iter().map(yaml_to_json).collect()),
-        Yaml::Map(entries) => Value::Object(
-            entries
-                .iter()
-                .map(|(k, v)| (k.clone(), yaml_to_json(v)))
-                .collect(),
-        ),
-    }
+    crate::openapi_spec::load_document(text)
 }
 
 /// Angka atau string angka (YAML menjadikan semua scalar string).
@@ -92,13 +56,10 @@ pub fn detect(doc: &Value) -> ImportFormat {
     if !doc.is_object() {
         return ImportFormat::Unknown;
     }
-    if let Some(v) = doc.get("openapi").and_then(num_or_str)
-        && v.starts_with('3')
-    {
-        return ImportFormat::OpenApi3;
-    }
-    if doc.get("swagger").and_then(num_or_str).as_deref() == Some("2.0") {
-        return ImportFormat::Swagger2;
+    match crate::openapi_spec::dialect(doc) {
+        Some(crate::openapi_spec::SpecDialect::Swagger2) => return ImportFormat::Swagger2,
+        Some(_) => return ImportFormat::OpenApi3,
+        None => {}
     }
     if str_at(doc, &["_type"]) == Some("export")
         && doc.get("__export_format").and_then(num_or_str).as_deref() == Some("4")
@@ -172,7 +133,7 @@ pub fn import_any_detected(
     if result.total_requests == 0 && !has_vars {
         let trimmed = text.trim_start_matches('\u{feff}').trim_start();
         if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
-            return Err(UNREADABLE_YAML.to_string());
+            return Err(crate::openapi_spec::UNREADABLE_YAML.to_string());
         }
         return Err(format!(
             "No requests were found in this {} file",

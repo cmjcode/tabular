@@ -40,10 +40,50 @@ pub fn validate(
     root: &Value,
     dialect: Dialect,
 ) -> Vec<SchemaError> {
+    run(schema, instance, root, dialect, false)
+}
+
+/// Seperti [`validate`] untuk body respons OpenAPI: properti wajib yang
+/// `writeOnly` tidak dituntut ada (hanya dikirim di request).
+pub fn validate_response(
+    schema: &Value,
+    instance: &Value,
+    root: &Value,
+    dialect: Dialect,
+) -> Vec<SchemaError> {
+    run(schema, instance, root, dialect, true)
+}
+
+/// Jumlah node instance (iteratif, tanpa rekursi).
+fn node_count(v: &Value) -> usize {
+    let mut n = 0;
+    let mut stack = vec![v];
+    while let Some(v) = stack.pop() {
+        n += 1;
+        match v {
+            Value::Array(a) => stack.extend(a.iter()),
+            Value::Object(o) => stack.extend(o.values()),
+            _ => {}
+        }
+    }
+    n
+}
+
+fn run(
+    schema: &Value,
+    instance: &Value,
+    root: &Value,
+    dialect: Dialect,
+    response: bool,
+) -> Vec<SchemaError> {
+    // Anggaran ikut ukuran instance: respons besar yang sah (ribuan objek)
+    // tidak boleh jatuh ke "schema too complex"; siklus combinator tetap
+    // terputus karena anggaran tetap terbatas.
     let ctx = Ctx {
         root,
         dialect,
-        budget: std::cell::Cell::new(MAX_CHECKS),
+        budget: std::cell::Cell::new(MAX_CHECKS.max(node_count(instance).saturating_mul(8))),
+        response,
     };
     let mut errors = Vec::new();
     ctx.check(schema, instance, "$", 0, &mut errors);
@@ -95,6 +135,8 @@ struct Ctx<'r> {
     dialect: Dialect,
     /// Sisa panggilan `check` yang boleh dipakai.
     budget: std::cell::Cell<usize>,
+    /// Validasi body respons: `required` + `writeOnly` dilewati.
+    response: bool,
 }
 
 fn type_name(v: &Value) -> &'static str {
@@ -319,6 +361,19 @@ impl Ctx<'_> {
         );
     }
 
+    /// Properti `name` di skema objek `obj` bertanda `writeOnly` (respons saja).
+    fn write_only(&self, obj: &serde_json::Map<String, Value>, name: &str) -> bool {
+        if !self.response {
+            return false;
+        }
+        obj.get("properties")
+            .and_then(|p| p.get(name))
+            .and_then(|s| crate::openapi_spec::resolve_ref(self.root, s))
+            .and_then(|s| s.get("writeOnly"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
     fn check_object(
         &self,
         obj: &serde_json::Map<String, Value>,
@@ -329,7 +384,7 @@ impl Ctx<'_> {
     ) {
         if let Some(req) = obj.get("required").and_then(Value::as_array) {
             for name in req.iter().filter_map(Value::as_str) {
-                if !map.contains_key(name) {
+                if !map.contains_key(name) && !self.write_only(obj, name) {
                     self.push(
                         errors,
                         path,
@@ -704,6 +759,24 @@ mod tests {
         let items = json!({"items":{"type":"string"}});
         let many = Value::Array((0..100).map(Value::from).collect());
         assert_eq!(check(&items, &many).len(), MAX_ERRORS);
+    }
+
+    #[test]
+    fn large_valid_responses_fit_the_budget() {
+        // 10k objek lewat `$ref` + `allOf`: lebih dari 200k pemanggilan `check`.
+        let props: serde_json::Map<String, Value> = (0..20)
+            .map(|i| (format!("f{i}"), json!({"type": "integer"})))
+            .collect();
+        let root = json!({
+            "$defs": {"Row": {"allOf": [{"type": "object", "properties": props}]}},
+            "type": "array",
+            "items": {"$ref": "#/$defs/Row"}
+        });
+        let row: serde_json::Map<String, Value> =
+            (0..20).map(|i| (format!("f{i}"), json!(i))).collect();
+        let body = Value::Array(vec![Value::Object(row); 10_000]);
+        let errors = validate(&root, &body, &root, Dialect::Draft2020);
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
