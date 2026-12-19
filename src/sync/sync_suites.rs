@@ -25,6 +25,47 @@ fn secret_name(name: &str) -> bool {
         || name.eq_ignore_ascii_case(crate::http_test_quick::LOGIN_PASSWORD_VAR)
 }
 
+/// Request menyimpan rahasia literal (bukan `{{var}}`): auth (termasuk
+/// OAuth, AWS, NTLM), header kredensial, param/form bernama rahasia,
+/// `user:pass@` di URL, atau field rahasia di body JSON. Memakai aturan
+/// yang sama dengan import (`http_import::strip_request_secrets`) pada
+/// salinan, supaya tidak ada daftar field kedua.
+fn request_has_literal_secret(req: &crate::http_collection::SavedRequest) -> bool {
+    crate::security_audit::api::has_literal_secret(req)
+        || crate::http_import::strip_request_secrets(&mut req.clone()) > 0
+        || json_body_has_literal_secret(&req.body_text)
+}
+
+/// Body JSON dengan nilai literal di kunci rahasia (`"password": "abc"`).
+/// Rujukan `{{var}}`, string kosong dan `null` bukan rahasia.
+fn json_body_has_literal_secret(body: &str) -> bool {
+    fn walk(v: &serde_json::Value, depth: usize) -> bool {
+        if depth > 64 {
+            return false;
+        }
+        match v {
+            serde_json::Value::Object(map) => map.iter().any(|(k, val)| {
+                if http_tests::is_sensitive_var(k) {
+                    match val {
+                        serde_json::Value::String(s) => !s.trim().is_empty() && !s.contains("{{"),
+                        serde_json::Value::Number(_) => true,
+                        other => walk(other, depth + 1),
+                    }
+                } else {
+                    walk(val, depth + 1)
+                }
+            }),
+            serde_json::Value::Array(items) => items.iter().any(|i| walk(i, depth + 1)),
+            _ => false,
+        }
+    }
+    let body = body.trim();
+    if body.is_empty() {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(body).is_ok_and(|v| walk(&v, 0))
+}
+
 /// Salinan suite project ini yang aman dikirim ke tim.
 pub fn shareable_suites(
     suites: &[HttpTestSuite],
@@ -39,7 +80,7 @@ pub fn shareable_suites(
         if suite
             .steps
             .iter()
-            .any(|step| crate::security_audit::api::has_literal_secret(&step.request))
+            .any(|step| request_has_literal_secret(&step.request))
         {
             refused.push(Refused {
                 suite: suite.name.clone(),
@@ -96,6 +137,19 @@ pub fn newer(remote: &str, local: &str, now: DateTime<Utc>) -> bool {
     }
 }
 
+/// Waktu yang disimpan untuk item hasil pull: `min(remote, now)`. Waktu
+/// remote di masa depan (jam teman setim salah) tidak boleh tersimpan apa
+/// adanya, karena edit lokal berikutnya (`touch()` = sekarang) akan terus
+/// kalah darinya.
+fn stored_updated_at(remote: &str, now: DateTime<Utc>) -> String {
+    match DateTime::parse_from_rfc3339(remote) {
+        Ok(t) if t.with_timezone(&Utc) > now => {
+            now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        }
+        _ => remote.to_string(),
+    }
+}
+
 /// Terapkan suite hasil pull ke `dir`. Jumlah suite yang ditulis.
 pub fn apply_pulled_suites(
     dir: &Path,
@@ -112,6 +166,7 @@ pub fn apply_pulled_suites(
         let existing = local.iter().find(|l| l.id == r.id);
         let mut copy = r.clone();
         copy.project_id = Some(project_id.to_string());
+        copy.updated_at = stored_updated_at(&r.updated_at, now);
         if let Some(l) = existing {
             // Id sama milik project lain: jangan disentuh.
             if l.project_id.as_deref().is_some_and(|p| p != project_id) {
@@ -169,6 +224,7 @@ pub fn apply_pulled_checks(
     let mut copy = remote.clone();
     copy.project_id = project_id.to_string();
     copy.schedule = local.schedule;
+    copy.updated_at = stored_updated_at(&remote.updated_at, now);
     crate::data_checks::save_set_in(dir, &copy)?;
     Ok(true)
 }
@@ -314,6 +370,85 @@ mod tests {
                 suite: "Suite b".into(),
                 reason: "a step holds a literal secret",
             }]
+        );
+    }
+
+    #[test]
+    fn every_literal_secret_kind_refuses_the_suite() {
+        type Edit = fn(&mut SavedRequest);
+        let cases: [(&str, Edit); 9] = [
+            ("oauth2 client secret", |r| {
+                r.auth_type = HttpAuthType::OAuth2;
+                r.auth.oauth2_client_secret = "cs-123".into();
+            }),
+            ("oauth2 access token", |r| {
+                r.auth.oauth2_access_token = "at-123".into()
+            }),
+            ("aws secret", |r| r.auth.aws_secret_key = "aws-123".into()),
+            ("ntlm password", |r| {
+                r.auth_type = HttpAuthType::NtlmAuth;
+                r.basic_pass = "pw-123".into();
+            }),
+            ("oauth1 token", |r| r.auth.oauth1_token = "o1-123".into()),
+            ("form password", |r| {
+                r.form_data.push(("password".into(), "pw-123".into(), true))
+            }),
+            ("query token", |r| {
+                r.params.push(("token".into(), "tk-123".into(), true))
+            }),
+            ("user:pass in url", |r| {
+                r.url = "https://me:pw-123@api.example.test/items".into()
+            }),
+            ("json body password", |r| {
+                r.body_text = r#"{"user":"me","password":"pw-123"}"#.into()
+            }),
+        ];
+        for (label, edit) in cases {
+            let mut s = suite("a", "p", "2026-12-18T00:00:00Z");
+            edit(&mut s.steps[0].request);
+            let (shared, refused) = shareable_suites(&[s], "p");
+            assert!(shared.is_empty(), "{label} was shared");
+            assert_eq!(refused.len(), 1, "{label}");
+        }
+    }
+
+    #[test]
+    fn variable_references_are_not_literal_secrets() {
+        let mut s = suite("a", "p", "2026-12-18T00:00:00Z");
+        let r = &mut s.steps[0].request;
+        r.auth.oauth2_client_secret = "{{client_secret}}".into();
+        r.form_data
+            .push(("password".into(), "{{login_password}}".into(), true));
+        r.params.push(("token".into(), "{{token}}".into(), true));
+        r.body_text = r#"{"password":"{{login_password}}","token":null,"name":"x"}"#.into();
+        let (shared, refused) = shareable_suites(&[s], "p");
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(shared.len(), 1);
+    }
+
+    #[test]
+    fn future_remote_time_is_stored_as_now() {
+        let now = at("2026-12-18T00:00:00Z");
+        let dir = Tmp::new("future");
+        let remote = suite("s1", "p", "2030-01-01T00:00:00Z");
+        assert_eq!(
+            apply_pulled_suites(dir.path(), "p", &[remote], now).unwrap(),
+            1
+        );
+        let got = &http_tests::load_suites_in(dir.path())[0];
+        assert_eq!(at(&got.updated_at), now);
+        // Edit lokal sesudahnya menang lagi atas waktu remote yang sama.
+        assert!(!newer("2026-12-18T00:00:00Z", "2026-12-18T00:00:01Z", now));
+
+        let checks_dir = Tmp::new("future_checks");
+        let remote = check_set("p", "2030-01-01T00:00:00Z");
+        assert!(apply_pulled_checks(checks_dir.path(), "p", &remote, now).unwrap());
+        let got = crate::data_checks::load_set_in(checks_dir.path(), "p");
+        assert_eq!(at(&got.updated_at), now);
+        // Waktu remote yang wajar tersimpan apa adanya.
+        assert_eq!(
+            stored_updated_at("2026-12-17T00:00:00Z", now),
+            "2026-12-17T00:00:00Z"
         );
     }
 
