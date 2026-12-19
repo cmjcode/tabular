@@ -209,7 +209,21 @@ impl Endpoint {
     pub async fn execute_atomic<I>(&self, statements: I) -> Result<usize, String>
     where
         I: IntoIterator,
-        I::Item: AsRef<str>,
+        I::Item: AsRef<str> + Send,
+        I::IntoIter: Send,
+    {
+        self.execute_atomic_checked(statements.into_iter().map(Ok::<_, String>))
+            .await
+    }
+
+    /// Seperti [`Endpoint::execute_atomic`], tetapi iterator boleh memberi
+    /// `Err` (mis. dibatalkan user atau gagal pemeriksaan Safety): transaksi
+    /// dibatalkan dan error itu dikembalikan, statement sebelumnya tidak
+    /// tersimpan.
+    pub async fn execute_atomic_checked<I, S>(&self, statements: I) -> Result<usize, String>
+    where
+        I: IntoIterator<Item = Result<S, String>>,
+        S: AsRef<str> + Send,
         I::IntoIter: Send,
     {
         let err = |e: sqlx::Error| e.to_string();
@@ -236,7 +250,14 @@ impl Endpoint {
                         .map_err(err)?;
                 }
                 let mut tx = sqlx::Connection::begin(&mut *c).await.map_err(err)?;
-                for stmt in statements.by_ref() {
+                for item in statements.by_ref() {
+                    let stmt = match item {
+                        Ok(stmt) => stmt,
+                        Err(e) => {
+                            undo_failed(tx.rollback().await);
+                            return Err(e);
+                        }
+                    };
                     let run = sqlx::query(sqlx::AssertSqlSafe(stmt.as_ref().to_string()))
                         .execute(&mut *tx)
                         .await;
@@ -250,7 +271,14 @@ impl Endpoint {
             }
             DatabasePool::PostgreSQL(p) => {
                 let mut tx = p.begin().await.map_err(err)?;
-                for stmt in statements.by_ref() {
+                for item in statements.by_ref() {
+                    let stmt = match item {
+                        Ok(stmt) => stmt,
+                        Err(e) => {
+                            undo_failed(tx.rollback().await);
+                            return Err(e);
+                        }
+                    };
                     let run = sqlx::query(sqlx::AssertSqlSafe(stmt.as_ref().to_string()))
                         .execute(&mut *tx)
                         .await;
@@ -264,7 +292,14 @@ impl Endpoint {
             }
             DatabasePool::SQLite(p) => {
                 let mut tx = p.begin().await.map_err(err)?;
-                for stmt in statements.by_ref() {
+                for item in statements.by_ref() {
+                    let stmt = match item {
+                        Ok(stmt) => stmt,
+                        Err(e) => {
+                            undo_failed(tx.rollback().await);
+                            return Err(e);
+                        }
+                    };
                     let run = sqlx::query(sqlx::AssertSqlSafe(stmt.as_ref().to_string()))
                         .execute(&mut *tx)
                         .await;
@@ -289,7 +324,18 @@ impl Endpoint {
                         .map_err(|e| e.to_string())?;
                 }
                 crate::driver_mssql::run_query_multi(client, MSSQL_BEGIN).await?;
-                for stmt in statements.by_ref() {
+                for item in statements.by_ref() {
+                    let stmt = match item {
+                        Ok(stmt) => stmt,
+                        Err(e) => {
+                            let undo =
+                                crate::driver_mssql::run_query_multi(client, MSSQL_UNDO).await;
+                            if let Err(r) = undo {
+                                log::warn!("[TRANSFER] undoing the transaction failed: {r}");
+                            }
+                            return Err(e);
+                        }
+                    };
                     if let Err(e) =
                         crate::driver_mssql::run_query_multi(client, stmt.as_ref()).await
                     {

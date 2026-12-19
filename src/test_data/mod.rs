@@ -10,6 +10,7 @@
 
 pub mod meta;
 pub mod plan;
+pub mod run;
 pub mod sample;
 pub mod sql;
 pub mod values;
