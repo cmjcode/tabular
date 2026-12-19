@@ -86,20 +86,6 @@ fn new_seed() -> String {
     (rand::random::<u32>() as u64).to_string()
 }
 
-/// Buka dari menu Project/Database: koneksi dan database tab aktif.
-pub fn open_for_active(t: &mut Tabular) {
-    let Some((conn_id, database)) = t
-        .query_tabs
-        .get(t.active_tab_index)
-        .and_then(|tab| Some((tab.connection_id?, tab.database_name.clone())))
-    else {
-        t.toasts
-            .info("Open a query tab on the connection to fill, or right-click a table in the sidebar");
-        return;
-    };
-    open(t, conn_id, database, None);
-}
-
 /// Buka untuk koneksi + database, opsional dengan satu tabel terpilih.
 pub fn open(t: &mut Tabular, conn_id: i64, database: Option<String>, table: Option<String>) {
     let Some(conn) = t.connections.iter().find(|c| c.id == Some(conn_id)) else {

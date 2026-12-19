@@ -112,6 +112,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Restore Database…", "Database: Restore", None),
         Item("Copy Database…", "Database: Copy Database", None),
         Item("Schema Compare…", "Database: Schema Compare", None),
+        Item("Generate Test Data…", "Database: Generate Test Data", None),
         Item("Transfer Tables…", "Data: Transfer Tables", None),
         Item("Compare Two Tables…", "Data: Compare Data", None),
         Separator,
@@ -123,6 +124,7 @@ const MENUS: &[(&str, &[Entry])] = &[
     ("Project", &[
         Item("Project Home", "Project: Home", None),
         Item("Environments Matrix", "Project: Environments Matrix", None),
+        Item("Test Data…", "Database: Generate Test Data", None),
         Item("Table Trail…", "Project: Table Trail", None),
         Separator,
         Item("Database Diagram", "Project: Database Diagram", None),
@@ -601,6 +603,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Project: Environments Matrix",
         "Compare the keys of the project environments and the .env files in its repositories",
+    ),
+    (
+        "Database: Generate Test Data",
+        "Fill tables with fake rows that respect types, unique keys and foreign keys, previewed as SQL first",
     ),
     (
         "File: Open Log File...",
@@ -1448,6 +1454,11 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         }
         "Project: Home" => super::project_home_ui::open_for_active_project(t),
         "Project: Environments Matrix" => super::env_matrix_ui::open_for_active_project(t),
+        "Database: Generate Test Data" => {
+            if let Some((conn_id, database)) = t.menu_target_or_hint() {
+                super::test_data_ui::open(t, conn_id, Some(database), None);
+            }
+        }
         "Project: API Documentation" => super::api_docs_ui::open(t, None),
         "Tools: Dev Toolbox" => super::dev_toolbox_ui::open(t, None),
         "File: Open Log File..." => super::log_viewer_ui::open_dialog(t),
@@ -1876,6 +1887,7 @@ mod tests {
         "Git: File History of Current File",
         "Git: Interactive Rebase…",
         "Project: Environments Matrix",
+        "Database: Generate Test Data",
     ];
 
     #[test]

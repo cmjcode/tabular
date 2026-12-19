@@ -173,6 +173,19 @@
 - Everything runs on your machine. The tab remembers which tool was open, never
   what you pasted into it.
 
+### Generate Test Data
+
+- **Database > Generate Test Data…** (also Project > Test Data… and
+  "Generate Test Data…" on a table in the sidebar) fills one or more tables
+  with fake rows that respect column types, NOT NULL, unique keys and foreign
+  keys. Parent tables are filled first; existing rows can be referenced too.
+- Values follow the column type and name (emails, phones, names, cities,
+  prices, dates, enum values) and can be changed per column. Emails and URLs
+  use `example.com`, phones the fictional 555 range.
+- A seed makes the rows repeatable. The SQL is previewed before anything is
+  written, everything runs in one transaction, and Cancel rolls it back.
+  Production connections and Read-only Safety mode are refused.
+
 ### Environments Matrix
 
 - **Project > Environments Matrix** shows every variable key of the project's

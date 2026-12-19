@@ -262,6 +262,48 @@ with offline helpers. Pick a tool in the list on the left:
 Nothing leaves your machine, and the tab never saves what you paste: after a
 restart it reopens on the same tool with empty fields.
 
+## Generate Test Data
+
+Database > Generate Test Data… (also Project > Test Data…, "Database: Generate
+Test Data" in the command palette, or right-click a table in the sidebar >
+Generate Test Data…) opens a window for the connection and database of the
+active tab, or for the table you clicked.
+
+1. Tick the tables to fill and set a row count for each (up to 100 000 per
+   table). Tables that reference each other are filled parents first.
+2. Choose a seed or keep the random one. The same seed on the same data gives
+   the same rows; a new seed is picked after each successful run.
+3. Click **Preview SQL**. Tabular reads the table structure (nullability,
+   primary and unique keys, identity columns, defaults, enum values, foreign
+   keys) and the keys that already exist, then shows the first 20 statements.
+   After the first preview, **Column generators** lets you pick another
+   generator per column, such as Email, Full name, City, Date, UUID, NULL or
+   the database default.
+4. Click **Insert Rows**. All statements run in one transaction; the progress
+   bar counts statements and **Cancel** rolls everything back. If any
+   statement fails, nothing is kept.
+
+How values are chosen:
+
+- Integer primary keys and unique integers continue after the current
+  maximum, so they never collide with existing rows. Unique text gets a short
+  run-specific suffix; UUID columns get new UUIDs.
+- Foreign keys point at rows generated in the same run or at rows that
+  already exist in the parent table (up to 1000 sampled keys). If a required
+  parent table is empty and not ticked, the preview tells you to add it.
+- A nullable self-reference (`employees.manager_id`) and nullable foreign keys
+  in a loop of tables are set by a second pass of `UPDATE` statements. A loop
+  in which every foreign key is NOT NULL cannot be filled and is refused
+  before anything runs.
+- Generated and computed columns are skipped. Columns of unknown types are
+  set to NULL when nullable, otherwise to their default.
+- Emails and URLs use the reserved `example.com`, `example.org` and
+  `example.net` domains, and phone numbers the fictional +1-555 range.
+
+Generate Test Data is refused on connections whose environment is Production
+and on connections in Read-only Safety mode; with Confirm all writes you
+confirm the statements first. It is not available to MCP agents.
+
 ## Environments Matrix
 
 Project > Environments Matrix (or "Project: Environments Matrix" in the command
