@@ -101,6 +101,7 @@ pub(crate) fn create_new_tab(
         project_home_state: None,
         migrations_state: None,
         dev_toolbox_state: None,
+        mock_server_state: None,
         welcome_state: None,
         tx_mode: false,
         tx_active: false,
@@ -341,6 +342,7 @@ pub(crate) fn remember_closed_tab(tabular: &mut window_egui::Tabular, index: usi
         || tab.project_home_state.is_some()
         || tab.migrations_state.is_some()
         || tab.dev_toolbox_state.is_some()
+        || tab.mock_server_state.is_some()
         || tab.welcome_state.is_some()
         || tab.dba_special_mode.is_some();
     // Isi tab aktif hidup di buffer editor, bukan di `tab.content`.
@@ -458,6 +460,14 @@ pub(crate) fn close_tab(tabular: &mut window_egui::Tabular, tab_index: usize) {
         return;
     }
     tabular.dragged_tab_index = None;
+    // Tab Mock Server: listener-nya ikut berhenti (tidak ada listener tersisa).
+    if let Some(state) = tabular
+        .query_tabs
+        .get(tab_index)
+        .and_then(|t| t.mock_server_state.clone())
+    {
+        window_egui::mock_server_ui::on_tab_closed(tabular, Some(&state));
+    }
     remember_closed_tab(tabular, tab_index);
     // Catat tab asal job yang baru dimulai sebelum daftar tab berubah.
     tabular.sync_job_tabs();
@@ -495,6 +505,7 @@ pub(crate) fn close_tab(tabular: &mut window_egui::Tabular, tab_index: usize) {
             tab.project_home_state = None;
             tab.migrations_state = None;
             tab.dev_toolbox_state = None;
+            tab.mock_server_state = None;
             tab.welcome_state = None;
         }
         tabular.editor.set_text(String::new());
@@ -810,6 +821,8 @@ pub(crate) fn close_other_tabs(tabular: &mut window_egui::Tabular, keep_index: u
             if let Some(session) = tabular.query_tabs[i].session.take() {
                 session.close();
             }
+            let mock = tabular.query_tabs[i].mock_server_state.take();
+            window_egui::mock_server_ui::on_tab_closed(tabular, mock.as_ref());
             tabular.query_tabs.remove(i);
             if tabular.active_tab_index > i {
                 tabular.active_tab_index -= 1;
@@ -843,6 +856,8 @@ pub(crate) fn close_tabs_to_the_right(tabular: &mut window_egui::Tabular, tab_in
             if let Some(session) = tabular.query_tabs[i].session.take() {
                 session.close();
             }
+            let mock = tabular.query_tabs[i].mock_server_state.take();
+            window_egui::mock_server_ui::on_tab_closed(tabular, mock.as_ref());
             tabular.query_tabs.remove(i);
             if tabular.active_tab_index > i {
                 tabular.active_tab_index -= 1;
@@ -908,6 +923,7 @@ pub(crate) fn find_unsaved_query_tab_for_connection(
             && tab.project_home_state.is_none()
             && tab.migrations_state.is_none()
             && tab.dev_toolbox_state.is_none()
+            && tab.mock_server_state.is_none()
             && tab.welcome_state.is_none()
     })
 }

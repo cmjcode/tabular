@@ -576,6 +576,7 @@ pub(crate) fn open_query_file(
         project_home_state: None,
         migrations_state: None,
         dev_toolbox_state: None,
+        mock_server_state: None,
         welcome_state: None,
         tx_mode: false,
         tx_active: false,

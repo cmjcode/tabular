@@ -67,6 +67,7 @@ pub mod integration_test_jobs;
 pub mod integration_test_quick;
 pub mod integration_test_ui;
 pub mod migrations_ui;
+pub mod mock_server_ui;
 pub(crate) mod mongo_document_editor;
 mod mongo_sample_jobs;
 pub mod multi_compare_jobs;
@@ -967,6 +968,10 @@ pub struct Tabular {
     /// Panel terminal tersemat (desktop saja).
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub terminal: terminal_ui::TerminalUi,
+    /// Mock server yang berjalan, per id collection HTTP (desktop saja).
+    /// Drop handle = listener berhenti.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    pub mock_servers: std::collections::HashMap<String, crate::mock_server::MockServerHandle>,
     /// Jendela jejak lintas alat (tabel/endpoint).
     pub trail: trail_ui::TrailState,
     /// State integrasi platform: deep link, Handoff, environment koneksi, Touch ID.

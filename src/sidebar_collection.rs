@@ -242,6 +242,7 @@ pub fn render_collections_sidebar(app: &mut Tabular, ui: &mut egui::Ui) {
     let mut ws_to_delete: Option<String> = None;
     let mut ws_to_rename: Option<(String, String)> = None;
     let mut ws_to_convert: Option<String> = None;
+    let mut ws_to_mock: Option<String> = None;
     // Ekspor / re-sync collection dari menu konteks.
     let mut ws_to_export: Option<(String, crate::window_egui::http_import_ui::ExportKind)> = None;
     let mut ws_to_resync: Option<String> = None;
@@ -431,6 +432,17 @@ pub fn render_collections_sidebar(app: &mut Tabular, ui: &mut egui::Ui) {
                 ws_to_convert = Some(ws_id.clone());
                 ui.close();
             }
+            if ui
+                .button(format!(
+                    "{} Mock Server",
+                    egui_icons::icons::ICON_DNS.codepoint
+                ))
+                .on_hover_text("Serve this collection locally from its saved examples")
+                .clicked()
+            {
+                ws_to_mock = Some(ws_id.clone());
+                ui.close();
+            }
             ui.separator();
             let upload = egui_icons::icons::ICON_UPLOAD_FILE.codepoint;
             if ui
@@ -484,6 +496,9 @@ pub fn render_collections_sidebar(app: &mut Tabular, ui: &mut egui::Ui) {
 
     if let Some(ws_id) = ws_to_convert {
         crate::window_egui::project_ui::convert_folder(app, "http", &ws_id);
+    }
+    if let Some(ws_id) = ws_to_mock {
+        crate::window_egui::mock_server_ui::open_for_workspace(app, &ws_id);
     }
     if let Some((ws_id, kind)) = ws_to_export {
         crate::window_egui::http_import_ui::open_export_dialog(app, ws_id, kind);

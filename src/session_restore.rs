@@ -119,6 +119,11 @@ pub enum SessionTabKind {
     DevToolbox {
         tool: String,
     },
+    /// Tab Mock Server: hanya collection-nya. Dibuka ulang dalam keadaan
+    /// berhenti; port, akses jaringan, dan log tidak disimpan.
+    MockServer {
+        workspace_id: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -193,6 +198,7 @@ pub(crate) fn is_plain_query_tab(tab: &crate::models::structs::QueryTab) -> bool
         && tab.project_home_state.is_none()
         && tab.migrations_state.is_none()
         && tab.dev_toolbox_state.is_none()
+        && tab.mock_server_state.is_none()
         && tab.welcome_state.is_none()
         && !tab.is_table_browse_mode
 }
@@ -386,6 +392,11 @@ fn tab_kind(tab: &crate::models::structs::QueryTab) -> Result<Option<SessionTabK
     if let Some(toolbox) = &tab.dev_toolbox_state {
         return Ok(Some(SessionTabKind::DevToolbox {
             tool: toolbox.tool.key().to_string(),
+        }));
+    }
+    if let Some(mock) = &tab.mock_server_state {
+        return Ok(Some(SessionTabKind::MockServer {
+            workspace_id: mock.workspace_id.clone(),
         }));
     }
     if tab.is_table_browse_mode {
@@ -1031,6 +1042,12 @@ fn restore_tab(
             );
             opened_as(t, before, kind)
         }
+        SessionTabKind::MockServer { workspace_id } => {
+            // Collection yang sudah dihapus dilewati tanpa toast; server
+            // tidak pernah mulai otomatis.
+            t.yaak_workspaces.iter().any(|w| &w.id == workspace_id)
+                && crate::window_egui::mock_server_ui::open_for_workspace(t, workspace_id)
+        }
     };
     if !opened {
         skipped.push(saved.title.clone());
@@ -1493,6 +1510,9 @@ mod tests {
             SessionTabKind::DevToolbox {
                 tool: "cron".into(),
             },
+            SessionTabKind::MockServer {
+                workspace_id: "ws_1".into(),
+            },
         ];
         for kind in kinds {
             let tab = SessionTab {
@@ -1535,6 +1555,44 @@ mod tests {
             .expect("toolbox restored");
         assert_eq!(restored.tool, dev_toolbox_ui::Tool::Jwt);
         assert!(restored.jwt_token.is_empty());
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[test]
+    fn restored_tab_is_stopped() {
+        use crate::window_egui::mock_server_ui;
+        let mut t = Tabular::new();
+        t.mock_servers.clear();
+        t.yaak_workspaces = vec![crate::http_collection::HttpWorkspace {
+            id: "ws_mock".into(),
+            name: "Shop".into(),
+            ..Default::default()
+        }];
+        assert!(mock_server_ui::open_for_workspace(&mut t, "ws_mock"));
+        let idx = t.active_tab_index;
+        let state = t.query_tabs[idx].mock_server_state.as_mut().expect("tab");
+        state.port = 0;
+        state.lan = true;
+        assert!(mock_server_ui::start_server(&mut t, idx));
+        let json = serde_json::to_string(&snapshot(&t, None)).unwrap();
+        assert!(json.contains(r#""type":"mock_server""#), "{json}");
+        assert!(!json.contains(r#""lan":"#), "{json}");
+
+        let snap = snapshot(&t, None);
+        let mut fresh = Tabular::new();
+        fresh.mock_servers.clear();
+        fresh.yaak_workspaces = t.yaak_workspaces.clone();
+        fresh.query_tabs.clear();
+        restore_tabs(&mut fresh, &egui::Context::default(), &snap);
+        let restored = fresh
+            .query_tabs
+            .iter()
+            .find_map(|q| q.mock_server_state.as_ref())
+            .expect("mock tab restored");
+        assert_eq!(restored.workspace_id, "ws_mock");
+        assert!(!restored.lan, "network access is never remembered");
+        assert!(fresh.mock_servers.is_empty(), "restored tab must not start");
+        t.mock_servers.clear();
     }
 
     #[test]
