@@ -72,11 +72,7 @@ pub(crate) fn read_import_job(
     let text = String::from_utf8_lossy(&bytes);
     match format {
         DiagramImportFormat::Dbml => crate::diagram_dbml::parse_dbml(&text),
-        // SQL DDL menyusul (Task 6).
-        DiagramImportFormat::Ddl => {
-            let _ = db;
-            Err("SQL DDL import is not available yet".to_string())
-        }
+        DiagramImportFormat::Ddl => Ok(crate::diagram_ddl_import::parse_ddl(&text, db)),
     }
 }
 
@@ -308,11 +304,16 @@ mod tests {
     }
 
     #[test]
-    fn import_reads_dbml() {
+    fn import_reads_dbml_and_ddl() {
         let dir = TempDir::new("read");
         let dbml = dir.path().join("s.dbml");
         std::fs::write(&dbml, "Table users { id int [pk] }\n").expect("write");
         let p = read_import_job(&dbml, DiagramImportFormat::Dbml, None).expect("dbml");
         assert_eq!(p.model.entities.len(), 1);
+        // Byte non-UTF-8 di akhir berkas tidak menggagalkan impor.
+        let sql = dir.path().join("s.sql");
+        std::fs::write(&sql, b"CREATE TABLE t (id INT);\n-- \xff\xfe\n").expect("write");
+        let p = read_import_job(&sql, DiagramImportFormat::Ddl, None).expect("ddl");
+        assert_eq!(p.model.entities.len(), 1, "{:?}", p.warnings);
     }
 }

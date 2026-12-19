@@ -266,6 +266,7 @@ pub fn from_palette_key(key: &str) -> Option<DiagramCommand> {
         "Diagram: Export as PDF…" => Some(DiagramCommand::ExportImage(DiagramImageFormat::Pdf)),
         "Diagram: Export as DBML…" => Some(DiagramCommand::ExportDbml),
         "Diagram: Import DBML…" => Some(DiagramCommand::ImportFile(DiagramImportFormat::Dbml)),
+        "Diagram: Import SQL DDL…" => Some(DiagramCommand::ImportFile(DiagramImportFormat::Ddl)),
         _ => None,
     }
 }
@@ -748,6 +749,10 @@ mod tests {
         assert_eq!(
             from_palette_key("Diagram: Import DBML…"),
             Some(DiagramCommand::ImportFile(DiagramImportFormat::Dbml))
+        );
+        assert_eq!(
+            from_palette_key("Diagram: Import SQL DDL…"),
+            Some(DiagramCommand::ImportFile(DiagramImportFormat::Ddl))
         );
     }
 

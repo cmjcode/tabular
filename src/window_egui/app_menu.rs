@@ -176,6 +176,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Export as PDF…", "Diagram: Export as PDF…", None),
         Item("Export as DBML…", "Diagram: Export as DBML…", None),
         Item("Import DBML…", "Diagram: Import DBML…", None),
+        Item("Import SQL DDL…", "Diagram: Import SQL DDL…", None),
     ]),
     ("Tools", &[
         Item("Plugins…", "Plugins: Open Plugins Manager", None),
@@ -413,6 +414,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Diagram: Import DBML…",
         "Add tables and relations from a DBML file (dbdiagram.io); existing tables keep their place",
+    ),
+    (
+        "Diagram: Import SQL DDL…",
+        "Add tables and foreign keys from CREATE TABLE / ALTER TABLE statements; the SQL is never run",
     ),
     (
         "Tools: Agent Access",
@@ -1538,6 +1543,7 @@ mod tests {
         "Diagram: Export as PDF…",
         "Diagram: Export as DBML…",
         "Diagram: Import DBML…",
+        "Diagram: Import SQL DDL…",
     ];
 
     #[test]

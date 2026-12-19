@@ -4396,6 +4396,14 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                             ui.close();
                             action = Some(DiagramAction::ImportFile(DiagramImportFormat::Dbml));
                         }
+                        if ui
+                            .button("SQL DDL (.sql)…")
+                            .on_hover_text("CREATE TABLE and foreign keys; the SQL is never run")
+                            .clicked()
+                        {
+                            ui.close();
+                            action = Some(DiagramAction::ImportFile(DiagramImportFormat::Ddl));
+                        }
                     },
                 );
 
