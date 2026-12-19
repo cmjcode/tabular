@@ -77,6 +77,21 @@
 - **matches JSON schema**: check a response, or part of it, against a JSON
   Schema; failures list the path and the problem, never the values.
 
+### Contract tests and portable suites
+
+- **OpenAPI contract**: point a suite at an OpenAPI 3.x or Swagger 2.0
+  document (Settings > OpenAPI contract…, or Project > OpenAPI Contract…).
+  Every response is checked: the operation and status must be documented and
+  the body must match its schema. Choose whether a broken contract fails the
+  step or is only a warning.
+- **Contract coverage** in Results and in the reports: which documented
+  operations the run exercised, which it did not, and calls to operations
+  that are not in the contract.
+- **Run suites in CI**: `tabular test export <suite> --out suite.json` writes
+  a file without secrets (literal tokens become `{{variables}}`), and
+  `tabular test run --file suite.json --env-file .env.ci --junit junit.xml`
+  runs it on a machine without Tabular's data directory.
+
 ### HTTP client settings, cookies and timing
 
 - **Preferences > HTTP Client** (also Tools > HTTP Client Settings…): request

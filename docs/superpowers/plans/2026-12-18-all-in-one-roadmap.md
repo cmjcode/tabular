@@ -197,7 +197,7 @@ Gelombang 2 sampai 6 saling bebas dan bisa dikerjakan paralel di worktree terpis
 ### 3.2 Gelombang 2: REST client
 
 1. Pengaturan klien: timeout (bawaan 30 dtk), proxy, redirect, verifikasi TLS per host, sertifikat klien; cookie jar per workspace dengan tab Cookies. *Selesai (Wave 2A): `http_client_config.rs`, `http_cookies.rs`, `http_timing.rs`, Preferences › HTTP Client, tab Cookies, jendela Cookie Jar; rincian waktu dari butir 5 juga selesai.*
-2. OpenAPI 3 / Swagger 2: impor menjadi koleksi, ekspor koleksi, sinkron ulang saat spec berubah. Impor Insomnia dan HAR; ekspor Postman v2.1. *Selesai (Wave 2D): `src/http_import/` (deteksi format, OpenAPI/Swagger, Insomnia v4/v5, HAR, re-sync, ekspor Postman v2.1 dan OpenAPI 3), `window_egui/http_import_ui.rs` (menu +, Tools › Import API Collection…, menu konteks Export / Re-sync from OpenAPI).*
+2. OpenAPI 3 / Swagger 2: impor menjadi koleksi, ekspor koleksi, sinkron ulang saat spec berubah. Impor Insomnia dan HAR; ekspor Postman v2.1. *Selesai (Wave 2D): `src/http_import/` (deteksi format, OpenAPI/Swagger, Insomnia v4/v5, HAR, re-sync, ekspor Postman v2.1 dan OpenAPI 3), `window_egui/http_import_ui.rs` (menu +, Tools › Import API Collection…, menu konteks Export / Re-sync from OpenAPI). Lapisan dokumen OpenAPI (baca JSON/YAML, `resolve_ref`, dialek, URL server) dipakai bersama dengan contract test di `src/openapi_spec.rs` (Wave 6B).*
 3. OAuth 2.0 authorization code + PKCE dengan callback loopback, refresh otomatis; JWT RS256/ES256.
 4. Variabel dinamis dan ekstraksi variabel dari response di klien ad-hoc (pakai ulang `Extract` milik suite). *Selesai (Wave 2B): `http_vars.rs` (variabel dinamis), tab Scripts › Save from response, variabel sesi per collection (`http_script::RuntimeVars`), popover Variables.*
 5. Response: riwayat per request, diff dua response, preview HTML dan gambar, folding JSON, rincian waktu (DNS, connect, TLS, TTFB).
@@ -242,9 +242,9 @@ Gelombang 2 sampai 6 saling bebas dan bisa dikerjakan paralel di worktree terpis
 ### 3.6 Gelombang 6: test dan security
 
 1. Suite: iterasi data CSV/JSON, `skip_if`, retry terkonfigurasi, JSONPath penuh, assertion JSON Schema. *Selesai (Wave 6A, `2026-12-18-wave-6a-suite-engine.md`): `http_test_jsonpath.rs`, `json_schema_check.rs` (dipakai juga contract test 6B), `http_test_control.rs` (skip_if, retry), `http_test_data.rs` (data set, iterasi, cleanup per iterasi), `integration_test_extras.rs` (UI); menu Project > Test Data Set…. Fungsi JSONPath (`length()`, `match()`) dan eksekusi paralel beberapa suite belum.*
-2. Contract test: response dicek terhadap skema OpenAPI (butuh Gelombang 2 butir 2).
+2. Contract test: response dicek terhadap skema OpenAPI (butuh Gelombang 2 butir 2). *Selesai (Wave 6B, `2026-12-18-wave-6b-contract-and-portable-suites.md`): `openapi_spec.rs` (loader OpenAPI 3.0/3.1 dan Swagger 2, YAML lewat `repo_setup::yaml`), `http_test_contract.rs` (cek per respons, cakupan), kartu Contract coverage dan menu Project > OpenAPI Contract…; tidak menunggu importer Gelombang 2. Validasi request dan kontrak pada langkah concurrent belum.*
 3. Load test: profil durasi/ramp-up/RPS, persentil p50/p95/p99, grafik throughput dan error.
-4. Suite portabel: `tabular test run --file suite.json --env-file .env` tanpa data dir aplikasi.
+4. Suite portabel: `tabular test run --file suite.json --env-file .env` tanpa data dir aplikasi. *Selesai (Wave 6B): `http_test_portable.rs`, `tabular test export`, `run --file/--env-file/--var/--with-saved-connections`, uji ujung-ke-ujung `tests/portable_suite_cli.rs`. Pengaman Production untuk run portabel belum (file tidak punya jenis environment).*
 5. Security: pemindaian dependensi lewat OSV; secret di riwayat git; SARIF; header dan TLS tambahan; aturan Dockerfile/compose.
 6. Uji API aktif, **opt-in per environment dan tidak pernah di Production**: BOLA dengan dua akun, mass assignment, rate limit, probe injeksi. Ini mengubah sifat "read-only" audit (ADR 0015), jadi butuh ADR baru.
 7. Audit terjadwal dan tren lintas run; sinkronisasi suite, data check, dan hasil audit ke tim.
