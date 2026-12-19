@@ -2310,6 +2310,8 @@ pub struct QueryTab {
     pub dev_toolbox_state: Option<crate::window_egui::dev_toolbox_ui::DevToolboxTabState>,
     /// Tab Mock Server satu collection HTTP (server tidak pernah ke sesi).
     pub mock_server_state: Option<crate::window_egui::mock_server_ui::MockServerTabState>,
+    /// Tab log viewer (tail file / stream; berhenti saat tab ditutup).
+    pub log_viewer_state: Option<crate::window_egui::log_viewer_ui::LogViewerTabState>,
     /// Tab Welcome (tidak pernah disimpan ke sesi).
     pub welcome_state: Option<crate::window_egui::welcome_ui::WelcomeTabState>,
 
@@ -3603,6 +3605,7 @@ mod tests {
             migrations_state: None,
             dev_toolbox_state: None,
             mock_server_state: None,
+            log_viewer_state: None,
             welcome_state: None,
             tx_mode: false,
             tx_active: false,

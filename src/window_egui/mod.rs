@@ -73,6 +73,7 @@ pub mod integration_test_extras;
 pub mod integration_test_jobs;
 pub mod integration_test_quick;
 pub mod integration_test_ui;
+pub mod log_viewer_ui;
 pub mod migrations_ui;
 pub mod mock_server_ui;
 pub(crate) mod mongo_document_editor;

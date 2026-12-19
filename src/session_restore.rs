@@ -124,6 +124,11 @@ pub enum SessionTabKind {
     MockServer {
         workspace_id: String,
     },
+    /// Tab log viewer untuk file: hanya path; stream (log container) tidak
+    /// disimpan.
+    LogViewer {
+        path: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -199,6 +204,7 @@ pub(crate) fn is_plain_query_tab(tab: &crate::models::structs::QueryTab) -> bool
         && tab.migrations_state.is_none()
         && tab.dev_toolbox_state.is_none()
         && tab.mock_server_state.is_none()
+        && tab.log_viewer_state.is_none()
         && tab.welcome_state.is_none()
         && !tab.is_table_browse_mode
 }
@@ -398,6 +404,14 @@ fn tab_kind(tab: &crate::models::structs::QueryTab) -> Result<Option<SessionTabK
         return Ok(Some(SessionTabKind::MockServer {
             workspace_id: mock.workspace_id.clone(),
         }));
+    }
+    if let Some(logs) = &tab.log_viewer_state {
+        return match logs.file_path() {
+            Some(p) => Ok(Some(SessionTabKind::LogViewer {
+                path: p.to_string_lossy().to_string(),
+            })),
+            None => Err(()),
+        };
     }
     if tab.is_table_browse_mode {
         return Err(());
@@ -1048,6 +1062,16 @@ fn restore_tab(
             t.yaak_workspaces.iter().any(|w| &w.id == workspace_id)
                 && crate::window_egui::mock_server_ui::open_for_workspace(t, workspace_id)
         }
+        SessionTabKind::LogViewer { path } => {
+            // File yang sudah dihapus tidak dibuka ulang (masuk `skipped`).
+            let path = std::path::Path::new(path);
+            if path.is_file() {
+                crate::window_egui::log_viewer_ui::open_file(t, path);
+                opened_as(t, before, kind)
+            } else {
+                false
+            }
+        }
     };
     if !opened {
         skipped.push(saved.title.clone());
@@ -1512,6 +1536,9 @@ mod tests {
             },
             SessionTabKind::MockServer {
                 workspace_id: "ws_1".into(),
+            },
+            SessionTabKind::LogViewer {
+                path: "/var/log/app.log".into(),
             },
         ];
         for kind in kinds {

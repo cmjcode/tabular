@@ -816,6 +816,7 @@ pub fn is_sql_tab(tab: &QueryTab) -> bool {
         && tab.migrations_state.is_none()
         && tab.dev_toolbox_state.is_none()
         && tab.mock_server_state.is_none()
+        && tab.log_viewer_state.is_none()
         && tab.welcome_state.is_none()
 }
 
