@@ -469,10 +469,11 @@ pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     poll(t, &mut st, &ctx);
 
     let mut reload = false;
+    let mut open_as_log = false;
     egui::Frame::NONE
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
-            reload = render_header(t, &mut st, ui);
+            (reload, open_as_log) = render_header(t, &mut st, ui);
             ui.add_space(4.0);
             if let Some(err) = st.error.clone() {
                 render_error(ui, &st, &err);
@@ -488,9 +489,13 @@ pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     }
 
     let modified = st.is_modified();
+    let path = st.path.clone();
     if let Some(tab) = t.query_tabs.iter_mut().find(|x| x.id == tab_id) {
         tab.is_modified = modified;
         tab.file_viewer_state = Some(st);
+    }
+    if open_as_log {
+        super::log_viewer_ui::open_file(t, &path);
     }
 }
 
@@ -677,10 +682,12 @@ pub(crate) fn kind_icon(kind: FileKind) -> &'static str {
 }
 
 /// Baris judul: ikon jenis, nama, path, ukuran, dan aksi file. `true` = reload.
-fn render_header(t: &mut Tabular, st: &mut FileViewerTabState, ui: &mut egui::Ui) -> bool {
+/// Header tab; hasil = (muat ulang, buka sebagai log).
+fn render_header(t: &mut Tabular, st: &mut FileViewerTabState, ui: &mut egui::Ui) -> (bool, bool) {
     let ctx = ui.ctx().clone();
     let muted = style::nav_text_muted(&ctx);
     let mut reload = false;
+    let mut open_as_log = false;
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new(kind_icon(st.kind))
@@ -728,6 +735,13 @@ fn render_header(t: &mut Tabular, st: &mut FileViewerTabState, ui: &mut egui::Ui
             {
                 reload = true;
             }
+            if matches!(st.kind, FileKind::Code(_) | FileKind::Markdown)
+                && style::ai_icon_button(ui, icons::ICON_RECEIPT_LONG.codepoint, "")
+                    .on_hover_text("Open as Log: follow this file and filter by level")
+                    .clicked()
+            {
+                open_as_log = true;
+            }
             if st.text_view_mut().is_some_and(|v| v.editable) {
                 let modified = st.is_modified();
                 let save = ui
@@ -757,7 +771,7 @@ fn render_header(t: &mut Tabular, st: &mut FileViewerTabState, ui: &mut egui::Ui
             .on_hover_text(st.path.display().to_string());
         });
     });
-    reload
+    (reload, open_as_log)
 }
 
 fn render_error(ui: &mut egui::Ui, st: &FileViewerTabState, err: &str) {

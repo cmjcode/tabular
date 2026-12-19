@@ -28,6 +28,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("New Query Tab", "Query: New Tab", Some(Action::NewTab)),
         Item("Open SQL File…", "Query: Open SQL File...", Some(Action::OpenFile)),
         Item("Open File…", "File: Open File...", None),
+        Item("Open Log File…", "File: Open Log File...", None),
         Item("Open Data File…", "Data: Open Data File", None),
         Separator,
         Item("Save", "Query: Save Tab", Some(Action::SaveTab)),
@@ -509,6 +510,14 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Tools: Dev Toolbox",
         "JWT, Base64, hash, UUID, timestamp, regex, JSON/YAML and cron tools, all offline",
+    ),
+    (
+        "File: Open Log File...",
+        "Follow a log file: filter by level and text, jump from stack traces to code",
+    ),
+    (
+        "File: Open as Log",
+        "Follow the file open in the File Viewer as a log",
     ),
     (
         "Tools: Decode JWT",
@@ -1192,6 +1201,8 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "Project: Home" => super::project_home_ui::open_for_active_project(t),
         "Project: API Documentation" => super::api_docs_ui::open(t, None),
         "Tools: Dev Toolbox" => super::dev_toolbox_ui::open(t, None),
+        "File: Open Log File..." => super::log_viewer_ui::open_dialog(t),
+        "File: Open as Log" => super::log_viewer_ui::open_active_file_as_log(t),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         "HTTP: Mock Server" => super::mock_server_ui::open_for_active_project(t),
         #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -1544,6 +1555,8 @@ mod tests {
         "Diagram: Export as DBML…",
         "Diagram: Import DBML…",
         "Diagram: Import SQL DDL…",
+        "File: Open Log File...",
+        "File: Open as Log",
     ];
 
     #[test]

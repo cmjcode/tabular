@@ -234,6 +234,38 @@ with offline helpers. Pick a tool in the list on the left:
 Nothing leaves your machine, and the tab never saves what you paste: after a
 restart it reopens on the same tool with empty fields.
 
+## Log viewer
+
+File > Open Log File… (or "File: Open Log File..." in the command palette)
+follows a log file in a tab named "Logs: <file>". The Open as Log button in the
+File Viewer does the same for the file you are looking at.
+
+- When the file opens, only its last 10 MB is read. Load earlier reads the
+  previous 2 MB each time. At most 200,000 lines are kept; the oldest are
+  dropped first and the status bar says how many.
+- New lines are read twice a second. When the file is rotated (renamed and
+  created again) or truncated, the tab keeps following it and adds a note
+  line; nothing is shown twice. A file that does not exist yet is opened as
+  soon as it appears.
+- The level buttons show or hide ERROR, WARN, INFO, DEBUG and TRACE lines.
+  Shift+click shows only that level. Lines without a level of their own, such
+  as stack-trace lines, belong to the line above them and follow its level.
+- Type in the filter box to keep matching lines (case-insensitive unless Match
+  case is on; regular expressions with the regex button). Filtering runs in
+  the background, so typing stays fast on big logs.
+- Follow keeps the newest line in view. Pause freezes the view; new lines keep
+  arriving and the status bar counts them until you resume. Clear empties the
+  tab, Wrap wraps long lines.
+- Locations in stack traces, such as `src/orders/service.rs:120`,
+  `at com.shop.Order(Order.java:42)` or `File "app.py", line 7`, become
+  links when a file with that path exists in one of the active project's
+  repositories or in the repository that holds the log. Paths from another
+  machine (`/home/ci/build/src/...`) are matched by their longest common
+  ending. Click a link to open the file at that line; right-click a line to
+  copy it.
+- Colour codes in the log are removed. Closing the tab stops following the
+  file.
+
 ## Terminal
 
 View > Toggle Terminal (Ctrl+Backtick, Cmd+Backtick on macOS, or the terminal

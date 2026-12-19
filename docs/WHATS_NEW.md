@@ -133,6 +133,20 @@
 - Everything runs on your machine. The tab remembers which tool was open, never
   what you pasted into it.
 
+### Log viewer
+
+- **File > Open Log File…** follows a log file in a tab. Only the last 10 MB
+  is read when it opens (Load earlier reads further back), at most 200,000
+  lines stay in memory, and new lines appear as they are written. Rotated and
+  truncated files keep being followed without repeating lines.
+- Toggle ERROR, WARN, INFO, DEBUG and TRACE; a stack trace stays with the line
+  that started it. Filter by text or regular expression, Pause the view, and
+  turn on Follow to stay at the newest line.
+- File and line references in stack traces (Rust, Go, Node, Java, Kotlin,
+  Python, PHP, Ruby) that match a file in the project's repositories are links:
+  click one to open the file at that line in the File Viewer.
+- The File Viewer has an Open as Log button for text files.
+
 ### Integration tests without scripting
 
 - **Data-driven runs**: run a suite once per row of a CSV or JSON file
