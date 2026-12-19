@@ -97,6 +97,7 @@ pub mod platform_ui;
 pub(crate) mod plugin_connection_form;
 pub(crate) mod plugin_tree;
 pub(crate) mod preferences;
+pub mod profiles_ui;
 pub mod project_home_ui;
 pub mod project_ui;
 pub mod query_insight;
@@ -1029,6 +1030,8 @@ pub struct Tabular {
     pub trail: trail_ui::TrailState,
     /// Jendela "API Documentation" (Wave 7D).
     pub api_docs: api_docs_ui::ApiDocsUi,
+    /// Profil SSH dan kredensial (daftar, jendela pengelola).
+    pub profiles: profiles_ui::ProfilesUi,
     /// Jendela "Files" lewat SSH/SFTP per koneksi (Wave 7I, desktop saja).
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub sftp: sftp_ui::SftpUi,

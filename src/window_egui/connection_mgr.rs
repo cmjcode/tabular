@@ -1223,6 +1223,10 @@ pub struct ImportSummary {
     pub skipped_other: Vec<(String, String)>,
     /// `(nama, alasan)` koneksi yang gagal disimpan.
     pub failed: Vec<(String, String)>,
+    /// Profil SSH baru yang dibuat untuk bastion hasil impor.
+    pub profiles_created: usize,
+    /// Profil SSH yang gagal disimpan (koneksinya memakai field SSH sendiri).
+    pub profiles_failed: usize,
 }
 
 impl ImportSummary {
@@ -1255,6 +1259,15 @@ impl ImportSummary {
         }
         if !self.failed.is_empty() {
             parts.push(format!("{} could not be saved", self.failed.len()));
+        }
+        if self.profiles_created > 0 {
+            parts.push(format!("{} SSH profile(s) created", self.profiles_created));
+        }
+        if self.profiles_failed > 0 {
+            parts.push(format!(
+                "{} SSH profile(s) could not be saved",
+                self.profiles_failed
+            ));
         }
         parts.join(" • ")
     }
@@ -1290,6 +1303,63 @@ fn same_target(c: &models::structs::ConnectionConfig, dsn: &crate::deeplink::Par
     crate::deeplink::find_matching_connection(std::slice::from_ref(&probe), dsn).is_some()
 }
 
+/// Profil SSH untuk koneksi impor: id profil per koneksi di laporan.
+#[derive(Debug, Default)]
+pub(crate) struct ProfileLinks {
+    pub per_connection: Vec<Option<i64>>,
+    pub created: usize,
+    pub failed: usize,
+}
+
+/// Job latar: tautkan tunnel SSH hasil impor ke profil yang cocok, atau buat
+/// satu profil per bastion. Hanya untuk koneksi yang benar-benar akan
+/// ditambahkan (bukan duplikat).
+#[cfg(not(target_os = "ios"))]
+async fn link_ssh_profiles(
+    pool: &sqlx::SqlitePool,
+    existing: &[models::structs::ConnectionConfig],
+    report: &crate::connection_import::ImportReport,
+) -> ProfileLinks {
+    let mut links = ProfileLinks {
+        per_connection: vec![None; report.connections.len()],
+        ..Default::default()
+    };
+    let (add, _) = plan_import(existing, report);
+    if !add.iter().any(|i| report.connections[*i].ssh.is_some()) {
+        return links;
+    }
+    let profiles = match crate::connection_profiles::list_ssh_profiles(pool).await {
+        Ok(p) => p,
+        Err(e) => {
+            log::warn!("[IMPORT] SSH profiles unavailable, keeping per-connection SSH: {e}");
+            return links;
+        }
+    };
+    let added = crate::connection_import::ImportReport {
+        connections: add.iter().map(|i| report.connections[*i].clone()).collect(),
+        skipped: Vec::new(),
+    };
+    let (new, idx) = super::profiles_ui::profiles_for_import(&profiles, &added);
+    let mut ids: Vec<Option<i64>> = profiles.iter().map(|p| p.id).collect();
+    for p in &new {
+        match crate::connection_profiles::save_ssh_profile(pool, p).await {
+            Ok(id) => {
+                links.created += 1;
+                ids.push(Some(id));
+            }
+            Err(e) => {
+                log::warn!("[IMPORT] could not save SSH profile '{}': {e}", p.name);
+                links.failed += 1;
+                ids.push(None);
+            }
+        }
+    }
+    for (k, i) in add.iter().enumerate() {
+        links.per_connection[*i] = idx[k].and_then(|j| ids.get(j).copied().flatten());
+    }
+    links
+}
+
 impl super::Tabular {
     /// "Database > Import Connections from …": pilih file, baca dan parse di
     /// thread latar, lalu simpan koneksi yang belum ada. Koneksi yang sama
@@ -1316,17 +1386,25 @@ impl super::Tabular {
             return;
         };
         let shown = path.display().to_string();
+        let existing = self.connections.clone();
+        let pool = self.db_pool.clone();
         self.spawn_then(
             async move {
-                tokio::task::spawn_blocking(move || source.load(&path))
+                let report = tokio::task::spawn_blocking(move || source.load(&path))
                     .await
                     .map_err(|e| e.to_string())
-                    .and_then(|r| r)
+                    .and_then(|r| r)?;
+                let links = match pool {
+                    Some(pool) => link_ssh_profiles(&pool, &existing, &report).await,
+                    None => ProfileLinks::default(),
+                };
+                Ok::<_, String>((report, links))
             },
             move |t: &mut super::Tabular, res| match res {
-                Ok(report) => {
-                    let summary = t.apply_import(report, source);
+                Ok((report, links)) => {
+                    let summary = t.apply_import(report, source, &links);
                     t.show_import_summary(&summary);
+                    super::profiles_ui::reload(t);
                 }
                 Err(e) => t.toasts.error(format!("Could not import {shown}: {e}")),
             },
@@ -1340,11 +1418,14 @@ impl super::Tabular {
         &mut self,
         report: crate::connection_import::ImportReport,
         source: ImportSource,
+        links: &ProfileLinks,
     ) -> ImportSummary {
         let (add, dupes) = plan_import(&self.connections, &report);
         let mut summary = ImportSummary {
             skipped_existing: dupes,
             skipped_other: report.skipped.clone(),
+            profiles_created: links.created,
+            profiles_failed: links.failed,
             ..Default::default()
         };
         let mut folders_ready: Vec<String> = Vec::new();
@@ -1373,6 +1454,7 @@ impl super::Tabular {
                     cfg.ssh_auth_method = crate::models::enums::SshAuthMethod::Key;
                     cfg.ssh_private_key = ssh.key_path.clone();
                 }
+                cfg.ssh_profile_id = links.per_connection.get(i).copied().flatten();
             }
             if crate::sidebar_database::save_connection_to_database(self, &cfg) {
                 summary.added += 1;
@@ -1484,7 +1566,7 @@ mod import_tests {
             added: 2,
             skipped_existing: 1,
             skipped_other: vec![("x".into(), "Unsupported driver y".into())],
-            failed: Vec::new(),
+            ..Default::default()
         };
         assert_eq!(
             s.text(),

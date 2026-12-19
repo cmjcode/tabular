@@ -6140,6 +6140,7 @@ impl App for Tabular {
         crate::window_egui::data_health_ui::render(self, ctx);
         crate::window_egui::trail_ui::render(self, ctx);
         crate::window_egui::api_docs_ui::render(self, ctx);
+        crate::window_egui::profiles_ui::render(self, ctx);
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         crate::window_egui::sftp_ui::render(self, ctx);
         crate::window_egui::test_data_ui::render(self, ctx);

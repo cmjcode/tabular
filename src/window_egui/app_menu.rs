@@ -106,6 +106,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Import Connections from DBeaver…", "Database: Import from DBeaver", None),
         Item("Import Connections from DataGrip…", "Database: Import from DataGrip", None),
         Item("Import Connections from TablePlus…", "Database: Import from TablePlus", None),
+        Item("SSH & Credential Profiles…", "Database: Manage Profiles", None),
         Item("Add Sample Database", "Database: Add Sample Database", None),
         Item("Edit Connection…", "Database: Edit Connection", None),
         Item("Refresh Connection", "Database: Refresh Connection", None),
@@ -318,6 +319,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Database: Import from TablePlus",
         "Add connections from TablePlus's Connections.plist (passwords are not imported)",
+    ),
+    (
+        "Database: Manage Profiles",
+        "SSH and credential profiles shared by many connections",
     ),
     (
         "Database: New Connection",
@@ -1158,6 +1163,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             #[cfg(not(target_os = "ios"))]
             t.import_connections(super::connection_mgr::ImportSource::TablePlus);
         }
+        "Database: Manage Profiles" => super::profiles_ui::open_window(t),
         "Database: New MongoDB Query" => new_mongo_query(t),
         "Editor: Toggle Fold" => {
             crate::editor::run_fold_command(t, crate::editor::FoldCommand::ToggleFold)
@@ -2014,6 +2020,7 @@ mod tests {
         "Database: Generate Test Data",
         "Database: Import from DataGrip",
         "Database: Import from TablePlus",
+        "Database: Manage Profiles",
     ];
 
     #[test]

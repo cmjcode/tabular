@@ -765,6 +765,7 @@ impl super::Tabular {
             show_bookmark_list: false,
             trail: Default::default(),
             api_docs: Default::default(),
+            profiles: Default::default(),
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             sftp: Default::default(),
             test_data: Default::default(),

@@ -141,6 +141,11 @@ pub(crate) fn render_connection_dialog(
         }
     }
 
+    // Profil untuk pemilih SSH/kredensial (dimuat di latar bila belum).
+    crate::window_egui::profiles_ui::ensure_loaded(tabular);
+    let ssh_profiles = tabular.profiles.ssh.clone();
+    let credential_profiles = tabular.profiles.credentials.clone();
+
     crate::window_egui::style::render_modal_backdrop(ctx, "modal_backdrop_connection", should_show);
 
     egui::Window::new(title)
@@ -298,16 +303,31 @@ pub(crate) fn render_connection_dialog(
                                 ui.text_edit_singleline(&mut connection_data.port);
                                 ui.end_row();
 
+                                let cred_linked = crate::window_egui::profiles_ui::credential_picker(
+                                    ui,
+                                    &mut connection_data,
+                                    &credential_profiles,
+                                );
                                 ui.label("Username:");
-                                ui.text_edit_singleline(&mut connection_data.username);
+                                ui.add_enabled(
+                                    !cred_linked,
+                                    egui::TextEdit::singleline(&mut connection_data.username),
+                                );
                                 ui.end_row();
 
                                 ui.label("Password:");
-                                crate::window_egui::style::password_field_with_reveal(
-                                    ui,
-                                    &mut connection_data.password,
-                                    connection_password_reveal_id(is_edit_mode, false),
-                                );
+                                if cred_linked {
+                                    ui.add_enabled(
+                                        false,
+                                        egui::Label::new("From the credential profile"),
+                                    );
+                                } else {
+                                    crate::window_egui::style::password_field_with_reveal(
+                                        ui,
+                                        &mut connection_data.password,
+                                        connection_password_reveal_id(is_edit_mode, false),
+                                    );
+                                }
                                 ui.end_row();
 
                                 ui.label("Database:");
@@ -488,6 +508,10 @@ pub(crate) fn render_connection_dialog(
                         );
                         if ssh_checkbox.changed() {
                             connection_data.ssh_enabled = ssh_checkbox_value;
+                            if !ssh_checkbox_value {
+                                // Tunnel dimatikan: tautan profil SSH ikut lepas.
+                                connection_data.ssh_profile_id = None;
+                            }
                         }
                         if !ssh_supported {
                             if connection_data.ssh_enabled {
@@ -498,6 +522,17 @@ pub(crate) fn render_connection_dialog(
                         ui.end_row();
 
                         if connection_data.ssh_enabled {
+                            let ssh_linked = crate::window_egui::profiles_ui::ssh_picker(
+                                ui,
+                                &mut connection_data,
+                                &ssh_profiles,
+                            );
+                            if ssh_linked {
+                                crate::window_egui::profiles_ui::ssh_readonly_rows(
+                                    ui,
+                                    &connection_data,
+                                );
+                            } else {
                             ui.label("SSH Host:");
                             ui.text_edit_singleline(&mut connection_data.ssh_host);
                             ui.end_row();
@@ -569,6 +604,7 @@ pub(crate) fn render_connection_dialog(
                                 .italics(),
                             );
                             ui.end_row();
+                            } // end else (SSH fields without a profile)
                         }
                         } // end if != ApiHttp (SSH section)
 
