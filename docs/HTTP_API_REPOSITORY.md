@@ -1099,6 +1099,69 @@ File bodies are written in every language: binary bodies and multipart file
 parts read the file from its path. Browser JavaScript cannot read local paths,
 so it keeps a note to pick the file with `<input type=file>`.
 
+## GraphQL
+
+Choose the **GraphQL** body type. The body panel then has two editors:
+
+- **Query** (top): the GraphQL document. Syntax is highlighted.
+- **Variables** (bottom, drag the line between them to resize): a JSON object.
+  It shows Valid JSON or Invalid JSON while you type. Leave it empty to send
+  `{}`.
+
+The toolbar has an **Operation name** field for documents with more than one
+operation. Tabular builds the body for you when the request is sent:
+`{"query": ..., "variables": ..., "operationName": ...}` with
+`Content-Type: application/json`. `operationName` is left out when the field
+is empty.
+
+`{{variable}}` placeholders from the environment, the session or a suite work
+in the query, the variables and the operation name. They are filled in first;
+the variables JSON is checked after that, so `{"id": {{user_id}}}` is fine.
+If the variables are still not valid JSON, the request is not sent and the
+response panel shows "GraphQL variables are not valid JSON: ..." with the
+position of the error.
+
+Requests saved by older versions kept the whole JSON body (or only the query,
+for Postman imports) in the raw body. They open with the query and the
+variables split into the two editors, and they send the same JSON as before.
+Postman and Insomnia imports keep the variables; Postman export writes both.
+
+### Schema and autocomplete
+
+**Fetch Schema** (or Tools > Fetch GraphQL Schema) runs the standard
+introspection query against the request's URL with its headers, auth,
+environment and client settings. The status next to the button shows
+"Schema: N types" or the reason it failed. The schema is fetched only when you
+click, in the background, and is kept in memory for this tab only: it is not
+saved, not synced and not sent to the AI. Fetch again after the server changes.
+
+With a schema loaded, the query editor suggests:
+
+- fields of the type at the cursor, with their arguments and return type
+  (deprecated fields last), plus `__typename` and `... on` for interfaces and
+  unions;
+- argument names inside `( )`;
+- type names after `... on` and `fragment Name on`;
+- `query`, `mutation`, `subscription` and `fragment` at the top level.
+
+Suggestions open while you type a name, `{` or `(`, and with Ctrl+Space. Use
+Up/Down to move, Enter or Tab to insert, and Esc to close. Cmd+Enter still
+sends the request. Nothing is suggested inside strings or comments.
+
+**Schema Explorer** opens a panel next to the editors with the root types first
+and then every other type. Filter by type or field name, expand a type to see
+its fields and their types, and click a field to insert its name at the cursor.
+
+### When introspection is disabled
+
+Many production servers turn introspection off. Fetch Schema then shows
+"Schema not available: " with the server's message (or "the server did not
+return JSON" for an HTML error page). The editors keep working without
+suggestions, and sending is not affected. Fetch the schema from a development
+or staging environment of the same API instead: switch the environment, click
+Fetch Schema, and switch back. Loading a schema from an SDL file
+(`schema.graphql`) is not supported yet.
+
 ## Client settings, cookies and timing
 
 Every request sent from an HTTP tab, a test suite, the Quick test or the

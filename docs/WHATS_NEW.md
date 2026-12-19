@@ -32,6 +32,18 @@
   are included. Secrets become `YOUR_...` placeholders unless you tick Include
   secrets.
 
+### GraphQL editor
+
+- **Query and variables editors** for GraphQL requests, with an operation name
+  field. Tabular builds the JSON body; invalid variables block the send with a
+  clear message. Older saved requests and Postman/Insomnia imports keep their
+  variables.
+- **Fetch Schema** (also Tools > Fetch GraphQL Schema) runs introspection with
+  the request's URL, headers and auth. The schema stays in memory for the tab.
+- **Autocomplete** for fields, arguments, type conditions and operation
+  keywords (Ctrl+Space or while typing), and a searchable **Schema Explorer**
+  that inserts a field at the cursor.
+
 ### Response history, compare and preview
 
 - **History tab** in the REST client response: the last 20 responses of each
