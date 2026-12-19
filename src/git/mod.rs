@@ -7,6 +7,7 @@
 
 pub mod branch;
 pub mod cli;
+pub mod askpass;
 pub mod conflict;
 pub mod progress;
 pub mod diff;
