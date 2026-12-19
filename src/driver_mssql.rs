@@ -1,4 +1,5 @@
 // MsSQL driver module now built unconditionally (feature flag removed)
+use crate::connection::types::StopFlag;
 use crate::models;
 use crate::window_egui; // for Tabular type
 
@@ -810,6 +811,18 @@ pub(crate) async fn run_query_limited(
     query: &str,
     max_rows: usize,
 ) -> Result<(Vec<String>, Vec<Vec<String>>, bool), String> {
+    run_query_limited_stoppable(client, query, max_rows, &StopFlag::default()).await
+}
+
+/// [`run_query_limited`] yang berhenti mengonversi baris saat `stop` di-set
+/// (tombol Stop); baris yang sudah ada dikembalikan dan hasil ditandai
+/// terpotong.
+async fn run_query_limited_stoppable(
+    client: &mut Client<Ready>,
+    query: &str,
+    max_rows: usize,
+    stop: &StopFlag,
+) -> Result<(Vec<String>, Vec<Vec<String>>, bool), String> {
     let mut headers: Vec<String> = Vec::new();
     let mut data: Vec<Vec<String>> = Vec::new();
     let mut truncated = false;
@@ -831,7 +844,7 @@ pub(crate) async fn run_query_limited(
             rn_idx = take_row_number_column(&mut headers);
         }
         while let Some(row) = stream.next_row().await.map_err(|e| e.to_string())? {
-            if data.len() >= max_rows {
+            if data.len() >= max_rows || stop.is_stopped() {
                 truncated = true;
                 break 'sets;
             }
@@ -874,6 +887,18 @@ pub(crate) async fn run_query_multi_limited(
     query: &str,
     max_rows: usize,
 ) -> Result<Vec<MssqlResultSet>, String> {
+    run_query_multi_limited_stoppable(client, query, max_rows, &StopFlag::default()).await
+}
+
+/// [`run_query_multi_limited`] yang berhenti saat `stop` di-set: result set
+/// yang sedang dibaca ditandai terpotong dan result set berikutnya tidak
+/// dibaca.
+async fn run_query_multi_limited_stoppable(
+    client: &mut Client<Ready>,
+    query: &str,
+    max_rows: usize,
+    stop: &StopFlag,
+) -> Result<Vec<MssqlResultSet>, String> {
     let mut sets: Vec<MssqlResultSet> = Vec::new();
     let mut stream = client
         .query_multiple(query, &[])
@@ -888,7 +913,13 @@ pub(crate) async fn run_query_multi_limited(
         let rn_idx = headers.as_mut().and_then(take_row_number_column);
         let mut rows = Vec::new();
         let mut truncated = false;
+        let mut stopped = false;
         while let Some(row) = stream.next_row().await.map_err(|e| e.to_string())? {
+            if stop.is_stopped() {
+                truncated = true;
+                stopped = true;
+                break;
+            }
             if rows.len() >= max_rows {
                 // Sisa baris result set ini dibuang; lanjut ke result set berikutnya.
                 truncated = true;
@@ -903,7 +934,7 @@ pub(crate) async fn run_query_multi_limited(
         if let Some(headers) = headers {
             sets.push((headers, rows, truncated));
         }
-        if !stream.next_result().await.map_err(|e| e.to_string())? {
+        if stopped || !stream.next_result().await.map_err(|e| e.to_string())? {
             break;
         }
     }
@@ -973,6 +1004,7 @@ async fn execute_bounded(
     timeout: Option<std::time::Duration>,
     mode: BoundedMode,
     job_id: Option<u64>,
+    stop: &StopFlag,
 ) -> Result<(Vec<MssqlResultSet>, Option<u64>), MssqlExecError> {
     let mut conn = pool
         .get()
@@ -988,10 +1020,10 @@ async fn execute_bounded(
 
     let run = async {
         match mode {
-            BoundedMode::Split => run_query_multi_limited(client, query, max_rows)
+            BoundedMode::Split => run_query_multi_limited_stoppable(client, query, max_rows, stop)
                 .await
                 .map(|sets| (sets, None)),
-            BoundedMode::Merged => run_query_limited(client, query, max_rows)
+            BoundedMode::Merged => run_query_limited_stoppable(client, query, max_rows, stop)
                 .await
                 .map(|set| (vec![set], None)),
             BoundedMode::Count => client
@@ -1027,6 +1059,7 @@ pub(crate) async fn execute_query_bounded(
     max_rows: usize,
     timeout: Option<std::time::Duration>,
     job_id: Option<u64>,
+    stop: &StopFlag,
 ) -> Result<MssqlResultSet, MssqlExecError> {
     let (mut sets, _) = execute_bounded(
         pool.as_ref(),
@@ -1035,6 +1068,7 @@ pub(crate) async fn execute_query_bounded(
         timeout,
         BoundedMode::Merged,
         job_id,
+        stop,
     )
     .await?;
     Ok(sets.pop().unwrap_or_default())
@@ -1048,8 +1082,16 @@ pub(crate) async fn execute_write_bounded(
     timeout: Option<std::time::Duration>,
     job_id: Option<u64>,
 ) -> Result<u64, MssqlExecError> {
-    let (_, affected) =
-        execute_bounded(pool.as_ref(), query, 0, timeout, BoundedMode::Count, job_id).await?;
+    let (_, affected) = execute_bounded(
+        pool.as_ref(),
+        query,
+        0,
+        timeout,
+        BoundedMode::Count,
+        job_id,
+        &StopFlag::default(),
+    )
+    .await?;
     Ok(affected.unwrap_or(0))
 }
 
@@ -1061,6 +1103,7 @@ pub(crate) async fn execute_query_multi_bounded(
     max_rows: usize,
     timeout: Option<std::time::Duration>,
     job_id: Option<u64>,
+    stop: &StopFlag,
 ) -> Result<Vec<MssqlResultSet>, MssqlExecError> {
     execute_bounded(
         pool.as_ref(),
@@ -1069,6 +1112,7 @@ pub(crate) async fn execute_query_multi_bounded(
         timeout,
         BoundedMode::Split,
         job_id,
+        stop,
     )
     .await
     .map(|(sets, _)| sets)

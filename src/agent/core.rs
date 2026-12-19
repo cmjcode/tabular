@@ -992,6 +992,7 @@ impl HeadlessSession {
             max_rows: max_rows + 1,
             backend_pids: Default::default(),
             read_only,
+            stop: Default::default(),
         };
         let job = QueryJob {
             job_id,

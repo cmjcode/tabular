@@ -14,7 +14,7 @@ use std::time::Instant;
 use super::execute::{
     SqliteInterruptHandle, SqliteStatementGuard, fetch_rows_limited, run_mysql_statement,
 };
-use super::types::QueryResultMessage;
+use super::types::{QueryResultMessage, StopFlag};
 use crate::models;
 use crate::window_egui::Tabular;
 
@@ -559,9 +559,10 @@ async fn run_statement(
     // MySQL: satu jalur untuk keduanya, dengan fallback protokol teks untuk
     // statement yang ditolak protokol prepared statement (error 1295).
     if let SessionConn::MySql(c) = conn {
-        let (rows, truncated, affected) = run_mysql_statement(c, sql, returns_rows, max_rows)
-            .await
-            .map_err(|e| e.to_string())?;
+        let (rows, truncated, _stopped, affected) =
+            run_mysql_statement(c, sql, returns_rows, max_rows, &StopFlag::default())
+                .await
+                .map_err(|e| e.to_string())?;
         if let Some(n) = affected {
             return Ok((Vec::new(), Vec::new(), Some(n), false));
         }
@@ -615,9 +616,10 @@ async fn run_query(
 ) -> Result<(Vec<String>, Vec<Vec<String>>, bool), String> {
     match conn {
         SessionConn::MySql(c) => {
-            let (rows, truncated, _affected) = run_mysql_statement(c, sql, true, max_rows)
-                .await
-                .map_err(|e| e.to_string())?;
+            let (rows, truncated, _stopped, _affected) =
+                run_mysql_statement(c, sql, true, max_rows, &StopFlag::default())
+                    .await
+                    .map_err(|e| e.to_string())?;
             let headers = rows
                 .first()
                 .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
@@ -629,10 +631,15 @@ async fn run_query(
             ))
         }
         SessionConn::Postgres(c) => {
-            let (rows, truncated) =
-                fetch_rows_limited!(sqlx::query(sqlx::AssertSqlSafe(sql)), &mut **c, max_rows)
-                    .await
-                    .map_err(|e| e.to_string())?;
+            // Sesi manual-commit tidak punya tombol Stop: flag kosong.
+            let (rows, truncated, _stopped) = fetch_rows_limited!(
+                sqlx::query(sqlx::AssertSqlSafe(sql)),
+                &mut **c,
+                max_rows,
+                &StopFlag::default()
+            )
+            .await
+            .map_err(|e| e.to_string())?;
             let headers = rows
                 .first()
                 .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
@@ -644,10 +651,15 @@ async fn run_query(
             ))
         }
         SessionConn::Sqlite(c) => {
-            let (rows, truncated) =
-                fetch_rows_limited!(sqlx::query(sqlx::AssertSqlSafe(sql)), &mut **c, max_rows)
-                    .await
-                    .map_err(|e| e.to_string())?;
+            // Sesi manual-commit tidak punya tombol Stop: flag kosong.
+            let (rows, truncated, _stopped) = fetch_rows_limited!(
+                sqlx::query(sqlx::AssertSqlSafe(sql)),
+                &mut **c,
+                max_rows,
+                &StopFlag::default()
+            )
+            .await
+            .map_err(|e| e.to_string())?;
             let headers = rows
                 .first()
                 .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
@@ -678,6 +690,7 @@ fn session_message(
     match outcome {
         Ok((headers, rows, affected, truncated)) => QueryResultMessage {
             mongo_find: None,
+            stopped: false,
             job_id,
             tab_id,
             connection_id,
@@ -699,6 +712,7 @@ fn session_message(
         },
         Err(message) => QueryResultMessage {
             mongo_find: None,
+            stopped: false,
             job_id,
             tab_id,
             connection_id,

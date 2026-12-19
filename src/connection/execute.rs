@@ -12,22 +12,43 @@ use super::sql::{
 };
 use super::types::{
     BackendPidGuard, QueryExecutionError, QueryExecutionOptions, QueryJob, QueryJobOutput,
-    QueryPreparationError, QueryResultMessage,
+    QueryPreparationError, QueryResultMessage, StopFlag,
 };
 use futures_util::TryStreamExt;
 
-/// Membaca result set lewat stream dan berhenti setelah `$max` baris.
-/// Menghasilkan `Result<(Vec<Row>, bool /* terpotong */), sqlx::Error>`.
+/// Membaca result set lewat stream dan berhenti setelah `$max` baris, atau
+/// saat `$stop` (`&StopFlag`) di-set: baris yang sudah terbaca tetap
+/// dikembalikan. Stream di-drop saat berhenti.
+/// Menghasilkan `Result<(Vec<Row>, bool /* terpotong */, bool /* dihentikan */), sqlx::Error>`.
 macro_rules! fetch_rows_limited {
-    ($query:expr, $executor:expr, $max:expr) => {
+    ($query:expr, $executor:expr, $max:expr, $stop:expr) => {
         async {
+            let stop: &super::types::StopFlag = $stop;
             super::timing::mark_statement_start();
             let mut stream = $query.fetch($executor);
             let mut rows = Vec::new();
             let mut truncated = false;
-            while let Some(row) = stream.try_next().await? {
+            let mut stopped = false;
+            loop {
+                let row = match stream.try_next().await {
+                    Ok(Some(row)) => row,
+                    Ok(None) => break,
+                    // Error setelah Stop (mis. query dibatalkan di server):
+                    // baris yang sudah terbaca tetap dikembalikan.
+                    Err(_) if stop.is_stopped() => {
+                        stopped = true;
+                        truncated = true;
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                };
                 if rows.is_empty() {
                     super::timing::mark_first_row();
+                }
+                if stop.is_stopped() {
+                    stopped = true;
+                    truncated = true;
+                    break;
                 }
                 if rows.len() >= $max {
                     truncated = true;
@@ -36,7 +57,7 @@ macro_rules! fetch_rows_limited {
                 rows.push(row);
             }
             super::timing::mark_fetch_end();
-            Ok::<_, sqlx::Error>((rows, truncated))
+            Ok::<_, sqlx::Error>((rows, truncated, stopped))
         }
     };
 }
@@ -161,8 +182,9 @@ fn mysql_error_number(e: &sqlx::Error) -> Option<u16> {
 /// (`USE`, `BEGIN`, `PURGE BINARY LOGS`, `FLUSH`, …).
 const MYSQL_ER_UNSUPPORTED_PS: u16 = 1295;
 
-/// Baris, penanda terpotong, dan jumlah baris terdampak satu statement MySQL.
-type MySqlStatementResult = (Vec<sqlx::mysql::MySqlRow>, bool, Option<u64>);
+/// Baris, penanda terpotong, penanda dihentikan (Stop), dan jumlah baris
+/// terdampak satu statement MySQL.
+type MySqlStatementResult = (Vec<sqlx::mysql::MySqlRow>, bool, bool, Option<u64>);
 
 /// Jalankan satu statement MySQL. Server menolak sebagian statement di protokol
 /// prepared statement dengan error 1295 pada tahap PREPARE — sebelum apa pun
@@ -172,16 +194,22 @@ pub(super) async fn run_mysql_statement(
     sql: &str,
     returns_rows: bool,
     max_rows: usize,
+    stop: &super::types::StopFlag,
 ) -> Result<MySqlStatementResult, sqlx::Error> {
     let prepared = if returns_rows {
-        fetch_rows_limited!(sqlx::query(sqlx::AssertSqlSafe(sql)), &mut *conn, max_rows)
-            .await
-            .map(|(rows, truncated)| (rows, truncated, None))
+        fetch_rows_limited!(
+            sqlx::query(sqlx::AssertSqlSafe(sql)),
+            &mut *conn,
+            max_rows,
+            stop
+        )
+        .await
+        .map(|(rows, truncated, stopped)| (rows, truncated, stopped, None))
     } else {
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .execute(&mut *conn)
             .await
-            .map(|r| (Vec::new(), false, Some(r.rows_affected())))
+            .map(|r| (Vec::new(), false, false, Some(r.rows_affected())))
     };
     match prepared {
         Err(e) if mysql_error_number(&e) == Some(MYSQL_ER_UNSUPPORTED_PS) => {
@@ -189,15 +217,16 @@ pub(super) async fn run_mysql_statement(
                 fetch_rows_limited!(
                     sqlx::raw_sql(sqlx::AssertSqlSafe(sql)),
                     &mut *conn,
-                    max_rows
+                    max_rows,
+                    stop
                 )
                 .await
-                .map(|(rows, truncated)| (rows, truncated, None))
+                .map(|(rows, truncated, stopped)| (rows, truncated, stopped, None))
             } else {
                 sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
                     .execute(&mut *conn)
                     .await
-                    .map(|r| (Vec::new(), false, Some(r.rows_affected())))
+                    .map(|r| (Vec::new(), false, false, Some(r.rows_affected())))
             }
         }
         other => other,
@@ -580,6 +609,7 @@ pub(crate) fn prepare_query_job(
         max_rows: tabular.max_result_rows.max(1) as usize,
         backend_pids: tabular.jobs.backend_pids.clone(),
         read_only: false,
+        stop: Default::default(),
     };
 
     let tab_id = tabular
@@ -674,6 +704,7 @@ fn skipped_statement_message(job: &QueryJob) -> QueryResultMessage {
     let message = "Skipped: a previous statement in this batch failed".to_string();
     QueryResultMessage {
         mongo_find: None,
+        stopped: false,
         job_id: job.job_id,
         tab_id: job.tab_id,
         connection_id: job.options.connection_id,
@@ -725,10 +756,12 @@ async fn execute_query_job_all_in(
         job.options.max_rows.max(1),
         job.options.query_timeout,
         Some(job.job_id),
+        &job.options.stop,
     )
     .await;
     let message_for = |headers: Vec<String>, rows: Vec<Vec<String>>| QueryResultMessage {
         mongo_find: None,
+        stopped: false,
         job_id: job.job_id,
         tab_id: job.tab_id,
         connection_id: job.options.connection_id,
@@ -754,6 +787,7 @@ async fn execute_query_job_all_in(
             .map(|(headers, rows, truncated)| {
                 let mut message = message_for(headers, rows);
                 message.truncated = truncated;
+                message.stopped = truncated && job.options.stop.is_stopped();
                 message
             })
             .collect(),
@@ -852,6 +886,7 @@ async fn execute_query_job_in(
     match outcome {
         Ok(output) => QueryResultMessage {
             mongo_find: output.mongo_find,
+            stopped: output.stopped,
             job_id: job.job_id,
             tab_id,
             connection_id,
@@ -884,6 +919,7 @@ async fn execute_query_job_in(
             let (message, error_location) = describe_execution_error(err, &job.options);
             QueryResultMessage {
                 mongo_find: None,
+                stopped: false,
                 job_id: job.job_id,
                 tab_id,
                 connection_id,
@@ -1142,6 +1178,7 @@ async fn execute_mysql_query_job(
         let mut final_column_metadata: Option<Vec<models::structs::ColumnMetadata>> = None;
         let mut final_affected: Option<u64> = None;
         let mut final_truncated = false;
+        let mut final_stopped = false;
         let mut execution_success = true;
 
         for (idx, statement) in statements_ref.iter().enumerate() {
@@ -1185,15 +1222,22 @@ async fn execute_mysql_query_job(
             let returns_rows = statement_returns_rows(trimmed);
             let query_result = run_with_timeout(
                 options.query_timeout,
-                run_mysql_statement(&mut conn, trimmed, returns_rows, options.max_rows),
+                run_mysql_statement(
+                    &mut conn,
+                    trimmed,
+                    returns_rows,
+                    options.max_rows,
+                    &options.stop,
+                ),
             )
             .await;
 
             match query_result {
-                Ok(Ok((rows, truncated, affected))) => {
+                Ok(Ok((rows, truncated, stopped, affected))) => {
                     if idx == statements_ref.len() - 1 {
                         final_affected = affected;
                         final_truncated = truncated;
+                        final_stopped = stopped;
                         if !rows.is_empty() {
                             final_headers = rows[0]
                                 .columns()
@@ -1676,6 +1720,7 @@ async fn execute_mysql_query_job(
                 column_metadata: final_column_metadata,
                 affected_rows: final_affected,
                 truncated: final_truncated,
+                stopped: final_stopped,
             });
         }
 
@@ -1828,6 +1873,7 @@ async fn execute_postgres_query_job(
     let mut final_data = Vec::new();
     let mut final_affected: Option<u64> = None;
     let mut final_truncated = false;
+    let mut final_stopped = false;
     let mut final_column_metadata: Option<Vec<models::structs::ColumnMetadata>> = None;
 
     for (i, statement) in statements_ref.iter().enumerate() {
@@ -1842,24 +1888,26 @@ async fn execute_postgres_query_job(
                 fetch_rows_limited!(
                     sqlx::query(sqlx::AssertSqlSafe(trimmed)),
                     &mut *conn,
-                    options.max_rows
+                    options.max_rows,
+                    &options.stop
                 )
                 .await
-                .map(|(rows, truncated)| (rows, truncated, None))
+                .map(|(rows, truncated, stopped)| (rows, truncated, stopped, None))
             } else {
                 sqlx::query(sqlx::AssertSqlSafe(trimmed))
                     .execute(&mut *conn)
                     .await
-                    .map(|r| (Vec::new(), false, Some(r.rows_affected())))
+                    .map(|r| (Vec::new(), false, false, Some(r.rows_affected())))
             }
         })
         .await;
 
         match result {
-            Ok(Ok((rows, truncated, affected))) => {
+            Ok(Ok((rows, truncated, stopped, affected))) => {
                 if i == statements_ref.len() - 1 {
                     final_affected = affected;
                     final_truncated = truncated;
+                    final_stopped = stopped;
                     if !rows.is_empty() {
                         final_headers = rows[0]
                             .columns()
@@ -1957,6 +2005,7 @@ async fn execute_postgres_query_job(
         column_metadata: final_column_metadata,
         affected_rows: final_affected,
         truncated: final_truncated,
+        stopped: final_stopped,
     })
 }
 
@@ -1985,6 +2034,7 @@ async fn execute_plugin_query_job(
 
     let mut output = QueryJobOutput {
         mongo_find: None,
+        stopped: false,
         headers: Vec::new(),
         rows: Vec::new(),
         ast_debug_sql: None,
@@ -2131,6 +2181,7 @@ async fn execute_sqlite_query_job(
     let mut final_data = Vec::new();
     let mut final_affected: Option<u64> = None;
     let mut final_truncated = false;
+    let mut final_stopped = false;
     let mut final_column_metadata: Option<Vec<models::structs::ColumnMetadata>> = None;
 
     for (i, statement) in statements_ref.iter().enumerate() {
@@ -2149,15 +2200,16 @@ async fn execute_sqlite_query_job(
                 fetch_rows_limited!(
                     sqlx::query(sqlx::AssertSqlSafe(trimmed)),
                     &mut *conn,
-                    options.max_rows
+                    options.max_rows,
+                    &options.stop
                 )
                 .await
-                .map(|(rows, truncated)| (rows, truncated, None))
+                .map(|(rows, truncated, stopped)| (rows, truncated, stopped, None))
             } else {
                 sqlx::query(sqlx::AssertSqlSafe(trimmed))
                     .execute(&mut *conn)
                     .await
-                    .map(|r| (Vec::new(), false, Some(r.rows_affected())))
+                    .map(|r| (Vec::new(), false, false, Some(r.rows_affected())))
             }
         })
         .await;
@@ -2170,10 +2222,11 @@ async fn execute_sqlite_query_job(
         }
 
         match result {
-            Ok(Ok((rows, truncated, affected))) => {
+            Ok(Ok((rows, truncated, stopped, affected))) => {
                 if i == statements_ref.len() - 1 {
                     final_affected = affected;
                     final_truncated = truncated;
+                    final_stopped = stopped;
                     if !rows.is_empty() {
                         final_headers = rows[0]
                             .columns()
@@ -2265,6 +2318,7 @@ async fn execute_sqlite_query_job(
         column_metadata: final_column_metadata,
         affected_rows: final_affected,
         truncated: final_truncated,
+        stopped: final_stopped,
     })
 }
 
@@ -2424,6 +2478,7 @@ async fn execute_redis_query_job(
             {
                 Ok(Ok(Some(value))) => Ok(QueryJobOutput {
                     mongo_find: None,
+                    stopped: false,
                     headers: vec!["Key".to_string(), "Value".to_string()],
                     rows: vec![vec![parts[1].to_string(), value]],
                     ast_debug_sql: None,
@@ -2434,6 +2489,7 @@ async fn execute_redis_query_job(
                 }),
                 Ok(Ok(None)) => Ok(QueryJobOutput {
                     mongo_find: None,
+                    stopped: false,
                     headers: vec!["Key".to_string(), "Value".to_string()],
                     rows: vec![vec![
                         parts[1].to_string(),
@@ -2469,6 +2525,7 @@ async fn execute_redis_query_job(
                     let table_data: Vec<Vec<String>> = keys.into_iter().map(|k| vec![k]).collect();
                     Ok(QueryJobOutput {
                         mongo_find: None,
+                        stopped: false,
                         headers: vec!["Key".to_string()],
                         rows: table_data,
                         ast_debug_sql: None,
@@ -2577,6 +2634,7 @@ async fn execute_redis_query_job(
                     }
                     Ok(QueryJobOutput {
                         mongo_find: None,
+                        stopped: false,
                         headers: vec!["Type".to_string(), "Value".to_string()],
                         rows: table_data,
                         ast_debug_sql: None,
@@ -2612,6 +2670,7 @@ async fn execute_redis_query_job(
                     }
                     Ok(QueryJobOutput {
                         mongo_find: None,
+                        stopped: false,
                         headers: vec!["Property".to_string(), "Value".to_string()],
                         rows: table_data,
                         ast_debug_sql: None,
@@ -2654,6 +2713,7 @@ async fn execute_redis_query_job(
                     }
                     Ok(QueryJobOutput {
                         mongo_find: None,
+                        stopped: false,
                         headers: vec!["Field".to_string(), "Value".to_string()],
                         rows: table_data,
                         ast_debug_sql: None,
@@ -2725,6 +2785,7 @@ async fn execute_mssql_query_job(
         {
             Ok(affected) => Ok(QueryJobOutput {
                 mongo_find: None,
+                stopped: false,
                 headers: Vec::new(),
                 rows: Vec::new(),
                 ast_debug_sql: None,
@@ -2745,11 +2806,13 @@ async fn execute_mssql_query_job(
         options.max_rows.max(1),
         options.query_timeout,
         Some(options.job_id),
+        &options.stop,
     )
     .await
     {
         Ok((headers, rows, truncated)) => Ok(QueryJobOutput {
             mongo_find: None,
+            stopped: truncated && options.stop.is_stopped(),
             headers,
             rows,
             ast_debug_sql: None,
@@ -2827,6 +2890,7 @@ async fn execute_mongodb_query_job(
         column_metadata: None,
         affected_rows: out.affected,
         truncated: out.truncated,
+        stopped: false,
         mongo_find: out.row_keys.map(|keys| mongo_source::MongoFindSource {
             database: database.clone(),
             collection: cmd.collection().to_string(),
@@ -2842,6 +2906,15 @@ mod tests {
     use std::sync::Arc;
 
     async fn sqlite_job(query: &str, max_rows: usize) -> QueryResultMessage {
+        sqlite_job_with_stop(query, max_rows, StopFlag::default()).await
+    }
+
+    /// [`sqlite_job`] dengan `StopFlag` milik pemanggil (tombol Stop).
+    async fn sqlite_job_with_stop(
+        query: &str,
+        max_rows: usize,
+        stop: StopFlag,
+    ) -> QueryResultMessage {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -2879,6 +2952,7 @@ mod tests {
                 max_rows,
                 backend_pids: Default::default(),
                 read_only: false,
+                stop,
             },
             connection_pool: models::enums::DatabasePool::SQLite(Arc::new(pool)),
             started_at: Instant::now(),
@@ -2915,6 +2989,7 @@ mod tests {
             max_rows: 100,
             backend_pids: Default::default(),
             read_only: false,
+            stop: Default::default(),
         }
     }
 
@@ -3001,6 +3076,7 @@ mod tests {
                 max_rows: 100,
                 backend_pids: Default::default(),
                 read_only: false,
+                stop: Default::default(),
             },
             connection_pool: models::enums::DatabasePool::SQLite(pool.clone()),
             started_at: Instant::now(),
@@ -3431,6 +3507,7 @@ mod tests {
                 backend_pids: Default::default(),
                 split_result_sets: false,
                 read_only: false,
+                stop: Default::default(),
             },
             connection_pool: models::enums::DatabasePool::Plugin(Arc::new(plugin_pool)),
             started_at: Instant::now(),
@@ -3494,6 +3571,34 @@ mod tests {
         assert!(msg.success, "{:?}", msg.error);
         assert_eq!(msg.affected_rows, Some(2));
         assert!(msg.rows.is_empty());
+    }
+
+    /// Satu juta baris dari CTE rekursif SQLite.
+    const MILLION_ROWS: &str = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1000000) SELECT x FROM n";
+
+    #[tokio::test]
+    async fn stop_flag_returns_partial_rows() {
+        let stop = StopFlag::default();
+        let setter = stop.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            setter.stop();
+        });
+        let msg = sqlite_job_with_stop(MILLION_ROWS, 2_000_000, stop).await;
+        assert!(msg.success, "{:?}", msg.error);
+        assert!(!msg.rows.is_empty(), "rows read before Stop are kept");
+        assert!(msg.rows.len() < 1_000_000, "{}", msg.rows.len());
+        assert!(msg.stopped && msg.truncated);
+    }
+
+    #[tokio::test]
+    async fn stop_before_start_returns_no_rows() {
+        let stop = StopFlag::default();
+        stop.stop();
+        let msg = sqlite_job_with_stop(MILLION_ROWS, 2_000_000, stop).await;
+        assert!(msg.success, "{:?}", msg.error);
+        assert!(msg.rows.is_empty(), "{}", msg.rows.len());
+        assert!(msg.stopped && msg.truncated);
     }
 
     #[tokio::test]
