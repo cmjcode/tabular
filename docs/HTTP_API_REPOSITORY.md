@@ -595,6 +595,101 @@ tabular test run "Procure to pay" --group Purchasing --junit report.xml --report
 Production environment unless you pass `--allow-production`. The exit code is
 0 for PASS and PASS WITH DEVIATIONS, and 1 otherwise.
 
+#### Portable suite files
+
+A CI machine has no Tabular data directory: no projects, no keychain, no saved
+collections. Export the suite once and commit the file:
+
+```bash
+tabular test export "Orders" --out tests/api/orders.suite.json
+```
+
+The export:
+
+- applies the collection's auth to steps set to *Inherit from Parent*;
+- replaces every literal secret (bearer tokens, Basic passwords, API keys,
+  Digest/OAuth/AWS secrets, literal `Authorization`, `Cookie` and other secret
+  headers) with a `{{variable}}`: `auth_token`, `basic_password`, `api_key`,
+  `header_authorization`, … with `_2`, `_3` when two steps use different
+  values. Suite variables with secret-looking names are emptied;
+- writes the rows of a data set file into the suite (inline rows are kept as
+  they are, so do not keep real credentials in them);
+- copies the OpenAPI contract next to the output file and points the suite at
+  it by file name;
+- drops the project link, the Quick test setup and the validation state.
+
+It prints the variables (and upload files) CI has to provide. Run the file
+with an env file:
+
+```bash
+tabular test run --file tests/api/orders.suite.json --env-file .env.ci --junit junit.xml
+```
+
+| Option | Meaning |
+|---|---|
+| `--file <path>` | Run a suite file instead of a saved suite. |
+| `--env-file <path>` | `NAME=value` lines (dotenv syntax). Repeatable; a later file wins. |
+| `--var NAME=VALUE` | One variable; wins over env files. Repeatable. |
+| `--with-saved-connections` | Let database steps use this machine's saved Tabular connections. |
+| `--group`, `--report`, `--junit` | As for a saved suite. |
+
+A portable run reads only the suite file, the env files, the data set and the
+contract named in the suite (relative paths are resolved from the suite file's
+folder). It does not read or create the Tabular data directory, uses the
+default HTTP client settings (no proxy or client certificate from Tabular's
+settings; the standard `HTTPS_PROXY` variable still works), saves no run
+history and never prints variable values, only how many were read. Steps that
+still inherit collection auth, and database steps without
+`--with-saved-connections`, stop the run before anything is sent. `--env`,
+`--allow-production` and `--no-db-check` are refused with `--file`: a suite
+file has no project and no environment kind, so point it at a non-Production
+server yourself.
+
+GitHub Actions example:
+
+```yaml
+- name: API tests
+  run: tabular test run --file tests/api/orders.suite.json --env-file .env.ci --junit junit.xml
+```
+
+Write `.env.ci` in an earlier step from the repository's secrets, or pass
+them with `--var`.
+
+### Contract tests
+
+Point a suite at an OpenAPI document and every HTTP response is checked
+against it (Integration test > Settings > OpenAPI contract…, or
+Project > OpenAPI Contract…). In the suite file:
+
+```json
+"contract": { "spec_path": "/work/api/openapi.yaml", "enforce": true }
+```
+
+- OpenAPI 3.0, 3.1 and Swagger 2.0, in JSON or YAML, up to 20 MB. Local
+  `$ref`s (`#/components/...`, `#/definitions/...`) are followed; references
+  to other files are not.
+- Each response is matched to an operation by method and path. Path templates
+  (`/orders/{id}`), server base paths (`servers[].url`, `basePath`) and
+  literal segments that win over templates are understood.
+- Three results are added to the step: `contract:operation` (the operation is
+  in the document), `contract:status` (the status is documented: exact, then
+  `2XX`, then `default`) and `contract:body` (the body matches the documented
+  schema for its media type; JSON schemas use the dialect of the document).
+  Failures name the JSON path and the problem, never the values.
+- With `enforce` on, a failed contract result fails the step. With it off the
+  results are reported as warnings and the step outcome is unchanged.
+- The YAML reader is small: block maps and lists, simple flow `[a, b]` and
+  `{k: v}`, block scalars, anchors and aliases. It reads every scalar as text
+  and types only the values of known schema keywords (`minimum`, `maxLength`,
+  `nullable`, `enum`, …). A document that uses tags, complex keys or
+  multi-line plain scalars may need to be converted to JSON first.
+
+After a run, Results show **Contract coverage**: how many documented
+operations exist, which were exercised, which were not, and calls that went to
+operations that are not in the contract (shown as warnings). The same section
+is in the HTML, Markdown and JSON reports from the app, `tabular test run` and
+the MCP `run_test_suite` tool.
+
 ### Database steps
 
 Some bugs only show in the data: the response is 200 but a balance is wrong,
