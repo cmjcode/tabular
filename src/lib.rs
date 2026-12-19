@@ -214,6 +214,7 @@ pub mod sync;
 pub mod table_group;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod terminal;
+pub mod test_data;
 pub mod url_opener;
 pub mod user_manager;
 pub mod user_snippets;
