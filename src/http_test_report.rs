@@ -81,9 +81,11 @@ pub struct Latency {
     pub max: u128,
 }
 
-fn percentile(sorted: &[u128], p: f64) -> u128 {
+/// Persentil nearest-rank dari data terurut; 0 bila kosong. Dipakai juga
+/// oleh load test (`http_test_load`).
+pub(crate) fn percentile<T: Copy + Default>(sorted: &[T], p: f64) -> T {
     if sorted.is_empty() {
-        return 0;
+        return T::default();
     }
     // Metode nearest-rank.
     let rank = ((p / 100.0) * sorted.len() as f64).ceil() as usize;
