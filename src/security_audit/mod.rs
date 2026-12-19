@@ -21,5 +21,6 @@ pub mod run;
 pub mod sarif;
 pub mod store;
 pub mod tls;
+pub mod trend;
 
 pub use model::*;

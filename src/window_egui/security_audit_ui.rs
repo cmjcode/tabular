@@ -23,6 +23,7 @@ use crate::security_audit::model::{
 #[cfg(not(target_os = "ios"))]
 use crate::security_audit::report;
 use crate::security_audit::run::{AuditRequest, Progress, Stage};
+use crate::security_audit::trend::{self, TrendPoint};
 use crate::security_audit::{code, run, store};
 
 type Slot<T> = Arc<Mutex<Option<T>>>;
@@ -38,6 +39,25 @@ struct Loaded {
     /// Request project dan suite (untuk target uji Active API).
     requests: Vec<crate::http_collection::SavedRequest>,
     suites: Vec<crate::http_tests::HttpTestSuite>,
+    /// Run terbaru dulu, paling banyak `TREND_RUNS` (Arc: state disalin tiap frame).
+    history: Arc<Vec<AuditRun>>,
+    /// Seri tren dari `history` dan pengaturan saat ini.
+    trend: Arc<Vec<TrendPoint>>,
+}
+
+impl Loaded {
+    /// Hitung ulang tren setelah riwayat atau penerimaan risiko berubah.
+    fn refresh_trend(&mut self) {
+        self.trend = Arc::new(trend::series(&self.history, &self.settings));
+    }
+
+    /// Run baru selesai: masuk ke depan riwayat.
+    fn push_run(&mut self, run: AuditRun) {
+        let history = Arc::make_mut(&mut self.history);
+        history.insert(0, run);
+        history.truncate(trend::TREND_RUNS);
+        self.refresh_trend();
+    }
 }
 
 /// Penanda tab Security Audit; state lengkapnya ada di memori egui per project.
@@ -85,6 +105,8 @@ struct State {
     schedule_time: String,
     /// Fokus ke baris jadwal pada frame berikutnya (menu Audit Schedule…).
     focus_schedule: bool,
+    /// Tren juga menampilkan Low dan Info.
+    trend_all: bool,
 }
 
 impl Default for State {
@@ -118,6 +140,7 @@ impl Default for State {
             last_export: None,
             schedule_time: crate::data_checks::CheckSchedule::default().daily_at,
             focus_schedule: false,
+            trend_all: false,
         }
     }
 }
@@ -433,7 +456,7 @@ fn ai_status_line(label: &str, s: &AiStatus) -> String {
 
 // ─── Buka / muat ────────────────────────────────────────────────────────────
 
-/// Muat settings, dua run terakhir dan daftar repository di thread latar.
+/// Muat settings, run terakhir (sampai `TREND_RUNS`, untuk tren) dan daftar repository di thread latar.
 fn begin_load(t: &Tabular, st: &mut State, project: &crate::project::Project) {
     st.loaded = false;
     let workspaces = t.yaak_workspaces.clone();
@@ -441,20 +464,25 @@ fn begin_load(t: &Tabular, st: &mut State, project: &crate::project::Project) {
     st.load_job = Some(spawn(move || {
         let dir = store::audit_dir();
         let settings = store::load_settings_in(&dir, &project.id);
-        let mut runs = store::load_runs_in(&dir, &project.id, 2).into_iter();
+        // Dua run terbaru untuk tampilan sekarang, sisanya untuk tren.
+        let history = store::load_runs_in(&dir, &project.id, trend::TREND_RUNS);
         let setups = crate::repo_setup::store::RepoSetupStore::default().setups;
         let (repos, repo_skips) = code::project_repos(&project, &workspaces, &setups);
         let requests = crate::security_audit::api::project_requests(&project, &workspaces);
         let suites = crate::http_tests::load_project_suites(&project.id);
-        Loaded {
+        let mut loaded = Loaded {
             settings,
-            latest: runs.next(),
-            previous: runs.next(),
+            latest: history.first().cloned(),
+            previous: history.get(1).cloned(),
             repos,
             repo_skips,
             requests,
             suites,
-        }
+            history: Arc::new(history),
+            trend: Arc::default(),
+        };
+        loaded.refresh_trend();
+        loaded
     }));
 }
 
@@ -593,7 +621,8 @@ fn collect_jobs(t: &mut Tabular, st: &mut State) {
                     t.toasts.info(format!("Security Audit: {line}"));
                 }
                 st.data.previous = st.data.latest.take();
-                st.data.latest = Some(run);
+                st.data.latest = Some(run.clone());
+                st.data.push_run(run);
             }
             Err(e) => t.toasts.error(format!("Security Audit: {e}")),
         }
@@ -1656,7 +1685,117 @@ fn findings_list(
     }
 }
 
+/// Bagian "Trend": temuan terbuka per severity di run-run terakhir.
+fn trend_section(ui: &mut egui::Ui, st: &mut State) {
+    use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
+    let points = st.data.trend.clone();
+    egui::CollapsingHeader::new(
+        egui::RichText::new(format!("{}  Trend", ic::ICON_TRENDING_UP.codepoint))
+            .strong()
+            .size(14.0),
+    )
+    .id_salt("sa_trend")
+    .default_open(points.len() >= 2)
+    .show(ui, |ui| {
+        if points.len() < 2 {
+            hint(ui, "Run the audit at least twice to see a trend.");
+            return;
+        }
+        ui.checkbox(&mut st.trend_all, "Show Low and Info");
+        // Warna sama dengan tag severity di daftar temuan.
+        let series: Vec<(usize, &str, egui::Color32)> = trend::TREND_ORDER
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (i, s.label(), severity_color(*s)))
+            .collect();
+        let shown = if st.trend_all { 5 } else { 3 };
+        let labels = points.clone();
+        Plot::new(("sa_trend_plot", st.project_id.clone()))
+            .height(160.0)
+            .allow_zoom(false)
+            .allow_drag(false)
+            .allow_scroll(false)
+            .include_y(0.0)
+            .legend(Legend::default())
+            .label_formatter(move |pos| {
+                let egui_plot::HoverPosition::NearDataPoint {
+                    plot_name,
+                    position,
+                    ..
+                } = pos
+                else {
+                    return None;
+                };
+                // x = index run; index titik per item bisa berbeda (titik
+                // lengkap dan tidak lengkap digambar terpisah).
+                let i = position.x.round();
+                if i < 0.0 {
+                    return None;
+                }
+                let p = labels.get(i as usize)?;
+                let mut text = format!(
+                    "{}\n{plot_name}: {}\n{} new, {} fixed",
+                    local_time(&p.at),
+                    p.by_severity
+                        .get(series_index(plot_name))
+                        .copied()
+                        .unwrap_or_default(),
+                    p.new,
+                    p.fixed
+                );
+                if p.scheduled {
+                    text.push_str("\nScheduled run");
+                }
+                if p.incomplete {
+                    text.push_str("\nIncomplete: some areas were not checked");
+                }
+                Some(text)
+            })
+            .show(ui, |plot| {
+                for (idx, name, color) in series.iter().take(shown) {
+                    let xy = |filter: &dyn Fn(&TrendPoint) -> bool| -> Vec<[f64; 2]> {
+                        points
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, p)| filter(*p))
+                            .map(|(i, p)| [i as f64, p.by_severity[*idx] as f64])
+                            .collect()
+                    };
+                    plot.line(Line::new(*name, PlotPoints::from(xy(&|_| true))).color(*color));
+                    // Run tidak lengkap: titik berongga.
+                    plot.points(
+                        Points::new(*name, PlotPoints::from(xy(&|p| !p.incomplete)))
+                            .color(*color)
+                            .radius(3.0)
+                            .filled(true),
+                    );
+                    plot.points(
+                        Points::new(*name, PlotPoints::from(xy(&|p| p.incomplete)))
+                            .color(*color)
+                            .radius(3.0)
+                            .filled(false),
+                    );
+                }
+            });
+        let (new, fixed) = trend::recent_changes(&points, chrono::Utc::now(), 30);
+        hint(ui, &format!("Last 30 days: {new} new, {fixed} fixed"));
+        if points.iter().any(|p| p.incomplete) {
+            hint(ui, "Hollow points are incomplete runs: some areas were not checked.");
+        }
+    });
+}
+
+/// Index kolom `TrendPoint::by_severity` dari nama seri plot.
+fn series_index(name: &str) -> usize {
+    trend::TREND_ORDER
+        .iter()
+        .position(|s| s.label() == name)
+        .unwrap_or(trend::TREND_ORDER.len() - 1)
+}
+
 fn lower_sections(ui: &mut egui::Ui, st: &mut State, run: &AuditRun, actions: &mut Vec<Action>) {
+    trend_section(ui, st);
+    ui.add_space(6.0);
     let suggestions: Vec<&Finding> = run
         .findings
         .iter()
@@ -1784,7 +1923,10 @@ fn persist_setup(t: &mut Tabular, st: &mut State, project: &crate::project::Proj
 
 fn save_settings(t: &mut Tabular, st: &mut State, next: AuditSettings) {
     match store::save_settings_in(&store::audit_dir(), &next) {
-        Ok(()) => st.data.settings = next,
+        Ok(()) => {
+            st.data.settings = next;
+            st.data.refresh_trend();
+        }
         Err(e) => t
             .toasts
             .error(format!("Security Audit settings were not saved: {e}")),
