@@ -187,6 +187,11 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Git: Unstage Selected Lines", "Git: Unstage Selected Lines", None),
         Item("Git: Discard Selected Lines…", "Git: Discard Selected Lines", None),
         Item("Git: Open Next Conflict", "Git: Open Next Conflict", None),
+        Item(
+            "Git: Cancel Network Operation",
+            "Git: Cancel Network Operation",
+            None,
+        ),
         Separator,
         Item("New HTTP Request", "HTTP: New Request", None),
         Item("Send HTTP Request", "HTTP: Send Request", None),
@@ -437,6 +442,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     ("Git: Fetch", "Fetch the current repository"),
     ("Git: Pull", "Pull the current branch"),
     ("Git: Push", "Push the current branch"),
+    (
+        "Git: Cancel Network Operation",
+        "Stop every running fetch, pull, push or clone",
+    ),
     (
         "Git: Commit",
         "Commit with the message typed in the Git sidebar",
@@ -1098,6 +1107,14 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                 Err(e) => t.toasts.error(e),
             }
         }
+        "Git: Cancel Network Operation" => {
+            let n = super::git_jobs::cancel_network_ops(t);
+            if n == 0 {
+                t.toasts.info("No fetch, pull, push or clone is running");
+            } else {
+                t.toasts.info(format!("Cancelling {n} git operation(s)"));
+            }
+        }
         "Git: Open Next Conflict" => {
             if let Err(e) = super::git_jobs::open_next_conflict_command(t) {
                 t.toasts.error(e);
@@ -1478,6 +1495,7 @@ mod tests {
         "Diagram: Show All Columns",
         "Diagram: Minimap",
         "Query: Stop Fetching",
+        "Git: Cancel Network Operation",
     ];
 
     #[test]

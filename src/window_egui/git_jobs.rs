@@ -1507,6 +1507,23 @@ fn apply_net_event(t: &mut Tabular, key: Option<String>, event: NetEvent) {
     }
 }
 
+/// Batalkan semua fetch/pull/push/clone yang sedang berjalan (perintah
+/// "Git: Cancel Network Operation"). Mengembalikan jumlah operasi.
+pub fn cancel_network_ops(t: &mut Tabular) -> usize {
+    let mut n = 0;
+    for u in t.git.repo_ui.values() {
+        if u.net_op && u.busy.is_some() {
+            u.cancel.store(true, Ordering::SeqCst);
+            n += 1;
+        }
+    }
+    if t.git.clone_busy {
+        t.git.clone_cancel.store(true, Ordering::SeqCst);
+        n += 1;
+    }
+    n
+}
+
 pub fn cancel_op(t: &mut Tabular, key: &str) {
     if let Some(ui) = t.git.repo_ui.get(key) {
         ui.cancel.store(true, Ordering::SeqCst);
@@ -3497,6 +3514,31 @@ mod tests {
             &ctx,
         );
         assert!(t.git.clone_ask.is_some());
+    }
+
+    #[test]
+    fn cancel_network_ops_flags_running_ops_only() {
+        let mut t = Tabular::new();
+        assert_eq!(cancel_network_ops(&mut t), 0);
+        {
+            let ui = t.git.ui_mut("net");
+            ui.busy = Some("Fetch".into());
+            ui.net_op = true;
+        }
+        t.git.ui_mut("local").busy = Some("Commit".into());
+        t.git.clone_busy = true;
+        assert_eq!(cancel_network_ops(&mut t), 2);
+        assert!(
+            t.git
+                .ui("net")
+                .is_some_and(|u| u.cancel.load(Ordering::SeqCst))
+        );
+        assert!(
+            !t.git
+                .ui("local")
+                .is_some_and(|u| u.cancel.load(Ordering::SeqCst))
+        );
+        assert!(t.git.clone_cancel.load(Ordering::SeqCst));
     }
 
     #[test]

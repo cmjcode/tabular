@@ -260,6 +260,13 @@
   select lines (click, Shift-click, Cmd-click) and stage, unstage or discard
   just those.
 
+### Git: sign in and see progress
+
+- Fetch, pull, push and clone ask for a password, key passphrase or SSH host
+  key in a dialog when git needs one. Tabular does not save what you type.
+- A progress bar shows how far a network operation is, with a cancel button;
+  **Git: Cancel Network Operation** stops all of them.
+
 ### Git: resolve merge conflicts in Tabular
 
 - A conflicted file opens in a conflict editor: accept the current side, the

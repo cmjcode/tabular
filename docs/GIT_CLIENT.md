@@ -103,9 +103,20 @@ replaced by a symlink (or the other way round) and files that are not UTF-8 text
 - When a merge, rebase, cherry-pick or revert stops on conflicts, the section and Git
   Graph show **Continue** and **Abort**.
 
-Git never prompts inside Tabular. Fetch, pull, push and clone use your credential
-helper or SSH key; if they need a password, the error tells you to set one up in a
-terminal first.
+When Fetch, Pull, Push or Clone (and the network actions in Git Graph) need a
+username, password, SSH key passphrase or a yes/no answer for an unknown SSH host,
+Tabular shows a sign-in dialog. Tabular passes your answer to git only and never saves
+it; your git credential helper may remember a password after a successful sign-in.
+Cancel in the dialog stops the operation ("Sign-in was cancelled"). An unanswered
+prompt gives up after two minutes. Git calls that Tabular runs in the background never
+ask. Turn the dialog off in **Preferences > Git > Ask for credentials in Tabular**; then
+these operations fail with a hint to set up credentials in a terminal.
+
+While a network operation runs, the repository section shows git's progress (for
+example "Receiving objects 42%") with a cancel button. **Git: Cancel Network
+Operation** (Tools menu, command palette) stops every running fetch, pull, push and
+clone, including the ssh and credential-helper processes git started. Quitting
+Tabular stops them too.
 
 ### Resolving conflicts
 
