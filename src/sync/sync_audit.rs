@@ -80,9 +80,9 @@ pub fn merge_accepted(local: &AuditSettings, remote: &SharedAudit) -> AuditSetti
     out.accepted.clear();
     out.unaccepted.clear();
     for fp in order {
-        let accept = accepts().filter(|a| a.fingerprint == fp).max_by(|a, b| {
-            cmp_time(&a.at, &b.at).then_with(|| a.reason.cmp(&b.reason))
-        });
+        let accept = accepts()
+            .filter(|a| a.fingerprint == fp)
+            .max_by(|a, b| cmp_time(&a.at, &b.at).then_with(|| a.reason.cmp(&b.reason)));
         let tomb = tombs()
             .filter(|t| t.fingerprint == fp)
             .max_by(|a, b| cmp_time(&a.at, &b.at));
@@ -99,7 +99,11 @@ pub fn merge_accepted(local: &AuditSettings, remote: &SharedAudit) -> AuditSetti
 }
 
 /// Terapkan audit hasil pull. `true` bila ada yang ditulis.
-pub fn apply_pulled_audit(dir: &Path, project_id: &str, remote: &SharedAudit) -> Result<bool, String> {
+pub fn apply_pulled_audit(
+    dir: &Path,
+    project_id: &str,
+    remote: &SharedAudit,
+) -> Result<bool, String> {
     let local = store::load_settings_in(dir, project_id);
     let mut merged = merge_accepted(&local, remote);
     merged.project_id = project_id.to_string();
@@ -200,7 +204,10 @@ mod tests {
         // Arah sebaliknya memberi hasil yang sama.
         let mut other = settings();
         other.accepted.push(accepted("reason b, newer", T2));
-        let back = merge_accepted(&other, &shared(vec![accepted("reason a, older", T1)], vec![]));
+        let back = merge_accepted(
+            &other,
+            &shared(vec![accepted("reason a, older", T1)], vec![]),
+        );
         assert_eq!(back.accepted, merged.accepted);
     }
 
@@ -222,7 +229,9 @@ mod tests {
     #[test]
     fn old_date_only_accepts_still_compare() {
         let mut local = settings();
-        local.accepted.push(accepted("accepted long ago", "2026-12-10"));
+        local
+            .accepted
+            .push(accepted("accepted long ago", "2026-12-10"));
         let remote = shared(
             vec![],
             vec![Tombstone {

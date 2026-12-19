@@ -708,8 +708,7 @@ pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     page(ui, &mut st, &project, &ai, &mut actions);
     for a in actions {
         // Satu audit per project: run manual menunggu run terjadwal.
-        if matches!(a, Action::Run)
-            && super::security_audit_schedule::scheduled_running(&ctx, &id)
+        if matches!(a, Action::Run) && super::security_audit_schedule::scheduled_running(&ctx, &id)
         {
             t.toasts.info(
                 "A scheduled audit of this project is running. Try again when it finishes."
@@ -1780,7 +1779,10 @@ fn trend_section(ui: &mut egui::Ui, st: &mut State) {
         let (new, fixed) = trend::recent_changes(&points, chrono::Utc::now(), 30);
         hint(ui, &format!("Last 30 days: {new} new, {fixed} fixed"));
         if points.iter().any(|p| p.incomplete) {
-            hint(ui, "Hollow points are incomplete runs: some areas were not checked.");
+            hint(
+                ui,
+                "Hollow points are incomplete runs: some areas were not checked.",
+            );
         }
     });
 }

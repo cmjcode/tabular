@@ -134,7 +134,10 @@ pub(crate) fn notice_text(
 }
 
 /// Scope run terjadwal: tidak pernah lebih dari Database, Api, Code.
-fn scheduled_scopes(setup: &crate::security_audit::model::AuditSetup, has_repos: bool) -> Vec<Scope> {
+fn scheduled_scopes(
+    setup: &crate::security_audit::model::AuditSetup,
+    has_repos: bool,
+) -> Vec<Scope> {
     let mut scopes = Vec::new();
     if setup.databases {
         scopes.push(Scope::Database);
@@ -178,7 +181,10 @@ fn spawn_load(project_ids: Vec<String>) -> Slot<Vec<ScheduleInputs>> {
 }
 
 /// Satu audit terjadwal: aturan saja, tanpa AI, tanpa probe Production.
-fn spawn_run(project: crate::project::Project, settings: AuditSettings) -> Slot<Result<Outcome, String>> {
+fn spawn_run(
+    project: crate::project::Project,
+    settings: AuditSettings,
+) -> Slot<Result<Outcome, String>> {
     spawn(move || {
         let setup = scheduled_request_setup(&settings);
         // Membaca secret environment: hanya di thread latar.
@@ -306,9 +312,8 @@ pub(crate) fn tick(t: &mut Tabular, ctx: &egui::Context) {
         let now = chrono::Local::now().naive_local();
         let inputs = with_started(&sched.inputs, &sched.started);
         let busy: HashSet<String> = sched.jobs.iter().map(|(p, _)| p.clone()).collect();
-        let running = |pid: &str| {
-            busy.contains(pid) || super::security_audit_ui::project_running(ctx, pid)
-        };
+        let running =
+            |pid: &str| busy.contains(pid) || super::security_audit_ui::project_running(ctx, pid);
         for pid in due_projects(&inputs, now, &running) {
             let Some(project) = t.projects.list.iter().find(|p| p.id == pid).cloned() else {
                 continue;
@@ -397,7 +402,10 @@ mod tests {
         assert!(due_projects(&[input(Some(at(6, 5)))], at(9, 0), &idle).is_empty());
         // Run kemarin tidak menghalangi run hari ini.
         let yesterday = at(6, 5) - chrono::Duration::days(1);
-        assert_eq!(due_projects(&[input(Some(yesterday))], at(9, 0), &idle), ["p"]);
+        assert_eq!(
+            due_projects(&[input(Some(yesterday))], at(9, 0), &idle),
+            ["p"]
+        );
     }
 
     #[test]
@@ -411,7 +419,10 @@ mod tests {
         assert!(due_projects(&merged, at(9, 0), &|_: &str| false).is_empty());
         // Disk yang lebih baru tidak ditimpa waktu lama.
         let fresh = [input(Some(at(8, 0)))];
-        assert_eq!(with_started(&fresh, &started)[0].last_started, Some(at(8, 0)));
+        assert_eq!(
+            with_started(&fresh, &started)[0].last_started,
+            Some(at(8, 0))
+        );
     }
 
     #[test]
@@ -427,21 +438,33 @@ mod tests {
         let mut settings = AuditSettings::default();
 
         let run = run_of(vec![medium.clone()]);
-        assert_eq!(notice_text("Shop", &diff(None, &run), &run, &settings), None);
+        assert_eq!(
+            notice_text("Shop", &diff(None, &run), &run, &settings),
+            None
+        );
 
         let run = run_of(vec![medium.clone(), high.clone()]);
         settings
             .accept(&high.fingerprint, "accepted on purpose", "t")
             .unwrap();
-        assert_eq!(notice_text("Shop", &diff(None, &run), &run, &settings), None);
+        assert_eq!(
+            notice_text("Shop", &diff(None, &run), &run, &settings),
+            None
+        );
 
         let run = run_of(vec![medium, high, critical.clone()]);
         let text = notice_text("Shop", &diff(None, &run), &run, &settings).unwrap();
-        assert_eq!(text, "Scheduled audit of Shop: 1 new High/Critical finding(s)");
+        assert_eq!(
+            text,
+            "Scheduled audit of Shop: 1 new High/Critical finding(s)"
+        );
 
         // Temuan Critical yang sudah ada di run sebelumnya bukan kabar baru.
         let previous = run_of(vec![critical]);
-        assert_eq!(notice_text("Shop", &diff(Some(&previous), &run), &run, &settings), None);
+        assert_eq!(
+            notice_text("Shop", &diff(Some(&previous), &run), &run, &settings),
+            None
+        );
     }
 
     #[test]

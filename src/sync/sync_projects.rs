@@ -95,8 +95,7 @@ fn shared_suites(
     app_dir: &std::path::Path,
     project: &Project,
 ) -> Vec<crate::http_tests::HttpTestSuite> {
-    let all =
-        crate::http_tests::load_suites_in(&app_dir.join(crate::http_tests::SUITES_DIR_NAME));
+    let all = crate::http_tests::load_suites_in(&app_dir.join(crate::http_tests::SUITES_DIR_NAME));
     let (shared, refused) = super::sync_suites::shareable_suites(&all, &project.id);
     for r in refused {
         warn!("[SYNC] suite {:?} not shared: {}", r.suite, r.reason);

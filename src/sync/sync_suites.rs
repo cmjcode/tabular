@@ -47,11 +47,11 @@ pub fn shareable_suites(
             });
             continue;
         }
-        if suite.data.as_ref().is_some_and(|d| {
-            d.rows
-                .iter()
-                .any(|row| row.keys().any(|k| secret_name(k)))
-        }) {
+        if suite
+            .data
+            .as_ref()
+            .is_some_and(|d| d.rows.iter().any(|row| row.keys().any(|k| secret_name(k))))
+        {
             refused.push(Refused {
                 suite: suite.name.clone(),
                 reason: "the data set has a secret column",
@@ -65,7 +65,11 @@ pub fn shareable_suites(
             }
         }
         // Path file data set hanya berlaku di mesin ini.
-        if copy.data.as_ref().is_some_and(|d| !d.file.trim().is_empty()) {
+        if copy
+            .data
+            .as_ref()
+            .is_some_and(|d| !d.file.trim().is_empty())
+        {
             copy.data = None;
         }
         shared.push(copy);
@@ -283,7 +287,8 @@ mod tests {
     #[test]
     fn sensitive_values_are_emptied() {
         let mut s = suite("a", "p", "2026-12-18T00:00:00Z");
-        s.variables.push(("login_password".into(), "hunter22".into()));
+        s.variables
+            .push(("login_password".into(), "hunter22".into()));
         let (shared, refused) = shareable_suites(&[s], "p");
         assert!(refused.is_empty());
         let vars = &shared[0].variables;

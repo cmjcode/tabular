@@ -149,7 +149,11 @@ mod tests {
     fn accepted_findings_drop_out_of_every_point() {
         let mut settings = AuditSettings::default();
         settings
-            .accept(&fingerprint("DB-ACC-001", "main / t"), "accepted on purpose", "t")
+            .accept(
+                &fingerprint("DB-ACC-001", "main / t"),
+                "accepted on purpose",
+                "t",
+            )
             .unwrap();
         let points = series(&two_runs(), &settings);
         assert!(points.iter().all(|p| p.by_severity[1] == 0));
