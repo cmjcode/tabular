@@ -41,7 +41,7 @@ image = "0.25"
 resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 # File viewer: render PDF pure-Rust (tanpa toolchain C), di balik fitur `pdf`.
 hayro = { version = "0.8", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
 sqlx = { version = "0.9", default-features = false, features = [
        "runtime-tokio",
        "tls-native-tls",
@@ -261,6 +261,11 @@ rmcp = { version = "3.6", features = [
 # Terminal tersemat (Wave 7B): PTY lintas OS + parser VT; keduanya MIT.
 portable-pty = "0.9"
 vt100 = "0.16"
+# Mock server (Wave 7C): listener HTTP/1 di runtime bersama. Semua sudah ada
+# di Cargo.lock lewat reqwest; fitur `server` hanya menambah kode hyper sendiri.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["protected"] }

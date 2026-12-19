@@ -140,6 +140,7 @@ pub mod managed_policy;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod migrate_cli;
 pub mod migrations;
+pub mod mock_server;
 pub mod models;
 pub mod modules;
 pub mod obsidian;
