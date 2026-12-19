@@ -264,6 +264,42 @@ pub fn save_set(set: &DataCheckSet) -> Result<(), String> {
     save_set_in(&checks_dir(), set)
 }
 
+/// Nomor revisi penyimpanan set check. Naik setiap kali `save_set_in`
+/// berhasil (termasuk hasil pull tim dari thread latar), supaya panel
+/// Data Health yang terbuka memuat ulang set dari disk.
+static CHECKS_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn checks_revision() -> u64 {
+    CHECKS_REV.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Ubah set check mulai dari isi file saat ini (bukan salinan di memori
+/// yang mungkin sudah basi karena pull), lalu simpan. `touch` = daftar
+/// check berubah (`updated_at` diperbarui); `false` untuk jadwal saja.
+/// Perubahan memakai id check, jadi check dari tim yang baru masuk tetap.
+pub fn update_set_in(
+    dir: &Path,
+    project_id: &str,
+    touch: bool,
+    f: impl FnOnce(&mut DataCheckSet),
+) -> Result<DataCheckSet, String> {
+    let mut set = load_set_in(dir, project_id);
+    f(&mut set);
+    if touch {
+        set.touch();
+    }
+    save_set_in(dir, &set)?;
+    Ok(set)
+}
+
+pub fn update_set(
+    project_id: &str,
+    touch: bool,
+    f: impl FnOnce(&mut DataCheckSet),
+) -> Result<DataCheckSet, String> {
+    update_set_in(&checks_dir(), project_id, touch, f)
+}
+
 pub fn save_set_in(dir: &Path, set: &DataCheckSet) -> Result<(), String> {
     if set.project_id.trim().is_empty() {
         return Err("Data checks need a project".into());
@@ -272,7 +308,9 @@ pub fn save_set_in(dir: &Path, set: &DataCheckSet) -> Result<(), String> {
     let path = dir.join(format!("{}.json", safe_id(&set.project_id)));
     let json = serde_json::to_string_pretty(set).map_err(|e| e.to_string())?;
     crate::directory::write_file_atomically(&path, json.as_bytes())
-        .map_err(|e| format!("Could not save data checks: {e}"))
+        .map_err(|e| format!("Could not save data checks: {e}"))?;
+    CHECKS_REV.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
 }
 
 // ─── Hasil ──────────────────────────────────────────────────────────────────
@@ -1150,6 +1188,44 @@ mod tests {
         };
         save_run_in(&dir.join("runs"), &run).unwrap();
         assert_eq!(load_runs_in(&dir.join("runs"), "p1", 5).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_starts_from_the_file_not_a_stale_copy() {
+        let dir = std::env::temp_dir().join(format!(
+            "tabular_checks_update_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        // Panel memuat set, lalu pull tim menulis set baru dengan check "team".
+        let stale = set();
+        save_set_in(&dir, &stale).unwrap();
+        let rev = checks_revision();
+        let mut pulled = stale.clone();
+        let mut team = DataCheck::new("team");
+        team.id = "team".into();
+        pulled.checks.push(team);
+        pulled.updated_at = "2026-12-18T00:00:00Z".into();
+        save_set_in(&dir, &pulled).unwrap();
+        assert!(checks_revision() > rev);
+        // Toggle dari panel (salinan basi) tidak boleh membuang check tim.
+        let first = stale.checks[0].id.clone();
+        let got = update_set_in(&dir, "p1", true, |s| {
+            if let Some(c) = s.checks.iter_mut().find(|c| c.id == first) {
+                c.enabled = !c.enabled;
+            }
+        })
+        .unwrap();
+        let on_disk = load_set_in(&dir, "p1");
+        assert_eq!(on_disk, got);
+        assert!(on_disk.check("team").is_some());
+        assert_ne!(on_disk.checks[0].enabled, stale.checks[0].enabled);
+        assert!(on_disk.updated_at.as_str() > "2026-12-18T00:00:00Z");
+        // Simpan jadwal saja tidak mengubah waktu perubahan.
+        let before = on_disk.updated_at.clone();
+        let got = update_set_in(&dir, "p1", false, |s| s.schedule = None).unwrap();
+        assert_eq!(got.updated_at, before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

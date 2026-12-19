@@ -31,6 +31,8 @@ struct State {
     ai_job: Option<Slot<Result<DataCheck, String>>>,
     ai_proposal: Option<DataCheck>,
     show_ai: bool,
+    /// `data_checks::checks_revision()` saat `set` terakhir dimuat/disimpan.
+    rev: u64,
 }
 
 /// Status jadwal lintas project.
@@ -93,6 +95,7 @@ fn open_for(ctx: &egui::Context, p: &crate::project::Project) {
         };
     }
     st.open = true;
+    st.rev = data_checks::checks_revision();
     st.set = data_checks::load_set(&p.id);
     st.last_run = data_checks::load_runs(&p.id, 1).into_iter().next();
     store(ctx, st);
@@ -218,6 +221,14 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
     let mut st = load(ctx);
     if !st.open {
         return;
+    }
+    // Set ditulis di luar panel (mis. pull tim): muat ulang dari disk.
+    let rev = data_checks::checks_revision();
+    if rev != st.rev {
+        st.rev = rev;
+        if let Some(pid) = st.project_id.clone() {
+            st.set = data_checks::load_set(&pid);
+        }
     }
     if let Some(res) = take(&st.run_job) {
         st.run_job = None;
@@ -702,22 +713,28 @@ fn schedule_section(
     }
 }
 
-/// Simpan setelah daftar check berubah (waktu perubahan ikut diperbarui).
-fn save_set(t: &mut Tabular, st: &mut State) -> bool {
-    st.set.touch();
-    write_set(t, st)
-}
-
-/// Simpan tanpa mengubah `updated_at` (perubahan jadwal pribadi saja).
-fn write_set(t: &mut Tabular, st: &mut State) -> bool {
-    match data_checks::save_set(&st.set) {
-        Ok(()) => true,
+/// Ubah set mulai dari isi file saat ini lalu simpan (`touch` = daftar
+/// check berubah; `false` untuk jadwal pribadi saja). Salinan di memori
+/// bisa basi karena pull tim, jadi tidak pernah disimpan apa adanya.
+fn update_set(
+    t: &mut Tabular,
+    st: &mut State,
+    touch: bool,
+    f: impl FnOnce(&mut DataCheckSet),
+) -> bool {
+    let Some(pid) = st.project_id.clone() else {
+        return false;
+    };
+    match data_checks::update_set(&pid, touch, f) {
+        Ok(set) => {
+            st.set = set;
+            st.rev = data_checks::checks_revision();
+            true
+        }
         Err(e) => {
             t.toasts.error(e);
             // Jangan pertahankan perubahan yang gagal disimpan.
-            if let Some(pid) = st.project_id.clone() {
-                st.set = data_checks::load_set(&pid);
-            }
+            st.set = data_checks::load_set(&pid);
             false
         }
     }
@@ -749,31 +766,35 @@ fn apply(t: &mut Tabular, st: &mut State, project: &crate::project::Project, a: 
         Action::Edit(id) => st.editing = st.set.check(&id).cloned(),
         Action::New => st.editing = Some(DataCheck::new("New check")),
         Action::Delete(id) => {
-            st.set.checks.retain(|c| c.id != id);
-            save_set(t, st);
+            update_set(t, st, true, |s| s.checks.retain(|c| c.id != id));
         }
         Action::Toggle(id) => {
-            if let Some(c) = st.set.checks.iter_mut().find(|c| c.id == id) {
-                c.enabled = !c.enabled;
-            }
-            save_set(t, st);
+            update_set(t, st, true, |s| {
+                if let Some(c) = s.checks.iter_mut().find(|c| c.id == id) {
+                    c.enabled = !c.enabled;
+                }
+            });
         }
         Action::SaveDraft => {
-            if let Some(draft) = st.editing.take() {
-                st.set.upsert(draft);
-                if save_set(t, st) {
+            if let Some(draft) = st.editing.clone() {
+                if update_set(t, st, true, |s| {
+                    s.upsert(draft);
+                }) {
+                    st.editing = None;
                     t.toasts.info("Data check saved".to_string());
                 }
             }
         }
         Action::CancelDraft => st.editing = None,
         Action::AddStarters => {
-            for c in data_checks::voltunes_stock_checks() {
-                if st.set.check(&c.id).is_none() {
-                    st.set.checks.push(c);
+            let added = update_set(t, st, true, |s| {
+                for c in data_checks::voltunes_stock_checks() {
+                    if s.check(&c.id).is_none() {
+                        s.checks.push(c);
+                    }
                 }
-            }
-            if save_set(t, st) {
+            });
+            if added {
                 t.toasts.info(
                     "Stock checks added. Set db_main in each environment to the connection name."
                         .to_string(),
@@ -784,7 +805,8 @@ fn apply(t: &mut Tabular, st: &mut State, project: &crate::project::Project, a: 
         Action::AcceptAi => st.editing = st.ai_proposal.take(),
         Action::RejectAi => st.ai_proposal = None,
         Action::SaveSchedule => {
-            write_set(t, st);
+            let schedule = st.set.schedule.clone();
+            update_set(t, st, false, |s| s.schedule = schedule);
         }
     }
 }
