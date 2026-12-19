@@ -1,7 +1,8 @@
 //! Penulis PDF bersama tanpa crate PDF: PDF 1.4, tiga font standar
 //! (Helvetica, Helvetica-Bold, Courier) dengan WinAnsiEncoding, content
-//! stream terkompresi Flate dan tabel xref. Dipakai laporan Security Audit
-//! dan dokumentasi API.
+//! stream terkompresi Flate dan tabel xref. Dipakai laporan Security Audit,
+//! dokumentasi API dan ekspor diagram (gambar raster sebagai image XObject,
+//! halaman seukuran diagram).
 //!
 //! Tata letak dua tahap: semua halaman disusun dulu sebagai daftar operasi
 //! gambar (supaya "Page n of total" tahu totalnya), lalu ditulis.
@@ -213,6 +214,15 @@ pub(crate) enum Op {
         width: f32,
         color: Rgb,
     },
+    /// Gambar `images[index]` (lihat `write_document_with_images`) di kotak
+    /// (x, y, w, h) dalam point, titik asal kiri bawah.
+    Image {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        index: usize,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -220,6 +230,16 @@ pub(crate) struct Page {
     pub ops: Vec<Op>,
     /// Sampul: tanpa header, footer dan nomor.
     pub cover: bool,
+    /// Ukuran halaman dalam point; `None` = A4 (`PAGE`).
+    pub size: Option<(f32, f32)>,
+}
+
+/// Gambar raster 8-bit DeviceRGB (`rgb.len() == width * height * 3`).
+#[derive(Debug, Clone)]
+pub(crate) struct PdfImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
 }
 
 /// Potong satu baris agar muat; sisa diganti "...".
@@ -562,6 +582,9 @@ pub(crate) fn content_stream(page: &Page) -> String {
                     pdf_string(text)
                 );
             }
+            Op::Image { x, y, w, h, index } => {
+                let _ = writeln!(s, "q {w:.2} 0 0 {h:.2} {x:.2} {y:.2} cm /Im{index} Do Q");
+            }
         }
     }
     s
@@ -577,6 +600,19 @@ pub(crate) fn deflate(data: &[u8]) -> Vec<u8> {
 /// Tulis halaman menjadi berkas PDF 1.4 (objek, xref, trailer). Satu-satunya
 /// tempat tanggal pembuatan dicap.
 pub(crate) fn write_document(pages: &[Page], meta: &DocMeta, compress: bool) -> Vec<u8> {
+    write_document_with_images(pages, &[], meta, compress)
+}
+
+/// Seperti `write_document`, plus gambar sebagai image XObject `/Im{n}`.
+/// Penomoran objek: 1 Catalog, 2 Pages, 3-5 font, 6 Info, lalu gambar, lalu
+/// (Page, Content) per halaman; tanpa gambar hasilnya sama byte demi byte
+/// dengan `write_document` sebelum gambar ditambahkan.
+pub(crate) fn write_document_with_images(
+    pages: &[Page],
+    images: &[PdfImage],
+    meta: &DocMeta,
+    compress: bool,
+) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();
     let mut offsets: Vec<usize> = Vec::new();
     out.extend_from_slice(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n");
@@ -589,8 +625,9 @@ pub(crate) fn write_document(pages: &[Page], meta: &DocMeta, compress: bool) -> 
         out.extend_from_slice(b"\nendobj\n");
     };
 
-    // 1 Catalog, 2 Pages, 3-5 font, 6 Info, lalu (Page, Content) per halaman.
-    let first_page = 7;
+    // 1 Catalog, 2 Pages, 3-5 font, 6 Info, gambar, lalu (Page, Content) per halaman.
+    let first_image = 7;
+    let first_page = first_image + images.len();
     let kids: Vec<String> = (0..pages.len())
         .map(|i| format!("{} 0 R", first_page + 2 * i))
         .collect();
@@ -623,14 +660,52 @@ pub(crate) fn write_document(pages: &[Page], meta: &DocMeta, compress: bool) -> 
     info.push_str(" >>");
     obj(&mut out, &mut offsets, info.as_bytes());
 
+    for image in images {
+        let (data, filter) = if compress {
+            (deflate(&image.rgb), " /Filter /FlateDecode")
+        } else {
+            (image.rgb.clone(), "")
+        };
+        let mut body = format!(
+            "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {}{filter} >>\nstream\n",
+            image.width,
+            image.height,
+            data.len()
+        )
+        .into_bytes();
+        body.extend_from_slice(&data);
+        body.extend_from_slice(b"\nendstream");
+        obj(&mut out, &mut offsets, &body);
+    }
+
     for (i, page) in pages.iter().enumerate() {
         let content_id = first_page + 2 * i + 1;
+        let (pw, ph) = page.size.unwrap_or(PAGE);
+        // Hanya gambar yang dipakai halaman ini yang masuk Resources.
+        let mut used: Vec<usize> = page
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Image { index, .. } if *index < images.len() => Some(*index),
+                _ => None,
+            })
+            .collect();
+        used.sort_unstable();
+        used.dedup();
+        let xobjects = if used.is_empty() {
+            String::new()
+        } else {
+            let refs: Vec<String> = used
+                .iter()
+                .map(|i| format!("/Im{i} {} 0 R", first_image + i))
+                .collect();
+            format!(" /XObject << {} >>", refs.join(" "))
+        };
         obj(
             &mut out,
             &mut offsets,
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents {content_id} 0 R >>",
-                PAGE.0, PAGE.1
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw} {ph}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >>{xobjects} >> /Contents {content_id} 0 R >>"
             )
             .as_bytes(),
         );
@@ -658,4 +733,95 @@ pub(crate) fn write_document(pages: &[Page], meta: &DocMeta, compress: bool) -> 
     );
     out.extend_from_slice(table.as_bytes());
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta(title: &str) -> DocMeta {
+        DocMeta {
+            title: title.into(),
+        }
+    }
+
+    fn image_page() -> (Vec<Page>, Vec<PdfImage>) {
+        let page = Page {
+            ops: vec![Op::Image {
+                x: 10.0,
+                y: 20.0,
+                w: 30.0,
+                h: 15.0,
+                index: 0,
+            }],
+            cover: false,
+            size: Some((200.0, 100.0)),
+        };
+        let img = PdfImage {
+            width: 2,
+            height: 1,
+            rgb: vec![255, 0, 0, 0, 0, 255],
+        };
+        (vec![page], vec![img])
+    }
+
+    /// startxref menunjuk ke tabel xref.
+    fn assert_skeleton(bytes: &[u8]) {
+        assert!(bytes.starts_with(b"%PDF-1.4"));
+        assert!(bytes.ends_with(b"%%EOF\n"));
+        let text = String::from_utf8_lossy(bytes);
+        let sx = text.rfind("startxref\n").expect("startxref");
+        let offset: usize = text[sx + 10..]
+            .lines()
+            .next()
+            .and_then(|l| l.trim().parse().ok())
+            .expect("offset");
+        assert_eq!(&bytes[offset..offset + 4], b"xref");
+    }
+
+    #[test]
+    fn image_page_has_xobject_and_draw_op() {
+        let (pages, images) = image_page();
+        for compress in [false, true] {
+            let bytes = write_document_with_images(&pages, &images, &meta("Diagram"), compress);
+            assert_skeleton(&bytes);
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(text.contains("/Subtype /Image"), "{text}");
+            assert!(text.contains("/Width 2"));
+            assert!(text.contains("/Height 1"));
+            assert!(text.contains("/ColorSpace /DeviceRGB /BitsPerComponent 8"));
+            assert!(text.contains("/XObject << /Im0 "));
+        }
+        let bytes = write_document_with_images(&pages, &images, &meta("Diagram"), false);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("q 30.00 0 0 15.00 10.00 20.00 cm /Im0 Do Q"));
+    }
+
+    #[test]
+    fn custom_page_size_in_mediabox() {
+        let (pages, images) = image_page();
+        let bytes = write_document_with_images(&pages, &images, &meta("Diagram"), false);
+        assert!(String::from_utf8_lossy(&bytes).contains("/MediaBox [0 0 200 100]"));
+    }
+
+    #[test]
+    fn page_without_images_has_no_xobject_resources() {
+        let page = Page {
+            ops: vec![Op::Text {
+                x: 56.0,
+                y: 700.0,
+                font: Font::Regular,
+                size: 10.0,
+                color: INK,
+                text: "Hello".into(),
+            }],
+            cover: false,
+            size: None,
+        };
+        let bytes = write_document(&[page], &meta("Plain"), false);
+        assert_skeleton(&bytes);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("/XObject"));
+        assert!(text.contains("/MediaBox [0 0 595 842]"));
+    }
 }

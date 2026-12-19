@@ -18,6 +18,7 @@ fn cover(l: &mut Layout, doc: &ApiDoc) {
     l.pages.push(Page {
         ops: Vec::new(),
         cover: true,
+        size: None,
     });
     let band = PAGE.1 / 3.0;
     l.rect(0.0, PAGE.1 - band, PAGE.0, band, COVER_BAND);
