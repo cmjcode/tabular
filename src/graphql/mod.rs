@@ -2,6 +2,8 @@
 //! model skema, dan (di `complete`) mesin completion berbasis kursor.
 //! Tidak ada I/O di sini; pengambilan skema dikerjakan job di UI.
 
+pub mod complete;
+
 use serde::{Deserialize, Serialize};
 
 /// Body request GraphQL seperti yang diedit pengguna. Dikirim sebagai
@@ -30,7 +32,10 @@ impl GraphqlBody {
                 .map_err(|e| format!("GraphQL variables are not valid JSON: {e}"))?
         };
         let mut body = serde_json::Map::new();
-        body.insert("query".into(), serde_json::Value::String(self.query.clone()));
+        body.insert(
+            "query".into(),
+            serde_json::Value::String(self.query.clone()),
+        );
         body.insert("variables".into(), variables);
         if !self.operation_name.trim().is_empty() {
             body.insert(
@@ -47,7 +52,8 @@ impl GraphqlBody {
         if trimmed.is_empty() {
             return GraphqlBody::default();
         }
-        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(trimmed)
+        if let Ok(serde_json::Value::Object(map)) =
+            serde_json::from_str::<serde_json::Value>(trimmed)
             && let Some(query) = map.get("query").and_then(|q| q.as_str())
         {
             let variables = match map.get("variables") {
@@ -434,7 +440,10 @@ mod tests {
             ..Default::default()
         };
         let err = g.to_json_body().unwrap_err();
-        assert!(err.starts_with("GraphQL variables are not valid JSON: "), "{err}");
+        assert!(
+            err.starts_with("GraphQL variables are not valid JSON: "),
+            "{err}"
+        );
     }
 
     #[test]
@@ -471,9 +480,7 @@ mod tests {
         let named = |kind: &str, name: &str| serde_json::json!({"kind": kind, "name": name, "ofType": null});
         let non_null = |inner: serde_json::Value| serde_json::json!({"kind": "NON_NULL", "name": null, "ofType": inner});
         let list = |inner: serde_json::Value| serde_json::json!({"kind": "LIST", "name": null, "ofType": inner});
-        let field = |name: &str, ty: serde_json::Value, args: serde_json::Value| {
-            serde_json::json!({"name": name, "description": null, "args": args, "type": ty, "isDeprecated": false})
-        };
+        let field = |name: &str, ty: serde_json::Value, args: serde_json::Value| serde_json::json!({"name": name, "description": null, "args": args, "type": ty, "isDeprecated": false});
         let arg = |name: &str, ty: serde_json::Value| serde_json::json!({"name": name, "type": ty, "defaultValue": null});
         serde_json::json!({"data": {"__schema": {
             "queryType": {"name": "Query"},
