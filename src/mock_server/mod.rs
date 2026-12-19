@@ -6,6 +6,8 @@
 
 //! `routes` dan `respond` murni (semua platform); listener dan CLI hanya desktop.
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod cli;
 pub mod respond;
 pub mod routes;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]

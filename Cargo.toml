@@ -41,7 +41,7 @@ image = "0.25"
 resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 # File viewer: render PDF pure-Rust (tanpa toolchain C), di balik fitur `pdf`.
 hayro = { version = "0.8", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
 sqlx = { version = "0.9", default-features = false, features = [
        "runtime-tokio",
        "tls-native-tls",

@@ -11,6 +11,8 @@
 //! - `tabular check list|run|seed` → data check read-only (lihat `data_check_cli`).
 //! - `tabular query|schema|export` → query, skema, dan ekspor lewat koneksi
 //!   tersimpan (lihat `query_cli`).
+//! - `tabular mock <collection|project>` → mock server dari contoh respons
+//!   (lihat `mock_server::cli`).
 //! - `tabular tabular://...`       → sama dengan `open` (dipakai handler skema
 //!   URL di Linux/Windows).
 //! - `tabular --help` / `--version`.
@@ -45,6 +47,8 @@ USAGE:
   tabular audit <project> [--scope db,api,code] [--report audit.pdf]
                                security audit of a project's databases, REST API and source code
                                (see `tabular audit --help`)
+  tabular mock <workspace|project> [--port 4010] [--host 127.0.0.1] [--no-cors]
+                               serve an API collection from its saved examples until Ctrl+C
   tabular --version
   tabular --help
 
@@ -76,6 +80,11 @@ pub fn try_run_from_args() -> Option<Result<(), String>> {
         Some("audit") => {
             init_headless_data_dir();
             Some(crate::security_audit_cli::run(&args[1..]))
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Some("mock") => {
+            init_headless_data_dir();
+            Some(crate::mock_server::cli::run(&args[1..]))
         }
         Some("query") => {
             init_headless_data_dir();
