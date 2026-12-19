@@ -173,11 +173,119 @@ static TOKEN_SHAPES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
             re(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----"),
         ),
         ("github_token", re(r"ghp_[A-Za-z0-9]{36}")),
+        ("github_fine_grained", re(r"github_pat_[A-Za-z0-9_]{60,}")),
+        ("github_app", re(r"gh[ousr]_[A-Za-z0-9]{36}")),
+        ("gitlab_token", re(r"glpat-[A-Za-z0-9_\-]{20}")),
         ("slack_token", re(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
         ("stripe_live_key", re(r"sk_live_[A-Za-z0-9]{16,}")),
+        ("stripe_restricted", re(r"rk_live_[A-Za-z0-9]{16,}")),
         ("google_api_key", re(r"AIza[0-9A-Za-z_\-]{35}")),
+        // Anthropic sebelum OpenAI: `sk-ant-` juga cocok dengan pola OpenAI.
+        ("anthropic_key", re(r"sk-ant-[A-Za-z0-9_\-]{32,}")),
+        ("openai_key", re(r"sk-(?:proj-)?[A-Za-z0-9_\-]{32,}")),
+        ("npm_token", re(r"npm_[A-Za-z0-9]{36}")),
+        (
+            "sendgrid_key",
+            re(r"SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}"),
+        ),
+        ("twilio_key", re(r"\bSK[0-9a-f]{32}\b")),
+        ("azure_storage_key", re(r"AccountKey=[A-Za-z0-9+/=]{60,}")),
+        (
+            "jwt",
+            re(r"eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
+        ),
     ]
 });
+/// String literal kandidat CODE-SEC-004: alfabet base64/base64url, ≥ 32 karakter.
+static ENTROPY_LITERAL: LazyLock<Regex> =
+    LazyLock::new(|| re(r#"["'`]([A-Za-z0-9+/=_\-]{32,})["'`]"#));
+/// Nama variabel tepat di kiri literal (`name = "`, `name: '`).
+static ENTROPY_NAME: LazyLock<Regex> =
+    LazyLock::new(|| re(r#"([A-Za-z_$][A-Za-z0-9_$.\-]*)["']?\s*(?::=|=|:)\s*$"#));
+/// Batas entropi (bit per karakter) untuk CODE-SEC-004.
+const ENTROPY_MIN: f64 = 4.5;
+
+/// Entropi Shannon (bit per karakter).
+pub fn shannon_entropy(s: &str) -> f64 {
+    let mut counts: HashMap<char, usize> = HashMap::new();
+    let mut n = 0usize;
+    for ch in s.chars() {
+        *counts.entry(ch).or_default() += 1;
+        n += 1;
+    }
+    if n == 0 {
+        return 0.0;
+    }
+    let n = n as f64;
+    counts
+        .values()
+        .map(|&c| {
+            let p = c as f64 / n;
+            -p * p.log2()
+        })
+        .sum()
+}
+
+/// Token ini terlihat acak seperti rahasia: bukan hex/UUID, bukan path,
+/// campuran huruf dan angka, entropi tinggi.
+fn random_token(tok: &str) -> bool {
+    if tok.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return false;
+    }
+    if tok.starts_with('/') || tok.contains("//") {
+        return false;
+    }
+    if !tok.chars().any(|c| c.is_ascii_digit()) || !tok.chars().any(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    shannon_entropy(tok) >= ENTROPY_MIN
+}
+
+/// Token string-literal ≥ 32 karakter dari alfabet base64/base64url dengan
+/// entropi ≥ 4.5, bukan hex murni, bukan UUID, bukan path/URL, dan baris
+/// tidak cocok cek rahasia lain. Kunci = nama variabel di kiri `=`/`:` atau
+/// "string_literal".
+fn entropy_secret(line: &str) -> Option<String> {
+    let lower = line.to_ascii_lowercase();
+    if ["integrity", "sha256-", "sha512-", "data:image/"]
+        .iter()
+        .any(|w| lower.contains(w))
+        || secret_key(line).is_some()
+    {
+        return None;
+    }
+    for c in ENTROPY_LITERAL.captures_iter(line) {
+        let (Some(whole), Some(tok)) = (c.get(0), c.get(1)) else {
+            continue;
+        };
+        if !random_token(tok.as_str()) {
+            continue;
+        }
+        let before = &line[..whole.start()];
+        let key = ENTROPY_NAME
+            .captures(before)
+            .and_then(|n| n.get(1))
+            .map(|m| {
+                m.as_str()
+                    .trim_matches(|ch| ch == '.' || ch == '-')
+                    .to_lowercase()
+            })
+            .filter(|k| !k.is_empty())
+            .unwrap_or_else(|| "string_literal".to_string());
+        return Some(key);
+    }
+    None
+}
+
+/// File yang dilewati CODE-SEC-004: lockfile, bundel minified, source map, SVG, tes.
+fn skip_entropy(rel: &str) -> bool {
+    let name = file_name(rel).to_ascii_lowercase();
+    super::deps::is_lockfile(rel)
+        || name.ends_with(".min.js")
+        || name.ends_with(".map")
+        || name.ends_with(".svg")
+        || is_test_path(rel)
+}
 static DB_URL: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r#"(?i)\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp)://([^:/\s@'"]+):([^@/\s'"]+)@"#,
@@ -339,6 +447,17 @@ pub(crate) fn redact_secrets(line: &str) -> String {
     for (_, shape) in TOKEN_SHAPES.iter() {
         out = shape.replace_all(&out, red).into_owned();
     }
+    out = ENTROPY_LITERAL
+        .replace_all(&out, |c: &regex::Captures| {
+            let whole = c.get(0).map(|m| m.as_str()).unwrap_or("");
+            let tok = c.get(1).map(|m| m.as_str()).unwrap_or("");
+            if random_token(tok) {
+                whole.replacen(tok, red, 1)
+            } else {
+                whole.to_string()
+            }
+        })
+        .into_owned();
     out = DB_URL
         .replace_all(&out, |c: &regex::Captures| {
             let whole = c.get(0).map(|m| m.as_str()).unwrap_or("");
@@ -403,6 +522,7 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<CodeHit> {
     let in_tests = is_test_path(rel);
     let name = file_name(rel).to_ascii_lowercase();
     let django_settings = name.starts_with("settings") && name.ends_with(".py");
+    let entropy_on = !skip_entropy(rel);
     let mut out = Vec::new();
     let window = |i: usize, before: usize, after: usize| -> String {
         let start = i.saturating_sub(before);
@@ -428,6 +548,8 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<CodeHit> {
         };
         if let Some(k) = secret_key(raw) {
             push("CODE-SEC-001", Some(k), false);
+        } else if entropy_on && let Some(k) = entropy_secret(raw) {
+            push("CODE-SEC-004", Some(k), false);
         }
         if is_comment(raw) {
             continue;
@@ -599,6 +721,13 @@ pub const CODE_CHECKS: &[CheckInfo] = &[
         "Remove the file from git (git rm --cached <file>), add it to .gitignore, and rotate every credential it held; it stays in the history until rewritten.",
     ),
     c(
+        "CODE-SEC-004",
+        "High-entropy string that looks like a secret",
+        Category::Secrets,
+        "CWE-798",
+        "If this is a key or token, move it to an environment variable or a secret manager, rotate it (it is in the git history), and read it at run time; if it is not a secret, accept the finding with a reason.",
+    ),
+    c(
         "CODE-INJ-001",
         "SQL built from values",
         Category::Injection,
@@ -690,6 +819,7 @@ fn base_severity(check: &str, raised: bool) -> Severity {
 fn describe(hit: &CodeHit) -> String {
     let what = match hit.check {
         "CODE-SEC-001" => format!("literal secret in `{}`", hit.key),
+        "CODE-SEC-004" => format!("high-entropy string in `{}`", hit.key),
         "CODE-CFG-003" if hit.raised => "wildcard origin together with credentials".to_string(),
         _ => String::new(),
     };
@@ -1289,7 +1419,7 @@ mod tests {
         for c in CODE_CHECKS {
             assert!(seen.insert(c.id), "duplicate {}", c.id);
         }
-        assert_eq!(CODE_CHECKS.len(), 12);
+        assert_eq!(CODE_CHECKS.len(), 13);
         let text = "password = \"s3cret-Pa55w0rd\"\nq = \"SELECT * FROM t WHERE a = \" + b\nrequests.get(u, verify=False)\n";
         let mut f = facts("r");
         f.tracked = Some(vec![".env".into(), "package.json".into()]);
@@ -1346,5 +1476,88 @@ mod tests {
             "{reasons:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_token_shapes_detected_and_redacted() {
+        // Token disusun saat run agar file ini sendiri tidak berisi token utuh.
+        let a = |n: usize| "aB3".repeat(n).chars().take(n).collect::<String>();
+        let hex = |n: usize| {
+            "0a1b2c3d4e5f6789"
+                .repeat(4)
+                .chars()
+                .take(n)
+                .collect::<String>()
+        };
+        let cases = [
+            ("github_fine_grained", format!("github_pat_{}", a(70))),
+            ("github_app", format!("ghs_{}", a(36))),
+            ("gitlab_token", format!("glpat-{}", a(20))),
+            ("openai_key", format!("sk-proj-{}", a(40))),
+            ("anthropic_key", format!("sk-ant-api03-{}", a(40))),
+            ("npm_token", format!("npm_{}", a(36))),
+            ("sendgrid_key", format!("SG.{}.{}", a(22), a(43))),
+            ("twilio_key", format!("SK{}", hex(32))),
+            ("azure_storage_key", format!("AccountKey={}==", a(62))),
+            ("jwt", format!("eyJ{}.eyJ{}.{}", a(12), a(20), a(24))),
+            ("stripe_restricted", format!("rk_live_{}", a(24))),
+        ];
+        for (shape, tok) in cases {
+            let line = format!("let v = \"{tok}\";");
+            let hits = scan_text("src/app.rs", &line);
+            let hit = hits
+                .iter()
+                .find(|h| h.check == "CODE-SEC-001")
+                .unwrap_or_else(|| panic!("{shape} not detected"));
+            assert_eq!(hit.key, shape);
+            let red = redact_line(&line);
+            assert!(red.contains(crate::http_ai::REDACTED), "{shape}: {red}");
+            assert!(!red.contains(&tok), "{shape}: {red}");
+        }
+    }
+
+    #[test]
+    fn entropy_finds_random_secret() {
+        let tok = "q8Zr2Lx9VbN4tWm7Kp1Hs6Df3Gj0Yc5E";
+        assert!(shannon_entropy(tok) >= 4.5);
+        let hits = scan_text("src/sign.js", &format!("const signing = \"{tok}\";"));
+        let hit = hits
+            .iter()
+            .find(|h| h.check == "CODE-SEC-004")
+            .expect("entropy finding");
+        assert_eq!(hit.key, "signing");
+        assert!(!hit.excerpt.contains(tok), "{}", hit.excerpt);
+        assert!(hit.excerpt.contains(crate::http_ai::REDACTED));
+        assert!(!hits.iter().any(|h| h.check == "CODE-SEC-001"));
+    }
+
+    #[test]
+    fn entropy_ignores_hashes_uuids_and_lockfiles() {
+        let random = "q8Zr2Lx9VbN4tWm7Kp1Hs6Df3Gj0Yc5E";
+        let sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        let cases = [
+            ("src/a.js", format!("const digest = \"{sha}\";")),
+            (
+                "src/a.js",
+                "const id = \"123e4567-e89b-12d3-a456-426614174000\";".to_string(),
+            ),
+            (
+                "package-lock.json",
+                format!("      \"integrity\": \"sha512-{random}{random}==\","),
+            ),
+            (
+                "src/a.css",
+                format!("background: url('data:image/png;base64,{random}{random}');"),
+            ),
+            ("dist/app.min.js", format!("var k=\"{random}\";")),
+            ("tests/fixtures.js", format!("const k = \"{random}\";")),
+        ];
+        for (file, line) in cases {
+            let hits = scan_text(file, &line);
+            assert!(
+                !hits.iter().any(|h| h.check == "CODE-SEC-004"),
+                "{file}: {line}"
+            );
+        }
     }
 }
