@@ -35,7 +35,11 @@ Every project starts with Development, Staging and Production. Edit them under
 
 - **Variables** work like a `.env` file. Write `{{KEY}}` in a query or an HTTP
   request and Tabular fills in the value of the active environment when it runs.
-  Unknown placeholders are left as they are.
+  In SQL only non-secret variables are available. The value is filled in before
+  the connection's Safety mode checks the query, so Safety mode sees the SQL that
+  is actually sent. A `{{KEY}}` the environment does not have (or a secret one)
+  stops the query with a message; HTTP requests leave unknown placeholders as
+  they are.
 - **Secret** variables are kept in this computer's keychain. They are never written to
   the project file, never shared and never shown to agents. HTTP requests use them;
   SQL does not, because the executed SQL is stored in query history.

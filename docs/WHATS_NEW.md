@@ -18,6 +18,23 @@
 - **Preview** images and SVG inside the app, and read the text of an HTML page.
   "Open in Browser" shows the full page in your default browser.
 
+### Results, parameters and transactions
+
+- **Stop keeps the rows**: Query > Stop Fetching (Cmd Shift .) or the Stop
+  button stops reading a large result and keeps what is already loaded. The
+  first 500 rows now show while the rest is still loading.
+- **Parameters are bound**: values from the parameter dialog go to PostgreSQL,
+  MySQL, SQLite and SQL Server as bound parameters, not as text in the SQL.
+  History keeps `:name` and a `-- params:` line, never the values.
+- **`{{KEY}}` before Safety mode**: environment variables are filled in before
+  the Safety mode check, also in manual-commit tabs. An unknown or secret
+  variable stops the query and is marked in the editor (SQL2011). The status
+  bar shows the tab's environment.
+- **Grid edits join the open transaction**: in a manual-commit tab, saving grid
+  changes writes them inside the transaction under a savepoint, so a failed
+  save undoes only itself and nothing is committed until you press Commit.
+  Grid saves also follow the connection's Safety mode.
+
 ### Import and export API collections
 
 - **Import OpenAPI 3 and Swagger 2** specs (JSON or YAML, from a file or a URL),

@@ -41,6 +41,46 @@ Hiding is for the picture only: search, exports and DDL keep every column. The
 minimap in the bottom-right corner shows the whole diagram; click or drag in it
 to move the view, and press M to show or hide it.
 
+## Running SQL queries
+
+**Stop and Cancel.** The first 500 rows of a long result show while the rest is
+still loading. While a query runs, **Stop** (the button next to the running
+query, Query > Stop Fetching, or Cmd Shift .) stops reading rows and keeps the
+rows already loaded; the status says how many rows you got and that more were
+available. **Cancel** throws the result away. Both cancel the statement on the
+server, so Stop on a running INSERT, UPDATE or DELETE cancels it the same way
+Cancel does.
+
+**Parameters.** A query with `:name`, `$1` or `?` placeholders opens the
+parameter dialog. On PostgreSQL, MySQL, SQLite and SQL Server the values are
+sent to the server as bound parameters, separately from the SQL text, so a
+value such as `a' or '1'='1` is only ever a value. Auto sends `NULL` and numbers
+as typed values and everything else as text; choose **SQL expression** to
+insert a value as SQL (for example `now() - interval '1 day'`). On PostgreSQL a
+text value is sent as `text`: compare it with a date, timestamp or boolean
+column by casting the placeholder (`:since::date`) or by using SQL expression.
+On PostgreSQL `?` is the JSON operator, not a parameter. Query history keeps the
+query with its `:name` placeholders and a `-- params: :name` line, never the
+values. In manual-commit tabs, SQL Server scripts with `GO` and other engines,
+the values are inserted as escaped SQL literals instead.
+
+**Environment variables.** `{{KEY}}` in a query is replaced with the value from
+the active environment of the project that owns the connection, before the
+Safety mode looks at the query, so a confirmation names the real table. A
+variable the environment does not have, or a secret variable, stops the query
+with a message instead of sending `{{KEY}}` to the server, and the editor marks
+it as you type (SQL2011). History keeps the text with `{{KEY}}`. The status bar
+shows the environment of the tab's project; click it to switch.
+
+**Grid edits in manual-commit tabs.** With **Manual commit** on, saving grid
+changes writes them inside the tab's open transaction (a transaction is opened
+if none is). Each save is wrapped in a savepoint: if a statement fails or
+changes a different number of rows than expected, only that save is undone and
+the transaction stays as it was. The toolbar shows how many grid changes are
+waiting; nothing is committed until you press Commit, and Rollback undoes them.
+Grid saves also follow the connection's Safety mode: Read-only refuses them and
+"Confirm all writes" always shows the review first.
+
 ## MongoDB queries
 
 Open a collection from the sidebar, or choose **Database > New MongoDB Query**,
