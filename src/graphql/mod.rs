@@ -407,9 +407,16 @@ pub fn parse_introspection(body: &str) -> Result<GqlSchema, String> {
 
 // ─── State editor per tab ───────────────────────────────────────────────────
 
-/// Hasil pengambilan skema dari thread latar.
+/// Hasil pengambilan skema dari thread latar, beserta token OAuth 2.0 baru
+/// bila kirimnya me-refresh token (harus disimpan, refresh token bisa berotasi).
+pub type SchemaFetched = (
+    Result<GqlSchema, String>,
+    Option<crate::http_auth::OAuthUpdate>,
+);
+
+/// Penerima [`SchemaFetched`] dari thread latar.
 pub type SchemaReceiver =
-    std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<Result<GqlSchema, String>>>>;
+    std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<SchemaFetched>>>;
 
 /// State editor GraphQL satu tab. Hanya di memori: skema tidak pernah
 /// ditulis ke disk, ke sync, atau dikirim ke AI.

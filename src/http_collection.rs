@@ -822,6 +822,76 @@ pub(crate) fn protect_oauth_tokens(
     });
 }
 
+/// Token terbaru untuk auth yang memegang refresh token `refresh`, mengikuti
+/// rantai rotasi `(refresh token lama, token baru)`. `None` bila tidak ada.
+pub(crate) fn latest_oauth_rotation<'a>(
+    rotations: &'a [(String, crate::http_auth::OAuthUpdate)],
+    refresh: &str,
+) -> Option<&'a crate::http_auth::OAuthUpdate> {
+    let mut key = refresh.trim();
+    let mut found = None;
+    // Paling banyak sepanjang daftar: rantai melingkar tidak membuat macet.
+    for _ in 0..rotations.len() {
+        if key.is_empty() {
+            break;
+        }
+        let Some((_, u)) = rotations.iter().rev().find(|(old, _)| old.trim() == key) else {
+            break;
+        };
+        found = Some(u);
+        if u.refresh_token.trim() == key {
+            break;
+        }
+        key = u.refresh_token.trim();
+    }
+    found
+}
+
+/// Tulis token hasil rotasi ke setiap auth (request, folder, collection)
+/// yang masih memegang refresh token lama. Mengembalikan indeks workspace
+/// yang berubah.
+pub fn rotate_oauth_tokens(
+    workspaces: &mut [HttpWorkspace],
+    rotations: &[(String, crate::http_auth::OAuthUpdate)],
+) -> Vec<usize> {
+    let mut changed = Vec::new();
+    if rotations.is_empty() {
+        return changed;
+    }
+    for (i, ws) in workspaces.iter_mut().enumerate() {
+        let mut hit = false;
+        for_each_auth(ws, &mut |_, a| {
+            if let Some(u) = latest_oauth_rotation(rotations, &a.oauth2_refresh_token) {
+                a.oauth2_access_token = u.access_token.clone();
+                a.oauth2_refresh_token = u.refresh_token.clone();
+                a.oauth2_expires_at = u.expires_at;
+                hit = true;
+            }
+        });
+        if hit {
+            changed.push(i);
+        }
+    }
+    changed
+}
+
+/// Simpan token hasil rotasi ke file collection sumber auth-nya (headless:
+/// CLI, MCP, runner). Hanya workspace yang berubah yang ditulis ulang.
+pub fn persist_oauth_rotations(
+    rotations: &[(String, crate::http_auth::OAuthUpdate)],
+) -> Result<(), String> {
+    if rotations.is_empty() {
+        return Ok(());
+    }
+    let mut workspaces = load_workspaces();
+    let changed = rotate_oauth_tokens(&mut workspaces, rotations);
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let list: Vec<HttpWorkspace> = changed.iter().map(|&i| workspaces[i].clone()).collect();
+    save_workspaces(&list)
+}
+
 /// Kebalikan [`protect_oauth_tokens`]: sentinel diganti nilai asli.
 pub(crate) fn restore_oauth_tokens(ws: &mut HttpWorkspace, resolve: &dyn Fn(&str, &str) -> String) {
     let ws_id = ws.id.clone();
@@ -3247,6 +3317,71 @@ mod tests {
                     String::new()
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn rotated_oauth_tokens_follow_the_chain_to_every_auth() {
+        use crate::http_auth::{HttpAuthExtra, OAuthUpdate};
+        let up = |access: &str, refresh: &str| OAuthUpdate {
+            access_token: access.into(),
+            refresh_token: refresh.into(),
+            expires_at: 42,
+        };
+        let rotations = vec![
+            ("R1".to_string(), up("A2", "R2")),
+            ("R2".to_string(), up("A3", "R3")),
+        ];
+        assert_eq!(
+            latest_oauth_rotation(&rotations, "R1").map(|u| u.access_token.as_str()),
+            Some("A3")
+        );
+        assert!(latest_oauth_rotation(&rotations, "").is_none());
+        assert!(latest_oauth_rotation(&rotations, "OTHER").is_none());
+        // Rantai melingkar tidak membuat macet.
+        let ring = vec![
+            ("X".to_string(), up("a", "Y")),
+            ("Y".to_string(), up("b", "X")),
+        ];
+        assert!(latest_oauth_rotation(&ring, "X").is_some());
+
+        let auth = |refresh: &str| HttpAuthExtra {
+            oauth2_refresh_token: refresh.into(),
+            ..Default::default()
+        };
+        let mut workspaces = vec![
+            HttpWorkspace {
+                id: "ws1".into(),
+                auth: Some(ParentAuth {
+                    auth_type: HttpAuthType::OAuth2,
+                    auth: auth("R1"),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            HttpWorkspace {
+                id: "ws2".into(),
+                requests: vec![SavedRequest {
+                    id: "r".into(),
+                    auth: auth("UNRELATED"),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ];
+        assert_eq!(rotate_oauth_tokens(&mut workspaces, &rotations), vec![0]);
+        let a = &workspaces[0].auth.as_ref().unwrap().auth;
+        assert_eq!(
+            (
+                a.oauth2_access_token.as_str(),
+                a.oauth2_refresh_token.as_str(),
+                a.oauth2_expires_at
+            ),
+            ("A3", "R3", 42)
+        );
+        assert_eq!(
+            workspaces[1].requests[0].auth.oauth2_refresh_token,
+            "UNRELATED"
         );
     }
 

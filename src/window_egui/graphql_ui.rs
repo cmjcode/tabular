@@ -84,7 +84,7 @@ pub(crate) fn start_schema_fetch(state: &mut HttpClientState, ctx: crate::http_s
             Some(e) => Err(format!("Schema not available: {e}")),
             None => crate::graphql::parse_introspection(&resp.body),
         };
-        let _ = tx.send(result);
+        let _ = tx.send((result, resp.oauth_update));
     });
 }
 
@@ -134,14 +134,23 @@ pub(crate) fn tick(t: &mut Tabular, ctx: &egui::Context, idx: usize) {
         Ok(rx) => match rx.try_recv() {
             Ok(r) => Some(r),
             Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => Some(Err(
-                "Schema not available: the fetch stopped unexpectedly".into(),
+            Err(mpsc::TryRecvError::Disconnected) => Some((
+                Err("Schema not available: the fetch stopped unexpectedly".into()),
+                None,
             )),
         },
         Err(_) => None,
     };
     match received {
-        Some(r) => apply_schema_result(state, r),
+        Some((r, oauth_update)) => {
+            apply_schema_result(state, r);
+            // Token hasil refresh ditulis oleh `http_oauth_jobs::tick` pada
+            // frame berikutnya, sama seperti token dari kirim biasa.
+            if oauth_update.is_some() {
+                state.pending_oauth_update = oauth_update;
+                ctx.request_repaint();
+            }
+        }
         None => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
     }
 }
