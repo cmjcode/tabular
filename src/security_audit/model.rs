@@ -59,6 +59,8 @@ pub enum Scope {
     Database,
     Api,
     Code,
+    /// Uji API aktif (ADR 0053): hanya environment yang disetujui, tidak pernah Production.
+    ActiveApi,
 }
 
 impl Scope {
@@ -67,6 +69,7 @@ impl Scope {
             Scope::Database => "Databases",
             Scope::Api => "REST API",
             Scope::Code => "Source code",
+            Scope::ActiveApi => "Active API",
         }
     }
 
@@ -75,6 +78,7 @@ impl Scope {
             "db" | "database" | "databases" => Some(Scope::Database),
             "api" | "rest" | "rest_api" => Some(Scope::Api),
             "code" | "source" | "source_code" => Some(Scope::Code),
+            "active" | "active_api" => Some(Scope::ActiveApi),
             _ => None,
         }
     }
@@ -288,6 +292,11 @@ impl AuditRun {
                 .targets
                 .iter()
                 .any(|t| t.starts_with(&format!("code: {area} "))),
+            Scope::ActiveApi => !self.skipped.iter().any(|s| {
+                (s.check == "active" && s.target == "all")
+                    || (s.check == "probe"
+                        && (s.target == "all requests" || s.target == prev.target))
+            }),
         }
     }
 
@@ -412,6 +421,9 @@ pub struct AuditSettings {
     /// Pilihan terakhir di jendela audit, dipulihkan saat dibuka lagi.
     #[serde(default)]
     pub setup: Option<AuditSetup>,
+    /// Persetujuan dan target uji API aktif (ADR 0053).
+    #[serde(default)]
+    pub active: super::active::ActiveSetup,
 }
 
 /// Setup audit yang disimpan per project.
@@ -495,6 +507,7 @@ impl Default for AuditSettings {
             accepted: Vec::new(),
             use_ai: true,
             setup: None,
+            active: Default::default(),
         }
     }
 }
@@ -638,6 +651,21 @@ mod tests {
         let d = diff(None, &cur);
         assert_eq!(d.new.len(), 2);
         assert!(d.fixed.is_empty() && d.remaining.is_empty());
+    }
+
+    #[test]
+    fn scope_active_roundtrip_and_parse() {
+        assert_eq!(Scope::parse("active"), Some(Scope::ActiveApi));
+        assert_eq!(Scope::parse("Active_API"), Some(Scope::ActiveApi));
+        assert_eq!(Scope::ActiveApi.label(), "Active API");
+        let json = serde_json::to_string(&Scope::ActiveApi).unwrap();
+        assert_eq!(json, "\"active_api\"");
+        let back: Scope = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, Scope::ActiveApi);
+        // Pengaturan lama tanpa `active` tetap terbaca.
+        let old: AuditSettings =
+            serde_json::from_str(r#"{"project_id":"p1","accepted":[],"use_ai":true}"#).unwrap();
+        assert!(old.active.consents.is_empty());
     }
 
     #[test]

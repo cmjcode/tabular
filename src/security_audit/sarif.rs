@@ -26,8 +26,7 @@ fn registry(scope: Scope) -> &'static [CheckInfo] {
         Scope::Database => DB_CHECKS,
         Scope::Api => API_CHECKS,
         Scope::Code => CODE_CHECKS,
-        #[allow(unreachable_patterns)]
-        _ => &[],
+        Scope::ActiveApi => super::active::ACTIVE_CHECKS,
     }
 }
 

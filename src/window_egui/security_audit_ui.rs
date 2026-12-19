@@ -1408,7 +1408,7 @@ fn findings_list(
                 .selected_text(st.filter_scope.map(|s| s.label()).unwrap_or("All scopes"))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut st.filter_scope, None, "All scopes");
-                    for s in [Scope::Database, Scope::Api, Scope::Code] {
+                    for s in [Scope::Database, Scope::Api, Scope::Code, Scope::ActiveApi] {
                         ui.selectable_value(&mut st.filter_scope, Some(s), s.label());
                     }
                 });

@@ -35,6 +35,8 @@ const METHOD_DB: &str =
 const METHOD_API: &str = "API checks send only the GET and HEAD requests saved in the project, once with and once without credentials, and inspect status, headers and JSON key names.";
 const METHOD_CODE: &str =
     "Source code checks read the files of the repository on this computer with fixed patterns.";
+/// Kalimat metode untuk scope Active API (ADR 0053).
+const METHOD_ACTIVE: &str = "Active API tests ran on an environment the operator allowed (never Production): crafted requests with two test accounts (object access), extra fields on one chosen write step inside its test suite, short request bursts (rate limits) and detection-only payloads in query parameters. Only status codes, header names, JSON key names and counts were kept.";
 /// Kalimat metode untuk pencarian kerentanan dependensi (`{mode}` = online/offline).
 const METHOD_DEPS: &str = "Dependencies were checked against the OSV database ({mode}); only package names and versions were sent.";
 const METHOD_AI: &str = "An AI assistant reviewed the findings and proposed further ones; it received names and settings, and read source code from a private copy of the last commit. Its proposals are listed separately and do not affect the verdict.";
@@ -107,7 +109,7 @@ pub struct ReportFinding {
     pub ai_severity: Option<String>,
 }
 
-const SCOPES: [Scope; 3] = [Scope::Database, Scope::Api, Scope::Code];
+const SCOPES: [Scope; 4] = [Scope::Database, Scope::Api, Scope::Code, Scope::ActiveApi];
 
 fn scope_rank(s: Scope) -> usize {
     SCOPES.iter().position(|x| *x == s).unwrap_or(SCOPES.len())
@@ -200,7 +202,7 @@ pub fn build(run: &AuditRun, settings: &AuditSettings, previous: Option<&AuditRu
     let mut findings = Vec::new();
     let mut accepted = Vec::new();
     let mut counts = [0usize; 5];
-    let mut by_scope_counts = [0usize; 3];
+    let mut by_scope_counts = [0usize; SCOPES.len()];
     for f in rule {
         if let Some(entry) = settings.accepted_entry(&f.fingerprint) {
             let id = format!("A-{:03}", accepted.len() + 1);
@@ -303,6 +305,7 @@ pub fn build(run: &AuditRun, settings: &AuditSettings, previous: Option<&AuditRu
         (Scope::Database, "db: "),
         (Scope::Api, "api: "),
         (Scope::Code, "code: "),
+        (Scope::ActiveApi, "active: "),
     ] {
         if ran(scope) {
             let items = run
@@ -323,6 +326,9 @@ pub fn build(run: &AuditRun, settings: &AuditSettings, previous: Option<&AuditRu
     }
     if ran(Scope::Code) {
         method.push(METHOD_CODE.to_string());
+    }
+    if ran(Scope::ActiveApi) {
+        method.push(METHOD_ACTIVE.to_string());
     }
     if let Some(mode) = &run.osv_mode {
         method.push(METHOD_DEPS.replace("{mode}", mode));
