@@ -256,3 +256,4 @@ The plan above is already concrete, so it is executed as written, with these rul
 - R7 **Tests never touch this repository:** every git test uses `test_support::temp_repo`, and no test runs `git stash` outside a temp repo.
 
 ## Ledger
+- Task 1: complete (commits f1852524..f1852524; build and tests deferred)
