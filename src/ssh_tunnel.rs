@@ -821,7 +821,10 @@ mod tests {
         assert!(common.contains(&"/keys/app.pem".to_string()));
         assert_eq!(ssh_port(&conn), "2200");
         assert_eq!(ssh_destination(&conn), "deploy@app.example.com");
-        assert_eq!(tunnel.last().map(String::as_str), Some("deploy@app.example.com"));
+        assert_eq!(
+            tunnel.last().map(String::as_str),
+            Some("deploy@app.example.com")
+        );
     }
 
     #[test]

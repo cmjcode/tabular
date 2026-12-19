@@ -31,12 +31,21 @@ pub enum SftpCmd {
     List(String),
     /// `ls -lna <file>`: satu entri (untuk cek konflik).
     Stat(String),
-    Get { remote: String, local: String },
-    Put { local: String, remote: String },
+    Get {
+        remote: String,
+        local: String,
+    },
+    Put {
+        local: String,
+        remote: String,
+    },
     Remove(String),
     RemoveDir(String),
     Mkdir(String),
-    Rename { from: String, to: String },
+    Rename {
+        from: String,
+        to: String,
+    },
 }
 
 /// Kutip satu argumen path untuk baris batch `sftp`.
@@ -488,6 +497,9 @@ remote open(\"/x\"): No such file or directory\n";
             error_message("", "sshpass", Some(5)),
             "The SSH server rejected the password"
         );
-        assert_eq!(error_message("", "sftp", Some(255)), "sftp exited with status 255");
+        assert_eq!(
+            error_message("", "sftp", Some(255)),
+            "sftp exited with status 255"
+        );
     }
 }

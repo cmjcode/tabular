@@ -48,7 +48,12 @@ pub fn list(
     dir: &str,
     cancel: &AtomicBool,
 ) -> Result<Vec<RemoteEntry>, SftpError> {
-    let out = batch::run_batch(conn, &[SftpCmd::List(dir.to_string())], META_TIMEOUT, cancel)?;
+    let out = batch::run_batch(
+        conn,
+        &[SftpCmd::List(dir.to_string())],
+        META_TIMEOUT,
+        cancel,
+    )?;
     let mut entries = batch::parse_ls(&out);
     sort_entries(&mut entries);
     Ok(entries)
@@ -68,7 +73,12 @@ pub fn stat(
     path: &str,
     cancel: &AtomicBool,
 ) -> Result<Option<RemoteEntry>, SftpError> {
-    match batch::run_batch(conn, &[SftpCmd::Stat(path.to_string())], META_TIMEOUT, cancel) {
+    match batch::run_batch(
+        conn,
+        &[SftpCmd::Stat(path.to_string())],
+        META_TIMEOUT,
+        cancel,
+    ) {
         Ok(out) => Ok(entry_for(&out, path)),
         Err(SftpError::Failed(m)) if is_not_found(&m) => Ok(None),
         Err(e) => Err(e),
@@ -163,7 +173,13 @@ pub fn remove(
 }
 
 pub fn mkdir(conn: &ConnectionConfig, path: &str, cancel: &AtomicBool) -> Result<(), SftpError> {
-    batch::run_batch(conn, &[SftpCmd::Mkdir(path.to_string())], META_TIMEOUT, cancel).map(|_| ())
+    batch::run_batch(
+        conn,
+        &[SftpCmd::Mkdir(path.to_string())],
+        META_TIMEOUT,
+        cancel,
+    )
+    .map(|_| ())
 }
 
 pub fn rename(
@@ -247,7 +263,13 @@ mod tests {
     fn cache_path_stays_inside_cache_dir() {
         let data = Path::new("/data");
         let base = cache_dir(data, 4);
-        for remote in ["/../../etc/passwd", "/a/./b/../c.txt", "/", "", "/x/a:b*?.txt"] {
+        for remote in [
+            "/../../etc/passwd",
+            "/a/./b/../c.txt",
+            "/",
+            "",
+            "/x/a:b*?.txt",
+        ] {
             let p = cache_path(data, 4, remote);
             assert!(p.starts_with(&base), "{remote} -> {}", p.display());
             assert!(
@@ -257,8 +279,14 @@ mod tests {
                 p.display()
             );
         }
-        assert_eq!(cache_path(data, 4, "/var/log/app.log"), base.join("var/log/app.log"));
-        assert_eq!(cache_path(data, 4, "/x/a:b*?.txt"), base.join("x").join("a_b__.txt"));
+        assert_eq!(
+            cache_path(data, 4, "/var/log/app.log"),
+            base.join("var/log/app.log")
+        );
+        assert_eq!(
+            cache_path(data, 4, "/x/a:b*?.txt"),
+            base.join("x").join("a_b__.txt")
+        );
     }
 
     #[test]

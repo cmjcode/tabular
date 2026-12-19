@@ -373,8 +373,7 @@ fn upload_files(t: &mut Tabular, win: u64, files: Vec<PathBuf>, dir: String) {
         "upload",
         move |conn, cancel| {
             for local in &files {
-                let Some(name) = local.file_name().map(|n| n.to_string_lossy().into_owned())
-                else {
+                let Some(name) = local.file_name().map(|n| n.to_string_lossy().into_owned()) else {
                     continue;
                 };
                 let remote = sftp::join_remote(&dir, &name);
@@ -752,8 +751,7 @@ fn render_window_body(ui: &mut egui::Ui, w: &mut FilesWindow, acts: &mut Vec<Act
         {
             acts.push(Act::PickUpload);
         }
-        if style::ai_icon_button(ui, icons::ICON_TERMINAL.codepoint, "Open SSH Terminal")
-            .clicked()
+        if style::ai_icon_button(ui, icons::ICON_TERMINAL.codepoint, "Open SSH Terminal").clicked()
         {
             acts.push(Act::Terminal);
         }
@@ -814,7 +812,12 @@ fn render_window_body(ui: &mut egui::Ui, w: &mut FilesWindow, acts: &mut Vec<Act
         return;
     }
     if w.entries.is_empty() {
-        style::empty_state(ui, icons::ICON_FOLDER_OPEN.codepoint, "This folder is empty", "Drop files here to upload them");
+        style::empty_state(
+            ui,
+            icons::ICON_FOLDER_OPEN.codepoint,
+            "This folder is empty",
+            "Drop files here to upload them",
+        );
         return;
     }
 
@@ -983,10 +986,20 @@ fn render_confirm(ctx: &egui::Context, w: &mut FilesWindow) -> Option<Act> {
             } else {
                 ConfirmTone::Destructive
             };
-            ("Upload files?", body, "Upload", tone, !overwrites.is_empty())
+            (
+                "Upload files?",
+                body,
+                "Upload",
+                tone,
+                !overwrites.is_empty(),
+            )
         }
         PendingWrite::Delete { name, is_dir, .. } => {
-            let what = if *is_dir { "the empty folder" } else { "the file" };
+            let what = if *is_dir {
+                "the empty folder"
+            } else {
+                "the file"
+            };
             (
                 "Delete from the server?",
                 format!("{prod}Delete {what} {name} on {host}?"),

@@ -61,10 +61,7 @@ fn wrap(
         env.push(("LC_ALL".to_string(), "C".to_string()));
     }
     if ssh_tunnel::uses_password(conn) {
-        env.push((
-            "SSHPASS".to_string(),
-            conn.ssh_password.trim().to_string(),
-        ));
+        env.push(("SSHPASS".to_string(), conn.ssh_password.trim().to_string()));
         let mut args = vec!["-e".to_string(), inner.to_string()];
         args.extend(inner_args);
         SshProgram {
@@ -138,7 +135,11 @@ pub(crate) mod tests {
         assert_eq!(p.program, "sshpass");
         assert_eq!(p.args[..2], ["-e".to_string(), "sftp".to_string()]);
         assert!(p.args.iter().all(|a| !a.contains("s3cr3t")));
-        assert!(p.env.iter().any(|(k, v)| k == "SSHPASS" && v == "s3cr3t-pass"));
+        assert!(
+            p.env
+                .iter()
+                .any(|(k, v)| k == "SSHPASS" && v == "s3cr3t-pass")
+        );
         let dbg = format!("{p:?}");
         assert!(!dbg.contains("s3cr3t"), "{dbg}");
         assert!(dbg.contains("SSHPASS"));
@@ -157,7 +158,10 @@ pub(crate) mod tests {
         let port = p.args.iter().position(|a| a == "-P").unwrap();
         assert_eq!(p.args[port + 1], "2222");
         assert!(!p.args.contains(&"-p".to_string()));
-        assert_eq!(p.args.last().map(String::as_str), Some("deploy@app.example.com"));
+        assert_eq!(
+            p.args.last().map(String::as_str),
+            Some("deploy@app.example.com")
+        );
         let k = sftp_program(&conn(false)).unwrap();
         assert_eq!(k.program, "sftp");
         assert!(k.args.contains(&"/keys/id_ed25519".to_string()));
