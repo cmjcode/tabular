@@ -64,6 +64,8 @@ impl MockServerTabState {
         MockOptions {
             cors: self.cors,
             delay_ms: self.delay_ms,
+            // Host/Origin di luar loopback hanya diterima di mode LAN.
+            allow_remote: self.lan,
         }
     }
 }

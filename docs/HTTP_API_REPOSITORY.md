@@ -1598,9 +1598,15 @@ JSON and `text/plain; charset=utf-8` otherwise. `Content-Length`,
 
 CORS is on by default, so a web app on another port can call the mock:
 
-- Every answer has `Access-Control-Allow-Origin` (the caller's `Origin`, or
-  `*` without one), `Access-Control-Allow-Credentials: true` when there is an
-  `Origin`, and `Vary: Origin`.
+- `Access-Control-Allow-Origin` repeats the caller's `Origin` only when that
+  page runs on `localhost`, `127.0.0.1` or `[::1]` (any port), and is `*` when
+  there is no `Origin`. Other websites get no CORS header, so they cannot read
+  your saved examples. With **Allow other devices on the network** (or a
+  non-loopback `--host`) any `Origin` is repeated. Every answer has
+  `Vary: Origin`; `Access-Control-Allow-Credentials` is never sent.
+- Requests whose `Host` header is not `localhost`, `127.0.0.1` or `[::1]`
+  (any port) are answered `421` unless network access is on. This blocks DNS
+  rebinding.
 - A preflight `OPTIONS` request for a known path answers `204` with
   `Access-Control-Allow-Methods` (the methods of that path) and
   `Access-Control-Allow-Headers` (the headers the browser asked for).
