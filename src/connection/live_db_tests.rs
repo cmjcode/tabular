@@ -1036,3 +1036,64 @@ fn pubsub_receives_published_message() {
         &|e| matches!(e, PubSubEvent::Message(m) if m.channel == channel && m.payload == "hello world")
     ));
 }
+
+/// Satu sesi memegang `SELECT … FOR UPDATE`, sesi lain menunggu: Process
+/// Monitor melaporkan `blocked_by` lewat lock wait MySQL.
+#[tokio::test(flavor = "multi_thread")]
+async fn mysql_blocking_is_detected() {
+    let Some(url) = env_url("TABULAR_TEST_MYSQL_URL") else {
+        return;
+    };
+    let pool = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(4)
+        .connect(url.as_str())
+        .await
+        .expect("connect to TABULAR_TEST_MYSQL_URL");
+    let table = temp_table("lockwait");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE TABLE {table} (id INT PRIMARY KEY, v INT) ENGINE=InnoDB"
+    )))
+    .execute(&pool)
+    .await
+    .expect("create");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO {table} VALUES (1, 0)"
+    )))
+    .execute(&pool)
+    .await
+    .expect("insert");
+    let mut holder = pool.begin().await.expect("begin");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT v FROM {table} WHERE id = 1 FOR UPDATE"
+    )))
+    .fetch_all(&mut *holder)
+    .await
+    .expect("lock row");
+    let waiter_pool = pool.clone();
+    let waiter_table = table.clone();
+    let waiter = tokio::spawn(async move {
+        let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {waiter_table} SET v = 1 WHERE id = 1"
+        )))
+        .execute(&waiter_pool)
+        .await;
+    });
+    let db_pool = DatabasePool::MySQL(Arc::new(pool.clone()));
+    let mut found = false;
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let snapshot = crate::dba_monitor::fetch_dba_snapshot(&db_pool, &DatabaseType::MySQL)
+            .await
+            .expect("processlist loads");
+        if snapshot.processes.iter().any(|p| p.blocked_by.is_some()) {
+            found = true;
+            break;
+        }
+    }
+    holder.rollback().await.expect("rollback");
+    let _ = waiter.await;
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+        .execute(&pool)
+        .await;
+    assert!(found, "a waiting session reports blocked_by");
+}
