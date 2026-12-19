@@ -41,6 +41,8 @@ pub struct FileViewerTabState {
     inbox: JobInbox,
     /// Pemuatan dimulai saat tab pertama kali dirender (butuh `egui::Context`).
     started: bool,
+    /// Baris (mulai 1) yang dituju `open_path_at`; diterapkan saat teks siap.
+    pub target_line: Option<u32>,
 }
 
 impl std::fmt::Debug for FileViewerTabState {
@@ -82,6 +84,8 @@ pub struct TextView {
     pub find: String,
     find_index: usize,
     scroll_to_char: Option<usize>,
+    /// Rentang karakter yang dipilih saat editor siap (lompat ke baris).
+    select_chars: Option<(usize, usize)>,
     editor_id: Option<egui::Id>,
 }
 
@@ -189,6 +193,7 @@ impl TextView {
             find: String::new(),
             find_index: 0,
             scroll_to_char: None,
+            select_chars: None,
             editor_id: None,
         }
     }
@@ -209,6 +214,7 @@ impl FileViewerTabState {
             body: Body::Loading,
             inbox: JobInbox::default(),
             started: false,
+            target_line: None,
         }
     }
 
@@ -226,6 +232,26 @@ impl FileViewerTabState {
             Body::Markdown(m) => m.text.modified,
             _ => false,
         }
+    }
+
+    /// Terapkan `target_line` bila teks sudah dimuat: gulir ke baris itu dan
+    /// pilih isinya.
+    fn apply_target_line(&mut self) {
+        let Some(line) = self.target_line else {
+            return;
+        };
+        let Some(view) = self.text_view_mut() else {
+            return;
+        };
+        if let Some((start, end)) = line_char_range(&view.text, line) {
+            view.scroll_to_char = Some(start);
+            view.select_chars = Some((start, end));
+        }
+        if let Body::Markdown(md) = &mut self.body {
+            // Baris hanya ada di sumber, bukan di pratinjau.
+            md.preview = false;
+        }
+        self.target_line = None;
     }
 
     fn text_view_mut(&mut self) -> Option<&mut TextView> {
@@ -329,6 +355,51 @@ pub fn open_path(t: &mut Tabular, path: &Path) {
     if let Some(tab) = t.query_tabs.get_mut(t.active_tab_index) {
         tab.file_viewer_state = Some(st);
     }
+}
+
+/// Buka `path` dan lompat ke baris `line` (mulai 1) di tampilan kode.
+/// Dipakai tautan stack trace log viewer dan terminal.
+pub fn open_path_at(t: &mut Tabular, path: &Path, line: u32) {
+    open_path(t, path);
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let Some(st) = t
+        .query_tabs
+        .get_mut(t.active_tab_index)
+        .and_then(|tab| tab.file_viewer_state.as_mut())
+        .filter(|st| st.path == canon)
+    else {
+        return;
+    };
+    st.target_line = Some(line.max(1));
+    // Tab yang sudah terbuka: teksnya sudah ada, langsung terapkan.
+    st.apply_target_line();
+}
+
+/// Rentang karakter (bukan byte) baris `line` (mulai 1), tanpa newline.
+/// Baris di luar teks → baris terakhir.
+pub(crate) fn line_char_range(text: &str, line: u32) -> Option<(usize, usize)> {
+    if text.is_empty() {
+        return None;
+    }
+    let want = line.max(1) as usize - 1;
+    let mut start = 0usize;
+    let mut chars = 0usize;
+    let mut current = 0usize;
+    let mut line_start_chars = 0usize;
+    for (i, c) in text.char_indices() {
+        if c == '\n' {
+            if current == want {
+                let len = text[start..i].trim_end_matches('\r').chars().count();
+                return Some((line_start_chars, line_start_chars + len));
+            }
+            current += 1;
+            start = i + 1;
+            line_start_chars = chars + 1;
+        }
+        chars += 1;
+    }
+    let len = text[start..].trim_end_matches('\r').chars().count();
+    Some((line_start_chars, line_start_chars + len))
 }
 
 /// Buka beberapa file sekaligus (drag and drop, dialog multi-pilih).
@@ -437,6 +508,7 @@ fn poll(t: &mut Tabular, st: &mut FileViewerTabState, ctx: &egui::Context) {
                     FileKind::Code(lang) => Body::Code(TextView::from_file(tf, lang, &st.path)),
                     _ => Body::Code(TextView::from_file(tf, CodeLang::PlainText, &st.path)),
                 };
+                st.apply_target_line();
             }
             JobOutput::Image(Ok((rgba, info))) => {
                 let tex = upload(ctx, &st.path, &rgba, image_texture_options());
@@ -883,6 +955,17 @@ fn render_text(ui: &mut egui::Ui, view: &mut TextView, salt: &str) {
         widgets::render_code_view_scrolled(ui, &mut ro, opts, scroll)
     };
     view.editor_id = Some(resp.id);
+    if let Some((start, end)) = view.select_chars.take() {
+        let ctx = ui.ctx().clone();
+        let mut state = egui::text_edit::TextEditState::load(&ctx, resp.id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(start),
+                egui::text::CCursor::new(end),
+            )));
+        state.store(&ctx, resp.id);
+    }
     if resp.changed() {
         view.modified = text_hash(&view.text) != view.saved_hash;
     }
@@ -1429,6 +1512,54 @@ mod tests {
     /// Glyph non-ASCII yang terverifikasi ada di font Proportional egui
     /// (lihat audit cakupan font). Glyph lain bisa tampil sebagai kotak kosong.
     const SAFE_GLYPHS: &[char] = &['·', '…', '×'];
+
+    #[test]
+    fn line_char_range_counts_chars_not_bytes() {
+        use super::line_char_range;
+        let text = "fn a() {}\nlet é = 1;\r\nlast";
+        assert_eq!(line_char_range(text, 1), Some((0, 9)));
+        assert_eq!(line_char_range(text, 2), Some((10, 20)));
+        assert_eq!(line_char_range(text, 3), Some((22, 26)));
+        // Di luar teks: baris terakhir.
+        assert_eq!(line_char_range(text, 99), Some((22, 26)));
+        assert_eq!(line_char_range("", 1), None);
+    }
+
+    #[test]
+    fn open_path_at_sets_target_line() {
+        let dir = crate::log_view::TestDir::new();
+        let path = dir.path().join("service.rs");
+        std::fs::write(&path, "line 1\nline 2\nline 3\n").expect("write");
+        let mut t = super::Tabular::new();
+        super::open_path_at(&mut t, &path, 3);
+        let st = t.query_tabs[t.active_tab_index]
+            .file_viewer_state
+            .as_ref()
+            .expect("file viewer tab");
+        assert_eq!(st.target_line, Some(3), "applied once the text is loaded");
+
+        // Teks sudah dimuat: target langsung diterapkan ke tampilan.
+        let tf = crate::file_viewer::read_text(&path, 1024).expect("read text");
+        let idx = t.active_tab_index;
+        if let Some(st) = t.query_tabs[idx].file_viewer_state.as_mut() {
+            st.body = super::Body::Code(super::TextView::from_file(
+                tf,
+                crate::file_viewer::CodeLang::PlainText,
+                &path,
+            ));
+        }
+        super::open_path_at(&mut t, &path, 2);
+        let st = t.query_tabs[idx]
+            .file_viewer_state
+            .as_ref()
+            .expect("same tab");
+        assert_eq!(st.target_line, None);
+        let Some(super::Body::Code(view)) = Some(&st.body) else {
+            panic!("code view");
+        };
+        assert_eq!(view.scroll_to_char, Some(7));
+        assert_eq!(view.select_chars, Some((7, 13)));
+    }
 
     #[test]
     fn ui_strings_use_only_safe_glyphs() {
