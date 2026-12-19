@@ -91,6 +91,13 @@ pub const ACTIVE_CHECKS: &[CheckInfo] = &[
         "OWASP API4:2023 Unrestricted Resource Consumption",
         "Limit requests per client or token at the gateway or in the API, and answer 429 with Retry-After or RateLimit headers.",
     ),
+    c(
+        "API-ACT-004",
+        "Input changes the server's behaviour (possible injection)",
+        Category::Injection,
+        "OWASP API8:2023; OWASP A03:2021 Injection; CWE-89 / CWE-79 / CWE-1336",
+        "Validate the parameter against the expected type, pass it to queries as a bound parameter, escape it in HTML output, and never evaluate it as a template; return a 400 for bad input instead of a server error.",
+    ),
 ];
 
 fn info(id: &str) -> &'static CheckInfo {
@@ -719,6 +726,180 @@ pub fn probe_rate_limit(
     (facts, skipped)
 }
 
+/// Payload deteksi saja; tidak ada payload yang mengubah data.
+pub const INJECTION_PAYLOADS: [(&str, &str); 5] = [
+    ("quote", "'"),
+    ("double quote", "\""),
+    ("quote pair", "'\""),
+    ("template", "{{7*7}}${7*7}"),
+    ("markup", super::api::INJECTION_MARKER),
+];
+/// Request probe injeksi paling banyak per run (baseline tidak dihitung).
+pub const MAX_INJECTION: usize = 100;
+
+/// Pindahkan query di URL ke `params` supaya bisa diganti satu per satu.
+fn split_query(mut spec: RequestSpec) -> RequestSpec {
+    if let Some((base, query)) = spec.url.clone().split_once('?') {
+        let query = query.split('#').next().unwrap_or(query);
+        for pair in query.split('&').filter(|p| !p.is_empty()) {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            let dec = |x: &str| {
+                percent_encoding::percent_decode_str(&x.replace('+', " "))
+                    .decode_utf8_lossy()
+                    .into_owned()
+            };
+            spec.params.push((dec(k), dec(v)));
+        }
+        spec.url = base.to_string();
+    }
+    spec
+}
+
+/// Nilai skalar JSON per path (`a.b.0`), untuk membandingkan baseline dan probe.
+fn scalars(v: &serde_json::Value, path: &str, out: &mut Vec<(String, serde_json::Value)>) {
+    match v {
+        serde_json::Value::Object(m) => {
+            for (k, c) in m {
+                scalars(c, &format!("{path}.{k}"), out);
+            }
+        }
+        serde_json::Value::Array(a) => {
+            for (i, c) in a.iter().enumerate().take(50) {
+                scalars(c, &format!("{path}.{i}"), out);
+            }
+        }
+        other => out.push((path.to_string(), other.clone())),
+    }
+}
+
+fn json_of(resp: &HttpClientResponse) -> Vec<(String, serde_json::Value)> {
+    let mut out = Vec::new();
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&resp.body) {
+        scalars(&v, "$", &mut out);
+    }
+    out
+}
+
+/// Template dievaluasi: nilai 49 di key yang di baseline berisi teks parameter asli.
+fn evaluated(
+    baseline: &[(String, serde_json::Value)],
+    probe: &[(String, serde_json::Value)],
+    original: &str,
+) -> bool {
+    probe.iter().any(|(path, v)| {
+        let is_49 = v.as_i64() == Some(49) || v.as_str() == Some("49");
+        is_49
+            && baseline.iter().any(|(bp, bv)| {
+                bp == path
+                    && match bv {
+                        serde_json::Value::String(s) => s == original,
+                        other => other.to_string() == original,
+                    }
+            })
+    })
+}
+
+/// Hanya request GET dengan parameter query; satu parameter sekali, baseline
+/// dulu. Body dibuang setelah dibandingkan di memori. Maks 100 probe.
+pub fn probe_injection(
+    requests: &[SavedRequest],
+    env_vars: &HashMap<String, String>,
+    a: Option<&Session>,
+    send: &dyn Fn(RequestSpec) -> HttpClientResponse,
+    pacer: &mut Pacer,
+    cancel: &AtomicBool,
+) -> (Vec<InjectionFact>, Vec<Skipped>) {
+    let mut facts = Vec::new();
+    let mut skipped = Vec::new();
+    let mut probes = 0usize;
+    let mut over = 0usize;
+    let mut stop: Option<String> = None;
+    let apply = |spec: RequestSpec| match a {
+        Some(s) => s.apply(spec),
+        None => spec,
+    };
+    'requests: for r in requests.iter().filter(|r| r.method == HttpMethod::GET) {
+        let base = split_query(RequestSpec::from_saved(r).with_vars(env_vars));
+        if base.params.is_empty() || !crate::http_tests::unresolved_vars(&base.url).is_empty() {
+            continue;
+        }
+        let base = apply(base);
+        if let Err(e) = pacer.acquire(cancel) {
+            stop = Some(e);
+            break;
+        }
+        let rb = send(base.clone());
+        pacer.record(&rb);
+        let fb = super::api::response_facts(&rb);
+        let bjson = json_of(&rb);
+        drop(rb);
+        for i in 0..base.params.len() {
+            let (param, original) = base.params[i].clone();
+            for (label, payload) in INJECTION_PAYLOADS {
+                if probes >= MAX_INJECTION {
+                    over += 1;
+                    continue;
+                }
+                if let Err(e) = pacer.acquire(cancel) {
+                    stop = Some(e);
+                    break 'requests;
+                }
+                probes += 1;
+                let mut spec = base.clone();
+                spec.params[i].1 = payload.to_string();
+                let rp = send(spec);
+                pacer.record(&rp);
+                let fp = super::api::response_facts(&rp);
+                let pjson = json_of(&rp);
+                drop(rp);
+                let new_sig = fp
+                    .error_signature
+                    .clone()
+                    .filter(|_| fb.error_signature.is_none());
+                let signal = if let Some(sig) = new_sig {
+                    Some(sig)
+                } else if label == "template" && evaluated(&bjson, &pjson, &original) {
+                    Some("evaluated template".to_string())
+                } else if fp.status >= 500 && fb.status < 500 {
+                    Some("server error".to_string())
+                } else if label == "markup" && fp.marker_reflected {
+                    Some("reflected markup".to_string())
+                } else {
+                    None
+                };
+                if let Some(signal) = signal {
+                    facts.push(InjectionFact {
+                        target: target_of(r),
+                        param: param.clone(),
+                        payload: label.to_string(),
+                        baseline_status: fb.status,
+                        status: fp.status,
+                        signal,
+                    });
+                }
+            }
+        }
+    }
+    if let Some(e) = stop {
+        skipped.push(skip("API-ACT-004", "query parameters", e));
+    }
+    if over > 0 {
+        skipped.push(skip(
+            "API-ACT-004",
+            "query parameters",
+            format!("{over} probe(s) were not sent (limit of {MAX_INJECTION} per run)"),
+        ));
+    }
+    (facts, skipped)
+}
+
+fn injection_severity(signal: &str) -> Severity {
+    match signal {
+        "sql error" | "stack trace" | "evaluated template" => Severity::High,
+        _ => Severity::Medium,
+    }
+}
+
 /// Aturan atas fakta Active API.
 pub fn check_active(facts: &ActiveFacts) -> (Vec<Finding>, Vec<Skipped>) {
     let mut out = Vec::new();
@@ -751,6 +932,32 @@ pub fn check_active(facts: &ActiveFacts) -> (Vec<Finding>, Vec<Skipped>) {
             format!(
                 "{} requests in {} ms: no HTTP 429 and no Retry-After or RateLimit header",
                 f.sent, f.elapsed_ms
+            ),
+        ));
+    }
+    // Satu temuan per (request, parameter): sinyal terkuat.
+    let mut best: Vec<&InjectionFact> = Vec::new();
+    for f in &facts.injection {
+        match best
+            .iter_mut()
+            .find(|b| b.target == f.target && b.param == f.param)
+        {
+            Some(b) => {
+                if injection_severity(&f.signal) > injection_severity(&b.signal) {
+                    *b = f;
+                }
+            }
+            None => best.push(f),
+        }
+    }
+    for f in best {
+        out.push(finding(
+            "API-ACT-004",
+            injection_severity(&f.signal),
+            format!("{} (parameter {})", f.target, f.param),
+            format!(
+                "parameter {} with payload '{}': HTTP {} (baseline {}), {}",
+                f.param, f.payload, f.status, f.baseline_status, f.signal
             ),
         ));
     }
@@ -1150,6 +1357,122 @@ mod tests {
             }
             ok("{}")
         });
+    }
+
+    fn search_request() -> SavedRequest {
+        SavedRequest {
+            id: "q1".into(),
+            method: HttpMethod::GET,
+            url: "https://api.test/search?q=shoes".into(),
+            ..Default::default()
+        }
+    }
+
+    fn param_q(spec: &RequestSpec) -> String {
+        spec.params
+            .iter()
+            .find(|(k, _)| k == "q")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    }
+
+    fn inject(
+        requests: &[SavedRequest],
+        send: &dyn Fn(RequestSpec) -> HttpClientResponse,
+    ) -> (Vec<InjectionFact>, Vec<Finding>) {
+        let mut pacer = Pacer::new(ACTIVE_BUDGET, 1000);
+        let (facts, _) = probe_injection(
+            requests,
+            &env_vars(),
+            None,
+            send,
+            &mut pacer,
+            &AtomicBool::new(false),
+        );
+        let (f, _) = check_active(&ActiveFacts {
+            injection: facts.clone(),
+            ..Default::default()
+        });
+        (facts, f)
+    }
+
+    #[test]
+    fn quote_causing_sql_error_is_high() {
+        let send = |spec: RequestSpec| {
+            if param_q(&spec).contains('\'') {
+                HttpClientResponse {
+                    status: 500,
+                    body: "You have an error in your SQL syntax near 'shoes".into(),
+                    ..Default::default()
+                }
+            } else {
+                ok(r#"{"items":[]}"#)
+            }
+        };
+        let (facts, f) = inject(&[search_request()], &send);
+        assert!(
+            facts
+                .iter()
+                .any(|x| x.payload == "quote" && x.signal == "sql error")
+        );
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].severity, Severity::High);
+        assert!(f[0].evidence.contains("sql error"), "{}", f[0].evidence);
+        assert!(f[0].evidence.starts_with("parameter q with payload '"));
+    }
+
+    #[test]
+    fn reflected_markup_only_in_html() {
+        let echo = |html: bool| {
+            move |spec: RequestSpec| HttpClientResponse {
+                status: 200,
+                body: format!("<p>{}</p>", param_q(&spec)),
+                headers: vec![(
+                    "content-type".into(),
+                    if html {
+                        "text/html"
+                    } else {
+                        "application/json"
+                    }
+                    .into(),
+                )],
+                ..Default::default()
+            }
+        };
+        let (facts, f) = inject(&[search_request()], &echo(true));
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].signal, "reflected markup");
+        assert_eq!(f[0].severity, Severity::Medium);
+        let (facts, _) = inject(&[search_request()], &echo(false));
+        assert!(facts.is_empty());
+    }
+
+    #[test]
+    fn no_signal_no_finding() {
+        let (facts, f) = inject(&[search_request()], &|_| ok(r#"{"items":[]}"#));
+        assert!(facts.is_empty() && f.is_empty());
+    }
+
+    #[test]
+    fn only_get_requests_with_query_are_probed() {
+        let mut post = search_request();
+        post.method = HttpMethod::POST;
+        let no_query = SavedRequest {
+            id: "n".into(),
+            method: HttpMethod::GET,
+            url: "https://api.test/items".into(),
+            ..Default::default()
+        };
+        let sent = RefCell::new(0usize);
+        let send = |_spec: RequestSpec| {
+            *sent.borrow_mut() += 1;
+            ok("{}")
+        };
+        inject(&[post, no_query], &send);
+        assert_eq!(*sent.borrow(), 0);
+        inject(&[search_request()], &send);
+        // Baseline + lima payload.
+        assert_eq!(*sent.borrow(), 1 + INJECTION_PAYLOADS.len());
     }
 
     #[test]

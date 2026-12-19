@@ -29,6 +29,9 @@ pub struct ResponseFacts {
     pub error_signature: Option<String>,
     /// Kegagalan transport.
     pub error: Option<String>,
+    /// Penanda probe injeksi markup muncul tanpa di-escape di body `text/html`.
+    #[serde(default)]
+    pub marker_reflected: bool,
 }
 
 impl ResponseFacts {
@@ -182,7 +185,7 @@ fn body_prefix(body: &str) -> &str {
     &body[..end]
 }
 
-fn error_signature(body: &str) -> Option<String> {
+pub(crate) fn error_signature(body: &str) -> Option<String> {
     let b = body_prefix(body);
     let lower = b.to_ascii_lowercase();
     const STACK: &[&str] = &[
@@ -256,8 +259,14 @@ pub fn response_facts(resp: &HttpClientResponse) -> ResponseFacts {
         json_keys: keys.into_iter().collect(),
         error_signature: error_signature(&resp.body),
         error: resp.error.as_deref().map(redact_error),
+        marker_reflected: lowered.iter().any(|(k, v)| {
+            k == "content-type" && v.trim().to_ascii_lowercase().starts_with("text/html")
+        }) && body_prefix(&resp.body).contains(INJECTION_MARKER),
     }
 }
+
+/// Penanda markup probe injeksi (Active API); tidak pernah dieksekusi.
+pub const INJECTION_MARKER: &str = "<tabular-probe-7x>";
 
 /// Nama variabel `{{x}}` yang masih tersisa di teks.
 fn placeholders(text: &str, out: &mut BTreeSet<String>) {
