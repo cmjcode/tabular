@@ -4,6 +4,7 @@
 
 pub mod buffer;
 pub mod parse;
+pub mod source;
 
 /// Folder sementara untuk tes; dihapus saat di-drop.
 #[cfg(test)]
