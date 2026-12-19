@@ -104,6 +104,8 @@ const MENUS: &[(&str, &[Entry])] = &[
     ("Database", &[
         Item("New Connection…", "Database: New Connection", None),
         Item("Import Connections from DBeaver…", "Database: Import from DBeaver", None),
+        Item("Import Connections from DataGrip…", "Database: Import from DataGrip", None),
+        Item("Import Connections from TablePlus…", "Database: Import from TablePlus", None),
         Item("Add Sample Database", "Database: Add Sample Database", None),
         Item("Edit Connection…", "Database: Edit Connection", None),
         Item("Refresh Connection", "Database: Refresh Connection", None),
@@ -308,6 +310,14 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Database: Import from DBeaver",
         "Add connections from DBeaver's data-sources.json (passwords are not imported)",
+    ),
+    (
+        "Database: Import from DataGrip",
+        "Add connections from DataGrip's dataSources.xml (passwords are not imported)",
+    ),
+    (
+        "Database: Import from TablePlus",
+        "Add connections from TablePlus's Connections.plist (passwords are not imported)",
     ),
     (
         "Database: New Connection",
@@ -1138,7 +1148,15 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         }
         "Database: Import from DBeaver" => {
             #[cfg(not(target_os = "ios"))]
-            t.import_dbeaver_connections();
+            t.import_connections(super::connection_mgr::ImportSource::DBeaver);
+        }
+        "Database: Import from DataGrip" => {
+            #[cfg(not(target_os = "ios"))]
+            t.import_connections(super::connection_mgr::ImportSource::DataGrip);
+        }
+        "Database: Import from TablePlus" => {
+            #[cfg(not(target_os = "ios"))]
+            t.import_connections(super::connection_mgr::ImportSource::TablePlus);
         }
         "Database: New MongoDB Query" => new_mongo_query(t),
         "Editor: Toggle Fold" => {
@@ -1994,6 +2012,8 @@ mod tests {
         "Git: Interactive Rebase…",
         "Project: Environments Matrix",
         "Database: Generate Test Data",
+        "Database: Import from DataGrip",
+        "Database: Import from TablePlus",
     ];
 
     #[test]

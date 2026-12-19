@@ -1132,21 +1132,180 @@ impl super::Tabular {
     }
 }
 
-/// Folder sidebar untuk koneksi hasil impor DBeaver.
-#[cfg(not(target_os = "ios"))]
-const DBEAVER_IMPORT_FOLDER: &str = "Imported from DBeaver";
+/// Aplikasi asal impor koneksi.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportSource {
+    DBeaver,
+    DataGrip,
+    TablePlus,
+}
+
+impl ImportSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DBeaver => "DBeaver",
+            Self::DataGrip => "DataGrip",
+            Self::TablePlus => "TablePlus",
+        }
+    }
+
+    /// Folder sidebar untuk koneksi hasil impor.
+    pub fn folder(self) -> &'static str {
+        match self {
+            Self::DBeaver => "Imported from DBeaver",
+            Self::DataGrip => "Imported from DataGrip",
+            Self::TablePlus => "Imported from TablePlus",
+        }
+    }
+
+    /// Lokasi file default di platform ini (DataGrip per project: tidak ada).
+    pub fn default_path(self) -> Option<std::path::PathBuf> {
+        match self {
+            Self::DBeaver => crate::connection_import::dbeaver_default_path(),
+            Self::DataGrip => None,
+            Self::TablePlus => crate::connection_import::tableplus::tableplus_default_path(),
+        }
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    fn dialog(self) -> (&'static str, &'static str, &'static [&'static str]) {
+        match self {
+            Self::DBeaver => (
+                "Select DBeaver data-sources.json",
+                "DBeaver data sources",
+                &["json"],
+            ),
+            Self::DataGrip => (
+                "Select DataGrip dataSources.xml (in .idea or the IDE options folder)",
+                "DataGrip data sources",
+                &["xml"],
+            ),
+            Self::TablePlus => (
+                "Select TablePlus Connections.plist",
+                "TablePlus connections",
+                &["plist"],
+            ),
+        }
+    }
+
+    /// Baca dan parse file sumber (dipanggil di thread latar).
+    pub fn load(
+        self,
+        path: &std::path::Path,
+    ) -> Result<crate::connection_import::ImportReport, String> {
+        match self {
+            Self::DBeaver => std::fs::read_to_string(path)
+                .map_err(|e| e.to_string())
+                .and_then(|text| crate::connection_import::parse_dbeaver(&text)),
+            Self::DataGrip => crate::connection_import::datagrip::load_datagrip_file(path),
+            Self::TablePlus => crate::connection_import::tableplus::load_tableplus(path),
+        }
+    }
+
+    /// Folder untuk satu koneksi: folder sumber + grup asal sebagai sub-folder.
+    fn folder_for(self, group: Option<&str>) -> String {
+        match group
+            .map(|g| g.trim().trim_matches('/'))
+            .filter(|g| !g.is_empty())
+        {
+            Some(g) => format!("{}/{g}", self.folder()),
+            None => self.folder().to_string(),
+        }
+    }
+}
+
+/// Ringkasan satu impor.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ImportSummary {
+    pub added: usize,
+    pub skipped_existing: usize,
+    /// `(nama, alasan)` dari parser (driver tidak didukung, dsb.).
+    pub skipped_other: Vec<(String, String)>,
+    /// `(nama, alasan)` koneksi yang gagal disimpan.
+    pub failed: Vec<(String, String)>,
+}
+
+impl ImportSummary {
+    /// Teks toast ringkasan.
+    pub fn text(&self) -> String {
+        let mut parts = vec![format!("Imported {} connection(s)", self.added)];
+        if self.skipped_existing > 0 {
+            parts.push(format!(
+                "Skipped (already exists): {}",
+                self.skipped_existing
+            ));
+        }
+        if !self.skipped_other.is_empty() {
+            let names: Vec<String> = self
+                .skipped_other
+                .iter()
+                .take(3)
+                .map(|(n, why)| format!("{n} ({why})"))
+                .collect();
+            parts.push(format!(
+                "{} skipped: {}{}",
+                self.skipped_other.len(),
+                names.join(", "),
+                if self.skipped_other.len() > 3 {
+                    ", …"
+                } else {
+                    ""
+                }
+            ));
+        }
+        if !self.failed.is_empty() {
+            parts.push(format!("{} could not be saved", self.failed.len()));
+        }
+        parts.join(" • ")
+    }
+}
+
+/// Indeks koneksi impor yang akan ditambahkan (urutan file) dan jumlah
+/// yang sudah ada. Duplikat di dalam file yang sama juga dihitung sudah ada.
+pub(crate) fn plan_import(
+    existing: &[models::structs::ConnectionConfig],
+    report: &crate::connection_import::ImportReport,
+) -> (Vec<usize>, usize) {
+    let mut seen: Vec<models::structs::ConnectionConfig> = Vec::new();
+    let mut add = Vec::new();
+    let mut dupes = 0usize;
+    for (i, c) in report.connections.iter().enumerate() {
+        let in_existing = existing.iter().any(|e| same_target(e, &c.dsn));
+        let in_file = seen.iter().any(|e| same_target(e, &c.dsn));
+        if in_existing || in_file {
+            dupes += 1;
+            continue;
+        }
+        seen.push(c.dsn.to_connection_config(Some(&c.name)));
+        add.push(i);
+    }
+    (add, dupes)
+}
+
+/// Seperti `deeplink::find_matching_connection` untuk config tanpa id
+/// (koneksi tersimpan tanpa id pun tetap dianggap sama).
+fn same_target(c: &models::structs::ConnectionConfig, dsn: &crate::deeplink::ParsedDsn) -> bool {
+    let mut probe = c.clone();
+    probe.id = Some(0);
+    crate::deeplink::find_matching_connection(std::slice::from_ref(&probe), dsn).is_some()
+}
 
 impl super::Tabular {
-    /// "Database > Import Connections from DBeaver…": pilih `data-sources.json`,
-    /// lalu simpan koneksi yang belum ada. Koneksi yang sama (host, port,
-    /// database, user) dipakai ulang, tidak diduplikasi. Password tidak diimpor.
+    /// "Database > Import Connections from …": pilih file, baca dan parse di
+    /// thread latar, lalu simpan koneksi yang belum ada. Koneksi yang sama
+    /// (host, port, database, user) dipakai ulang. Password tidak diimpor.
     #[cfg(not(target_os = "ios"))]
-    pub(crate) fn import_dbeaver_connections(&mut self) {
-        let default = crate::connection_import::dbeaver_default_path();
+    pub(crate) fn import_connections(&mut self, source: ImportSource) {
+        // Tes perintah menjalankan handler di Tabular baru: jangan buka dialog.
+        if cfg!(test) {
+            return;
+        }
+        let (title, filter, exts) = source.dialog();
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Select DBeaver data-sources.json")
-            .add_filter("DBeaver data sources", &["json"]);
-        if let Some(dir) = default
+            .set_title(title)
+            .add_filter(filter, exts);
+        if let Some(dir) = source
+            .default_path()
             .as_ref()
             .and_then(|p| p.parent())
             .filter(|d| d.exists())
@@ -1156,90 +1315,180 @@ impl super::Tabular {
         let Some(path) = dialog.pick_file() else {
             return;
         };
-        let report = match std::fs::read_to_string(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|text| crate::connection_import::parse_dbeaver(&text))
-        {
-            Ok(r) => r,
-            Err(e) => {
-                self.toasts
-                    .error(format!("Could not import {}: {e}", path.display()));
-                return;
-            }
-        };
+        let shown = path.display().to_string();
+        self.spawn_then(
+            async move {
+                tokio::task::spawn_blocking(move || source.load(&path))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r)
+            },
+            move |t: &mut super::Tabular, res| match res {
+                Ok(report) => {
+                    let summary = t.apply_import(report, source);
+                    t.show_import_summary(&summary);
+                }
+                Err(e) => t.toasts.error(format!("Could not import {shown}: {e}")),
+            },
+        );
+    }
 
-        let mut imported = 0usize;
-        let mut existing = 0usize;
-        let mut failed = 0usize;
-        let mut folder_ready = false;
-        for c in &report.connections {
-            if crate::deeplink::find_matching_connection(&self.connections, &c.dsn).is_some() {
-                existing += 1;
-                continue;
-            }
-            if !folder_ready {
-                folder_ready =
-                    crate::sidebar_database::save_connection_folder(self, DBEAVER_IMPORT_FOLDER);
+    /// Simpan koneksi hasil parse. Koneksi yang gagal disimpan masuk
+    /// `failed`; sisanya tetap diproses.
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn apply_import(
+        &mut self,
+        report: crate::connection_import::ImportReport,
+        source: ImportSource,
+    ) -> ImportSummary {
+        let (add, dupes) = plan_import(&self.connections, &report);
+        let mut summary = ImportSummary {
+            skipped_existing: dupes,
+            skipped_other: report.skipped.clone(),
+            ..Default::default()
+        };
+        let mut folders_ready: Vec<String> = Vec::new();
+        for i in add {
+            let c = &report.connections[i];
+            let folder = source.folder_for(c.folder.as_deref());
+            if !folders_ready.contains(&folder) {
+                // Folder induk juga dicatat agar pohon sidebar lengkap.
+                crate::sidebar_database::save_connection_folder(self, source.folder());
+                crate::sidebar_database::save_connection_folder(self, &folder);
+                folders_ready.push(folder.clone());
             }
             let mut cfg = c.dsn.to_connection_config(Some(&c.name));
             if cfg.connection_type == crate::models::enums::DatabaseType::SQLite {
                 // Form SQLite menyimpan path di host dan database sekaligus.
                 cfg.host = cfg.database.clone();
             }
-            cfg.folder = Some(DBEAVER_IMPORT_FOLDER.to_string());
+            cfg.password.clear();
+            cfg.folder = Some(folder);
             if let Some(ssh) = &c.ssh {
                 cfg.ssh_enabled = true;
                 cfg.ssh_host = ssh.host.clone();
                 cfg.ssh_port = ssh.port.clone();
                 cfg.ssh_username = ssh.username.clone();
+                if !ssh.key_path.is_empty() {
+                    cfg.ssh_auth_method = crate::models::enums::SshAuthMethod::Key;
+                    cfg.ssh_private_key = ssh.key_path.clone();
+                }
             }
             if crate::sidebar_database::save_connection_to_database(self, &cfg) {
-                imported += 1;
-                // Daftar diperbarui per koneksi agar duplikat di file yang sama
-                // juga terdeteksi.
-                crate::sidebar_database::load_connections(self);
+                summary.added += 1;
             } else {
-                failed += 1;
+                summary
+                    .failed
+                    .push((c.name.clone(), "could not be saved".to_string()));
             }
         }
-        if imported > 0 {
+        if summary.added > 0 {
+            crate::sidebar_database::load_connections(self);
             crate::sidebar_database::refresh_connections_tree(self);
         }
+        log::info!(
+            "[IMPORT] {}: {} added, {} existing, {} skipped, {} failed",
+            source.label(),
+            summary.added,
+            summary.skipped_existing,
+            summary.skipped_other.len(),
+            summary.failed.len()
+        );
+        summary
+    }
 
-        let mut parts = vec![format!("Imported {imported} connection(s)")];
-        if existing > 0 {
-            parts.push(format!("{existing} already existed"));
-        }
-        if !report.skipped.is_empty() {
-            let names: Vec<String> = report
-                .skipped
-                .iter()
-                .take(3)
-                .map(|(n, why)| format!("{n} ({why})"))
-                .collect();
-            parts.push(format!(
-                "{} skipped: {}{}",
-                report.skipped.len(),
-                names.join(", "),
-                if report.skipped.len() > 3 {
-                    ", …"
-                } else {
-                    ""
-                }
-            ));
-        }
-        if failed > 0 {
-            parts.push(format!("{failed} could not be saved"));
-        }
-        let summary = parts.join(" • ");
-        if failed > 0 {
-            self.toasts.error(summary);
+    #[cfg(not(target_os = "ios"))]
+    fn show_import_summary(&mut self, summary: &ImportSummary) {
+        let text = summary.text();
+        if summary.failed.is_empty() {
+            self.toasts.success(text);
         } else {
-            self.toasts.success(summary);
+            self.toasts.error(text);
         }
-        if imported > 0 {
+        if summary.added > 0 {
             self.toasts
-                .info("Passwords were not imported. Edit each connection to add its password.");
+                .info("Passwords were not imported; enter them when you first connect.");
         }
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+    use crate::connection_import::{ImportReport, ImportedConnection};
+    use crate::deeplink::parse_dsn;
+
+    fn imported(name: &str, url: &str) -> ImportedConnection {
+        ImportedConnection {
+            name: name.to_string(),
+            folder: None,
+            dsn: parse_dsn(url).expect("dsn"),
+            ssh: None,
+        }
+    }
+
+    #[test]
+    fn datagrip_import_skips_existing() {
+        let report = crate::connection_import::datagrip::parse_datagrip(
+            r#"<project><component name="DataSourceManagerImpl">
+              <data-source name="shop" uuid="1"><driver-ref>postgresql</driver-ref>
+                <jdbc-url>jdbc:postgresql://db.internal:5432/shop</jdbc-url><user-name>app</user-name></data-source>
+              <data-source name="crm" uuid="2"><driver-ref>mysql</driver-ref>
+                <jdbc-url>jdbc:mysql://db.internal:3306/crm</jdbc-url></data-source>
+            </component></project>"#,
+            None,
+            None,
+        )
+        .expect("parse");
+        let mut existing = parse_dsn("postgres://app@db.internal:5432/shop")
+            .expect("dsn")
+            .to_connection_config(Some("Shop"));
+        existing.id = Some(7);
+        let (add, dupes) = plan_import(&[existing], &report);
+        assert_eq!(dupes, 1);
+        assert_eq!(add.len(), 1);
+        assert_eq!(report.connections[add[0]].name, "crm");
+    }
+
+    #[test]
+    fn plan_import_keeps_order() {
+        let report = ImportReport {
+            connections: vec![
+                imported("b", "postgres://h:5432/b"),
+                imported("a", "postgres://h:5432/a"),
+                imported("b again", "postgres://h:5432/b"),
+                imported("c", "mysql://h:3306/c"),
+            ],
+            skipped: Vec::new(),
+        };
+        let (add, dupes) = plan_import(&[], &report);
+        assert_eq!(add, vec![0, 1, 3]);
+        assert_eq!(dupes, 1);
+    }
+
+    #[test]
+    fn folder_for_groups() {
+        assert_eq!(
+            ImportSource::DataGrip.folder_for(None),
+            "Imported from DataGrip"
+        );
+        assert_eq!(
+            ImportSource::TablePlus.folder_for(Some("/Prod/")),
+            "Imported from TablePlus/Prod"
+        );
+    }
+
+    #[test]
+    fn summary_text_counts() {
+        let s = ImportSummary {
+            added: 2,
+            skipped_existing: 1,
+            skipped_other: vec![("x".into(), "Unsupported driver y".into())],
+            failed: Vec::new(),
+        };
+        assert_eq!(
+            s.text(),
+            "Imported 2 connection(s) • Skipped (already exists): 1 • 1 skipped: x (Unsupported driver y)"
+        );
     }
 }
