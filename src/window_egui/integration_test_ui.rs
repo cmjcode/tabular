@@ -107,6 +107,11 @@ pub struct IntegrationTestTabState {
     /// Pratinjau data set terakhir (dibaca di job latar).
     pub(crate) data_preview: Option<extras::DataPreview>,
     pub(crate) data_loading: bool,
+    /// Jendela kontrak OpenAPI terbuka.
+    pub(crate) contract_window: bool,
+    /// Hasil validasi kontrak terakhir ("12 operations (OpenAPI 3.0)" atau galat).
+    pub(crate) contract_info: Option<Result<String, String>>,
+    pub(crate) contract_loading: bool,
 }
 
 impl IntegrationTestTabState {
@@ -221,6 +226,18 @@ pub(crate) fn open_data_window(t: &mut Tabular) -> Result<(), String> {
         .and_then(|tab| tab.integration_test_state.as_mut())
         .ok_or_else(|| "Open an integration test suite first".to_string())?;
     st.data_window = true;
+    Ok(())
+}
+
+/// Perintah "Tests: Set OpenAPI Contract": buka jendela kontrak suite di panel fokus.
+pub(crate) fn open_contract_window(t: &mut Tabular) -> Result<(), String> {
+    let idx = super::split_view::focused_tab_index(t);
+    let st = t
+        .query_tabs
+        .get_mut(idx)
+        .and_then(|tab| tab.integration_test_state.as_mut())
+        .ok_or_else(|| "Open an integration test suite first".to_string())?;
+    st.contract_window = true;
     Ok(())
 }
 
@@ -349,6 +366,8 @@ struct Live {
     flow_outcomes: Vec<(String, quick::FlowOutcome)>,
     project_shared: bool,
     project_read_only: bool,
+    /// Cakupan kontrak run terakhir (dihitung di job latar saat run selesai).
+    contract: Option<crate::http_test_contract::ContractCoverage>,
 }
 
 impl Default for Live {
@@ -383,6 +402,7 @@ impl Default for Live {
             flow_outcomes: Vec::new(),
             project_shared: false,
             project_read_only: false,
+            contract: None,
         }
     }
 }
@@ -484,6 +504,11 @@ fn snapshot(t: &mut Tabular, st: &IntegrationTestTabState, need_catalog: bool) -
             live.flow_outcomes = quick::flow_outcomes(&chosen, run);
         }
     }
+    if st.view == View::Results
+        && let Some(run) = &st.last_run
+    {
+        live.contract = jobs::contract_coverage(t, &st.suite.id, &run.run_id);
+    }
     live
 }
 
@@ -520,6 +545,8 @@ enum Act {
     QuickFindEndpoints,
     /// Aksi jendela data set (dialog file, pratinjau, hapus).
     Data(extras::DataAction),
+    /// Aksi jendela kontrak OpenAPI (dialog file, validasi, hapus).
+    Contract(extras::ContractAction),
 }
 
 // ─── Render ─────────────────────────────────────────────────────────────────
@@ -592,6 +619,9 @@ pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     variables_window(ui.ctx(), &mut st, &live);
     if let Some(a) = extras::data_set_window(ui.ctx(), &mut st) {
         acts.push(Act::Data(a));
+    }
+    if let Some(a) = extras::contract_window(ui.ctx(), &mut st) {
+        acts.push(Act::Contract(a));
     }
     confirm_delete_modal(ui.ctx(), &mut st, &mut acts);
     picker_window(ui.ctx(), &mut st, &live);
@@ -1858,6 +1888,14 @@ fn more_menu(ui: &mut egui::Ui, st: &mut IntegrationTestTabState, acts: &mut Vec
             .clicked()
         {
             st.data_window = true;
+            ui.close();
+        }
+        if ui
+            .button(format!("{} OpenAPI contract…", ic::ICON_POLICY.codepoint))
+            .on_hover_text("Check every response against an OpenAPI or Swagger document")
+            .clicked()
+        {
+            st.contract_window = true;
             ui.close();
         }
         ui.horizontal(|ui| {
@@ -4433,6 +4471,10 @@ fn report_view(
                 .show(ui, |ui| {
                     report_summary(ui, &run, &s, acts);
                     ui.add_space(10.0);
+                    if let Some(cov) = &live.contract {
+                        extras::contract_coverage_card(ui, &st.suite.id, cov);
+                        ui.add_space(10.0);
+                    }
                     if !live.flow_outcomes.is_empty() {
                         flow_results(ui, st, live);
                         ui.add_space(10.0);
@@ -5491,6 +5533,76 @@ fn data_action(t: &mut Tabular, idx: usize, a: extras::DataAction) {
     }
 }
 
+/// Jalankan aksi jendela kontrak OpenAPI pada tab `idx`.
+fn contract_action(t: &mut Tabular, idx: usize, a: extras::ContractAction) {
+    let Some(st) = t
+        .query_tabs
+        .get_mut(idx)
+        .and_then(|tab| tab.integration_test_state.as_mut())
+    else {
+        return;
+    };
+    match a {
+        extras::ContractAction::Remove => {
+            st.suite.contract = None;
+            st.contract_info = None;
+            st.mark();
+        }
+        extras::ContractAction::PickFile => {
+            #[cfg(not(target_os = "ios"))]
+            {
+                let Some(path) = rfd::FileDialog::new()
+                    .add_filter("OpenAPI", &["json", "yaml", "yml"])
+                    .pick_file()
+                else {
+                    return;
+                };
+                let c = st.suite.contract.get_or_insert_with(Default::default);
+                c.spec_path = path.display().to_string();
+                st.mark();
+                start_contract_validate(t, idx);
+            }
+        }
+        extras::ContractAction::Validate => start_contract_validate(t, idx),
+    }
+}
+
+/// Muat spesifikasi di job latar; yang kembali ke UI hanya ringkasannya.
+fn start_contract_validate(t: &mut Tabular, idx: usize) {
+    let Some(tab) = t.query_tabs.get_mut(idx) else {
+        return;
+    };
+    let tab_id = tab.id;
+    let Some(st) = tab.integration_test_state.as_mut() else {
+        return;
+    };
+    let Some(contract) = st.suite.contract.clone() else {
+        return;
+    };
+    st.contract_loading = true;
+    t.spawn_then(
+        async move {
+            // Baca file di thread blocking, bukan di worker runtime.
+            tokio::task::spawn_blocking(move || {
+                extras::describe_spec(crate::http_test_contract::load_contract(&contract, None))
+            })
+            .await
+            .unwrap_or_else(|e| Err(format!("cannot read the contract: {e}")))
+        },
+        move |t, info| {
+            if let Some(st) = t
+                .query_tabs
+                .iter_mut()
+                .find(|q| q.id == tab_id)
+                .and_then(|q| q.integration_test_state.as_mut())
+            {
+                st.contract_loading = false;
+                st.contract_info = Some(info);
+            }
+        },
+    );
+}
+
 /// Baca data set di job latar; hanya pratinjau tersamar yang kembali ke UI.
 fn start_data_preview(t: &mut Tabular, idx: usize) {
     let Some(tab) = t.query_tabs.get_mut(idx) else {
@@ -5537,6 +5649,7 @@ fn apply(
 ) {
     match act {
         Act::Data(a) => data_action(t, idx, a),
+        Act::Contract(a) => contract_action(t, idx, a),
         Act::Run(groups, allow_production) => {
             // Simpan dulu agar run memakai definisi terbaru.
             if let Err(e) = http_tests::save_suite(suite) {

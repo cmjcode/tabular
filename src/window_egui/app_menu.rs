@@ -134,6 +134,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Migrations", "Project: Migrations", None),
         Item("Run Test Suite", "Tests: Run Suite", None),
         Item("Test Data Set…", "Tests: Data Set", None),
+        Item("OpenAPI Contract…", "Tests: Set OpenAPI Contract", None),
         Item("Set Up from Git Folder…", "Project: Set Up from Git Folder", None),
     ]),
     ("Diagram", &[
@@ -523,6 +524,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Tests: Data Set",
         "Run the active integration test suite once per row of a CSV or JSON file",
+    ),
+    (
+        "Tests: Set OpenAPI Contract",
+        "Check the responses of the active test suite against an OpenAPI document",
     ),
     (
         "View: Notifications",
@@ -1163,6 +1168,11 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                 t.toasts.error(e);
             }
         }
+        "Tests: Set OpenAPI Contract" => {
+            if let Err(e) = super::integration_test_ui::open_contract_window(t) {
+                t.toasts.error(e);
+            }
+        }
         "View: Toggle Auto-Hide Menu Bar" => {
             t.auto_hide_menu_bar = !t.auto_hide_menu_bar;
             t.prefs_dirty = true;
@@ -1372,6 +1382,7 @@ mod tests {
         "Diagram: Redo",
         "Project: Migrations",
         "Tests: Data Set",
+        "Tests: Set OpenAPI Contract",
         "Diagram: Select All Tables",
         "Diagram: Align Left",
         "Diagram: Align Center",

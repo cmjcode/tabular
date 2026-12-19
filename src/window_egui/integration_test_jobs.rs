@@ -201,6 +201,8 @@ pub struct IntegrationTestUi {
     pub login_results: HashMap<String, LoginCheckResult>,
     /// Job "baca repository dengan AI" per suite.
     pub repo_plans: HashMap<String, RepoPlanJob>,
+    /// Cakupan kontrak OpenAPI run terakhir per suite: (id run, cakupan).
+    contract_coverage: HashMap<String, (String, crate::http_test_contract::ContractCoverage)>,
     /// Cache indeks flow card diagram: (id project, waktu muat, kartu per request id).
     flow_card_cache: Option<(String, Instant, HashMap<String, FlowCard>)>,
 }
@@ -1494,6 +1496,51 @@ fn poll_db_checks(t: &mut Tabular) {
 }
 
 /// Simpan run, kabarkan hasilnya, dan tandai job selesai.
+/// Cakupan kontrak run `run_id` suite `suite_id`, bila sudah dihitung.
+pub fn contract_coverage(
+    t: &Tabular,
+    suite_id: &str,
+    run_id: &str,
+) -> Option<crate::http_test_contract::ContractCoverage> {
+    t.integration_tests
+        .contract_coverage
+        .get(suite_id)
+        .filter(|(id, _)| id == run_id)
+        .map(|(_, c)| c.clone())
+}
+
+/// Hitung cakupan kontrak di job latar (membaca file spesifikasi), bukan di render.
+fn start_contract_coverage(t: &mut Tabular, suite_id: &str, run: &TestRun) {
+    let Some(contract) = t
+        .integration_tests
+        .runs
+        .get(suite_id)
+        .and_then(|j| j.suite.contract.clone())
+    else {
+        return;
+    };
+    let suite_id = suite_id.to_string();
+    let run_id = run.run_id.clone();
+    let results = run.results.clone();
+    t.spawn_then(
+        async move {
+            tokio::task::spawn_blocking(move || {
+                crate::http_test_contract::coverage_for(Some(&contract), None, &results)
+            })
+            .await
+            .ok()
+            .flatten()
+        },
+        move |t, cov| {
+            if let Some(cov) = cov {
+                t.integration_tests
+                    .contract_coverage
+                    .insert(suite_id, (run_id, cov));
+            }
+        },
+    );
+}
+
 fn finalize(t: &mut Tabular, suite_id: &str, run: TestRun) {
     use crate::http_test_report::Verdict;
     if let Err(e) = http_tests::save_run(&run) {
@@ -1510,6 +1557,7 @@ fn finalize(t: &mut Tabular, suite_id: &str, run: TestRun) {
         t.integration_tests.runs_rev += 1;
         return;
     }
+    start_contract_coverage(t, suite_id, &run);
     let stats = crate::http_test_report::compute(&run);
     let mut msg = format!(
         "{}: {}. {} passed, {} failed, {} blocked.",

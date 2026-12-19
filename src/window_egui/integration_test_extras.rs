@@ -1,5 +1,5 @@
-//! Bagian editor Integration Tests untuk kondisi skip, retry, dan data set
-//! (ADR 0012: UI baru di modul terpisah).
+//! Bagian editor Integration Tests untuk kondisi skip, retry, data set, dan
+//! kontrak OpenAPI (ADR 0012: UI baru di modul terpisah).
 
 use std::collections::BTreeMap;
 
@@ -495,6 +495,207 @@ fn preview_table(ui: &mut egui::Ui, p: &DataPreview) {
     }
 }
 
+/// Aksi dari jendela kontrak OpenAPI; dijalankan di luar render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContractAction {
+    PickFile,
+    Remove,
+    Validate,
+}
+
+/// Ringkasan validasi spesifikasi: "12 operations (OpenAPI 3.0)" atau pesan galat.
+pub(crate) fn describe_spec(
+    spec: Result<crate::openapi_spec::OpenApiSpec, String>,
+) -> Result<String, String> {
+    spec.map(|s| {
+        format!(
+            "{} operation{} ({})",
+            s.operations.len(),
+            if s.operations.len() == 1 { "" } else { "s" },
+            s.dialect.label()
+        )
+    })
+}
+
+/// Jendela kontrak OpenAPI suite. Mengembalikan aksi yang perlu I/O.
+pub(crate) fn contract_window(
+    ctx: &egui::Context,
+    st: &mut IntegrationTestTabState,
+) -> Option<ContractAction> {
+    if !st.contract_window {
+        return None;
+    }
+    let mut open = true;
+    // Validasi pertama otomatis saat jendela dibuka (dibaca di job latar).
+    let mut action =
+        (st.suite.contract.is_some() && st.contract_info.is_none() && !st.contract_loading)
+            .then_some(ContractAction::Validate);
+    let mut changed = false;
+    egui::Window::new(format!("{} OpenAPI contract", ic::ICON_POLICY.codepoint))
+        .id(egui::Id::new(("it_contract_window", st.suite_id().to_string())))
+        .open(&mut open)
+        .resizable(true)
+        .default_width(480.0)
+        .default_pos(ctx.content_rect().center() - egui::vec2(240.0, 120.0))
+        .collapsible(false)
+        .show(ctx, |ui| {
+            ui.label(
+                egui::RichText::new(
+                    "Check every response against an OpenAPI 3.x or Swagger 2.0 document: the status must be documented and the body must match its schema.",
+                )
+                .size(tokens::TEXT_SMALL)
+                .color(style::tone_color(ui.ctx(), style::Tone::Muted)),
+            );
+            ui.add_space(tokens::SPACE_SM);
+            match st.suite.contract.as_mut() {
+                None => {
+                    ui.label("This suite has no contract.");
+                }
+                Some(c) => {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("File").strong());
+                        ui.label(
+                            egui::RichText::new(&c.spec_path).family(egui::FontFamily::Monospace),
+                        );
+                    });
+                    changed |= ui
+                        .checkbox(&mut c.enforce, "Fail the step when the response breaks the contract")
+                        .on_hover_text("When off, contract problems are reported as warnings only")
+                        .changed();
+                }
+            }
+            ui.add_space(tokens::SPACE_SM);
+            ui.horizontal(|ui| {
+                #[cfg(not(target_os = "ios"))]
+                if ui
+                    .button(format!("{} Choose file…", ic::ICON_FOLDER_OPEN.codepoint))
+                    .on_hover_text("An OpenAPI or Swagger document in JSON or YAML")
+                    .clicked()
+                {
+                    action = Some(ContractAction::PickFile);
+                }
+                if st.suite.contract.is_some() {
+                    if ui
+                        .button(format!("{} Validate", ic::ICON_REFRESH.codepoint))
+                        .clicked()
+                    {
+                        action = Some(ContractAction::Validate);
+                    }
+                    if ui
+                        .button(format!("{} Remove contract", ic::ICON_DELETE.codepoint))
+                        .clicked()
+                    {
+                        action = Some(ContractAction::Remove);
+                    }
+                }
+            });
+            if st.contract_loading {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Reading the contract…");
+                });
+            } else if let Some(info) = &st.contract_info {
+                ui.add_space(tokens::SPACE_SM);
+                let (text, tone) = match info {
+                    Ok(s) => (s.as_str(), style::Tone::Success),
+                    Err(e) => (e.as_str(), style::Tone::Danger),
+                };
+                ui.label(
+                    egui::RichText::new(text)
+                        .size(tokens::TEXT_SMALL)
+                        .color(style::tone_color(ui.ctx(), tone)),
+                );
+            }
+        });
+    if changed {
+        st.mark_dirty();
+    }
+    if !open {
+        st.contract_window = false;
+    }
+    action
+}
+
+/// Kartu cakupan kontrak di Results: empat hitungan, daftar operasi yang
+/// belum diuji, dan panggilan ke operasi yang tidak ada di kontrak.
+pub(crate) fn contract_coverage_card(
+    ui: &mut egui::Ui,
+    suite_id: &str,
+    cov: &crate::http_test_contract::ContractCoverage,
+) {
+    style::theme_card_frame(ui.ctx()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(ic::ICON_POLICY.codepoint).size(tokens::ICON_INLINE));
+            ui.label(egui::RichText::new("Contract coverage").strong());
+        });
+        ui.add_space(tokens::SPACE_XS);
+        ui.horizontal_wrapped(|ui| {
+            let muted = style::tone_color(ui.ctx(), style::Tone::Muted);
+            for (n, label, tone) in [
+                (cov.documented, "documented", None),
+                (cov.exercised.len(), "exercised", Some(style::Tone::Success)),
+                (cov.missing.len(), "not exercised", None),
+                (
+                    cov.undocumented.len(),
+                    "not in the contract",
+                    (!cov.undocumented.is_empty()).then_some(style::Tone::Warning),
+                ),
+            ] {
+                let color = tone
+                    .map(|t| style::tone_color(ui.ctx(), t))
+                    .unwrap_or(muted);
+                ui.label(egui::RichText::new(n.to_string()).strong().color(color));
+                ui.label(egui::RichText::new(label).color(muted));
+                ui.add_space(tokens::SPACE_MD);
+            }
+        });
+        if !cov.undocumented.is_empty() {
+            ui.add_space(tokens::SPACE_XS);
+            let warn = style::tone_color(ui.ctx(), style::Tone::Warning);
+            for op in cov.undocumented.iter().take(COVERAGE_LIST_MAX) {
+                // Ikon di label terpisah: font ikon tidak selalu ada di family Monospace.
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(ic::ICON_WARNING.codepoint)
+                            .size(tokens::TEXT_SMALL)
+                            .color(warn),
+                    );
+                    ui.label(
+                        egui::RichText::new(op)
+                            .family(egui::FontFamily::Monospace)
+                            .size(tokens::TEXT_SMALL)
+                            .color(warn),
+                    );
+                });
+            }
+        }
+        if !cov.missing.is_empty() {
+            egui::CollapsingHeader::new(format!("Not exercised ({})", cov.missing.len()))
+                .id_salt(("it_contract_missing", suite_id))
+                .default_open(false)
+                .show(ui, |ui| {
+                    for op in cov.missing.iter().take(COVERAGE_LIST_MAX) {
+                        ui.label(
+                            egui::RichText::new(op)
+                                .family(egui::FontFamily::Monospace)
+                                .size(tokens::TEXT_SMALL),
+                        );
+                    }
+                    if cov.missing.len() > COVERAGE_LIST_MAX {
+                        ui.label(format!(
+                            "…and {} more",
+                            cov.missing.len() - COVERAGE_LIST_MAX
+                        ));
+                    }
+                });
+        }
+    });
+}
+
+/// Batas baris daftar di kartu cakupan.
+const COVERAGE_LIST_MAX: usize = 100;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -517,6 +718,15 @@ mod tests {
         assert_eq!(p.sample[0][0], "u0@x");
         let e = build_preview(Err("bad".into()));
         assert_eq!(e.error.as_deref(), Some("bad"));
+    }
+
+    #[test]
+    fn spec_summary_names_count_and_dialect() {
+        let spec = crate::openapi_spec::parse(
+            r#"{"openapi":"3.0.3","paths":{"/a":{"get":{"responses":{"200":{"description":"ok"}}}}}}"#,
+        );
+        assert_eq!(describe_spec(spec).unwrap(), "1 operation (OpenAPI 3.0)");
+        assert!(describe_spec(Err("bad".into())).is_err());
     }
 
     #[test]
