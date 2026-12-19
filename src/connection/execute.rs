@@ -2562,8 +2562,6 @@ async fn execute_redis_query_job(
     options: &QueryExecutionOptions,
     pool: models::enums::DatabasePool,
 ) -> Result<QueryJobOutput, QueryExecutionError> {
-    use redis::AsyncCommands;
-
     let redis_manager = match pool {
         models::enums::DatabasePool::Redis(manager) => manager,
         _ => {
@@ -2604,282 +2602,142 @@ async fn execute_redis_query_job(
 
     debug!("[async] Executing Redis command: {}", command_line);
 
-    let parts: Vec<&str> = command_line.split_whitespace().collect();
-    if parts.is_empty() {
+    // Satu perintah per baris (aturan kutip `redis-cli`); baris dijalankan
+    // berurutan dan hasil baris terakhir yang ditampilkan.
+    let lines =
+        crate::redis_ops::parse_lines(command_line).map_err(QueryExecutionError::Message)?;
+    if lines.is_empty() {
         return Err(QueryExecutionError::Message(
             "Empty Redis command".to_string(),
         ));
     }
+    if let Some(reason) = lines
+        .iter()
+        .find_map(|argv| crate::redis_ops::refuse_blocking(argv))
+    {
+        return Err(QueryExecutionError::Message(reason.to_string()));
+    }
+    let total = lines.len();
+    let mut last = None;
+    for argv in &lines {
+        last = Some(run_redis_argv(&mut connection, argv, options.max_rows.max(1)).await?);
+    }
+    let mut output = last.expect("at least one Redis command");
+    if total > 1 {
+        output.affected_rows = Some(total as u64);
+    }
+    Ok(output)
+}
 
-    let command = parts[0].to_uppercase();
+/// Keluaran tabel Redis standar.
+fn redis_output(headers: Vec<String>, rows: Vec<Vec<String>>, truncated: bool) -> QueryJobOutput {
+    QueryJobOutput {
+        mongo_find: None,
+        stopped: false,
+        headers,
+        rows,
+        ast_debug_sql: None,
+        ast_headers: None,
+        column_metadata: None,
+        affected_rows: None,
+        truncated,
+    }
+}
+
+/// Balasan RESP2 berupa daftar datar `field, value, …` (HGETALL, CONFIG GET)
+/// ditampilkan sebagai pasangan.
+fn redis_pairs_table(value: &redis::Value) -> Option<(Vec<String>, Vec<Vec<String>>)> {
+    let redis::Value::Array(items) = value else {
+        return None;
+    };
+    if items.len() % 2 != 0 {
+        return None;
+    }
+    let pairs: Vec<(redis::Value, redis::Value)> = items
+        .chunks(2)
+        .map(|c| (c[0].clone(), c[1].clone()))
+        .collect();
+    Some(crate::redis_ops::value_to_table(&redis::Value::Map(pairs)))
+}
+
+/// Jalankan satu argv Redis. `KEYS` diganti `SCAN` bertahap dan `INFO`
+/// menjadi tabel properti; perintah lain dikirim apa adanya.
+async fn run_redis_argv(
+    connection: &mut redis::aio::ConnectionManager,
+    argv: &[String],
+    max_rows: usize,
+) -> Result<QueryJobOutput, QueryExecutionError> {
+    let command = argv[0].to_ascii_uppercase();
     match command.as_str() {
-        "GET" => {
-            if parts.len() != 2 {
-                return Err(QueryExecutionError::Message(
-                    "GET requires exactly one key".to_string(),
-                ));
-            }
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                connection.get::<&str, Option<String>>(parts[1]),
-            )
-            .await
-            {
-                Ok(Ok(Some(value))) => Ok(QueryJobOutput {
-                    mongo_find: None,
-                    stopped: false,
-                    headers: vec!["Key".to_string(), "Value".to_string()],
-                    rows: vec![vec![parts[1].to_string(), value]],
-                    ast_debug_sql: None,
-                    ast_headers: None,
-                    column_metadata: None,
-                    affected_rows: None,
-                    truncated: false,
-                }),
-                Ok(Ok(None)) => Ok(QueryJobOutput {
-                    mongo_find: None,
-                    stopped: false,
-                    headers: vec!["Key".to_string(), "Value".to_string()],
-                    rows: vec![vec![
-                        parts[1].to_string(),
-                        crate::models::structs::NULL_CELL.to_string(),
-                    ]],
-                    ast_debug_sql: None,
-                    ast_headers: None,
-                    column_metadata: None,
-                    affected_rows: None,
-                    truncated: false,
-                }),
-                Ok(Err(e)) => Err(redis_command_error("GET", e)),
-                Err(_) => Err(redis_command_timeout("GET")),
-            }
-        }
-        "KEYS" => {
-            if parts.len() != 2 {
-                return Err(QueryExecutionError::Message(
-                    "KEYS requires exactly one pattern".to_string(),
-                ));
-            }
+        "KEYS" if argv.len() == 2 => {
             // `KEYS pattern` memblokir server (single-thread) selama memindai
-            // seluruh keyspace dan mengembalikan semua key sekaligus. Hasil
-            // yang sama dikumpulkan lewat `SCAN` bertahap, dibatasi `max_rows`.
-            let max_keys = options.max_rows.max(1);
+            // seluruh keyspace. Hasil yang sama dikumpulkan lewat `SCAN`
+            // bertahap, dibatasi `max_rows`.
             match tokio::time::timeout(
                 REDIS_SCAN_TIMEOUT,
-                scan_redis_keys(&mut connection, parts[1], max_keys),
+                scan_redis_keys(connection, &argv[1], max_rows),
             )
             .await
             {
-                Ok(Ok((keys, truncated))) => {
-                    let table_data: Vec<Vec<String>> = keys.into_iter().map(|k| vec![k]).collect();
-                    Ok(QueryJobOutput {
-                        mongo_find: None,
-                        stopped: false,
-                        headers: vec!["Key".to_string()],
-                        rows: table_data,
-                        ast_debug_sql: None,
-                        ast_headers: None,
-                        column_metadata: None,
-                        affected_rows: None,
-                        truncated,
-                    })
-                }
+                Ok(Ok((keys, truncated))) => Ok(redis_output(
+                    vec!["Key".to_string()],
+                    keys.into_iter().map(|k| vec![k]).collect(),
+                    truncated,
+                )),
                 Ok(Err(e)) => Err(redis_command_error("KEYS", e)),
                 Err(_) => Err(redis_command_timeout("KEYS")),
             }
         }
-        "SCAN" => {
-            if parts.len() < 2 {
-                return Err(QueryExecutionError::Message(
-                    "SCAN requires cursor parameter".to_string(),
-                ));
-            }
-            let cursor = parts[1];
-            let mut match_pattern = "*";
-            let mut count: i64 = 10;
-            let mut idx = 2;
-            while idx < parts.len() {
-                match parts[idx].to_uppercase().as_str() {
-                    "MATCH" => {
-                        if idx + 1 < parts.len() {
-                            match_pattern = parts[idx + 1];
-                            idx += 2;
-                        } else {
-                            return Err(QueryExecutionError::Message(
-                                "MATCH requires a pattern".to_string(),
-                            ));
-                        }
-                    }
-                    "COUNT" => {
-                        if idx + 1 < parts.len() {
-                            if let Ok(parsed) = parts[idx + 1].parse::<i64>() {
-                                count = parsed;
-                                idx += 2;
-                            } else {
-                                return Err(QueryExecutionError::Message(
-                                    "COUNT must be a number".to_string(),
-                                ));
-                            }
-                        } else {
-                            return Err(QueryExecutionError::Message(
-                                "COUNT requires a number".to_string(),
-                            ));
-                        }
-                    }
-                    other => {
-                        return Err(QueryExecutionError::Message(format!(
-                            "Unknown SCAN parameter: {}",
-                            other
-                        )));
-                    }
-                }
-            }
-
-            let mut cmd = redis::cmd("SCAN");
-            cmd.arg(cursor);
-            if match_pattern != "*" {
-                cmd.arg("MATCH").arg(match_pattern);
-            }
-            cmd.arg("COUNT").arg(count);
-
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                cmd.query_async::<(String, Vec<String>)>(&mut connection),
-            )
-            .await
-            {
-                Ok(Ok((next_cursor, keys))) => {
-                    let mut table_data = Vec::new();
-                    if keys.is_empty() {
-                        table_data.push(vec![
-                            "Info".to_string(),
-                            format!("No keys found matching pattern: {}", match_pattern),
-                        ]);
-                        table_data.push(vec!["Cursor".to_string(), next_cursor.clone()]);
-                        table_data.push(vec![
-                            "Suggestion".to_string(),
-                            "Try different pattern or use 'SCAN 0 COUNT 100' to see all keys"
-                                .to_string(),
-                        ]);
-                        if match_pattern != "*"
-                            && let Ok((_, sample_keys)) = redis::cmd("SCAN")
-                                .arg("0")
-                                .arg("COUNT")
-                                .arg("10")
-                                .query_async::<(String, Vec<String>)>(&mut connection)
-                                .await
-                            && !sample_keys.is_empty()
-                        {
-                            table_data.push(vec!["Sample Keys Found".to_string(), "".to_string()]);
-                            for (i, key) in sample_keys.iter().take(5).enumerate() {
-                                table_data.push(vec![format!("Sample {}", i + 1), key.clone()]);
-                            }
-                        }
-                    } else {
-                        table_data.push(vec!["CURSOR".to_string(), next_cursor]);
-                        for key in keys {
-                            table_data.push(vec!["KEY".to_string(), key]);
-                        }
-                    }
-                    Ok(QueryJobOutput {
-                        mongo_find: None,
-                        stopped: false,
-                        headers: vec!["Type".to_string(), "Value".to_string()],
-                        rows: table_data,
-                        ast_debug_sql: None,
-                        ast_headers: None,
-                        column_metadata: None,
-                        affected_rows: None,
-                        truncated: false,
-                    })
-                }
-                Ok(Err(e)) => Err(redis_command_error("SCAN", e)),
-                Err(_) => Err(redis_command_timeout("SCAN")),
-            }
-        }
         "INFO" => {
-            let section = if parts.len() > 1 { parts[1] } else { "default" };
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                redis::cmd("INFO")
-                    .arg(section)
-                    .query_async::<String>(&mut connection),
-            )
-            .await
+            let mut cmd = redis::cmd("INFO");
+            for arg in &argv[1..] {
+                cmd.arg(arg);
+            }
+            match tokio::time::timeout(REDIS_COMMAND_TIMEOUT, cmd.query_async::<String>(connection))
+                .await
             {
-                Ok(Ok(info_result)) => {
-                    let mut table_data = Vec::new();
-                    for line in info_result.lines() {
-                        if line.trim().is_empty() || line.starts_with('#') {
-                            continue;
-                        }
-                        if let Some((key, value)) = line.split_once(':') {
-                            table_data.push(vec![key.to_string(), value.to_string()]);
-                        }
-                    }
-                    Ok(QueryJobOutput {
-                        mongo_find: None,
-                        stopped: false,
-                        headers: vec!["Property".to_string(), "Value".to_string()],
-                        rows: table_data,
-                        ast_debug_sql: None,
-                        ast_headers: None,
-                        column_metadata: None,
-                        affected_rows: None,
-                        truncated: false,
-                    })
+                Ok(Ok(info)) => {
+                    let rows = info
+                        .lines()
+                        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                        .filter_map(|l| l.split_once(':'))
+                        .map(|(k, v)| vec![k.to_string(), v.to_string()])
+                        .collect();
+                    Ok(redis_output(
+                        vec!["Property".to_string(), "Value".to_string()],
+                        rows,
+                        false,
+                    ))
                 }
                 Ok(Err(e)) => Err(redis_command_error("INFO", e)),
                 Err(_) => Err(redis_command_timeout("INFO")),
             }
         }
-        "HGETALL" => {
-            if parts.len() != 2 {
-                return Err(QueryExecutionError::Message(
-                    "HGETALL requires exactly one key".to_string(),
-                ));
+        _ => {
+            let mut cmd = redis::cmd(&argv[0]);
+            for arg in &argv[1..] {
+                cmd.arg(arg.as_bytes());
             }
             match tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                redis::cmd("HGETALL")
-                    .arg(parts[1])
-                    .query_async::<Vec<String>>(&mut connection),
+                REDIS_COMMAND_TIMEOUT,
+                cmd.query_async::<redis::Value>(connection),
             )
             .await
             {
-                Ok(Ok(hash_data)) => {
-                    let mut table_data = Vec::new();
-                    for chunk in hash_data.chunks(2) {
-                        if chunk.len() == 2 {
-                            table_data.push(vec![chunk[0].clone(), chunk[1].clone()]);
-                        }
-                    }
-                    if table_data.is_empty() {
-                        table_data.push(vec![
-                            "No data".to_string(),
-                            "Hash is empty or key does not exist".to_string(),
-                        ]);
-                    }
-                    Ok(QueryJobOutput {
-                        mongo_find: None,
-                        stopped: false,
-                        headers: vec!["Field".to_string(), "Value".to_string()],
-                        rows: table_data,
-                        ast_debug_sql: None,
-                        ast_headers: None,
-                        column_metadata: None,
-                        affected_rows: None,
-                        truncated: false,
-                    })
+                Ok(Ok(value)) => {
+                    let pairs = matches!(command.as_str(), "HGETALL" | "CONFIG")
+                        .then(|| redis_pairs_table(&value))
+                        .flatten();
+                    let (headers, mut rows) =
+                        pairs.unwrap_or_else(|| crate::redis_ops::value_to_table(&value));
+                    let truncated = rows.len() > max_rows;
+                    rows.truncate(max_rows);
+                    Ok(redis_output(headers, rows, truncated))
                 }
-                Ok(Err(e)) => Err(redis_command_error("HGETALL", e)),
-                Err(_) => Err(redis_command_timeout("HGETALL")),
+                Ok(Err(e)) => Err(redis_command_error(&command, e)),
+                Err(_) => Err(redis_command_timeout(&command)),
             }
         }
-        _ => Err(QueryExecutionError::Message(format!(
-            "Unsupported Redis command: {}",
-            parts[0]
-        ))),
     }
 }
 

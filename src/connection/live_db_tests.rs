@@ -6,6 +6,8 @@
 //! - `TABULAR_TEST_MYSQL_URL`, mis. `mysql://root:root@127.0.0.1:3306/tabular`
 //! - `TABULAR_TEST_MONGO_URL`, mis. `mongodb://127.0.0.1:27017` (database
 //!   `tabular_test`, koleksi sementara yang dihapus di akhir tes)
+//! - `TABULAR_TEST_REDIS_URL`, mis. `redis://127.0.0.1:6379/15` (key sementara
+//!   berawalan `tabular_…` yang dihapus di akhir tes)
 //!
 //! Yang diuji adalah jaminan yang membuat hasil Tabular bisa dipercaya: simpan
 //! grid atomik (satu baris yang tidak cocok membatalkan semuanya) dan daftar
@@ -748,4 +750,74 @@ async fn mysql_job_binds_params() {
     assert_eq!(msg.rows[0][0], "1");
     assert_eq!(msg.rows[0][1], "x' or '1'='1");
     assert_eq!(msg.rows[0][2], "1");
+}
+
+/// Manager Redis untuk `TABULAR_TEST_REDIS_URL` plus prefix key unik per tes.
+async fn redis_fixture(prefix: &str) -> Option<(Arc<redis::aio::ConnectionManager>, String)> {
+    let url = env_url("TABULAR_TEST_REDIS_URL")?;
+    let client = redis::Client::open(url.as_str()).expect("TABULAR_TEST_REDIS_URL is valid");
+    let manager = redis::aio::ConnectionManager::new(client)
+        .await
+        .expect("connect to TABULAR_TEST_REDIS_URL");
+    Some((Arc::new(manager), temp_table(prefix)))
+}
+
+async fn redis_editor(
+    manager: &Arc<redis::aio::ConnectionManager>,
+    text: &str,
+) -> crate::connection::types::QueryResultMessage {
+    let job = bound_job(
+        DatabasePool::Redis(manager.clone()),
+        DatabaseType::Redis,
+        text,
+        Vec::new(),
+    );
+    crate::connection::execute::execute_query_job(job).await
+}
+
+async fn redis_cleanup(manager: &Arc<redis::aio::ConnectionManager>, keys: &[String]) {
+    let mut conn = manager.as_ref().clone();
+    let _: Result<i64, _> = redis::cmd("DEL").arg(keys).query_async(&mut conn).await;
+}
+
+/// Argumen berkutip dikirim persis: key dan nilai dengan spasi.
+#[tokio::test(flavor = "multi_thread")]
+async fn redis_editor_runs_set_get_hset_with_quotes() {
+    let Some((manager, prefix)) = redis_fixture("redis_quotes").await else {
+        return;
+    };
+    let key = format!("{prefix} a b");
+    let hash = format!("{prefix}:h");
+    let set = redis_editor(&manager, &format!("SET \"{key}\" \"x y\"")).await;
+    assert!(set.success, "{:?}", set.error);
+    let get = redis_editor(&manager, &format!("GET \"{key}\"")).await;
+    assert!(get.success, "{:?}", get.error);
+    assert_eq!(get.rows[0][0], "x y");
+    let hset = redis_editor(&manager, &format!("HSET {hash} f 'it''s'")).await;
+    assert!(hset.success, "{:?}", hset.error);
+    let hget = redis_editor(&manager, &format!("HGET {hash} f")).await;
+    assert_eq!(hget.rows[0][0], "it's");
+    let all = redis_editor(&manager, &format!("HGETALL {hash}")).await;
+    assert_eq!(all.headers, vec!["Field".to_string(), "Value".to_string()]);
+    assert_eq!(all.rows, vec![vec!["f".to_string(), "it's".to_string()]]);
+    redis_cleanup(&manager, &[key, hash]).await;
+}
+
+/// Beberapa baris dijalankan berurutan; hasil baris terakhir ditampilkan.
+#[tokio::test(flavor = "multi_thread")]
+async fn redis_editor_runs_lines_in_order() {
+    let Some((manager, prefix)) = redis_fixture("redis_lines").await else {
+        return;
+    };
+    let key = format!("{prefix}:n");
+    let msg = redis_editor(
+        &manager,
+        &format!("# counter\nSET {key} 1\nINCR {key}\nINCRBY {key} 5\nGET {key}"),
+    )
+    .await;
+    assert!(msg.success, "{:?}", msg.error);
+    assert_eq!(msg.rows[0][0], "7");
+    let blocked = redis_editor(&manager, &format!("BLPOP {key}:q 0")).await;
+    assert!(!blocked.success);
+    redis_cleanup(&manager, &[key]).await;
 }

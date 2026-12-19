@@ -117,6 +117,8 @@ pub enum DiagCode {
     UnknownCommand,
     UnsupportedCommand,
     WrongArgCount,
+    /// Redis: kutip `"`/`'` tidak ditutup (`redis_ops::tokenize`).
+    UnclosedQuote,
     Server,
     Execution,
 }

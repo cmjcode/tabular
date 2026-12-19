@@ -321,8 +321,8 @@ const EXPLANATIONS: &[Explanation] = &[
         code: DiagCode::UnsupportedCommand,
         id: "RDS6002",
         title: "Command not run by the editor",
-        explanation: "This is a real Redis command, but the query editor only runs the data commands listed in the hint. Blocking, pub/sub and server administration commands belong in a dedicated client.",
-        example: None,
+        explanation: "This is a real Redis command, but the query editor does not run it because it would hold the connection open forever. Subscriptions (SUBSCRIBE, PSUBSCRIBE, SSUBSCRIBE, MONITOR) belong in Redis > Pub/Sub Monitor. Blocking commands such as BLPOP, BRPOP or XREAD BLOCK need a timeout greater than 0.",
+        example: Some(("BLPOP jobs 0", "BLPOP jobs 5")),
     },
     Explanation {
         code: DiagCode::WrongArgCount,
@@ -330,6 +330,13 @@ const EXPLANATIONS: &[Explanation] = &[
         title: "Wrong number of arguments",
         explanation: "Each Redis command takes a fixed shape of arguments. The hint shows the expected usage; compare it with what you typed.",
         example: Some(("GET a b", "GET a")),
+    },
+    Explanation {
+        code: DiagCode::UnclosedQuote,
+        id: "RDS6004",
+        title: "Unclosed quote",
+        explanation: "Redis arguments follow redis-cli quoting: a value with spaces goes in double or single quotes. This line opens a quote and never closes it, so the editor cannot tell where the argument ends. Inside double quotes write \\\" for a quote; inside single quotes write '' for an apostrophe.",
+        example: Some(("SET greeting \"hello world", "SET greeting \"hello world\"")),
     },
 ];
 
@@ -373,6 +380,7 @@ impl DiagCode {
         DiagCode::UnsupportedCommand,
         DiagCode::WrongArgCount,
         DiagCode::UnknownVariable,
+        DiagCode::UnclosedQuote,
     ];
 
     /// `match` lengkap: menambah varian tanpa menambahkannya ke [`Self::ALL`]
@@ -416,6 +424,7 @@ impl DiagCode {
             DiagCode::UnsupportedCommand => 33,
             DiagCode::WrongArgCount => 34,
             DiagCode::UnknownVariable => 35,
+            DiagCode::UnclosedQuote => 36,
         }
     }
 

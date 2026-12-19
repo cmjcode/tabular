@@ -592,7 +592,14 @@ GET user:1
 
 **Command not run by the editor**
 
-This is a real Redis command, but the query editor only runs the data commands listed in the hint. Blocking, pub/sub and server administration commands belong in a dedicated client.
+This is a real Redis command, but the query editor does not run it because it would hold the connection open forever. Subscriptions (SUBSCRIBE, PSUBSCRIBE, SSUBSCRIBE, MONITOR) belong in Redis > Pub/Sub Monitor. Blocking commands such as BLPOP, BRPOP or XREAD BLOCK need a timeout greater than 0.
+
+```text
+Wrong:
+BLPOP jobs 0
+Right:
+BLPOP jobs 5
+```
 
 ### RDS6003
 
@@ -605,4 +612,17 @@ Wrong:
 GET a b
 Right:
 GET a
+```
+
+### RDS6004
+
+**Unclosed quote**
+
+Redis arguments follow redis-cli quoting: a value with spaces goes in double or single quotes. This line opens a quote and never closes it, so the editor cannot tell where the argument ends. Inside double quotes write \" for a quote; inside single quotes write '' for an apostrophe.
+
+```text
+Wrong:
+SET greeting "hello world
+Right:
+SET greeting "hello world"
 ```

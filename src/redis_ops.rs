@@ -255,6 +255,59 @@ pub fn value_to_table(value: &redis::Value) -> (Vec<String>, Vec<Vec<String>>) {
     }
 }
 
+/// Baris yang dilewati editor: kosong atau komentar (`#`, `//`, `--`).
+pub fn is_comment_line(line: &str) -> bool {
+    let t = line.trim_start();
+    t.is_empty() || t.starts_with('#') || t.starts_with("//") || t.starts_with("--")
+}
+
+/// Pecah teks editor menjadi argv per baris (baris kosong/komentar
+/// dilewati). Error menyebut nomor baris (mulai dari 1).
+pub fn parse_lines(text: &str) -> Result<Vec<Vec<String>>, String> {
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        if is_comment_line(line) {
+            continue;
+        }
+        let argv = tokenize(line).map_err(|e| format!("Line {}: {e}", i + 1))?;
+        if !argv.is_empty() {
+            out.push(argv);
+        }
+    }
+    Ok(out)
+}
+
+/// Perintah yang tidak dijalankan editor karena memblokir koneksi tanpa
+/// batas: langganan Pub/Sub, `MONITOR`, dan perintah blocking dengan timeout 0.
+pub fn refuse_blocking(argv: &[String]) -> Option<&'static str> {
+    const PUBSUB: &str = "Use Redis > Pub/Sub Monitor for subscriptions";
+    const NEEDS_TIMEOUT: &str = "Blocking commands need a timeout";
+    let cmd = argv.first()?.to_ascii_uppercase();
+    let is_zero = |s: Option<&String>| s.and_then(|v| v.parse::<f64>().ok()) == Some(0.0);
+    match cmd.as_str() {
+        "SUBSCRIBE" | "PSUBSCRIBE" | "SSUBSCRIBE" | "MONITOR" => Some(PUBSUB),
+        // Timeout di argumen terakhir.
+        "BLPOP" | "BRPOP" | "BRPOPLPUSH" | "BLMOVE" | "BZPOPMIN" | "BZPOPMAX" | "WAIT"
+            if argv.len() > 1 && is_zero(argv.last()) =>
+        {
+            Some(NEEDS_TIMEOUT)
+        }
+        // Timeout di argumen pertama.
+        "BLMPOP" | "BZMPOP" if is_zero(argv.get(1)) => Some(NEEDS_TIMEOUT),
+        "XREAD" | "XREADGROUP" => {
+            let block = argv
+                .iter()
+                .position(|a| a.eq_ignore_ascii_case("BLOCK"))
+                .map(|i| argv.get(i + 1));
+            match block {
+                Some(value) if is_zero(value) => Some(NEEDS_TIMEOUT),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,5 +403,46 @@ mod tests {
         assert_eq!(bulk_to_text(&[0x61, 0xff, 0x62]), "a\\xffb");
         let (_, rows) = value_to_table(&V::BulkString(vec![0xc3, 0x28]));
         assert_eq!(rows[0][0], "\\xc3(");
+    }
+
+    #[test]
+    fn refuse_blocking_commands() {
+        let r = |line: &str| refuse_blocking(&tokenize(line).unwrap());
+        assert_eq!(
+            r("SUBSCRIBE news"),
+            Some("Use Redis > Pub/Sub Monitor for subscriptions")
+        );
+        assert_eq!(
+            r("psubscribe n*"),
+            Some("Use Redis > Pub/Sub Monitor for subscriptions")
+        );
+        assert_eq!(
+            r("MONITOR"),
+            Some("Use Redis > Pub/Sub Monitor for subscriptions")
+        );
+        assert_eq!(r("BLPOP q 0"), Some("Blocking commands need a timeout"));
+        assert_eq!(r("BRPOP a b 0"), Some("Blocking commands need a timeout"));
+        assert_eq!(
+            r("XREAD BLOCK 0 STREAMS s $"),
+            Some("Blocking commands need a timeout")
+        );
+        assert_eq!(
+            r("BLMPOP 0 1 q LEFT"),
+            Some("Blocking commands need a timeout")
+        );
+        assert_eq!(r("BLPOP q 5"), None);
+        assert_eq!(r("XREAD BLOCK 100 STREAMS s $"), None);
+        assert_eq!(r("XREAD COUNT 1 STREAMS s 0"), None);
+        assert_eq!(r("GET k"), None);
+    }
+
+    #[test]
+    fn parse_lines_skips_comments_and_reports_line() {
+        let lines = parse_lines("# note\nSET \"a b\" \"x y\"\n\nGET \"a b\"").unwrap();
+        assert_eq!(lines, vec![s(&["SET", "a b", "x y"]), s(&["GET", "a b"])]);
+        assert_eq!(
+            parse_lines("GET a\nSET b \"open").unwrap_err(),
+            "Line 2: Unclosed double quote"
+        );
     }
 }
