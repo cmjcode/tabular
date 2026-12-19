@@ -390,6 +390,216 @@ pub fn build(
     }
 }
 
+// ─── PDF ────────────────────────────────────────────────────────────────────
+
+/// Kalimat peringatan bila ada karakter yang tidak bisa ditulis font standar PDF.
+pub const NON_LATIN_WARNING: &str = "Some characters cannot be shown in PDF; use HTML or Markdown.";
+
+/// Lebar kolom tabel kolom (jumlahnya = lebar konten A4, 483 pt).
+const COLUMN_WIDTHS: [f32; 5] = [140.0, 110.0, 50.0, 40.0, 143.0];
+const RELATION_WIDTHS: [f32; 3] = [200.0, 200.0, 83.0];
+
+/// Ada karakter di luar WinAnsi (akan tercetak `?` di PDF).
+fn outside_win_ansi(text: &str) -> bool {
+    text.chars().any(|c| {
+        c != '?' && !c.is_control() && crate::pdf_writer::to_win_ansi(&c.to_string()) == b"?"
+    })
+}
+
+fn pdf_notes(notes: &[NoteEntry]) -> Vec<String> {
+    notes
+        .iter()
+        .map(|n| {
+            let title = n.title.trim();
+            let body = n.body.trim();
+            match (title.is_empty(), body.is_empty()) {
+                (true, _) => body.to_string(),
+                (false, true) => title.to_string(),
+                (false, false) => format!("{title}: {body}"),
+            }
+        })
+        .collect()
+}
+
+/// Susun halaman PDF (sebelum ditulis); dipakai tes untuk memeriksa tata letak.
+pub(crate) fn layout(
+    doc: &DictionaryDoc,
+    diagram: Option<&crate::pdf_writer::PdfImage>,
+) -> Vec<crate::pdf_writer::Page> {
+    use crate::pdf_writer::{BOTTOM, CONTENT_W, Font, Layout, MARGIN, Op, fit};
+    let mut warnings = doc.warnings.clone();
+    if outside_win_ansi(&to_json(doc)) && !warnings.iter().any(|w| w == NON_LATIN_WARNING) {
+        warnings.push(NON_LATIN_WARNING.to_string());
+    }
+
+    let mut l = Layout::new();
+    l.heading(&doc.title, false);
+    l.body(&doc.subtitle);
+    l.body(&format!("Generated on {}", doc.generated_at));
+    l.gap(8.0);
+    l.bullets(&summary_lines(doc));
+    for w in &warnings {
+        l.gap(8.0);
+        l.paragraph(w, Font::Bold, 10.0, 14.0, 0.0);
+    }
+
+    if let Some(img) = diagram.filter(|i| i.width > 0 && i.height > 0) {
+        l.heading("Diagram", true);
+        // Skala agar muat di kotak konten, rasio dipertahankan.
+        let avail_h = (l.y - BOTTOM).max(1.0);
+        let (iw, ih) = (img.width as f32, img.height as f32);
+        let scale = (CONTENT_W / iw).min(avail_h / ih);
+        let (w, h) = (iw * scale, ih * scale);
+        let x = MARGIN + (CONTENT_W - w) / 2.0;
+        let y = l.y - h;
+        l.ops().push(Op::Image {
+            x,
+            y,
+            w,
+            h,
+            index: 0,
+        });
+        l.y = y;
+    }
+
+    if !doc.groups.is_empty() {
+        l.heading("Groups", true);
+        for g in &doc.groups {
+            l.subheading(&fit(&g.title, Font::Bold, 11.0, CONTENT_W));
+            if g.tables.is_empty() {
+                l.body("No tables.");
+            } else {
+                l.body(&format!("Tables: {}", g.tables.join(", ")));
+            }
+            if !g.notes.is_empty() {
+                l.gap(4.0);
+                l.bullets(&pdf_notes(&g.notes));
+            }
+        }
+    }
+
+    l.heading("Tables", true);
+    let head = ["Column", "Type", "Key", "Null", "References"];
+    for t in &doc.tables {
+        l.subheading(&fit(&t.name, Font::Bold, 11.0, CONTENT_W));
+        if t.not_in_database {
+            l.body("Not in the database (added to the diagram only).");
+        }
+        if let Some(c) = &t.comment {
+            l.body(c);
+        }
+        if !t.groups.is_empty() {
+            l.body(&format!("Groups: {}", t.groups.join(", ")));
+        }
+        let rows: Vec<Vec<String>> = t
+            .columns
+            .iter()
+            .map(|c| {
+                vec![
+                    c.name.clone(),
+                    c.type_name.clone(),
+                    c.key.clone(),
+                    null_label(c.nullable).to_string(),
+                    c.references.clone().unwrap_or_default(),
+                ]
+            })
+            .collect();
+        l.table(&COLUMN_WIDTHS, &head, &rows);
+        for (label, items) in [
+            ("References", &t.references),
+            ("Referenced by", &t.referenced_by),
+            ("API endpoints", &t.endpoints),
+        ] {
+            if !items.is_empty() {
+                l.body(&format!("{label}:"));
+                l.bullets(items);
+            }
+        }
+        if !t.notes.is_empty() {
+            l.body("Notes:");
+            l.bullets(&pdf_notes(&t.notes));
+        }
+    }
+
+    l.heading("Relations", true);
+    let rows: Vec<Vec<String>> = doc
+        .relations
+        .iter()
+        .map(|r| {
+            vec![
+                format!("{}.{}", r.child, r.child_column),
+                format!("{}.{}", r.parent, r.parent_column),
+                r.kind.clone(),
+            ]
+        })
+        .collect();
+    l.table(&RELATION_WIDTHS, &["From", "To", "Kind"], &rows);
+
+    if !doc.processes.is_empty() {
+        l.heading("Business processes", true);
+        for p in &doc.processes {
+            l.subheading(&fit(&p.title, Font::Bold, 11.0, CONTENT_W));
+            if !p.summary.is_empty() {
+                l.body(&p.summary);
+            }
+            if !p.steps.is_empty() {
+                l.bullets(&p.steps);
+            }
+        }
+    }
+
+    let mut pages = l.pages;
+    crate::pdf_writer::stamp_header_footer(
+        &mut pages,
+        &doc.title,
+        &doc.generated_at,
+        "Generated by Tabular",
+    );
+    pages
+}
+
+fn render_pdf(
+    doc: &DictionaryDoc,
+    diagram: Option<&crate::pdf_writer::PdfImage>,
+    compress: bool,
+) -> Vec<u8> {
+    let pages = layout(doc, diagram);
+    let images: Vec<crate::pdf_writer::PdfImage> = diagram
+        .filter(|i| i.width > 0 && i.height > 0)
+        .cloned()
+        .into_iter()
+        .collect();
+    let meta = crate::pdf_writer::DocMeta {
+        title: doc.title.clone(),
+    };
+    crate::pdf_writer::write_document_with_images(&pages, &images, &meta, compress)
+}
+
+/// PDF A4 dengan font standar; gambar diagram opsional di halaman tersendiri.
+pub fn to_pdf(doc: &DictionaryDoc, diagram: Option<&crate::pdf_writer::PdfImage>) -> Vec<u8> {
+    render_pdf(doc, diagram, true)
+}
+
+/// Isi berkas menurut ekstensi: .pdf, .md/.markdown, selain itu HTML
+/// (pola `security_audit::report::render_for_path`).
+pub fn render_for_path(
+    path: &str,
+    doc: &DictionaryDoc,
+    diagram_png: Option<&[u8]>,
+    diagram_rgb: Option<&crate::pdf_writer::PdfImage>,
+) -> Vec<u8> {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "pdf" => to_pdf(doc, diagram_rgb),
+        "md" | "markdown" => to_markdown(doc).into_bytes(),
+        _ => to_html(doc, diagram_png).into_bytes(),
+    }
+}
+
 /// JSON dokumen (tidak dipakai UI; pintu untuk agent/CLI seperti `report::to_json`).
 pub fn to_json(doc: &DictionaryDoc) -> String {
     serde_json::to_string_pretty(doc).unwrap_or_default()
@@ -1196,5 +1406,127 @@ mod tests {
         );
         assert!(!to_html(&doc, None).contains("data:image/png"));
         assert!(!html.contains("<script"));
+    }
+
+    fn text_ops(pages: &[crate::pdf_writer::Page]) -> Vec<String> {
+        pages
+            .iter()
+            .flat_map(|p| p.ops.iter())
+            .filter_map(|op| match op {
+                crate::pdf_writer::Op::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pdf_has_valid_skeleton() {
+        let bytes = to_pdf(&build(&shop(), &opts(), day()), None);
+        assert!(bytes.starts_with(b"%PDF-1.4"));
+        assert!(bytes.ends_with(b"%%EOF\n"));
+        let text = String::from_utf8_lossy(&bytes);
+        let count: usize = text
+            .split("/Count ")
+            .nth(1)
+            .and_then(|s| s.split_whitespace().next())
+            .and_then(|n| n.parse().ok())
+            .expect("page count");
+        assert!(count >= 1);
+    }
+
+    #[test]
+    fn large_schema_pdf_stays_inside_pages() {
+        use crate::pdf_writer::{MARGIN, Op, PAGE, text_width};
+        let mut state = DiagramState::default();
+        for t in 0..500 {
+            let cols: Vec<DiagramColumn> = (0..40)
+                .map(|c| {
+                    col(
+                        &format!("column_with_a_rather_long_name_{c}"),
+                        "character varying(255)",
+                        c == 0,
+                        Some(c != 0),
+                    )
+                })
+                .collect();
+            state.nodes.push(table(&format!("table_{t:03}"), &cols));
+        }
+        let doc = build(&state, &opts(), day());
+        let pages = layout(&doc, None);
+        assert!(pages.len() > 100, "{} pages", pages.len());
+        for (i, page) in pages.iter().enumerate() {
+            for op in &page.ops {
+                if let Op::Text {
+                    x,
+                    y,
+                    font,
+                    size,
+                    text,
+                    ..
+                } = op
+                {
+                    assert!(*x >= 0.0 && *y >= 0.0 && *y <= PAGE.1, "page {i}: {text}");
+                    let right = x + text_width(text, *font, *size);
+                    assert!(
+                        right <= PAGE.0 - MARGIN + 0.5,
+                        "page {i}: {text} ends at {right}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pdf_with_non_latin_text_renders_and_warns() {
+        let mut state = shop();
+        state.notes = vec![note(
+            "n1",
+            NoteAnchor::Table("users".into()),
+            "说明",
+            "订单",
+            "2026-01-01T00:00:00Z",
+        )];
+        let doc = build(&state, &opts(), day());
+        let texts = text_ops(&layout(&doc, None));
+        assert!(texts.iter().any(|t| t == NON_LATIN_WARNING), "{texts:?}");
+        let bytes = render_pdf(&doc, None, false);
+        assert!(bytes.ends_with(b"%%EOF\n"));
+        assert!(String::from_utf8_lossy(&bytes).contains("(??: ??)"));
+        // Teks Latin saja: tanpa peringatan.
+        let plain = text_ops(&layout(&build(&shop(), &opts(), day()), None));
+        assert!(!plain.iter().any(|t| t == NON_LATIN_WARNING));
+    }
+
+    #[test]
+    fn pdf_places_diagram_image_inside_the_content_box() {
+        use crate::pdf_writer::{BOTTOM, MARGIN, Op, PAGE, PdfImage};
+        let img = PdfImage {
+            width: 4000,
+            height: 1000,
+            rgb: vec![255; 4000 * 1000 * 3],
+        };
+        let doc = build(&shop(), &opts(), day());
+        let pages = layout(&doc, Some(&img));
+        let (x, y, w, h) = pages
+            .iter()
+            .flat_map(|p| p.ops.iter())
+            .find_map(|op| match op {
+                Op::Image { x, y, w, h, .. } => Some((*x, *y, *w, *h)),
+                _ => None,
+            })
+            .expect("image op");
+        assert!(x >= MARGIN - 0.01 && x + w <= PAGE.0 - MARGIN + 0.01);
+        assert!(y >= BOTTOM - 0.01 && y + h <= PAGE.1);
+        assert!((w / h - 4.0).abs() < 0.01, "aspect ratio kept");
+    }
+
+    #[test]
+    fn render_for_path_picks_the_format() {
+        let doc = build(&shop(), &opts(), day());
+        assert!(render_for_path("a/b.PDF", &doc, None, None).starts_with(b"%PDF"));
+        assert!(render_for_path("d.md", &doc, None, None).starts_with(b"# Data dictionary"));
+        assert!(render_for_path("d.markdown", &doc, None, None).starts_with(b"# Data dictionary"));
+        assert!(render_for_path("d.html", &doc, None, None).starts_with(b"<!DOCTYPE html>"));
+        assert!(render_for_path("dictionary", &doc, None, None).starts_with(b"<!DOCTYPE html>"));
     }
 }
