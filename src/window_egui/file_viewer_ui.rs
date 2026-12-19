@@ -13,6 +13,7 @@ use eframe::egui;
 use egui_icons::icons;
 
 use super::Tabular;
+use super::blame_view::{self, BlameAction, BlameState};
 use super::file_viewer_jobs::{self as jobs, JobInbox, JobOutput};
 use super::style;
 use crate::file_viewer::decode::{ImageInfo, PdfInfo, RgbaImage};
@@ -43,6 +44,10 @@ pub struct FileViewerTabState {
     started: bool,
     /// Baris (mulai 1) yang dituju `open_path_at`; diterapkan saat teks siap.
     pub target_line: Option<u32>,
+    /// Blame git; None = mati.
+    pub blame: Option<BlameState>,
+    /// Nyalakan blame begitu teks selesai dimuat ("Open with Blame").
+    pub blame_on_load: bool,
 }
 
 impl std::fmt::Debug for FileViewerTabState {
@@ -215,6 +220,8 @@ impl FileViewerTabState {
             inbox: JobInbox::default(),
             started: false,
             target_line: None,
+            blame: None,
+            blame_on_load: false,
         }
     }
 
@@ -252,6 +259,11 @@ impl FileViewerTabState {
             md.preview = false;
         }
         self.target_line = None;
+    }
+
+    /// Isi tab bisa di-blame (teks/kode/Markdown).
+    pub fn blame_supported(&self) -> bool {
+        matches!(self.body, Body::Code(_) | Body::Markdown(_))
     }
 
     fn text_view_mut(&mut self) -> Option<&mut TextView> {
@@ -476,6 +488,7 @@ pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
 
     let mut reload = false;
     let mut open_as_log = false;
+    let mut blame_action = None;
     egui::Frame::NONE
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
@@ -484,9 +497,10 @@ pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
             if let Some(err) = st.error.clone() {
                 render_error(ui, &st, &err);
             } else {
-                render_body(t, &mut st, ui);
+                blame_action = render_body(t, &mut st, ui);
             }
         });
+    reconcile_blame(&mut st);
     if reload {
         st.start_load(&ctx);
     }
@@ -502,6 +516,32 @@ pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     }
     if open_as_log {
         super::log_viewer_ui::open_file(t, &path);
+    }
+    if let Some(BlameAction::OpenCommit { repo, hash }) = blame_action {
+        super::git_jobs::open_commit_by_hash(t, repo, hash);
+    }
+}
+
+/// Nyalakan/matikan blame. Nyala hanya bila teks tidak diubah; blame
+/// dimuat di job latar tab ini.
+pub fn toggle_blame(st: &mut FileViewerTabState) {
+    if st.blame.is_some() {
+        st.blame = None;
+        return;
+    }
+    if st.is_modified() || !st.blame_supported() {
+        return;
+    }
+    st.blame = Some(BlameState::Loading);
+    let path = st.path.clone();
+    st.inbox
+        .spawn(move || JobOutput::Blame(blame_view::load(&path)));
+}
+
+/// Teks diubah selagi blame nyala: matikan (baris tidak cocok lagi).
+pub(crate) fn reconcile_blame(st: &mut FileViewerTabState) {
+    if st.blame.is_some() && st.is_modified() {
+        st.blame = None;
     }
 }
 
@@ -520,6 +560,11 @@ fn poll(t: &mut Tabular, st: &mut FileViewerTabState, ctx: &egui::Context) {
                     _ => Body::Code(TextView::from_file(tf, CodeLang::PlainText, &st.path)),
                 };
                 st.apply_target_line();
+                // Muat ulang dari disk: blame lama mungkin tidak cocok lagi.
+                st.blame = None;
+                if std::mem::take(&mut st.blame_on_load) {
+                    toggle_blame(st);
+                }
             }
             JobOutput::Image(Ok((rgba, info))) => {
                 let tex = upload(ctx, &st.path, &rgba, image_texture_options());
@@ -621,6 +666,15 @@ fn poll(t: &mut Tabular, st: &mut FileViewerTabState, ctx: &egui::Context) {
                 }
                 Err(e) => st.error = Some(e),
             },
+            JobOutput::Blame(res) => {
+                // Pengguna mematikan blame sebelum selesai: hasil dibuang.
+                if matches!(st.blame, Some(BlameState::Loading)) {
+                    st.blame = Some(match res {
+                        Ok(load) => BlameState::Ready(load),
+                        Err(e) => BlameState::Failed(e),
+                    });
+                }
+            }
             JobOutput::Binary(Ok(head)) => {
                 st.body = Body::Binary {
                     dump: file_viewer::hex_dump(&head),
@@ -741,6 +795,24 @@ fn render_header(t: &mut Tabular, st: &mut FileViewerTabState, ui: &mut egui::Ui
             {
                 reload = true;
             }
+            if st.blame_supported() {
+                let (enabled, tip) = match &st.blame {
+                    _ if st.is_modified() => (false, "Save first to see blame".to_string()),
+                    Some(BlameState::Failed(e)) => (false, e.clone()),
+                    Some(BlameState::Loading) => (true, "Loading blame…".to_string()),
+                    _ => (true, "Blame".to_string()),
+                };
+                let on = matches!(st.blame, Some(BlameState::Ready(_) | BlameState::Loading));
+                let resp = ui
+                    .add_enabled_ui(enabled, |ui| {
+                        style::icon_toggle(ui, icons::ICON_PERSON.codepoint, &tip, on)
+                    })
+                    .inner
+                    .on_disabled_hover_text(tip.as_str());
+                if resp.clicked() {
+                    toggle_blame(st);
+                }
+            }
             if matches!(st.kind, FileKind::Code(_) | FileKind::Markdown)
                 && style::ai_icon_button(ui, icons::ICON_RECEIPT_LONG.codepoint, "")
                     .on_hover_text("Open as Log: follow this file and filter by level")
@@ -806,8 +878,31 @@ fn render_error(ui: &mut egui::Ui, st: &FileViewerTabState, err: &str) {
     });
 }
 
-fn render_body(t: &mut Tabular, st: &mut FileViewerTabState, ui: &mut egui::Ui) {
+fn render_body(
+    t: &mut Tabular,
+    st: &mut FileViewerTabState,
+    ui: &mut egui::Ui,
+) -> Option<BlameAction> {
     let salt = st.path.display().to_string();
+    // Blame siap dan teks belum diubah: tampilan blame menggantikan editor.
+    if let Some(BlameState::Ready(load)) = &st.blame {
+        let shown = match &st.body {
+            Body::Code(v) if !v.modified => Some((v.text.as_str(), v.lang)),
+            Body::Markdown(m) if !m.text.modified => {
+                Some((m.text.text.as_str(), CodeLang::Markdown))
+            }
+            _ => None,
+        };
+        if let Some((text, lang)) = shown {
+            return blame_view::render(ui, text, load, lang, &salt);
+        }
+    }
+    if matches!(st.blame, Some(BlameState::Loading)) {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("Loading blame…");
+        });
+    }
     match &mut st.body {
         Body::Loading => {
             ui.add_space(40.0);
@@ -827,6 +922,7 @@ fn render_body(t: &mut Tabular, st: &mut FileViewerTabState, ui: &mut egui::Ui) 
         }
         Body::Binary { dump } => render_binary(ui, dump, st.size, &salt),
     }
+    None
 }
 
 // ─── Teks / kode ─────────────────────────────────────────────────────────────
@@ -1541,6 +1637,36 @@ mod tests {
     /// Glyph non-ASCII yang terverifikasi ada di font Proportional egui
     /// (lihat audit cakupan font). Glyph lain bisa tampil sebagai kotak kosong.
     const SAFE_GLYPHS: &[char] = &['·', '…', '×'];
+
+    #[test]
+    fn blame_off_when_modified() {
+        use super::blame_view::{BlameLoad, BlameState};
+        let dir = crate::log_view::TestDir::new();
+        let path = dir.path().join("lib.rs");
+        std::fs::write(&path, "fn a() {}\n").expect("write");
+        let tf = crate::file_viewer::read_text(&path, 1024).expect("read text");
+        let mut st = super::FileViewerTabState::new(
+            path.clone(),
+            crate::file_viewer::FileKind::Code(super::CodeLang::Rust),
+            10,
+        );
+        st.body = super::Body::Code(super::TextView::from_file(tf, super::CodeLang::Rust, &path));
+        st.blame = Some(BlameState::Ready(BlameLoad {
+            repo: dir.path().to_path_buf(),
+            rel: "lib.rs".into(),
+            blame: std::sync::Arc::default(),
+        }));
+        super::reconcile_blame(&mut st);
+        assert!(st.blame.is_some(), "unmodified text keeps blame");
+        if let super::Body::Code(v) = &mut st.body {
+            v.modified = true;
+        }
+        super::reconcile_blame(&mut st);
+        assert!(st.blame.is_none());
+        // Teks diubah: blame tidak bisa dinyalakan lagi.
+        super::toggle_blame(&mut st);
+        assert!(st.blame.is_none());
+    }
 
     #[test]
     fn line_char_range_counts_chars_not_bytes() {

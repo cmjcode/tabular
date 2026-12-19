@@ -22,6 +22,7 @@ pub mod app_impl;
 pub(crate) mod app_menu;
 pub mod background_dock;
 pub mod background_tasks;
+pub mod blame_view;
 pub mod connection_mgr;
 pub mod data_health_ui;
 pub mod db_context_bar;

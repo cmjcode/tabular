@@ -31,6 +31,8 @@ pub enum JobOutput {
         result: Result<LoadedFile, String>,
     },
     Binary(Result<Vec<u8>, String>),
+    /// Blame file ini (git), untuk gutter blame.
+    Blame(Result<super::blame_view::BlameLoad, String>),
 }
 
 /// Hasil rasterisasi SVG beserta byte sumbernya (untuk render ulang saat zoom).

@@ -618,6 +618,11 @@ pub enum JobResult {
         tab_id: usize,
         res: Result<String, GitError>,
     },
+    /// Info commit untuk [`open_commit_by_hash`].
+    CommitByHash {
+        repo: PathBuf,
+        res: Result<Option<CommitInfo>, GitError>,
+    },
     /// Kedua sisi diff gambar untuk `path` sudah dibaca dan didekode.
     ImageDiff {
         tab_id: usize,
@@ -2310,6 +2315,20 @@ pub fn open_commit(t: &mut Tabular, key: &str, commit: &CommitInfo) {
     let Some(repo) = t.git.path_of(key) else {
         return;
     };
+    open_commit_in(t, repo, commit);
+}
+
+/// Buka commit berdasarkan hash (mis. dari gutter blame). Info commit
+/// dibaca di job latar, lalu tab commit dibuka.
+pub fn open_commit_by_hash(t: &mut Tabular, repo: PathBuf, hash: String) {
+    t.git.spawn(move || JobResult::CommitByHash {
+        res: gitlog::page(&repo, Some(&hash), 0, 1).map(|v| v.into_iter().next()),
+        repo,
+    });
+}
+
+/// Buka detail commit di repository `repo` (tidak harus terdaftar).
+fn open_commit_in(t: &mut Tabular, repo: PathBuf, commit: &CommitInfo) {
     let reuse = find_tab(t, |s| matches!(s.view, GitView::Commit { .. }));
     let title = format!(
         "{} {}",
@@ -3387,6 +3406,13 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                 Err(e) => st.error = Some(e.to_string()),
             }
         }
+        JobResult::CommitByHash { repo, res } => match res {
+            Ok(Some(c)) => open_commit_in(t, repo, &c),
+            Ok(None) => t.toasts.error("Commit not found in this repository"),
+            Err(e) => t
+                .toasts
+                .error(format!("Cannot open the commit: {}", describe(&e))),
+        },
         JobResult::ImageDiff { tab_id, path, res } => {
             if let Some(st) = tab_by_id(t, tab_id) {
                 // Hasil untuk file lain (pengguna sudah pindah file) dibuang.
