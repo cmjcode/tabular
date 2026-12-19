@@ -42,15 +42,14 @@ pub fn run_with_codes(
     timeout: Duration,
     ok_codes: &[i32],
 ) -> Result<(Vec<u8>, i32), GitError> {
-    let opts = RunOpts {
+    let mut opts = RunOpts {
         ok_codes,
         ..Default::default()
     };
-    run_opts(cwd, args, cancel, timeout, &opts)
+    run_opts(cwd, args, cancel, timeout, &mut opts)
 }
 
 /// Opsi tambahan untuk [`run_opts`].
-#[derive(Debug, Clone, Copy)]
 pub struct RunOpts<'a> {
     /// Isi stdin git (mis. patch untuk `git apply -`); `None` = stdin kosong.
     pub stdin: Option<&'a [u8]>,
@@ -59,6 +58,12 @@ pub struct RunOpts<'a> {
     pub env: &'a [(&'a str, &'a str)],
     /// Exit code yang dianggap sukses.
     pub ok_codes: &'a [i32],
+    /// Bila diisi, setiap potongan stderr yang diakhiri `\r` atau `\n`
+    /// (sudah di-trim, tidak kosong) dikirim ke sini selagi git berjalan.
+    /// Stderr lengkap tetap dikumpulkan untuk pesan error.
+    pub stderr_lines: Option<&'a std::sync::mpsc::Sender<String>>,
+    /// Dipanggil di thread pemanggil pada setiap putaran tunggu (~20 ms).
+    pub on_tick: Option<&'a mut dyn FnMut()>,
 }
 
 impl Default for RunOpts<'_> {
@@ -67,8 +72,26 @@ impl Default for RunOpts<'_> {
             stdin: None,
             env: &[],
             ok_codes: &[0],
+            stderr_lines: None,
+            on_tick: None,
         }
     }
+}
+
+/// Pecah teks masuk menjadi potongan yang diakhiri `\r` atau `\n` (git
+/// menulis ulang satu baris progres dengan `\r`). Sisa tanpa akhir baris
+/// disimpan di `buf` untuk panggilan berikutnya.
+pub fn split_chunks(buf: &mut String, incoming: &str) -> Vec<String> {
+    buf.push_str(incoming);
+    let mut out = Vec::new();
+    while let Some(i) = buf.find(['\r', '\n']) {
+        let piece = buf[..i].trim().to_string();
+        buf.drain(..=i);
+        if !piece.is_empty() {
+            out.push(piece);
+        }
+    }
+    out
 }
 
 /// Jalankan git dengan stdin, env tambahan dan exit code sukses pilihan.
@@ -79,7 +102,7 @@ pub fn run_opts(
     args: &[&str],
     cancel: &AtomicBool,
     timeout: Duration,
-    opts: &RunOpts,
+    opts: &mut RunOpts,
 ) -> Result<(Vec<u8>, i32), GitError> {
     let ok_codes = opts.ok_codes;
     let action = args
@@ -138,15 +161,39 @@ pub fn run_opts(
             buf
         })
     });
+    let lines_tx = opts.stderr_lines.cloned();
     let stderr_reader = child.stderr.take().map(|mut err| {
         std::thread::spawn(move || {
-            let mut buf = String::new();
-            let _ = std::io::Read::read_to_string(&mut err, &mut buf);
-            buf
+            let mut all = Vec::new();
+            let mut pending = String::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = match std::io::Read::read(&mut err, &mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                all.extend_from_slice(&chunk[..n]);
+                if let Some(tx) = &lines_tx {
+                    let text = String::from_utf8_lossy(&chunk[..n]);
+                    for line in split_chunks(&mut pending, &text) {
+                        let _ = tx.send(line);
+                    }
+                }
+            }
+            if let Some(tx) = &lines_tx {
+                let tail = pending.trim();
+                if !tail.is_empty() {
+                    let _ = tx.send(tail.to_string());
+                }
+            }
+            String::from_utf8_lossy(&all).into_owned()
         })
     });
     let start = Instant::now();
     let status = loop {
+        if let Some(tick) = opts.on_tick.as_mut() {
+            tick();
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
@@ -280,7 +327,7 @@ Please commit your changes or stash them before you merge.\nAborting\n";
         if harness::resolve_binary("git").is_none() {
             return;
         }
-        let opts = RunOpts {
+        let mut opts = RunOpts {
             stdin: Some(b"hello\n"),
             ..Default::default()
         };
@@ -289,7 +336,7 @@ Please commit your changes or stash them before you merge.\nAborting\n";
             &["hash-object", "--stdin"],
             &NEVER,
             DEFAULT_TIMEOUT,
-            &opts,
+            &mut opts,
         )
         .expect("hash-object");
         assert_eq!(code, 0);
@@ -305,7 +352,7 @@ Please commit your changes or stash them before you merge.\nAborting\n";
             return;
         }
         let big = b"x\n".repeat(2 * 1024 * 1024);
-        let opts = RunOpts {
+        let mut opts = RunOpts {
             stdin: Some(&big),
             ..Default::default()
         };
@@ -314,7 +361,7 @@ Please commit your changes or stash them before you merge.\nAborting\n";
             &["hash-object", "--stdin"],
             &NEVER,
             DEFAULT_TIMEOUT,
-            &opts,
+            &mut opts,
         )
         .expect("hash-object besar");
         assert_eq!(String::from_utf8_lossy(&out).trim().len(), 40);
@@ -325,7 +372,7 @@ Please commit your changes or stash them before you merge.\nAborting\n";
         if harness::resolve_binary("git").is_none() {
             return;
         }
-        let opts = RunOpts {
+        let mut opts = RunOpts {
             env: &[
                 ("GIT_AUTHOR_NAME", "Zed Tester"),
                 ("GIT_AUTHOR_EMAIL", "z@example.com"),
@@ -337,7 +384,7 @@ Please commit your changes or stash them before you merge.\nAborting\n";
             &["var", "GIT_AUTHOR_IDENT"],
             &NEVER,
             DEFAULT_TIMEOUT,
-            &opts,
+            &mut opts,
         )
         .expect("git var");
         assert!(
@@ -345,6 +392,48 @@ Please commit your changes or stash them before you merge.\nAborting\n";
             "{}",
             String::from_utf8_lossy(&out)
         );
+    }
+
+    #[test]
+    fn stream_splits_on_carriage_return() {
+        let mut buf = String::new();
+        assert_eq!(
+            split_chunks(&mut buf, "A: 1%\rA: 2%\r"),
+            vec!["A: 1%", "A: 2%"]
+        );
+        assert!(buf.is_empty());
+        assert_eq!(split_chunks(&mut buf, "B: 3"), Vec::<String>::new());
+        assert_eq!(buf, "B: 3");
+        assert_eq!(split_chunks(&mut buf, "0%\r\n\n"), vec!["B: 30%"]);
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn on_tick_is_called_and_lines_stream() {
+        if harness::resolve_binary("git").is_none() {
+            return;
+        }
+        let mut count = 0usize;
+        let mut tick = || count += 1;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut opts = RunOpts {
+            on_tick: Some(&mut tick),
+            stderr_lines: Some(&tx),
+            ok_codes: &[0, 1, 129],
+            ..Default::default()
+        };
+        // `git --no-such-flag` menulis ke stderr lalu keluar.
+        let _ = run_opts(
+            None,
+            &["--no-such-flag"],
+            &NEVER,
+            DEFAULT_TIMEOUT,
+            &mut opts,
+        );
+        drop(opts);
+        assert!(count >= 1, "tick {count}");
+        drop(tx);
+        assert!(rx.iter().count() >= 1);
     }
 
     #[test]

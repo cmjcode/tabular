@@ -127,11 +127,18 @@ pub fn apply_partial(
         PartialOp::Unstage => &["apply", "--cached", "-R", "--whitespace=nowarn", "-"],
         PartialOp::Discard => &["apply", "-R", "--whitespace=nowarn", "-"],
     };
-    let opts = cli::RunOpts {
+    let mut opts = cli::RunOpts {
         stdin: Some(patch.as_bytes()),
         ..Default::default()
     };
-    cli::run_opts(Some(repo), args, &cli::NEVER, cli::DEFAULT_TIMEOUT, &opts).map(|_| ())
+    cli::run_opts(
+        Some(repo),
+        args,
+        &cli::NEVER,
+        cli::DEFAULT_TIMEOUT,
+        &mut opts,
+    )
+    .map(|_| ())
 }
 
 pub fn commit(repo: &Path, message: &str, amend: bool) -> Result<String, GitError> {

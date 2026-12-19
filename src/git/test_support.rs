@@ -73,11 +73,11 @@ pub(crate) fn git(r: &Path, args: &[&str]) -> String {
         ("HOME", home.as_str()),
         ("XDG_CONFIG_HOME", home.as_str()),
     ];
-    let opts = cli::RunOpts {
+    let mut opts = cli::RunOpts {
         env: &env,
         ..Default::default()
     };
-    let (out, _) = cli::run_opts(Some(r), args, &cli::NEVER, cli::DEFAULT_TIMEOUT, &opts)
+    let (out, _) = cli::run_opts(Some(r), args, &cli::NEVER, cli::DEFAULT_TIMEOUT, &mut opts)
         .unwrap_or_else(|e| panic!("git {args:?} gagal: {e}"));
     String::from_utf8_lossy(&out).into_owned()
 }
@@ -95,12 +95,12 @@ pub(crate) fn git_code(r: &Path, args: &[&str]) -> (String, i32) {
         ("XDG_CONFIG_HOME", home.as_str()),
     ];
     let codes: Vec<i32> = (0..=255).collect();
-    let opts = cli::RunOpts {
+    let mut opts = cli::RunOpts {
         env: &env,
         ok_codes: &codes,
         ..Default::default()
     };
-    let (out, code) = cli::run_opts(Some(r), args, &cli::NEVER, cli::DEFAULT_TIMEOUT, &opts)
+    let (out, code) = cli::run_opts(Some(r), args, &cli::NEVER, cli::DEFAULT_TIMEOUT, &mut opts)
         .unwrap_or_else(|e| panic!("git {args:?} gagal dijalankan: {e}"));
     (String::from_utf8_lossy(&out).into_owned(), code)
 }
