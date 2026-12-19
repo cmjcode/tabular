@@ -1703,6 +1703,24 @@ impl super::Tabular {
                                     );
                                     response.on_hover_text(status.query_preview.clone());
 
+                                    let stop_button = ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(format!(
+                                                    "{} Stop",
+                                                    egui_icons::icons::ICON_STOP.codepoint
+                                                ))
+                                                .size(super::style::tokens::TEXT_SMALL),
+                                            )
+                                            .min_size(egui::vec2(64.0, 22.0)),
+                                        )
+                                        .on_hover_text(
+                                            "Stop fetching and keep the rows already loaded",
+                                        );
+                                    if stop_button.clicked() && self.stop_query_job(job_id) {
+                                        ctx.request_repaint();
+                                    }
+
                                     let cancel_button = ui.add(
                                         egui::Button::new(
                                             egui::RichText::new("Cancel")

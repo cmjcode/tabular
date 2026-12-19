@@ -559,10 +559,16 @@ async fn run_statement(
     // MySQL: satu jalur untuk keduanya, dengan fallback protokol teks untuk
     // statement yang ditolak protokol prepared statement (error 1295).
     if let SessionConn::MySql(c) = conn {
-        let (rows, truncated, _stopped, affected) =
-            run_mysql_statement(c, sql, returns_rows, max_rows, &StopFlag::default())
-                .await
-                .map_err(|e| e.to_string())?;
+        let (rows, truncated, _stopped, affected) = run_mysql_statement(
+            c,
+            sql,
+            returns_rows,
+            max_rows,
+            &StopFlag::default(),
+            &mut |_| {},
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         if let Some(n) = affected {
             return Ok((Vec::new(), Vec::new(), Some(n), false));
         }
@@ -617,7 +623,7 @@ async fn run_query(
     match conn {
         SessionConn::MySql(c) => {
             let (rows, truncated, _stopped, _affected) =
-                run_mysql_statement(c, sql, true, max_rows, &StopFlag::default())
+                run_mysql_statement(c, sql, true, max_rows, &StopFlag::default(), &mut |_| {})
                     .await
                     .map_err(|e| e.to_string())?;
             let headers = rows
@@ -689,6 +695,7 @@ fn session_message(
 ) -> QueryResultMessage {
     match outcome {
         Ok((headers, rows, affected, truncated)) => QueryResultMessage {
+            partial: false,
             mongo_find: None,
             stopped: false,
             job_id,
@@ -711,6 +718,7 @@ fn session_message(
             column_metadata: None,
         },
         Err(message) => QueryResultMessage {
+            partial: false,
             mongo_find: None,
             stopped: false,
             job_id,

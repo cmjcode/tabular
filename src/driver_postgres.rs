@@ -619,6 +619,11 @@ fn pg_value_to_string(row: &sqlx::postgres::PgRow, idx: usize) -> String {
 pub(crate) fn convert_postgres_rows_to_table_data(
     rows: Vec<sqlx::postgres::PgRow>,
 ) -> Vec<Vec<String>> {
+    convert_postgres_rows_ref(&rows)
+}
+
+/// Seperti [`convert_postgres_rows_to_table_data`], dari slice.
+pub(crate) fn convert_postgres_rows_ref(rows: &[sqlx::postgres::PgRow]) -> Vec<Vec<String>> {
     rows.iter()
         .map(|row| {
             (0..row.len())

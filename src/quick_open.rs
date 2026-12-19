@@ -1045,6 +1045,11 @@ pub fn load_all_quick_open_items(tabular: &mut Tabular) -> Vec<QuickOpenItem> {
             "Inspect query execution plan",
             "⌘ Shift+E",
         ),
+        (
+            "Query: Stop Fetching",
+            "Stop fetching and keep the rows already loaded",
+            "⌘ Shift+.",
+        ),
         ("Query: New Tab", "Open a new query editor tab", "⌘T"),
         ("Query: Close Tab", "Close current editor tab", "⌘W"),
         (
@@ -2491,6 +2496,7 @@ fn command_shortcut_action(title: &str) -> Option<crate::keymap::Action> {
         "Query: Run" => Action::RunQuery,
         "Query: Format SQL" => Action::FormatSql,
         "Query: Explain" => Action::ExplainQuery,
+        "Query: Stop Fetching" => Action::StopQuery,
         "Query: New Tab" => Action::NewTab,
         "Query: Close Tab" => Action::CloseTab,
         "Tabs: Reopen Closed Tab" => Action::ReopenClosedTab,

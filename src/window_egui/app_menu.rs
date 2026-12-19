@@ -101,6 +101,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Separator,
         Item("Run Query", "Query: Run", Some(Action::RunQuery)),
         Item("Explain Query", "Query: Explain", Some(Action::ExplainQuery)),
+        Item("Stop Fetching", "Query: Stop Fetching", Some(Action::StopQuery)),
         Item("Toggle Manual Commit", "Transaction: Begin / Toggle", Some(Action::ToggleTransactionMode)),
         Item("Commit", "Transaction: Commit", None),
         Item("Roll Back", "Transaction: Rollback", None),
@@ -878,6 +879,9 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             t.import_dbeaver_connections();
         }
         "Database: New MongoDB Query" => new_mongo_query(t),
+        "Query: Stop Fetching" => {
+            t.stop_active_tab_jobs();
+        }
         "Database: New Connection" => {
             t.new_connection.folder = Some("Default".to_string());
             t.show_add_connection = true;
@@ -1347,6 +1351,7 @@ mod tests {
         "Diagram: Arrange by Relations (Left to Right)",
         "Diagram: Auto Arrange",
         "Database: New MongoDB Query",
+        "Query: Stop Fetching",
     ];
 
     #[test]
@@ -1551,5 +1556,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn stop_command_is_registered() {
+        assert!(command_keys().any(|k| k == "Query: Stop Fetching"));
+        let spec = crate::keymap::ACTIONS
+            .iter()
+            .find(|a| a.action == Action::StopQuery)
+            .expect("keymap action");
+        assert_eq!(spec.id, "stop_query");
+        let mut t = Tabular::new();
+        assert!(run_extra_command(&mut t, "Query: Stop Fetching"));
     }
 }

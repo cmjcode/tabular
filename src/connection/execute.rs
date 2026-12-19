@@ -20,10 +20,17 @@ use futures_util::TryStreamExt;
 /// saat `$stop` (`&StopFlag`) di-set: baris yang sudah terbaca tetap
 /// dikembalikan. Stream di-drop saat berhenti.
 /// Menghasilkan `Result<(Vec<Row>, bool /* terpotong */, bool /* dihentikan */), sqlx::Error>`.
+/// Varian 5 argumen: `$early` (`FnMut(&[Row])`) dipanggil sekali setelah
+/// [`EARLY_ROWS`] baris terbaca, untuk mengirim baris pertama ke UI.
 macro_rules! fetch_rows_limited {
     ($query:expr, $executor:expr, $max:expr, $stop:expr) => {
+        fetch_rows_limited!($query, $executor, $max, $stop, |_: &[_]| {})
+    };
+    ($query:expr, $executor:expr, $max:expr, $stop:expr, $early:expr) => {
         async {
             let stop: &super::types::StopFlag = $stop;
+            #[allow(unused_mut)]
+            let mut early = $early;
             super::timing::mark_statement_start();
             let mut stream = $query.fetch($executor);
             let mut rows = Vec::new();
@@ -55,6 +62,9 @@ macro_rules! fetch_rows_limited {
                     break;
                 }
                 rows.push(row);
+                if rows.len() == super::execute::EARLY_ROWS {
+                    early(rows.as_slice());
+                }
             }
             super::timing::mark_fetch_end();
             Ok::<_, sqlx::Error>((rows, truncated, stopped))
@@ -63,6 +73,53 @@ macro_rules! fetch_rows_limited {
 }
 // Dipakai juga oleh `session.rs` (mode manual-commit).
 pub(crate) use fetch_rows_limited;
+
+/// Jumlah baris pertama yang dikirim ke grid selagi result set masih dibaca.
+pub(crate) const EARLY_ROWS: usize = 500;
+
+/// Kirim pesan sementara ([`QueryResultMessage::partial`]) berisi baris
+/// pertama ke UI, bila job punya [`EarlyRows`](super::types::EarlyRows).
+fn send_early_rows(
+    options: &QueryExecutionOptions,
+    query: &str,
+    headers: Vec<String>,
+    rows: Vec<Vec<String>>,
+) {
+    let Some(early) = &options.early_rows else {
+        return;
+    };
+    let message = QueryResultMessage {
+        partial: true,
+        mongo_find: None,
+        stopped: false,
+        job_id: options.job_id,
+        tab_id: early.tab_id,
+        connection_id: options.connection_id,
+        success: true,
+        headers,
+        rows,
+        error: None,
+        duration: std::time::Duration::ZERO,
+        query: query.to_string(),
+        dba_special_mode: options.dba_special_mode.clone(),
+        ast_debug_sql: None,
+        ast_headers: None,
+        affected_rows: None,
+        column_metadata: None,
+        truncated: true,
+        error_location: None,
+        timing: None,
+        server_messages: Vec::new(),
+    };
+    send_and_wake(&early.sender, message, early.wake.as_ref());
+}
+
+/// Nama kolom dari baris pertama.
+fn row_headers<R: Row>(rows: &[R]) -> Vec<String> {
+    rows.first()
+        .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
+        .unwrap_or_default()
+}
 
 /// Berapa kali mencoba mendapatkan koneksi pool yang benar-benar hidup. Pool
 /// tidak mengetes koneksi idle saat `acquire`, jadi koneksi yang sudah diputus
@@ -195,13 +252,15 @@ pub(super) async fn run_mysql_statement(
     returns_rows: bool,
     max_rows: usize,
     stop: &super::types::StopFlag,
+    early: &mut (dyn FnMut(&[sqlx::mysql::MySqlRow]) + Send),
 ) -> Result<MySqlStatementResult, sqlx::Error> {
     let prepared = if returns_rows {
         fetch_rows_limited!(
             sqlx::query(sqlx::AssertSqlSafe(sql)),
             &mut *conn,
             max_rows,
-            stop
+            stop,
+            &mut *early
         )
         .await
         .map(|(rows, truncated, stopped)| (rows, truncated, stopped, None))
@@ -218,7 +277,8 @@ pub(super) async fn run_mysql_statement(
                     sqlx::raw_sql(sqlx::AssertSqlSafe(sql)),
                     &mut *conn,
                     max_rows,
-                    stop
+                    stop,
+                    &mut *early
                 )
                 .await
                 .map(|(rows, truncated, stopped)| (rows, truncated, stopped, None))
@@ -610,6 +670,7 @@ pub(crate) fn prepare_query_job(
         backend_pids: tabular.jobs.backend_pids.clone(),
         read_only: false,
         stop: Default::default(),
+        early_rows: None,
     };
 
     let tab_id = tabular
@@ -629,13 +690,14 @@ pub(crate) fn prepare_query_job(
 
 pub(crate) fn spawn_query_job(
     tabular: &mut Tabular,
-    job: QueryJob,
+    mut job: QueryJob,
     sender: std::sync::mpsc::Sender<QueryResultMessage>,
 ) -> Result<tokio::task::JoinHandle<()>, QueryPreparationError> {
     let runtime = tabular
         .runtime
         .clone()
         .ok_or(QueryPreparationError::RuntimeUnavailable)?;
+    register_stop_and_early_rows(tabular, &mut job, &sender);
 
     let wake = job.on_result.clone();
     let handle = runtime.spawn(async move {
@@ -661,6 +723,10 @@ pub(crate) fn spawn_query_job_batch(
         .runtime
         .clone()
         .ok_or(QueryPreparationError::RuntimeUnavailable)?;
+    let mut jobs = jobs;
+    for job in &mut jobs {
+        register_stop_and_early_rows(tabular, job, &sender);
+    }
 
     let handle = runtime.spawn(async move {
         let mut previous_failed = false;
@@ -686,6 +752,23 @@ pub(crate) fn spawn_query_job_batch(
     Ok(handle)
 }
 
+/// Catat `StopFlag` job (tombol Stop) dan arahkan baris pertamanya ke UI.
+fn register_stop_and_early_rows(
+    tabular: &mut Tabular,
+    job: &mut QueryJob,
+    sender: &std::sync::mpsc::Sender<QueryResultMessage>,
+) {
+    tabular
+        .jobs
+        .stop_flags
+        .insert(job.job_id, job.options.stop.clone());
+    job.options.early_rows = Some(super::types::EarlyRows {
+        sender: sender.clone(),
+        wake: job.on_result.clone(),
+        tab_id: job.tab_id,
+    });
+}
+
 /// Kirim satu hasil ke UI lalu bangunkan UI-nya. egui hanya repaint saat ada
 /// input, jadi tanpa hook ini hasil menunggu di channel sampai frame berikutnya.
 pub(crate) fn send_and_wake(
@@ -703,6 +786,7 @@ pub(crate) fn send_and_wake(
 fn skipped_statement_message(job: &QueryJob) -> QueryResultMessage {
     let message = "Skipped: a previous statement in this batch failed".to_string();
     QueryResultMessage {
+        partial: false,
         mongo_find: None,
         stopped: false,
         job_id: job.job_id,
@@ -760,6 +844,7 @@ async fn execute_query_job_all_in(
     )
     .await;
     let message_for = |headers: Vec<String>, rows: Vec<Vec<String>>| QueryResultMessage {
+        partial: false,
         mongo_find: None,
         stopped: false,
         job_id: job.job_id,
@@ -885,6 +970,7 @@ async fn execute_query_job_in(
 
     match outcome {
         Ok(output) => QueryResultMessage {
+            partial: false,
             mongo_find: output.mongo_find,
             stopped: output.stopped,
             job_id: job.job_id,
@@ -918,6 +1004,7 @@ async fn execute_query_job_in(
             }
             let (message, error_location) = describe_execution_error(err, &job.options);
             QueryResultMessage {
+                partial: false,
                 mongo_find: None,
                 stopped: false,
                 job_id: job.job_id,
@@ -1228,6 +1315,14 @@ async fn execute_mysql_query_job(
                     returns_rows,
                     options.max_rows,
                     &options.stop,
+                    &mut |rows: &[sqlx::mysql::MySqlRow]| {
+                        send_early_rows(
+                            &options,
+                            trimmed,
+                            row_headers(rows),
+                            crate::driver_mysql::convert_mysql_rows_ref(rows),
+                        )
+                    },
                 ),
             )
             .await;
@@ -1889,7 +1984,15 @@ async fn execute_postgres_query_job(
                     sqlx::query(sqlx::AssertSqlSafe(trimmed)),
                     &mut *conn,
                     options.max_rows,
-                    &options.stop
+                    &options.stop,
+                    |rows: &[sqlx::postgres::PgRow]| {
+                        send_early_rows(
+                            &options,
+                            trimmed,
+                            row_headers(rows),
+                            crate::driver_postgres::convert_postgres_rows_ref(rows),
+                        )
+                    }
                 )
                 .await
                 .map(|(rows, truncated, stopped)| (rows, truncated, stopped, None))
@@ -2201,7 +2304,15 @@ async fn execute_sqlite_query_job(
                     sqlx::query(sqlx::AssertSqlSafe(trimmed)),
                     &mut *conn,
                     options.max_rows,
-                    &options.stop
+                    &options.stop,
+                    |rows: &[sqlx::sqlite::SqliteRow]| {
+                        send_early_rows(
+                            &options,
+                            trimmed,
+                            row_headers(rows),
+                            crate::driver_sqlite::convert_sqlite_rows_ref(rows),
+                        )
+                    }
                 )
                 .await
                 .map(|(rows, truncated, stopped)| (rows, truncated, stopped, None))
@@ -2953,6 +3064,7 @@ mod tests {
                 backend_pids: Default::default(),
                 read_only: false,
                 stop,
+                early_rows: None,
             },
             connection_pool: models::enums::DatabasePool::SQLite(Arc::new(pool)),
             started_at: Instant::now(),
@@ -2990,6 +3102,7 @@ mod tests {
             backend_pids: Default::default(),
             read_only: false,
             stop: Default::default(),
+            early_rows: None,
         }
     }
 
@@ -3077,6 +3190,7 @@ mod tests {
                 backend_pids: Default::default(),
                 read_only: false,
                 stop: Default::default(),
+                early_rows: None,
             },
             connection_pool: models::enums::DatabasePool::SQLite(pool.clone()),
             started_at: Instant::now(),
@@ -3508,6 +3622,7 @@ mod tests {
                 split_result_sets: false,
                 read_only: false,
                 stop: Default::default(),
+                early_rows: None,
             },
             connection_pool: models::enums::DatabasePool::Plugin(Arc::new(plugin_pool)),
             started_at: Instant::now(),

@@ -5058,6 +5058,9 @@ impl App for Tabular {
             if !overlay_open && consume(ctx, &self.keymap, Action::QuickFix) {
                 super::diagnostics_jobs::quick_fix_at_cursor(self);
             }
+            if !overlay_open && consume(ctx, &self.keymap, Action::StopQuery) {
+                self.stop_active_tab_jobs();
+            }
             if !overlay_open && consume(ctx, &self.keymap, Action::ShowHover) {
                 editor::show_hover_info(self);
             }

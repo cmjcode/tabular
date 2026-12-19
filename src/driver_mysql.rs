@@ -171,11 +171,17 @@ fn bytes_to_string_or_marker(bytes: Vec<u8>) -> String {
 pub(crate) fn convert_mysql_rows_to_table_data(
     rows: Vec<sqlx::mysql::MySqlRow>,
 ) -> Vec<Vec<String>> {
+    convert_mysql_rows_ref(&rows)
+}
+
+/// Seperti [`convert_mysql_rows_to_table_data`], dari slice (baris pertama
+/// yang dikirim lebih awal saat result set masih dibaca).
+pub(crate) fn convert_mysql_rows_ref(rows: &[sqlx::mysql::MySqlRow]) -> Vec<Vec<String>> {
     use sqlx::{Column, Row, TypeInfo};
 
     let mut table_data = Vec::new();
 
-    for row in &rows {
+    for row in rows {
         let mut row_data = Vec::new();
         let columns = row.columns();
 

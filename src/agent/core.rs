@@ -993,6 +993,7 @@ impl HeadlessSession {
             backend_pids: Default::default(),
             read_only,
             stop: Default::default(),
+            early_rows: None,
         };
         let job = QueryJob {
             job_id,
