@@ -731,6 +731,8 @@ pub enum JobResult {
         tab_id: usize,
         res: Result<(), GitError>,
     },
+    /// Job tanpa hasil pengganti panic; hanya menurunkan `pending`.
+    Panicked,
 }
 
 pub struct GitUiState {
@@ -876,10 +878,22 @@ impl GitUiState {
     }
 
     pub(crate) fn spawn(&mut self, job: impl FnOnce() -> JobResult + Send + 'static) {
+        self.spawn_or(job, None);
+    }
+
+    /// Seperti [`spawn`](Self::spawn); bila job panic, `on_panic` dikirim
+    /// sebagai gantinya (mis. `Op` dengan error supaya `busy` repository
+    /// lepas). Tanpa `on_panic` dikirim [`JobResult::Panicked`], jadi
+    /// `pending` tetap turun.
+    pub(crate) fn spawn_or(
+        &mut self,
+        job: impl FnOnce() -> JobResult + Send + 'static,
+        on_panic: Option<JobResult>,
+    ) {
         self.pending += 1;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(job());
+            let _ = tx.send(run_job_catching(job, on_panic));
         });
     }
 
@@ -1462,11 +1476,15 @@ pub fn run_op(
     let label = label.to_string();
     let key = key.to_string();
     log::info!("[GIT] {label} in {}", path.display());
-    git.spawn(move || JobResult::Op {
-        res: op(&path, &cancel),
-        key,
-        label,
-    });
+    let fallback = op_panicked(&key, &label);
+    git.spawn_or(
+        move || JobResult::Op {
+            res: op(&path, &cancel),
+            key,
+            label,
+        },
+        Some(fallback),
+    );
 }
 
 /// Jalankan `op` dengan [`NetCtx`] yang meneruskan progres (dan pertanyaan
@@ -1553,12 +1571,16 @@ pub fn run_net_op(
     let label = label.to_string();
     let key = key.to_string();
     log::info!("[GIT] {label} in {}", path.display());
-    git.spawn(move || {
-        let res = with_net_ctx(tx, Some(key.clone()), &cancel, answer_rx, exe, |ctx| {
-            op(&path, ctx)
-        });
-        JobResult::Op { res, key, label }
-    });
+    let fallback = op_panicked(&key, &label);
+    git.spawn_or(
+        move || {
+            let res = with_net_ctx(tx, Some(key.clone()), &cancel, answer_rx, exe, |ctx| {
+                op(&path, ctx)
+            });
+            JobResult::Op { res, key, label }
+        },
+        Some(fallback),
+    );
 }
 
 /// Kirim jawaban pertanyaan masuk (`None` = batal) ke operasi `key`
@@ -1997,14 +2019,26 @@ pub fn start_clone(t: &mut Tabular, dlg: CloneDialog) {
         crate::repo_scan::redact(&url),
         dest.display()
     );
-    git.spawn(move || JobResult::Cloned {
-        res: with_net_ctx(tx, None, &cancel, answer_rx, exe, |ctx| {
-            ops::clone(&url, &dest, ctx)
+    let fallback = JobResult::Cloned {
+        entry_key: entry_key.clone(),
+        project: project.clone(),
+        dest: dest.clone(),
+        res: Err(GitError::Command {
+            action: "clone".to_string(),
+            detail: JOB_PANICKED.to_string(),
         }),
-        entry_key,
-        project,
-        dest,
-    });
+    };
+    git.spawn_or(
+        move || JobResult::Cloned {
+            res: with_net_ctx(tx, None, &cancel, answer_rx, exe, |ctx| {
+                ops::clone(&url, &dest, ctx)
+            }),
+            entry_key,
+            project,
+            dest,
+        },
+        Some(fallback),
+    );
 }
 
 // ─── AI pesan commit ────────────────────────────────────────────────────────
@@ -2241,11 +2275,22 @@ pub(crate) fn save_conflict_in(t: &mut Tabular, tab_id: usize, st: &mut GitTabSt
     };
     ed.saving = true;
     t.git.ui_mut(&key).busy = Some(CONFLICT_SAVE_LABEL.to_string());
-    t.git.spawn(move || JobResult::ConflictSaved {
+    let fallback = JobResult::ConflictSaved {
         tab_id,
-        key,
-        res: job(),
-    });
+        key: key.clone(),
+        res: Err(GitError::Command {
+            action: "conflict save".to_string(),
+            detail: JOB_PANICKED.to_string(),
+        }),
+    };
+    t.git.spawn_or(
+        move || JobResult::ConflictSaved {
+            tab_id,
+            key,
+            res: job(),
+        },
+        Some(fallback),
+    );
 }
 
 /// Jalankan aksi seluruh file (dipanggil setelah konfirmasi).
@@ -3393,6 +3438,38 @@ fn poll_reviews(git: &mut GitUiState) {
 
 // ─── Polling per frame ──────────────────────────────────────────────────────
 
+/// Pesan error untuk job yang panic.
+const JOB_PANICKED: &str = "internal error (the background task stopped unexpectedly)";
+
+/// Jalankan `job`; panic ditangkap dan diganti `on_panic` (atau
+/// [`JobResult::Panicked`]) supaya UI selalu menerima satu hasil.
+fn run_job_catching(job: impl FnOnce() -> JobResult, on_panic: Option<JobResult>) -> JobResult {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+        Ok(r) => r,
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            log::error!("[GIT] background job panicked: {msg}");
+            on_panic.unwrap_or(JobResult::Panicked)
+        }
+    }
+}
+
+/// Hasil pengganti `Op` untuk job `label` di repository `key` yang panic.
+fn op_panicked(key: &str, label: &str) -> JobResult {
+    JobResult::Op {
+        key: key.to_string(),
+        label: label.to_string(),
+        res: Err(GitError::Command {
+            action: label.to_string(),
+            detail: JOB_PANICKED.to_string(),
+        }),
+    }
+}
+
 pub(crate) fn describe(e: &GitError) -> String {
     match e {
         GitError::Auth { action, detail } => format!(
@@ -4050,6 +4127,9 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                 Err(e) => t.toasts.error(format!("Comment failed: {e}")),
             }
         }
+        JobResult::Panicked => t
+            .toasts
+            .error("A background git task stopped unexpectedly. Check the log for details."),
     }
 }
 
@@ -4095,6 +4175,33 @@ fn engram_git_note(t: &Tabular, key: &str, label: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panicking_op_job_still_reports_a_result() {
+        let r = run_job_catching(|| panic!("boom"), Some(op_panicked("k", "Fetch")));
+        assert!(matches!(
+            r,
+            JobResult::Op { ref key, ref label, res: Err(GitError::Command { .. }) }
+                if key == "k" && label == "Fetch"
+        ));
+        assert!(matches!(
+            run_job_catching(|| panic!("boom"), None),
+            JobResult::Panicked
+        ));
+
+        // Lewat thread sungguhan: hasil pengganti tetap tiba di channel.
+        let mut t = Tabular::new();
+        let before = t.git.pending;
+        t.git
+            .spawn_or(|| panic!("boom"), Some(op_panicked("k", "Pull")));
+        assert_eq!(t.git.pending, before + 1);
+        let got = t
+            .git
+            .rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("hasil job");
+        assert!(matches!(got, JobResult::Op { res: Err(_), .. }));
+    }
 
     #[test]
     fn ci_due_rules() {
