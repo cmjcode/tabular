@@ -45,6 +45,14 @@ pub enum DiagramCommand {
     ExportDbml,
     /// Ekspor data dictionary (aplikasi memilih berkas dan format).
     ExportDataDictionary,
+    /// Buka editor design untuk tabel baru di tengah tampilan.
+    NewTable,
+    /// Buka editor design tabel ini.
+    EditDesign(String),
+    /// Buat skrip DDL dari design (aplikasi membukanya di tab SQL).
+    GenerateDdl,
+    /// Buang semua design (satu langkah undo).
+    DiscardAllDesigns,
     /// Impor tabel dan relasi dari DBML atau SQL DDL (aplikasi memilih berkas).
     ImportFile(DiagramImportFormat),
 }
@@ -167,6 +175,38 @@ pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, view_size: egui::Vec
                 Applied::App(DiagramAction::ExportDbml)
             }
         }
+        DiagramCommand::NewTable => {
+            // Tengah tampilan dalam koordinat diagram.
+            let centre = (view_size / 2.0 - state.pan) / state.zoom.max(0.01);
+            state.design_editor = Some(crate::diagram_design_view::DesignDraft::for_new(
+                state,
+                egui::pos2(centre.x, centre.y),
+            ));
+            Applied::Done
+        }
+        DiagramCommand::EditDesign(table) => {
+            match crate::diagram_design_view::DesignDraft::for_existing(state, &table) {
+                Some(draft) => {
+                    state.design_editor = Some(draft);
+                    Applied::Done
+                }
+                None => Applied::NotApplicable("This table cannot be designed here"),
+            }
+        }
+        DiagramCommand::GenerateDdl => {
+            if crate::diagram_design::has_designs(state) {
+                Applied::App(DiagramAction::GenerateDdl)
+            } else {
+                Applied::NotApplicable("No table designs to generate")
+            }
+        }
+        DiagramCommand::DiscardAllDesigns => {
+            if crate::diagram_design::discard_all(state) > 0 {
+                Applied::Done
+            } else {
+                Applied::NotApplicable("No table designs to discard")
+            }
+        }
         DiagramCommand::ExportDataDictionary => {
             if state.nodes.is_empty() {
                 Applied::NotApplicable("No tables to export")
@@ -275,6 +315,9 @@ pub fn from_palette_key(key: &str) -> Option<DiagramCommand> {
         "Diagram: Export as PDF…" => Some(DiagramCommand::ExportImage(DiagramImageFormat::Pdf)),
         "Diagram: Export as DBML…" => Some(DiagramCommand::ExportDbml),
         "Diagram: Data Dictionary…" => Some(DiagramCommand::ExportDataDictionary),
+        "Diagram: New Table…" => Some(DiagramCommand::NewTable),
+        "Diagram: Generate DDL from Design…" => Some(DiagramCommand::GenerateDdl),
+        "Diagram: Discard All Designs" => Some(DiagramCommand::DiscardAllDesigns),
         "Diagram: Import DBML…" => Some(DiagramCommand::ImportFile(DiagramImportFormat::Dbml)),
         "Diagram: Import SQL DDL…" => Some(DiagramCommand::ImportFile(DiagramImportFormat::Ddl)),
         _ => None,
@@ -771,6 +814,74 @@ mod tests {
         assert_eq!(
             from_palette_key("Diagram: Import SQL DDL…"),
             Some(DiagramCommand::ImportFile(DiagramImportFormat::Ddl))
+        );
+    }
+
+    #[test]
+    fn new_table_command_opens_draft_at_view_centre() {
+        let mut state = DiagramState {
+            pan: egui::vec2(100.0, 50.0),
+            zoom: 2.0,
+            ..Default::default()
+        };
+        let size = egui::vec2(800.0, 600.0);
+        assert_eq!(
+            apply(&mut state, DiagramCommand::NewTable, size),
+            Applied::Done
+        );
+        let draft = state.design_editor.as_ref().expect("draft");
+        assert!(draft.is_new);
+        assert_eq!(draft.pos, egui::pos2(150.0, 125.0));
+        assert_eq!(
+            from_palette_key("Diagram: New Table…"),
+            Some(DiagramCommand::NewTable)
+        );
+    }
+
+    #[test]
+    fn generate_ddl_without_designs_is_not_applicable() {
+        let mut state = DiagramState::default();
+        let size = egui::vec2(800.0, 600.0);
+        assert_eq!(
+            apply(&mut state, DiagramCommand::GenerateDdl, size),
+            Applied::NotApplicable("No table designs to generate")
+        );
+    }
+
+    #[test]
+    fn generate_ddl_command_returns_app_action() {
+        let mut state = DiagramState::default();
+        crate::diagram_design::new_table(&mut state, "t", egui::Pos2::ZERO, "integer")
+            .expect("new");
+        let size = egui::vec2(800.0, 600.0);
+        assert_eq!(
+            apply(&mut state, DiagramCommand::GenerateDdl, size),
+            Applied::App(DiagramAction::GenerateDdl)
+        );
+        assert_eq!(
+            from_palette_key("Diagram: Generate DDL from Design…"),
+            Some(DiagramCommand::GenerateDdl)
+        );
+    }
+
+    #[test]
+    fn discard_all_designs_removes_new_tables() {
+        let mut state = DiagramState::default();
+        state.nodes.push(DiagramNode {
+            id: "live".into(),
+            ..Default::default()
+        });
+        crate::diagram_design::new_table(&mut state, "t", egui::Pos2::ZERO, "integer")
+            .expect("new");
+        let size = egui::vec2(800.0, 600.0);
+        assert_eq!(
+            apply(&mut state, DiagramCommand::DiscardAllDesigns, size),
+            Applied::Done
+        );
+        assert_eq!(state.nodes.len(), 1);
+        assert_eq!(
+            apply(&mut state, DiagramCommand::DiscardAllDesigns, size),
+            Applied::NotApplicable("No table designs to discard")
         );
     }
 

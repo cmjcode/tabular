@@ -253,6 +253,7 @@ impl super::Tabular {
                 | DiagramAction::SuggestGroupTables(_)
                 | DiagramAction::GenerateFlows { .. }
                 | DiagramAction::ImportFile(_)
+                | DiagramAction::GenerateDdl
         );
         if modifies_source && state.scoped_to.is_some() {
             self.toasts.info(
@@ -293,6 +294,7 @@ impl super::Tabular {
             DiagramAction::Save => self.save_diagram_with_defaults(conn_id, db_name, state),
             DiagramAction::ExportImage(format) => self.start_diagram_image_export(state, format),
             DiagramAction::ExportDbml => self.start_diagram_dbml_export(state),
+            DiagramAction::GenerateDdl => self.open_design_ddl(conn_id, db_name, state),
             DiagramAction::ExportDataDictionary => {
                 self.start_data_dictionary_export(state, conn_id, db_name)
             }

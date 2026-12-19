@@ -129,12 +129,59 @@ pub enum DiagramAction {
     ExportDbml,
     /// Ekspor data dictionary (Markdown/HTML/PDF) di latar.
     ExportDataDictionary,
+    /// Buka skrip DDL dari design tabel di tab SQL baru (tidak dijalankan).
+    GenerateDdl,
     /// Impor tabel dan relasi dari berkas (dibaca dan di-parse di latar).
     ImportFile(DiagramImportFormat),
     Info(String),
     /// Pemberitahuan netral (toast info, bukan sukses), mis. "Nothing to undo".
     Notice(String),
     Error(String),
+}
+
+/// Badge header untuk tabel yang punya design.
+struct DesignBadge {
+    label: String,
+    details: Vec<String>,
+}
+
+fn design_badge(
+    node: &crate::models::structs::DiagramNode,
+    engine: Option<&crate::models::enums::DatabaseType>,
+) -> Option<DesignBadge> {
+    node.design.as_ref()?;
+    if node.detached {
+        return Some(DesignBadge {
+            label: "New".to_string(),
+            details: vec!["New table: not in the database yet".to_string()],
+        });
+    }
+    let db = engine
+        .cloned()
+        .unwrap_or(crate::models::enums::DatabaseType::PostgreSQL);
+    let changes = crate::diagram_design::changes(node, &db);
+    let (mut add, mut chg, mut rem) = (0, 0, 0);
+    let mut details = Vec::new();
+    for c in &changes {
+        match &c.kind {
+            crate::diagram_design::ChangeKind::Added => {
+                add += 1;
+                details.push(format!("Add column {}", c.column));
+            }
+            crate::diagram_design::ChangeKind::Removed => {
+                rem += 1;
+                details.push(format!("Drop column {}", c.column));
+            }
+            crate::diagram_design::ChangeKind::Changed(d) => {
+                chg += 1;
+                details.push(format!("Change {}: {}", c.column, d.join(", ")));
+            }
+        }
+    }
+    Some(DesignBadge {
+        label: format!("Design +{add} ~{chg} -{rem}"),
+        details,
+    })
 }
 
 /// Tulis file secara atomik (file sementara unik + fsync + rename), supaya
@@ -1287,6 +1334,24 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
 
     // Context Menu for Background
     response.context_menu(|ui| {
+        if ui
+            .button(format!(
+                "{} New Table…",
+                egui_icons::icons::ICON_ADD_BOX.codepoint
+            ))
+            .on_hover_text("Design a new table here; Generate DDL creates it")
+            .clicked()
+        {
+            ui.close();
+            if let Some(mouse_pos) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                let diagram_vec = (mouse_pos - rect.min - state.pan) / state.zoom;
+                let diagram_pos = egui::pos2(diagram_vec.x, diagram_vec.y);
+                state.design_editor = Some(crate::diagram_design_view::DesignDraft::for_new(
+                    state,
+                    diagram_pos,
+                ));
+            }
+        }
         if ui.button("Add Group").clicked() {
             ui.close();
             // Store the click position in Diagram coordinates
@@ -2420,6 +2485,8 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
     let mut nodes_drawn = 0usize;
     let mut relations_request: Option<String> = None;
     let mut column_view_request: Option<(String, ColumnViewChange)> = None;
+    // (tabel, buang?) dari menu konteks: buka editor design atau konfirmasi buang.
+    let mut design_request: Option<(String, bool)> = None;
 
     // For manual interaction & relation search:
     let selected_column = state.selected_column.clone();
@@ -2601,6 +2668,22 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                         }
                     }
                 });
+            }
+            ui.separator();
+            if ui
+                .button(format!(
+                    "{} Edit Design…",
+                    egui_icons::icons::ICON_DESIGN_SERVICES.codepoint
+                ))
+                .on_hover_text("Change columns, keys and foreign keys, then generate DDL")
+                .clicked()
+            {
+                ui.close();
+                design_request = Some((node.id.clone(), false));
+            }
+            if node.design.is_some() && ui.button("Discard Design…").clicked() {
+                ui.close();
+                design_request = Some((node.id.clone(), true));
             }
             ui.separator();
 
@@ -2841,7 +2924,27 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
         };
         ui.painter()
             .rect_filled(header_rect, 4.0 * scale, header_fill);
-        if node.detached {
+        if let Some(badge) = design_badge(node, state.engine.as_ref()) {
+            // Badge design: "New" untuk tabel baru, "Design +a ~c -r" untuk tabel live.
+            let badge_rect = ui.painter().text(
+                egui::pos2(header_rect.right() - 6.0 * scale, header_rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                &badge.label,
+                egui::FontId::proportional(quantize_font(9.0 * scale)),
+                crate::window_egui::style::tone_color(
+                    ui.ctx(),
+                    crate::window_egui::style::Tone::Info,
+                ),
+            );
+            if !badge.details.is_empty() {
+                ui.interact(
+                    badge_rect,
+                    ui.id().with(("design_badge", &node.id)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(badge.details.join("\n"));
+            }
+        } else if node.detached {
             ui.painter().text(
                 egui::pos2(header_rect.right() - 6.0 * scale, header_rect.center().y),
                 egui::Align2::RIGHT_CENTER,
@@ -3325,6 +3428,13 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
             Some(table)
         };
         state.endpoints_panel_query.clear();
+    }
+    if let Some((table, discard)) = design_request
+        && let Some(mut draft) =
+            crate::diagram_design_view::DesignDraft::for_existing(state, &table)
+    {
+        draft.confirm_discard = discard;
+        state.design_editor = Some(draft);
     }
     if let Some((id, change)) = column_view_request
         && let Some(node) = state.nodes.iter_mut().find(|n| n.id == id)
@@ -4376,6 +4486,56 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                 {
                     action = Some(DiagramAction::SyncWithDatabase);
                 }
+
+                let design_btn = toolbar_square_button(
+                    ui,
+                    egui_icons::icons::ICON_DESIGN_SERVICES.codepoint,
+                    "Design",
+                    crate::diagram_design::has_designs(state),
+                )
+                .on_hover_text("Design tables and generate DDL");
+                egui::Popup::menu(&design_btn).show(|ui| {
+                    if ui
+                        .button(format!(
+                            "{} New Table…",
+                            egui_icons::icons::ICON_ADD_BOX.codepoint
+                        ))
+                        .clicked()
+                    {
+                        ui.close();
+                        state
+                            .pending_commands
+                            .push(crate::diagram_commands::DiagramCommand::NewTable);
+                    }
+                    if ui
+                        .add_enabled(
+                            crate::diagram_design::has_designs(state),
+                            egui::Button::new(format!(
+                                "{} Generate DDL…",
+                                egui_icons::icons::ICON_SCHEMA.codepoint
+                            )),
+                        )
+                        .on_hover_text("Open the script in a new SQL tab; nothing runs until you run it")
+                        .on_disabled_hover_text("No table designs yet")
+                        .clicked()
+                    {
+                        ui.close();
+                        action = Some(DiagramAction::GenerateDdl);
+                    }
+                    if ui
+                        .add_enabled(
+                            crate::diagram_design::has_designs(state),
+                            egui::Button::new("Discard All Designs"),
+                        )
+                        .on_hover_text("Remove every design; new tables are removed (undo brings them back)")
+                        .clicked()
+                    {
+                        ui.close();
+                        state
+                            .pending_commands
+                            .push(crate::diagram_commands::DiagramCommand::DiscardAllDesigns);
+                    }
+                });
 
                 let import_btn = toolbar_square_button(
                     ui,

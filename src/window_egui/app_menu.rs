@@ -180,6 +180,10 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Data Dictionary…", "Diagram: Data Dictionary…", None),
         Item("Import DBML…", "Diagram: Import DBML…", None),
         Item("Import SQL DDL…", "Diagram: Import SQL DDL…", None),
+        Separator,
+        Item("New Table…", "Diagram: New Table…", None),
+        Item("Generate DDL from Design…", "Diagram: Generate DDL from Design…", None),
+        Item("Discard All Designs", "Diagram: Discard All Designs", None),
     ]),
     ("Tools", &[
         Item("Plugins…", "Plugins: Open Plugins Manager", None),
@@ -414,6 +418,18 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Diagram: Export as DBML…",
         "Save the tables and relations as DBML for dbdiagram.io",
+    ),
+    (
+        "Diagram: New Table…",
+        "Design a new table in the diagram; Generate DDL creates it in the database",
+    ),
+    (
+        "Diagram: Generate DDL from Design…",
+        "Open the CREATE/ALTER script and its rollback for the designed tables in new SQL tabs",
+    ),
+    (
+        "Diagram: Discard All Designs",
+        "Remove every table design from the diagram (new tables are removed; undo restores them)",
     ),
     (
         "Diagram: Data Dictionary…",
@@ -1576,6 +1592,9 @@ mod tests {
         "File: Open as Log",
         "Diagram: Data Dictionary…",
         "Tools: Browse Files over SSH",
+        "Diagram: New Table…",
+        "Diagram: Generate DDL from Design…",
+        "Diagram: Discard All Designs",
     ];
 
     #[test]
