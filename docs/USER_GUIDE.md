@@ -262,6 +262,32 @@ with offline helpers. Pick a tool in the list on the left:
 Nothing leaves your machine, and the tab never saves what you paste: after a
 restart it reopens on the same tool with empty fields.
 
+## Environments Matrix
+
+Project > Environments Matrix (or "Project: Environments Matrix" in the command
+palette) opens one tab per project. Rows are variable keys; columns are the
+project's environments (the ones SQL, the REST client and tests use) and every
+`.env` file found in the project's repositories, for example
+`api/.env.production` or `deploy/staging/.env`. Template files such as
+`.env.example` form an extra column with the keys that are expected.
+
+- Keys are matched without regard to case, and an `export ` prefix is ignored.
+- A key that looks like a secret (`PASSWORD`, `TOKEN`, `SECRET`, `API_KEY`,
+  a URL with a password, ...) shows a lock instead of its value. Click the eye
+  to reveal one value; it is hidden again after 30 seconds. Values that differ
+  between two sources of the same environment are marked "differs"; the
+  comparison uses fingerprints, not the values.
+- Findings at the bottom list keys missing in an environment, empty values,
+  a secret that has the same value in Production and another environment,
+  and secret values in `.env` files that git tracks (even if `.gitignore`
+  lists them later). Click a finding to show only that key.
+- Right-click a cell to copy the key to another project environment, add a
+  value from a `.env` file to a project environment, or Mark as secret, which
+  moves a plain value to the keychain. Secrets are always stored in the
+  keychain, never in the project file; if the keychain cannot store one,
+  nothing changes and an error is shown. `.env` files in repositories are
+  only read, never written.
+
 ## Log viewer
 
 File > Open Log File… (or "File: Open Log File..." in the command palette)

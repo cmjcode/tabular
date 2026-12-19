@@ -122,6 +122,7 @@ const MENUS: &[(&str, &[Entry])] = &[
     ]),
     ("Project", &[
         Item("Project Home", "Project: Home", None),
+        Item("Environments Matrix", "Project: Environments Matrix", None),
         Item("Table Trail…", "Project: Table Trail", None),
         Separator,
         Item("Database Diagram", "Project: Database Diagram", None),
@@ -596,6 +597,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Tools: Dev Toolbox",
         "JWT, Base64, hash, UUID, timestamp, regex, JSON/YAML and cron tools, all offline",
+    ),
+    (
+        "Project: Environments Matrix",
+        "Compare the keys of the project environments and the .env files in its repositories",
     ),
     (
         "File: Open Log File...",
@@ -1442,6 +1447,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             }
         }
         "Project: Home" => super::project_home_ui::open_for_active_project(t),
+        "Project: Environments Matrix" => super::env_matrix_ui::open_for_active_project(t),
         "Project: API Documentation" => super::api_docs_ui::open(t, None),
         "Tools: Dev Toolbox" => super::dev_toolbox_ui::open(t, None),
         "File: Open Log File..." => super::log_viewer_ui::open_dialog(t),
@@ -1869,6 +1875,7 @@ mod tests {
         "Git: Toggle Blame",
         "Git: File History of Current File",
         "Git: Interactive Rebase…",
+        "Project: Environments Matrix",
     ];
 
     #[test]

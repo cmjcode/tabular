@@ -173,6 +173,19 @@
 - Everything runs on your machine. The tab remembers which tool was open, never
   what you pasted into it.
 
+### Environments Matrix
+
+- **Project > Environments Matrix** shows every variable key of the project's
+  environments and of the `.env` files in its repositories side by side.
+  `.env.example` files show the keys that are expected.
+- Findings list keys that are missing in an environment, empty values, a
+  secret with the same value in Production and another environment, and
+  secrets in `.env` files that are committed to git.
+- Secret values are never shown unless you reveal one cell, and they are
+  hidden again after 30 seconds. Copy a key to another project environment or
+  move a plain value to the keychain from the right-click menu. `.env` files
+  in repositories are never changed.
+
 ### Log viewer
 
 - **File > Open Log File…** follows a log file in a tab. Only the last 10 MB
