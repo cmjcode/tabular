@@ -3159,7 +3159,7 @@ impl Tabular {
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.add_space(8.0);
+                                        // Tab pertama menempel ke tepi sidebar, tanpa jeda kiri.
                                         let mut to_close = None;
                                         let mut to_switch = None;
                                         let mut to_toggle_pin = None;
@@ -3267,12 +3267,15 @@ impl Tabular {
                                             let pin_size = 16.0;
                                             let tab_width = (title.len() as f32 * 8.0 + 64.0)
                                                 .clamp(min_single_tab_w, tab_width_cap);
-                                            // Tab sedikit lebih pendek dari bar supaya ada jeda di atasnya.
-                                            let menu_tab_height = top_bar_height - 4.0;
-                                            let (tab_rect, tab_resp) = ui.allocate_exact_size(
-                                                egui::vec2(tab_width, menu_tab_height),
+                                            // Slot setinggi bar penuh; kotak tab digambar 4 px lebih
+                                            // pendek dari atas supaya jedanya di atas dan tab menempel
+                                            // ke garis bawah bar (tanpa celah dengan area editor).
+                                            let (slot_rect, tab_resp) = ui.allocate_exact_size(
+                                                egui::vec2(tab_width, top_bar_height),
                                                 egui::Sense::click_and_drag(),
                                             );
+                                            let mut tab_rect = slot_rect;
+                                            tab_rect.min.y += 4.0;
                                             tab_rects.push(tab_rect);
 
                                             let right_slot_rect = egui::Rect::from_min_size(
