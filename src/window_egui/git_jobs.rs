@@ -689,6 +689,11 @@ pub enum JobResult {
         res: Result<String, String>,
     },
     Graph(GraphJob),
+    /// Stash, reflog, worktree dan submodule (Wave 4g, `git_extras_ui`).
+    Extras {
+        key: String,
+        update: super::git_extras_ui::ExtrasUpdate,
+    },
 }
 
 pub struct GitUiState {
@@ -696,6 +701,8 @@ pub struct GitUiState {
     pub repos: Vec<RepoEntry>,
     pub repos_loaded: bool,
     pub repo_ui: HashMap<String, RepoUi>,
+    /// Stash, reflog, worktree dan submodule per repository (Wave 4g).
+    pub extras: HashMap<String, super::git_extras_ui::RepoExtras>,
     /// Konfirmasi yang menunggu: (kunci repository, aksi).
     pub confirm: Option<(String, SidebarConfirm)>,
     pub clone_dialog: Option<CloneDialog>,
@@ -753,6 +760,7 @@ impl GitUiState {
             repos: Vec::new(),
             repos_loaded: false,
             repo_ui: HashMap::new(),
+            extras: HashMap::new(),
             confirm: None,
             clone_dialog: None,
             clone_busy: false,
@@ -1289,6 +1297,7 @@ pub fn link_folder_to_items(t: &mut Tabular, key: &str) {
 pub fn refresh_all(t: &mut Tabular, key: &str) {
     refresh_status_of(t, key);
     refresh_branches(t, key);
+    super::git_extras_ui::refresh(t, key);
     let ui = t.git.ui_mut(key);
     if ui.sub == GitSubMenu::History || !ui.commits.is_empty() {
         refresh_log(t, key, true);
@@ -3383,6 +3392,7 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                 open_conflict(t, &key, &next);
             }
         }
+        JobResult::Extras { key, update } => super::git_extras_ui::apply(t, &key, update),
         JobResult::Branches { key, res } => match res {
             Ok(b) => t.git.ui_mut(&key).branches = b,
             Err(e) => log::warn!("[GIT] branch list failed: {e}"),

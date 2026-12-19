@@ -706,6 +706,8 @@ enum RowAction {
     Stage(Vec<String>),
     Unstage(Vec<String>),
     Confirm(SidebarConfirm),
+    /// Dialog stash (Wave 4g).
+    Stash(super::git_extras_ui::StashPreset),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -718,6 +720,7 @@ fn change_section(
     source: DiffSource,
     actions: &mut Vec<RowAction>,
     busy: bool,
+    submodules: &std::collections::BTreeSet<String>,
 ) {
     if files.is_empty() {
         return;
@@ -745,6 +748,14 @@ fn change_section(
                     });
                 }
                 let color = git_view::kind_color(ui.ctx(), f.kind);
+                if submodules.contains(&f.path) {
+                    style::render_badge(
+                        ui,
+                        "submodule",
+                        style::nav_track(ui.ctx()),
+                        style::nav_text_strong(ui.ctx()),
+                    );
+                }
                 let resp = git_view::file_row(ui, &f.path, f.kind.letter(), color, false);
                 if resp.clicked() {
                     actions.push(RowAction::Open(f.clone(), source));
@@ -803,6 +814,12 @@ fn change_section(
                         actions.push(RowAction::History(f.path.clone()));
                         ui.close();
                     }
+                    if source != DiffSource::Conflict && ui.button("Stash this file…").clicked() {
+                        actions.push(RowAction::Stash(
+                            super::git_extras_ui::StashPreset::Files(vec![f.path.clone()]),
+                        ));
+                        ui.close();
+                    }
                     if ui.button("Copy path").clicked() {
                         ui.ctx().copy_text(f.path.clone());
                         ui.close();
@@ -815,6 +832,12 @@ fn change_section(
         DiffSource::Staged => {
             if ui.button("Unstage all").clicked() {
                 actions.push(RowAction::Unstage(paths()));
+                ui.close();
+            }
+            if ui.button("Stash staged changes…").clicked() {
+                actions.push(RowAction::Stash(
+                    super::git_extras_ui::StashPreset::Staged,
+                ));
                 ui.close();
             }
         }
@@ -837,6 +860,10 @@ fn change_section(
             }
             if ui.button("Discard all changes…").clicked() {
                 actions.push(RowAction::Confirm(SidebarConfirm::DiscardTracked(paths())));
+                ui.close();
+            }
+            if ui.button("Stash all changes…").clicked() {
+                actions.push(RowAction::Stash(super::git_extras_ui::StashPreset::All));
                 ui.close();
             }
         }
@@ -912,6 +939,7 @@ fn render_changes(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
 
     if st.is_clean() && has_status {
         ui.label(egui::RichText::new("No changes. Working tree clean.").color(muted(ui)));
+        super::git_extras_ui::render_stashes(t, ui, key);
         return;
     }
     let mut actions = Vec::new();
@@ -946,7 +974,17 @@ fn render_changes(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
                     DiffSource::Untracked,
                 ),
             ] {
-                change_section(ui, key, id, title, files, source, &mut actions, busy);
+                change_section(
+                    ui,
+                    key,
+                    id,
+                    title,
+                    files,
+                    source,
+                    &mut actions,
+                    busy,
+                    &st.submodules,
+                );
             }
         });
     for a in actions {
@@ -962,8 +1000,10 @@ fn render_changes(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
             RowAction::Stage(p) => git_jobs::stage(t, key, p),
             RowAction::Unstage(p) => git_jobs::unstage(t, key, p),
             RowAction::Confirm(c) => t.git.confirm = Some((key.to_string(), c)),
+            RowAction::Stash(preset) => super::git_extras_ui::stash_push_dialog(t, key, preset),
         }
     }
+    super::git_extras_ui::render_stashes(t, ui, key);
 }
 
 // ─── Branches ───────────────────────────────────────────────────────────────
@@ -1149,11 +1189,16 @@ fn render_branches(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
         Some(c) => t.git.confirm = Some((key.to_string(), c)),
         None => {}
     }
+    super::git_extras_ui::render_branch_extras(t, ui, key);
 }
 
 // ─── History ────────────────────────────────────────────────────────────────
 
 fn render_history(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
+    // Wave 4g: "Commits | Reflog"; mode Reflog merender daftarnya sendiri.
+    if super::git_extras_ui::history_mode_bar(t, ui, key) {
+        return;
+    }
     ui.horizontal(|ui| {
         if ui
             .button(format!("{} Open Git Graph", i::ICON_ACCOUNT_TREE.codepoint))
@@ -1491,6 +1536,7 @@ fn mr_row(ui: &mut egui::Ui, m: &MergeRequest) -> egui::Response {
 /// bisa datang dari tab diff, Git Graph, palette atau sidebar.
 pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
     super::git_askpass_dialog::render(t, ctx);
+    super::git_extras_ui::render_dialogs(t, ctx);
     if let Some((key, c)) = t.git.confirm.clone() {
         let repo = t
             .git

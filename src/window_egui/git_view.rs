@@ -280,6 +280,8 @@ fn render_file_diff(t: &mut Tabular, ui: &mut egui::Ui, st: &mut GitTabState, fo
             "This file has merge conflicts. Resolve the markers in your editor, then stage it.",
         );
     }
+    // Wave 4g: diff submodule hanya "Subproject commit a → b".
+    super::git_extras_ui::submodule_banner(t, ui, &repo, &path, &st.raw_patch);
     ui.separator();
     file_diff_body(t, ui, st, &key, &path, source, focused);
 }

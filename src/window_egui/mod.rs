@@ -47,6 +47,7 @@ pub mod git_askpass_dialog;
 pub mod git_avatar;
 pub mod git_conflict_view;
 pub mod git_diff_view;
+pub mod git_extras_ui;
 pub(crate) mod git_graph_dialogs;
 pub mod git_graph_jobs;
 pub(crate) mod git_graph_menus;
