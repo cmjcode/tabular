@@ -105,6 +105,8 @@ pub mod searchable_picker;
 pub mod security_audit_ui;
 pub mod settings;
 pub(crate) mod settings_index;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod sftp_ui;
 pub(crate) mod shell_command_ui;
 pub mod sidebar_tree;
 pub(crate) mod split_view;
@@ -1004,6 +1006,9 @@ pub struct Tabular {
     pub trail: trail_ui::TrailState,
     /// Jendela "API Documentation" (Wave 7D).
     pub api_docs: api_docs_ui::ApiDocsUi,
+    /// Jendela "Files" lewat SSH/SFTP per koneksi (Wave 7I, desktop saja).
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    pub sftp: sftp_ui::SftpUi,
     /// State integrasi platform: deep link, Handoff, environment koneksi, Touch ID.
     pub platform_ui: platform_ui::PlatformUiState,
     // Visual data filter state for table browsing

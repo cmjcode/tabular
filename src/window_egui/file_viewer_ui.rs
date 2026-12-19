@@ -434,10 +434,16 @@ pub fn save_at(t: &mut Tabular, idx: usize) -> Result<(), String> {
         return Err("The active tab is not a file".to_string());
     };
     let name = st.file_name();
+    let path = st.path.clone();
     match st.save() {
         Ok(true) => {
             tab.is_modified = false;
             t.toasts.success(format!("Saved {name}"));
+            // Salinan file remote (Wave 7I): tawarkan unggah balik.
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            super::sftp_ui::after_local_save(t, &path);
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            let _ = path;
             Ok(())
         }
         Ok(false) => Ok(()),
@@ -755,7 +761,16 @@ fn render_header(t: &mut Tabular, st: &mut FileViewerTabState, ui: &mut egui::Ui
                     .on_hover_text(format!("Save ({})", crate::keymap::fixed_label("Cmd+S")));
                 if save.clicked() {
                     match st.save() {
-                        Ok(_) => t.toasts.success(format!("Saved {}", st.file_name())),
+                        Ok(saved) => {
+                            t.toasts.success(format!("Saved {}", st.file_name()));
+                            // Salinan file remote (Wave 7I): tawarkan unggah balik.
+                            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                            if saved {
+                                super::sftp_ui::after_local_save(t, &st.path);
+                            }
+                            #[cfg(any(target_os = "ios", target_os = "android"))]
+                            let _ = saved;
+                        }
                         Err(e) => t.toasts.error(e),
                     }
                 }

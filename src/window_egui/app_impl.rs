@@ -5912,6 +5912,9 @@ impl App for Tabular {
         crate::window_egui::status_bar::render_status_bar(self, root_ui);
         self.render_left_sidebar(root_ui);
 
+        // File yang di-drop di atas jendela Files (SFTP) diunggah, bukan dibuka.
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        crate::window_egui::sftp_ui::take_drops(self, ctx);
         // Tangani file .sql yang di-drop ke jendela Tabular
         sidebar_query::handle_dropped_sql_files(self, ctx);
 
@@ -5952,6 +5955,8 @@ impl App for Tabular {
         crate::window_egui::data_health_ui::render(self, ctx);
         crate::window_egui::trail_ui::render(self, ctx);
         crate::window_egui::api_docs_ui::render(self, ctx);
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        crate::window_egui::sftp_ui::render(self, ctx);
         crate::window_egui::security_audit_ui::poll(self, ctx);
 
         self.render_query_insights(ctx);

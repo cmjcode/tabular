@@ -47,9 +47,19 @@ pub fn has_ssh_settings(conn: &ConnectionConfig) -> bool {
 }
 
 /// Bungkus `inner` (program OpenSSH) dengan `sshpass -e` bila perlu.
-fn wrap(conn: &ConnectionConfig, inner: &str, inner_args: Vec<String>) -> SshProgram {
-    // Bulan di `ls -l` dan pesan galat dalam bahasa Inggris, apa pun locale user.
-    let mut env = vec![("LC_ALL".to_string(), "C".to_string())];
+/// `c_locale`: hanya untuk `sftp` batch (bulan di `ls -l` dan pesan galat
+/// dalam bahasa Inggris); terminal interaktif memakai locale user karena
+/// `ssh` bisa meneruskan `LC_*` ke server.
+fn wrap(
+    conn: &ConnectionConfig,
+    inner: &str,
+    inner_args: Vec<String>,
+    c_locale: bool,
+) -> SshProgram {
+    let mut env = Vec::new();
+    if c_locale {
+        env.push(("LC_ALL".to_string(), "C".to_string()));
+    }
     if ssh_tunnel::uses_password(conn) {
         env.push((
             "SSHPASS".to_string(),
@@ -84,7 +94,7 @@ pub fn sftp_program(conn: &ConnectionConfig) -> Result<SshProgram, SftpError> {
     args.push("-b".to_string());
     args.push("-".to_string());
     args.push(ssh_tunnel::ssh_destination(conn));
-    Ok(wrap(conn, "sftp", args))
+    Ok(wrap(conn, "sftp", args, true))
 }
 
 /// `ssh -t` interaktif untuk terminal tersemat.
@@ -95,7 +105,7 @@ pub fn ssh_program(conn: &ConnectionConfig) -> Result<SshProgram, SftpError> {
     args.push("-p".to_string());
     args.push(ssh_tunnel::ssh_port(conn));
     args.push(ssh_tunnel::ssh_destination(conn));
-    Ok(wrap(conn, "ssh", args))
+    Ok(wrap(conn, "ssh", args, false))
 }
 
 #[cfg(test)]
@@ -164,6 +174,7 @@ pub(crate) mod tests {
         let port = p.args.iter().position(|a| a == "-p").unwrap();
         assert_eq!(p.args[port + 1], "2222");
         assert!(p.args.contains(&"-t".to_string()));
+        assert!(p.env.iter().all(|(k, _)| k != "LC_ALL"));
     }
 
     #[test]
