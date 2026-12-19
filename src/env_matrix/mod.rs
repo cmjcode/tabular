@@ -11,6 +11,7 @@
 pub mod collect;
 pub mod committed;
 pub mod matrix;
+pub mod write;
 
 use sha2::{Digest, Sha256};
 
