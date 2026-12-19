@@ -202,6 +202,27 @@ fn push(out: &mut Vec<Placeholder>, unique: &mut Vec<String>, range: Range<usize
     out.push(Placeholder { range, name });
 }
 
+/// Placeholder yang berlaku untuk dialek `db`: di PostgreSQL `?` adalah
+/// operator jsonb, bukan parameter.
+fn scan_for(sql: &str, db: &DatabaseType) -> Vec<Placeholder> {
+    let mut found = scan(sql);
+    if matches!(db, DatabaseType::PostgreSQL) {
+        found.retain(|p| !p.name.starts_with('?'));
+    }
+    found
+}
+
+/// [`names`] untuk dialek `db` (lihat [`scan_for`]).
+pub fn names_for(sql: &str, db: &DatabaseType) -> Vec<String> {
+    let mut unique: Vec<String> = Vec::new();
+    for p in scan_for(sql, db) {
+        if !unique.contains(&p.name) {
+            unique.push(p.name);
+        }
+    }
+    unique
+}
+
 /// Nama parameter unik sesuai urutan kemunculan.
 pub fn names(sql: &str) -> Vec<String> {
     let mut unique: Vec<String> = Vec::new();
@@ -294,9 +315,265 @@ pub fn has_raw(values: &[ParamValue]) -> bool {
     values.iter().any(|v| v.kind == ParamKind::Raw)
 }
 
+/// Nilai yang diikat sebagai parameter native driver.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BindValue {
+    Null,
+    Int(i64),
+    Float(f64),
+    Text(String),
+}
+
+/// Satu statement dengan placeholder gaya driver dan nilainya berurutan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoundStatement {
+    pub sql: String,
+    pub params: Vec<BindValue>,
+}
+
+/// Nilai dialog → nilai bind. Auto: bilangan bulat → `Int`, pecahan →
+/// `Float`, `NULL` → `Null`, selain itu `Text`. `Raw` tidak bisa diikat.
+pub fn to_bind_value(value: &ParamValue) -> Result<BindValue, String> {
+    let text = value.text.trim();
+    let number = |text: &str| match text.parse::<i64>() {
+        Ok(n) => BindValue::Int(n),
+        Err(_) => BindValue::Float(text.parse::<f64>().unwrap_or_default()),
+    };
+    match value.kind {
+        ParamKind::Null => Ok(BindValue::Null),
+        ParamKind::Text => Ok(BindValue::Text(value.text.clone())),
+        ParamKind::Number if is_number(text) => Ok(number(text)),
+        ParamKind::Number => Err(format!("{}: \"{}\" is not a number", value.name, text)),
+        ParamKind::Raw => Err(format!(
+            "{}: an SQL expression cannot be bound as a parameter",
+            value.name
+        )),
+        ParamKind::Auto => {
+            if text.is_empty() {
+                return Err(format!(
+                    "{}: value is empty (choose NULL or Text for an empty value)",
+                    value.name
+                ));
+            }
+            if text.eq_ignore_ascii_case("null") {
+                Ok(BindValue::Null)
+            } else if is_number(text) {
+                Ok(number(text))
+            } else {
+                Ok(BindValue::Text(value.text.clone()))
+            }
+        }
+    }
+}
+
+/// Rentang isi tiap statement yang dijalankan; statement kosong atau yang
+/// hanya berisi komentar dilewati. Dipakai bersama oleh [`bind`] dan
+/// teks riwayat supaya keduanya selalu sejajar.
+fn statement_ranges(sql: &str, db: &DatabaseType) -> Vec<Range<usize>> {
+    let hash_is_comment = matches!(db, DatabaseType::MySQL);
+    crate::connection::sql::split_sql_segments(sql, hash_is_comment)
+        .into_iter()
+        .map(|segment| segment.raw.start..segment.body_end)
+        .filter(|range| {
+            let body = &sql[range.clone()];
+            !body.trim().is_empty() && !crate::connection::sql::is_comment_only_statement(body)
+        })
+        .collect()
+}
+
+/// Satu entri per statement (hasil `split_sql_segments`). `Raw` disisipkan
+/// sebagai teks (seperti [`substitute`]), sisanya diikat native: `$n`
+/// (PostgreSQL, nomor dipakai ulang untuk nama yang sama), `?` (MySQL,
+/// SQLite), `@Pn` (MsSQL). Di PostgreSQL `?` adalah operator jsonb, bukan
+/// parameter.
+pub fn bind(
+    sql: &str,
+    db: &DatabaseType,
+    values: &[ParamValue],
+) -> Result<Vec<BoundStatement>, String> {
+    let placeholders = scan_for(sql, db);
+    let mut out = Vec::new();
+    for range in statement_ranges(sql, db) {
+        let (start, end) = (range.start, range.end);
+        let mut text = String::with_capacity(end - start);
+        let mut params: Vec<BindValue> = Vec::new();
+        // PostgreSQL: nama → nomor `$n` yang sudah dipakai di statement ini.
+        let mut numbered: Vec<String> = Vec::new();
+        let mut last = start;
+        // Rentang hasil `scan` dipakai langsung (tidak memindai ulang), agar
+        // `?` di string atau operator tidak menggeser nomor parameter.
+        for p in placeholders
+            .iter()
+            .filter(|p| p.range.start >= start && p.range.end <= end)
+        {
+            let value = values
+                .iter()
+                .find(|v| v.name == p.name)
+                .ok_or_else(|| format!("{}: no value provided", p.name))?;
+            text.push_str(&sql[last..p.range.start]);
+            last = p.range.end;
+            if value.kind == ParamKind::Raw {
+                text.push_str(&render_value(db, value)?);
+                continue;
+            }
+            let bound = to_bind_value(value)?;
+            match db {
+                DatabaseType::PostgreSQL => {
+                    let n = match numbered.iter().position(|name| *name == p.name) {
+                        Some(i) => i + 1,
+                        None => {
+                            numbered.push(p.name.clone());
+                            params.push(bound);
+                            params.len()
+                        }
+                    };
+                    text.push_str(&format!("${n}"));
+                }
+                DatabaseType::MsSQL => {
+                    params.push(bound);
+                    text.push_str(&format!("@P{}", params.len()));
+                }
+                _ => {
+                    params.push(bound);
+                    text.push('?');
+                }
+            }
+        }
+        text.push_str(&sql[last..end]);
+        out.push(BoundStatement {
+            sql: text.trim().to_string(),
+            params,
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn auto(name: &str, text: &str) -> ParamValue {
+        val(name, text, ParamKind::Auto)
+    }
+
+    #[test]
+    fn bind_pg_reuses_numbers_for_same_name() {
+        let out = bind(
+            "select :a, :b, :a",
+            &DatabaseType::PostgreSQL,
+            &[auto(":a", "1"), auto(":b", "x")],
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            vec![BoundStatement {
+                sql: "select $1, $2, $1".into(),
+                params: vec![BindValue::Int(1), BindValue::Text("x".into())],
+            }]
+        );
+    }
+
+    #[test]
+    fn bind_mysql_repeats_values() {
+        let out = bind(
+            "select :a, :b, :a",
+            &DatabaseType::MySQL,
+            &[auto(":a", "1"), auto(":b", "x")],
+        )
+        .unwrap();
+        assert_eq!(out[0].sql, "select ?, ?, ?");
+        assert_eq!(
+            out[0].params,
+            vec![
+                BindValue::Int(1),
+                BindValue::Text("x".into()),
+                BindValue::Int(1)
+            ]
+        );
+    }
+
+    #[test]
+    fn bind_mssql_uses_at_p() {
+        let out = bind(
+            "select :a, :b, :a",
+            &DatabaseType::MsSQL,
+            &[auto(":a", "1"), auto(":b", "x")],
+        )
+        .unwrap();
+        assert_eq!(out[0].sql, "select @P1, @P2, @P3");
+        assert_eq!(out[0].params.len(), 3);
+    }
+
+    #[test]
+    fn bind_ignores_question_mark_operators_and_literals() {
+        let out = bind(
+            "select '?' , data ? 'k', :id",
+            &DatabaseType::PostgreSQL,
+            &[auto(":id", "7")],
+        )
+        .unwrap();
+        assert_eq!(out[0].sql, "select '?' , data ? 'k', $1");
+        assert_eq!(out[0].params, vec![BindValue::Int(7)]);
+        assert_eq!(
+            names_for("select data ? 'k', :id", &DatabaseType::PostgreSQL),
+            vec![":id"]
+        );
+    }
+
+    #[test]
+    fn bind_splits_parameters_per_statement() {
+        let out = bind(
+            "select :a; select :a, :b",
+            &DatabaseType::SQLite,
+            &[auto(":a", "1"), auto(":b", "2")],
+        )
+        .unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].sql, "select ?");
+        assert_eq!(out[0].params, vec![BindValue::Int(1)]);
+        assert_eq!(out[1].sql, "select ?, ?");
+        assert_eq!(out[1].params, vec![BindValue::Int(1), BindValue::Int(2)]);
+    }
+
+    #[test]
+    fn raw_kind_is_spliced() {
+        let out = bind(
+            "select * from t where d > :since and id = :id",
+            &DatabaseType::PostgreSQL,
+            &[
+                val(":since", "now() - interval '1 day'", ParamKind::Raw),
+                auto(":id", "3"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            out[0].sql,
+            "select * from t where d > now() - interval '1 day' and id = $1"
+        );
+        assert_eq!(out[0].params, vec![BindValue::Int(3)]);
+    }
+
+    #[test]
+    fn auto_kind_infers_types() {
+        assert_eq!(to_bind_value(&auto(":a", "42")), Ok(BindValue::Int(42)));
+        assert_eq!(to_bind_value(&auto(":a", "1.5")), Ok(BindValue::Float(1.5)));
+        assert_eq!(to_bind_value(&auto(":a", "NULL")), Ok(BindValue::Null));
+        assert_eq!(
+            to_bind_value(&auto(":a", "x'y")),
+            Ok(BindValue::Text("x'y".into()))
+        );
+        assert_eq!(
+            to_bind_value(&val(":a", "", ParamKind::Null)),
+            Ok(BindValue::Null)
+        );
+        assert_eq!(
+            to_bind_value(&val(":a", "007", ParamKind::Text)),
+            Ok(BindValue::Text("007".into()))
+        );
+        assert!(to_bind_value(&val(":a", "abc", ParamKind::Number)).is_err());
+        assert!(to_bind_value(&auto(":a", "")).is_err());
+        assert!(bind("select :x", &DatabaseType::SQLite, &[]).is_err());
+    }
 
     fn val(name: &str, text: &str, kind: ParamKind) -> ParamValue {
         ParamValue {
