@@ -305,8 +305,12 @@ fn file_diff_body(
             limit: (!st.show_all_rows).then_some(MAX_DIFF_ROWS),
             hunk_buttons: buttons,
             selection: partial_ok.then_some(&st.selection),
+            lang: None,
+            syntax: false,
+            words: false,
+            decor: None,
         };
-        git_diff_view::render_diff_with(ui, ("git_file_diff", path), &st.rows, &opts, &mut events);
+        git_diff_view::render_diff_with(ui, ("git_file_diff", path), &st.rows, opts, &mut events);
     }
     for ev in events {
         match ev {

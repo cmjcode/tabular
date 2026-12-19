@@ -4,17 +4,191 @@
 //! sehingga hanya baris yang terlihat yang diproses; diff ribuan baris tetap
 //! ringan. Teks memakai `FontId::monospace` langsung (painter tidak terkena
 //! `override_font_id` tema).
+//!
+//! Warna sintaks dan tanda kata yang berubah dihitung hanya untuk baris yang
+//! terlihat dan di-cache per tab di [`DiffDecor`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
+use std::sync::Arc;
 
 use eframe::egui;
 
 use super::style;
+use crate::file_viewer::CodeLang;
 use crate::git::diff::{DiffRow, RowKind};
 use crate::git::patch::LineSel;
+use crate::git::word_diff::{WordSpans, word_spans};
 
 const FONT_SIZE: f32 = 12.5;
 const GUTTER_CHARS: usize = 5;
+
+/// Baris lebih panjang dari ini digambar polos (tanpa sintaks/tanda kata)
+/// supaya baris minified raksasa tidak membuat frame macet.
+pub const MAX_DECOR_LINE_BYTES: usize = 2_000;
+
+/// Batas galley yang di-cache; lewat dari ini cache dikosongkan.
+const MAX_CACHED_GALLEYS: usize = 4_000;
+
+/// Cache dekorasi diff per tab: tanda kata per pasangan baris dan galley
+/// berwarna per (baris, sisi kanan). Dikosongkan saat `key` berubah.
+#[derive(Default)]
+pub struct DiffDecor {
+    words: HashMap<usize, Option<WordSpans>>,
+    jobs: HashMap<(usize, bool), Arc<egui::Galley>>,
+    key: u64,
+}
+
+impl DiffDecor {
+    /// Kosongkan cache (mis. saat patch baru dimuat).
+    pub fn clear(&mut self) {
+        self.words.clear();
+        self.jobs.clear();
+        self.key = 0;
+    }
+}
+
+/// Baris boleh didekorasi (sintaks/tanda kata) bila tidak terlalu panjang.
+pub fn decor_allowed(line: &str) -> bool {
+    line.len() <= MAX_DECOR_LINE_BYTES
+}
+
+/// Kolom karakter (tab = 4) sebelum byte `at` di `raw`.
+fn column_at(raw: &str, at: usize) -> usize {
+    let mut at = at.min(raw.len());
+    while !raw.is_char_boundary(at) {
+        at -= 1;
+    }
+    raw[..at]
+        .chars()
+        .map(|c| if c == '\t' { 4 } else { 1 })
+        .sum()
+}
+
+/// Petakan rentang byte teks mentah ke rentang kolom karakter setelah tab
+/// jadi 4 spasi.
+pub fn display_columns(raw: &str, r: Range<usize>) -> Range<usize> {
+    column_at(raw, r.start)..column_at(raw, r.end)
+}
+
+/// Warna latar kata berubah: warna tanda +/- dengan alpha lebih kuat.
+fn word_bg(mark: egui::Color32, dark: bool) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(mark.r(), mark.g(), mark.b(), if dark { 70 } else { 60 })
+}
+
+/// LayoutJob berwarna untuk satu baris; semua section memakai font
+/// monospace diff (painter tidak terkena `override_font_id`).
+fn syntax_job(raw: &str, lang: CodeLang, dark: bool) -> egui::text::LayoutJob {
+    let text = expand_tabs(raw);
+    let mut job =
+        crate::syntax_ts::highlight_line(&text, crate::syntax_ts::LanguageKind::Code(lang), dark);
+    for sec in &mut job.sections {
+        sec.format.font_id = egui::FontId::monospace(FONT_SIZE);
+    }
+    job.wrap.max_width = f32::INFINITY;
+    job
+}
+
+/// Dekorasi satu sel: rentang kata berubah (byte teks mentah) dan galley
+/// berwarna bila ada.
+#[derive(Default)]
+struct CellDecor {
+    words: Vec<Range<usize>>,
+    galley: Option<Arc<egui::Galley>>,
+    word_color: egui::Color32,
+}
+
+/// Penghitung dekorasi selama satu frame.
+struct Decorator<'d> {
+    decor: &'d mut DiffDecor,
+    lang: Option<CodeLang>,
+    syntax: bool,
+    words: bool,
+    dark: bool,
+}
+
+impl Decorator<'_> {
+    fn spans(&mut self, id: usize, old: &str, new: &str) -> Option<WordSpans> {
+        if !self.words || !decor_allowed(old) || !decor_allowed(new) {
+            return None;
+        }
+        self.decor
+            .words
+            .entry(id)
+            .or_insert_with(|| word_spans(old, new))
+            .clone()
+    }
+
+    fn galley(
+        &mut self,
+        painter: &egui::Painter,
+        id: (usize, bool),
+        raw: &str,
+    ) -> Option<Arc<egui::Galley>> {
+        let lang = self.lang.filter(|_| self.syntax)?;
+        if !decor_allowed(raw) {
+            return None;
+        }
+        if let Some(g) = self.decor.jobs.get(&id) {
+            return Some(g.clone());
+        }
+        if self.decor.jobs.len() >= MAX_CACHED_GALLEYS {
+            self.decor.jobs.clear();
+        }
+        let g = painter.layout_job(syntax_job(raw, lang, self.dark));
+        self.decor.jobs.insert(id, g.clone());
+        Some(g)
+    }
+}
+
+/// Gambar latar kata berubah di bawah teks.
+fn paint_word_marks(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    text_x: f32,
+    raw: &str,
+    d: &CellDecor,
+    char_w: f32,
+) {
+    for r in &d.words {
+        let cols = display_columns(raw, r.clone());
+        if cols.is_empty() {
+            continue;
+        }
+        let mark = egui::Rect::from_min_max(
+            egui::pos2(text_x + cols.start as f32 * char_w, rect.top() + 1.0),
+            egui::pos2(text_x + cols.end as f32 * char_w, rect.bottom() - 1.0),
+        );
+        painter.rect_filled(mark, 2.0, d.word_color);
+    }
+}
+
+/// Teks baris: galley berwarna bila ada, selain itu teks polos.
+fn paint_text(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    raw: &str,
+    d: &CellDecor,
+    color: egui::Color32,
+) {
+    match &d.galley {
+        Some(g) => painter.galley(
+            egui::pos2(pos.x, pos.y - g.size().y / 2.0),
+            g.clone(),
+            color,
+        ),
+        None => {
+            painter.text(
+                pos,
+                egui::Align2::LEFT_CENTER,
+                expand_tabs(raw),
+                egui::FontId::monospace(FONT_SIZE),
+                color,
+            );
+        }
+    }
+}
 
 struct Palette {
     add_bg: egui::Color32,
@@ -83,6 +257,7 @@ fn paint_cell(
     cell: &Cell<'_>,
     pal: &Palette,
     char_w: f32,
+    d: &CellDecor,
 ) {
     painter.rect_filled(rect, 0.0, cell.bg);
     let font = egui::FontId::monospace(FONT_SIZE);
@@ -99,20 +274,17 @@ fn paint_cell(
     }
     if let Some(text) = cell.text {
         let x = rect.left() + gutter_w + 4.0;
+        let text_x = x + char_w * 1.5;
+        let clip = painter.with_clip_rect(rect);
+        paint_word_marks(&clip, rect, text_x, text, d, char_w);
         painter.text(
             egui::pos2(x, y),
             egui::Align2::LEFT_CENTER,
             cell.mark,
-            font.clone(),
+            font,
             cell.mark_color,
         );
-        painter.with_clip_rect(rect).text(
-            egui::pos2(x + char_w * 1.5, y),
-            egui::Align2::LEFT_CENTER,
-            expand_tabs(text),
-            font,
-            pal.text,
-        );
+        paint_text(&clip, egui::pos2(text_x, y), text, d, pal.text);
     }
 }
 
@@ -124,6 +296,14 @@ pub struct DiffViewOpts<'a> {
     pub hunk_buttons: &'a [&'static str],
     /// None = baris tidak bisa dipilih.
     pub selection: Option<&'a BTreeSet<LineSel>>,
+    /// Bahasa untuk warna sintaks; None = teks polos.
+    pub lang: Option<CodeLang>,
+    /// Warna sintaks aktif.
+    pub syntax: bool,
+    /// Tandai kata yang berubah di pasangan baris hapus/tambah.
+    pub words: bool,
+    /// Cache dekorasi; None = tanpa sintaks dan tanda kata.
+    pub decor: Option<&'a mut DiffDecor>,
 }
 
 /// Interaksi pengguna dengan diff, dikumpulkan selama satu frame.
@@ -201,6 +381,32 @@ fn unified_lines(rows: &[DiffRow]) -> Vec<Line<'_>> {
     out
 }
 
+/// Pasangan baris unified: baris hapus ke-k dalam satu blok berpasangan
+/// dengan baris tambah ke-k di blok yang sama (dua arah).
+fn unified_partners(lines: &[Line<'_>]) -> Vec<Option<usize>> {
+    let mut out = vec![None; lines.len()];
+    let mut i = 0;
+    while i < lines.len() {
+        let rs = i;
+        while i < lines.len() && matches!(lines[i], Line::Removed(..)) {
+            i += 1;
+        }
+        let a_start = i;
+        while i < lines.len() && matches!(lines[i], Line::Added(..)) {
+            i += 1;
+        }
+        let (nr, na) = (a_start - rs, i - a_start);
+        for k in 0..nr.min(na) {
+            out[rs + k] = Some(a_start + k);
+            out[a_start + k] = Some(rs + k);
+        }
+        if i == rs {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Baris yang bisa dipilih (+/- saja) dalam urutan tampilan.
 pub fn selectable_order(rows: &[DiffRow], side_by_side: bool) -> Vec<LineSel> {
     if side_by_side {
@@ -266,8 +472,12 @@ pub fn render_diff(
         limit,
         hunk_buttons: &[],
         selection: None,
+        lang: None,
+        syntax: false,
+        words: false,
+        decor: None,
     };
-    render_diff_with(ui, id_salt, rows, &opts, &mut events);
+    render_diff_with(ui, id_salt, rows, opts, &mut events);
     events.contains(&DiffViewEvent::ShowAll)
 }
 
@@ -288,11 +498,42 @@ pub fn render_diff_with(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     rows: &[DiffRow],
-    opts: &DiffViewOpts,
+    opts: DiffViewOpts<'_>,
     events: &mut Vec<DiffViewEvent>,
 ) {
-    let side_by_side = opts.side_by_side;
+    let DiffViewOpts {
+        side_by_side,
+        limit,
+        hunk_buttons,
+        selection,
+        lang,
+        syntax,
+        words,
+        decor,
+    } = opts;
     let pal = palette(ui.ctx());
+    let dark = ui.visuals().dark_mode;
+    let mut deco = decor.map(|decor| {
+        // Cache berlaku untuk kombinasi isi, bahasa, tema dan mode ini saja.
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        rows.len().hash(&mut h);
+        rows.first().map(|r| (&r.left, &r.right)).hash(&mut h);
+        rows.last().map(|r| (&r.left, &r.right)).hash(&mut h);
+        (lang, dark, syntax, words, side_by_side).hash(&mut h);
+        ui.ctx().pixels_per_point().to_bits().hash(&mut h);
+        let key = h.finish();
+        if decor.key != key {
+            decor.clear();
+            decor.key = key;
+        }
+        Decorator {
+            decor,
+            lang,
+            syntax,
+            words,
+            dark,
+        }
+    });
     let info = style::theme_info(ui.ctx());
     let font = egui::FontId::monospace(FONT_SIZE);
     let (char_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font, '0'), f.row_height(&font) + 4.0));
@@ -301,6 +542,11 @@ pub fn render_diff_with(
         Vec::new()
     } else {
         unified_lines(rows)
+    };
+    let partners = if deco.is_some() {
+        unified_partners(&lines)
+    } else {
+        Vec::new()
     };
     // Indeks hunk untuk tiap baris header side-by-side.
     let header_hunk: Vec<usize> = if side_by_side {
@@ -322,9 +568,8 @@ pub fn render_diff_with(
     } else {
         lines.len()
     };
-    let shown = opts.limit.map_or(total, |l| l.min(total));
+    let shown = limit.map_or(total, |l| l.min(total));
     let hidden = total - shown;
-    let selection = opts.selection;
     let is_sel =
         |s: Option<LineSel>| s.is_some_and(|s| selection.is_some_and(|set| set.contains(&s)));
 
@@ -382,7 +627,28 @@ pub fn render_diff_with(
                 let painter = ui.painter().clone();
                 if side_by_side {
                     let row = &rows[i];
-                    paint_side_by_side(&painter, rect, row, &pal, char_w);
+                    let (mut ld, mut rd) = (CellDecor::default(), CellDecor::default());
+                    if let (Some(d), false) = (deco.as_mut(), row.kind == RowKind::Hunk) {
+                        ld.galley = row
+                            .left
+                            .as_deref()
+                            .and_then(|t| d.galley(&painter, (i, false), t));
+                        rd.galley = row
+                            .right
+                            .as_deref()
+                            .and_then(|t| d.galley(&painter, (i, true), t));
+                        if let (RowKind::Change, Some(l), Some(r)) =
+                            (row.kind, row.left.as_deref(), row.right.as_deref())
+                        {
+                            if let Some(sp) = d.spans(i, l, r) {
+                                ld.words = sp.old;
+                                rd.words = sp.new;
+                            }
+                        }
+                        ld.word_color = word_bg(pal.del_mark, dark);
+                        rd.word_color = word_bg(pal.add_mark, dark);
+                    }
+                    paint_side_by_side(&painter, rect, row, &pal, char_w, &ld, &rd);
                     if row.kind == RowKind::Hunk {
                         hunk_row = Some(header_hunk[i]);
                     } else if row.kind == RowKind::Change && selection.is_some() {
@@ -404,7 +670,33 @@ pub fn render_diff_with(
                     }
                 } else {
                     let line = lines[i];
-                    paint_unified(&painter, rect, line, &pal, char_w);
+                    let mut cd = CellDecor::default();
+                    if let Some(d) = deco.as_mut() {
+                        let partner = partners.get(i).copied().flatten().map(|p| lines[p]);
+                        match (line, partner) {
+                            (Line::Removed(_, t, _), Some(Line::Added(_, nt, _))) => {
+                                if let Some(sp) = d.spans(i, t, nt) {
+                                    cd.words = sp.old;
+                                }
+                                cd.word_color = word_bg(pal.del_mark, dark);
+                            }
+                            (Line::Added(_, t, _), Some(Line::Removed(_, ot, _))) => {
+                                let p = partners[i].unwrap_or(i);
+                                if let Some(sp) = d.spans(p, ot, t) {
+                                    cd.words = sp.new;
+                                }
+                                cd.word_color = word_bg(pal.add_mark, dark);
+                            }
+                            _ => {}
+                        }
+                        cd.galley = match line {
+                            Line::Context(_, _, t)
+                            | Line::Removed(_, t, _)
+                            | Line::Added(_, t, _) => d.galley(&painter, (i, false), t),
+                            Line::Hunk(..) => None,
+                        };
+                    }
+                    paint_unified(&painter, rect, line, &pal, char_w, &cd);
                     match line {
                         Line::Hunk(_, h) => hunk_row = Some(h),
                         Line::Removed(_, _, Some(s)) | Line::Added(_, _, Some(s))
@@ -431,7 +723,7 @@ pub fn render_diff_with(
                         }
                     }
                 }
-                if let (Some(hunk), false) = (hunk_row, opts.hunk_buttons.is_empty()) {
+                if let (Some(hunk), false) = (hunk_row, hunk_buttons.is_empty()) {
                     // Tombol rata kanan di bagian yang terlihat dari baris header.
                     let right = rect.max.x.min(ui.clip_rect().max.x) - style::tokens::SPACE_XS;
                     let area = egui::Rect::from_min_max(
@@ -443,7 +735,7 @@ pub fn render_diff_with(
                             .max_rect(area)
                             .layout(egui::Layout::right_to_left(egui::Align::Center)),
                         |ui| {
-                            for (b, label) in opts.hunk_buttons.iter().enumerate().rev() {
+                            for (b, label) in hunk_buttons.iter().enumerate().rev() {
                                 if ui.small_button(*label).clicked() {
                                     events.push(DiffViewEvent::HunkButton { hunk, button: b });
                                 }
@@ -472,6 +764,8 @@ fn paint_side_by_side(
     row: &DiffRow,
     pal: &Palette,
     char_w: f32,
+    ld: &CellDecor,
+    rd: &CellDecor,
 ) {
     if row.kind == RowKind::Hunk {
         paint_hunk(painter, rect, &row.hunk_header, pal);
@@ -511,8 +805,8 @@ fn paint_side_by_side(
     let mid = rect.center().x;
     let l = egui::Rect::from_min_max(rect.min, egui::pos2(mid - 0.5, rect.max.y));
     let r = egui::Rect::from_min_max(egui::pos2(mid + 0.5, rect.min.y), rect.max);
-    paint_cell(painter, l, &left, pal, char_w);
-    paint_cell(painter, r, &right, pal, char_w);
+    paint_cell(painter, l, &left, pal, char_w, ld);
+    paint_cell(painter, r, &right, pal, char_w, rd);
     painter.vline(mid, rect.y_range(), egui::Stroke::new(1.0, pal.divider));
 }
 
@@ -522,6 +816,7 @@ fn paint_unified(
     line: Line<'_>,
     pal: &Palette,
     char_w: f32,
+    d: &CellDecor,
 ) {
     let (old, new, mark, text, bg, mark_color) = match line {
         Line::Hunk(h, _) => {
@@ -548,20 +843,16 @@ fn paint_unified(
         }
     }
     let x = rect.left() + gutter_w * 2.0 + 4.0;
+    let text_x = x + char_w * 1.5;
+    paint_word_marks(painter, rect, text_x, text, d, char_w);
     painter.text(
         egui::pos2(x, y),
         egui::Align2::LEFT_CENTER,
         mark,
-        font.clone(),
+        font,
         mark_color,
     );
-    painter.text(
-        egui::pos2(x + char_w * 1.5, y),
-        egui::Align2::LEFT_CENTER,
-        expand_tabs(text),
-        font,
-        pal.text,
-    );
+    paint_text(painter, egui::pos2(text_x, y), text, d, pal.text);
 }
 
 /// Ringkasan "+a −d" berwarna.
@@ -607,6 +898,45 @@ mod tests {
         // Shift ke atas dari anchor juga mengambil rentangnya.
         apply_click(&mut sel, &mut anchor, &order, a, true, false);
         assert_eq!(sel, BTreeSet::from([a, b, c]));
+    }
+
+    #[test]
+    fn ranges_follow_tab_expansion() {
+        assert_eq!(display_columns("\tab", 1..3), 4..6);
+        assert_eq!(display_columns("a\tb", 2..3), 5..6);
+    }
+
+    #[test]
+    fn utf8_columns() {
+        assert_eq!(display_columns("é x", 3..4), 2..3);
+        // Byte di tengah karakter dibulatkan ke batas sebelumnya.
+        assert_eq!(display_columns("é x", 1..2), 0..1);
+    }
+
+    #[test]
+    fn long_lines_skip_decor() {
+        assert!(decor_allowed(&"a".repeat(MAX_DECOR_LINE_BYTES)));
+        assert!(!decor_allowed(&"a".repeat(2_001)));
+    }
+
+    #[test]
+    fn unified_pairs_removed_with_added() {
+        let rows = parse_patch(PATCH);
+        let lines = unified_lines(&rows);
+        let p = unified_partners(&lines);
+        // Hunk 0: a, -b, -c, +B, +C, +D, d → -b↔+B, -c↔+C, +D tanpa pasangan.
+        let idx = |want: &str| {
+            lines
+                .iter()
+                .position(|l| match l {
+                    Line::Removed(_, t, _) | Line::Added(_, t, _) => *t == want,
+                    _ => false,
+                })
+                .expect("baris")
+        };
+        assert_eq!(p[idx("b")], Some(idx("B")));
+        assert_eq!(p[idx("C")], Some(idx("c")));
+        assert_eq!(p[idx("D")], None);
     }
 
     #[test]
