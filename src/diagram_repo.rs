@@ -1453,6 +1453,7 @@ mod tests {
             connection_name: None,
             hidden_columns: Vec::new(),
             keys_only: false,
+            design: None,
         }
     }
 

@@ -92,6 +92,8 @@ const COLLECTIONS: &[Collection] = &[
             "detached",
             "hidden_columns",
             "keys_only",
+            // Design adalah hasil edit user (forward engineering).
+            "design",
         ],
     },
     Collection {
@@ -568,6 +570,85 @@ mod tests {
         assert_eq!(classify(&local, Some(&b), &b), SyncPlan::PushLocal);
     }
 
+    fn designed(columns: &[&str]) -> crate::models::structs::TableDesign {
+        crate::models::structs::TableDesign {
+            columns: columns
+                .iter()
+                .map(|c| crate::models::structs::DiagramColumn {
+                    name: c.to_string(),
+                    type_name: "integer".into(),
+                    is_pk: *c == "id",
+                    nullable: Some(*c != "id"),
+                })
+                .collect(),
+            foreign_keys: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn design_round_trips_through_json() {
+        let mut s = base();
+        s.nodes[0].design = Some(designed(&["id", "total"]));
+        s.nodes[0]
+            .design
+            .as_mut()
+            .expect("design")
+            .foreign_keys
+            .push(crate::models::structs::DesignForeignKey {
+                column: "total".into(),
+                ref_table: "b".into(),
+                ref_column: "id".into(),
+            });
+        let back = from_value(to_value(&s)).expect("parse");
+        assert_eq!(back.nodes[0].design, s.nodes[0].design);
+        assert!(same_content(&s, &back));
+    }
+
+    #[test]
+    fn node_without_design_parses() {
+        let mut v = to_value(&base());
+        if let Some(nodes) = v.get_mut("nodes").and_then(Value::as_array_mut) {
+            for n in nodes {
+                if let Some(o) = n.as_object_mut() {
+                    o.remove("design");
+                }
+            }
+        }
+        let s = from_value(v).expect("old JSON parses");
+        assert!(s.nodes.iter().all(|n| n.design.is_none()));
+        assert!(!to_value(&s).to_string().contains("\"design\""));
+    }
+
+    #[test]
+    fn design_change_is_a_node_change() {
+        let b = base();
+        let mut local = b.clone();
+        local.nodes[0].design = Some(designed(&["id"]));
+        assert_eq!(classify(&local, Some(&b), &b), SyncPlan::PushLocal);
+    }
+
+    #[test]
+    fn three_way_merge_conflicts_on_both_sides_design() {
+        let b = base();
+        let mut local = b.clone();
+        local.nodes[0].design = Some(designed(&["id", "local_col"]));
+        let mut remote = b.clone();
+        remote.nodes[0].design = Some(designed(&["id", "remote_col"]));
+        let result = three_way_merge(Some(&b), &local, &remote);
+        assert!(
+            result
+                .conflicts
+                .iter()
+                .any(|c| c.field == "nodes" && c.key.as_deref() == Some(b.nodes[0].id.as_str())),
+            "{:?}",
+            result
+                .conflicts
+                .iter()
+                .map(|c| &c.label)
+                .collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn show_minimap_is_local_only() {
         let a = DiagramState::default();
@@ -609,6 +690,7 @@ mod tests {
             connection_name: None,
             hidden_columns: Vec::new(),
             keys_only: false,
+            design: None,
         }
     }
 

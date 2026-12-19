@@ -9176,6 +9176,7 @@ mod tests {
             connection_name: None,
             hidden_columns: Vec::new(),
             keys_only: false,
+            design: None,
         });
 
         // Bounding box: min (100, 100), max (300, 200), center (200, 150)
@@ -9203,6 +9204,7 @@ mod tests {
             connection_name: None,
             hidden_columns: Vec::new(),
             keys_only: false,
+            design: None,
         };
 
         // Node B bertumpukan langsung dengan Node A
@@ -9246,6 +9248,7 @@ mod tests {
             connection_name: None,
             hidden_columns: Vec::new(),
             keys_only: false,
+            design: None,
         };
 
         let mut node_b = node_a.clone();
@@ -9280,6 +9283,7 @@ mod tests {
             connection_name: None,
             hidden_columns: Vec::new(),
             keys_only: false,
+            design: None,
         };
 
         // Node B di-drop tepat menimpa Node A
@@ -9317,6 +9321,7 @@ mod tests {
             connection_name: None,
             hidden_columns: Vec::new(),
             keys_only: false,
+            design: None,
         }
     }
 

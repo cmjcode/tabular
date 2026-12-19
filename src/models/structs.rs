@@ -965,6 +965,11 @@ pub struct DiagramNode {
     /// Tampilkan hanya kolom PK dan FK.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keys_only: bool,
+    /// Struktur yang diinginkan (forward engineering). Kolom live tetap di
+    /// `columns`/`column_meta`; design adalah target skrip DDL. Client lama
+    /// mengabaikan field ini.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<TableDesign>,
 }
 
 impl Default for DiagramNode {
@@ -985,6 +990,7 @@ impl Default for DiagramNode {
             connection_name: None,
             hidden_columns: Vec::new(),
             keys_only: false,
+            design: None,
         }
     }
 }
@@ -1104,6 +1110,22 @@ pub struct DiagramColumn {
     /// relasi lalu digambar wajib (tepat satu), bukan opsional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nullable: Option<bool>,
+}
+
+/// Foreign key yang dirancang: `column` menunjuk `ref_table.ref_column`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesignForeignKey {
+    pub column: String,
+    pub ref_table: String,
+    pub ref_column: String,
+}
+
+/// Struktur tabel yang diinginkan (forward engineering). Kolom live tetap di `column_meta`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableDesign {
+    pub columns: Vec<DiagramColumn>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub foreign_keys: Vec<DesignForeignKey>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

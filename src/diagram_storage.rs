@@ -668,6 +668,7 @@ mod tests {
             connection_name: Some("Local SQLite".to_string()),
             hidden_columns: Vec::new(),
             keys_only: false,
+            design: None,
         });
 
         // 4. Save to database (first save creates revision 1)
