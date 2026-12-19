@@ -156,6 +156,38 @@ variable name and `«redacted»`.
   package names, versions and ecosystems are sent.
 - The git history is read with `git log` in your folder; nothing is checked out or changed.
 
+## Active API tests
+
+*Planned.* A fourth scope, **Active API**, sends crafted requests to find what the passive
+checks cannot see. It is off by default and is described in ADR 0053.
+
+- **Allowed per environment.** In Project > Security Audit you allow active tests for one
+  environment by typing its name. The permission records who gave it and when, and ends when the
+  environment's kind changes, when it is renamed or removed, or after 90 days.
+- **Never on Production**, and never on an environment whose kind is not set and cannot be told
+  from its name. No flag or dialog overrides this.
+- **Two accounts.** Account A uses the environment's `login_user`/`login_password`; account B
+  uses `login_user_b`/`login_password_b` (the password is kept in the system keychain).
+- **What is sent:**
+  - Object access (BOLA): saved `GET` requests with a variable in the path that answer account A
+    are sent again as account B (at most 50).
+  - Mass assignment: an integration test step you choose (`POST`/`PUT`/`PATCH` with a JSON object
+    body) is run with extra fields such as `role: "admin"`, inside its suite so the suite's
+    cleanup runs.
+  - Rate limits: 30 sign-in attempts in at most 3 seconds with an account that does not exist
+    (`tabular-ratelimit-<run>@invalid.example`), and 30 reads of one `GET` endpoint.
+  - Injection: detection payloads only (quotes, `{{7*7}}`, a harmless marker tag) in the query
+    parameters of saved `GET` requests, one parameter at a time, after a baseline request.
+- **Limits:** at most 300 requests per run and 10 per second (except the rate-limit bursts);
+  the stage stops after 5 server errors or failed requests in a row.
+- **What is stored:** status codes, header names, JSON key names, counts and the labels of the
+  payloads Tabular sent. Response bodies and the other account's data are never stored, logged,
+  sent to the AI or written to a report.
+- **Tell your team first:** injection payloads can raise WAF or intrusion-detection alarms.
+
+The CLI runs the scope only with `--active` and a permission given in the app. The MCP tool
+never runs it.
+
 ## How the AI is used
 
 AI review is optional (the **AI review** checkbox, saved per project). It uses the assistant

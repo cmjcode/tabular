@@ -2,6 +2,8 @@
 
 Tanggal: 2026-12-10 · Status: Diterima, diterapkan 2026-12-11
 
+Keputusan 1 diperluas oleh ADR 0053 untuk scope Active API.
+
 ## Konteks
 
 Pengguna ingin memeriksa keamanan dan tata kelola (governance) project: koneksi database,
