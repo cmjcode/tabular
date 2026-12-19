@@ -1994,6 +1994,8 @@ mod tests {
             api: true,
             code: true,
             changed_code_only: false,
+            osv_online: true,
+            scan_history: false,
         });
         let json = serde_json::to_string(&settings).unwrap();
         let back: AuditSettings = serde_json::from_str(&json).unwrap();
@@ -2001,6 +2003,10 @@ mod tests {
         let old: AuditSettings =
             serde_json::from_str(r#"{"project_id":"p1","accepted":[],"use_ai":true}"#).unwrap();
         assert!(old.setup.is_none());
+        // Setup lama tanpa opsi OSV/riwayat: OSV mati, riwayat git menyala.
+        let old_setup: AuditSetup = serde_json::from_str(r#"{"databases":true}"#).unwrap();
+        assert!(!old_setup.osv_online);
+        assert!(old_setup.scan_history);
     }
 
     #[test]
