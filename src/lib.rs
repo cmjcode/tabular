@@ -13,13 +13,13 @@
 use eframe::egui;
 
 pub mod agent;
-pub mod api_docs;
 pub mod ai_assistant;
 pub mod ai_chat_history;
 pub mod ai_query_fix;
 pub mod ai_tool_calling;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod ai_tool_chat;
+pub mod api_docs;
 pub mod app_logging;
 pub mod auto_updater;
 pub mod autocomplete;

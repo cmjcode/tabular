@@ -12,12 +12,12 @@ mod account_button;
 mod activity_bar;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod agent_access_ui;
-pub mod api_docs_ui;
 mod ai_cli_settings;
 pub mod ai_context_jobs;
 pub mod ai_fix;
 pub mod ai_history_ui;
 pub mod ai_mcp_ui;
+pub mod api_docs_ui;
 pub mod app_impl;
 pub(crate) mod app_menu;
 pub mod background_dock;
