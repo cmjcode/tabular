@@ -56,6 +56,20 @@
   keywords (Ctrl+Space or while typing), and a searchable **Schema Explorer**
   that inserts a field at the cursor.
 
+### Redis editing, streams and Pub/Sub
+
+- The Redis query editor runs any command, with `redis-cli` quoting
+  (`SET greeting "hello world"`) and several lines in order. Typing an
+  unclosed quote shows diagnostic RDS6004.
+- Edit Redis values in the browser: strings, hash fields, list items, set
+  members and sorted-set scores, plus stream entries. Set or remove a TTL,
+  rename a key without overwriting another one, and delete a key after a
+  confirmation. Every change passes the connection's Safety mode.
+- Values load page by page, so large lists and hashes no longer freeze the
+  browser, and streams now show their entries.
+- **Database > Redis Pub/Sub Monitor** subscribes to channels and patterns,
+  keeps the last 2000 messages and can publish a message.
+
 ### Response history, compare and preview
 
 - **History tab** in the REST client response: the last 20 responses of each

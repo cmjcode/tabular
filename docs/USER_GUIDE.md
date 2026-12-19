@@ -179,6 +179,46 @@ works everywhere, for example `{"_id": {"$oid": "..."}}`,
   find runs again afterwards. Aggregate results, and tabs with several
   results, cannot be edited.
 
+## Redis
+
+Opening a Redis connection opens the **Redis browser**: keys on the left,
+the selected key on the right. The query editor on a Redis connection runs
+any Redis command.
+
+- **Editor commands** follow `redis-cli` quoting: a value with spaces goes in
+  double or single quotes, for example `SET greeting "hello world"` or
+  `HSET user:1 name 'Ann O''Brien'`. Inside double quotes `\"`, `\\`, `\n`,
+  `\t` and `\xHH` are escapes; inside single quotes only `''` is. Each line is
+  one command; several lines run in order and the last result is shown.
+  Lines starting with `#`, `//` or `--` are skipped. `KEYS pattern` runs as an
+  incremental `SCAN`, so it never blocks the server. Subscriptions
+  (`SUBSCRIBE`, `PSUBSCRIBE`, `MONITOR`) and blocking commands with timeout 0
+  (`BLPOP q 0`, `XREAD BLOCK 0 …`) are refused; use the Pub/Sub Monitor or a
+  timeout.
+- **Safety mode** applies to every command, typed or from the browser: reads
+  run on a Read-only connection, writes are confirmed or blocked, and
+  `FLUSHDB`/`FLUSHALL` always ask first.
+- **Values are shown page by page** (200 elements): lists by index, hashes
+  and sets through `HSCAN`/`SSCAN`, sorted sets with scores, and streams by
+  entry ID with their fields. **Load more** fetches the next page; large
+  collections are never read whole. Strings show their first 64 KiB.
+- **Editing**: edit a string value in place, or a row of a hash, list, set or
+  sorted set (pencil to edit, trash to remove, the row at the bottom to add).
+  Renaming a hash field or a set member adds the new one first, then removes
+  the old one. Removing a list row removes the first element with that value.
+  Streams take new entries (`XADD`) and entry deletes (`XDEL`).
+- **TTL, rename and delete**: set a TTL in seconds (**Apply**) or remove it
+  (**Persist**). **Rename…** never overwrites another key: when the new name
+  exists, Tabular says so and nothing changes. **Delete…** always asks first.
+  On a Read-only connection every edit control is disabled.
+- **Pub/Sub Monitor** (**Database > Redis Pub/Sub Monitor**, or **Pub/Sub** in
+  the browser): subscribe to channels or patterns (`news.*`), click a chip to
+  unsubscribe, pause the view, filter, and click a message to see its full
+  payload (JSON is formatted). The last 2000 messages are kept and payloads
+  over 64 KiB are cut. **Publish** sends a message through the Safety mode.
+  When the connection drops the tab says **Disconnected** and offers
+  **Reconnect**; closing the tab ends the subscription.
+
 ## Guides
 
 - **Projects**: group connections, repositories, HTTP folders and tests into a
