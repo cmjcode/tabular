@@ -2290,6 +2290,8 @@ pub struct QueryTab {
     pub migrations_state: Option<crate::window_egui::migrations_ui::MigrationsTabState>,
     /// Tab Dev Toolbox (alat offline; input tidak pernah disimpan ke sesi).
     pub dev_toolbox_state: Option<crate::window_egui::dev_toolbox_ui::DevToolboxTabState>,
+    /// Tab Mock Server satu collection HTTP (server tidak pernah ke sesi).
+    pub mock_server_state: Option<crate::window_egui::mock_server_ui::MockServerTabState>,
     /// Tab Welcome (tidak pernah disimpan ke sesi).
     pub welcome_state: Option<crate::window_egui::welcome_ui::WelcomeTabState>,
 
@@ -3582,6 +3584,7 @@ mod tests {
             project_home_state: None,
             migrations_state: None,
             dev_toolbox_state: None,
+            mock_server_state: None,
             welcome_state: None,
             tx_mode: false,
             tx_active: false,

@@ -2810,6 +2810,17 @@ impl Tabular {
                 rendered_compare = true;
             }
 
+            // Tab Mock Server.
+            if !rendered_compare
+                && self
+                    .query_tabs
+                    .get(self.active_tab_index)
+                    .is_some_and(|t| t.mock_server_state.is_some())
+            {
+                crate::window_egui::mock_server_ui::render_active_tab(self, ui);
+                rendered_compare = true;
+            }
+
             // Tab Welcome.
             if !rendered_compare
                 && self
@@ -4468,6 +4479,8 @@ impl App for Tabular {
         {
             self.terminal.set_ctx(ctx);
             super::terminal_ui::capture_input(self, ctx);
+            // Mock server tanpa tab lagi dihentikan.
+            super::mock_server_ui::reap_orphans(self);
         }
         self.window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
 
@@ -5974,6 +5987,15 @@ impl Tabular {
         let closed_tunnels = crate::ssh_tunnel::shutdown_all();
         if closed_tunnels > 0 {
             log::info!("[SSH] closed {} tunnel(s) at exit", closed_tunnels);
+        }
+        // Mock server berhenti saat keluar (drop handle menutup listener).
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if !self.mock_servers.is_empty() {
+            log::info!(
+                "[MOCK] stopping {} mock server(s) at exit",
+                self.mock_servers.len()
+            );
+            self.mock_servers.clear();
         }
         // Shell terminal tersemat dimatikan dan di-reap sebelum keluar (tanpa zombie).
         #[cfg(not(any(target_os = "ios", target_os = "android")))]

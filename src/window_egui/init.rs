@@ -755,6 +755,8 @@ impl super::Tabular {
             project_home: Default::default(),
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             terminal: super::terminal_ui::TerminalUi::new(),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            mock_servers: Default::default(),
             trail: Default::default(),
             visual_filter: crate::models::structs::VisualFilterState::default(),
             cell_inspector: crate::data_table::CellInspectorState::default(),
