@@ -1020,7 +1020,9 @@ pub(crate) mod tests {
     fn websocket_headers_and_auth_are_sent() {
         let (tx, rx) = std::sync::mpsc::channel::<Vec<(String, String)>>();
         let url = ws_server(move |stream| async move {
-            use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+            use tokio_tungstenite::tungstenite::handshake::server::{
+                ErrorResponse, Request, Response,
+            };
             let callback = move |req: &Request, resp: Response| {
                 let headers = req
                     .headers()
@@ -1028,7 +1030,7 @@ pub(crate) mod tests {
                     .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
                     .collect();
                 let _ = tx.send(headers);
-                Ok(resp)
+                Ok::<Response, ErrorResponse>(resp)
             };
             let _ = tokio_tungstenite::accept_hdr_async(stream, callback).await;
         });
