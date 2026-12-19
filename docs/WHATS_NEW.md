@@ -29,6 +29,7 @@
   never response bodies or the other account's data.
 - Project > Active API Tests…, or `tabular audit --active` once allowed in the
   app. The MCP tool never runs active tests.
+
 ### Import from DataGrip and TablePlus; SSH and credential profiles
 
 - Database > Import Connections from DataGrip… and from TablePlus… add the

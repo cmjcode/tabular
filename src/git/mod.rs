@@ -27,10 +27,10 @@ pub mod review;
 pub mod stash;
 pub mod status;
 pub mod submodule;
-pub mod worktree;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod word_diff;
+pub mod worktree;
 
 /// Error domain git client.
 #[derive(Debug, thiserror::Error)]
