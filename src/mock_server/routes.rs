@@ -99,14 +99,14 @@ fn template_segs(template: &str) -> Vec<Seg> {
 }
 
 /// Tampilan pola: `{{id}}` menjadi `{id}`.
-fn display_template(normalized: &str) -> String {
+pub(crate) fn display_template(normalized: &str) -> String {
     normalized.replace("{{", "{").replace("}}", "}")
 }
 
 /// Pola path request. `route` (template asli) dipakai, kecuali path URL
 /// berakhiran pola yang sama dengan prefix tambahan (mis. `/v1` dari server
 /// spec) — maka path URL dipakai supaya klien yang memanggil `/v1/...` cocok.
-fn request_template(req: &SavedRequest) -> Option<String> {
+pub(crate) fn request_template(req: &SavedRequest) -> Option<String> {
     let from_url = (!req.url.trim().is_empty())
         .then(|| crate::repo_endpoints::normalize_route("", &extract_endpoint_url(&req.url)));
     let Some(route) = req.route.as_deref().filter(|r| !r.trim().is_empty()) else {

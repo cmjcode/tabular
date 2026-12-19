@@ -13,6 +13,7 @@
 use eframe::egui;
 
 pub mod agent;
+pub mod api_docs;
 pub mod ai_assistant;
 pub mod ai_chat_history;
 pub mod ai_query_fix;
