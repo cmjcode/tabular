@@ -324,6 +324,237 @@ async fn sse_session(req: reqwest::RequestBuilder, tx: EventTx, mut cmds: Comman
     }
 }
 
+// ─── WebSocket ──────────────────────────────────────────────────────────────
+
+/// Pratinjau hex 64 byte pertama pesan biner.
+fn hex_preview(bytes: &[u8]) -> String {
+    let mut out: Vec<String> = bytes.iter().take(64).map(|b| format!("{b:02x}")).collect();
+    if bytes.len() > 64 {
+        out.push("…".to_string());
+    }
+    out.join(" ")
+}
+
+/// URL http(s) setara untuk membaca cookie jar.
+fn http_equivalent(ws_url: &str) -> String {
+    if let Some(rest) = ws_url.strip_prefix("wss://") {
+        format!("https://{rest}")
+    } else if let Some(rest) = ws_url.strip_prefix("ws://") {
+        format!("http://{rest}")
+    } else {
+        ws_url.to_string()
+    }
+}
+
+/// Buka koneksi WebSocket. Proxy dan sertifikat klien tidak berlaku untuk
+/// WebSocket; verifikasi TLS mengikuti aturan host.
+pub fn open_websocket(ctx: &SendContext, spec: RequestSpec) -> Result<StreamHandle, String> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue, header};
+
+    let headers = stream_headers(&spec)?;
+    let url = crate::http_send::normalize_ws_url(&spec.full_url());
+    let mut request = url
+        .as_str()
+        .into_client_request()
+        .map_err(|e| format!("Invalid WebSocket URL: {e}"))?;
+    for (k, v) in &headers {
+        let name = HeaderName::from_bytes(k.trim().as_bytes())
+            .map_err(|_| format!("Invalid header name: {k}"))?;
+        let value =
+            HeaderValue::from_str(v).map_err(|_| format!("Invalid value for header {k}"))?;
+        request.headers_mut().append(name, value);
+    }
+    // Cookie dari jar collection, seperti request HTTP ke host yang sama.
+    if let Some(jar) = &ctx.jar
+        && let Ok(u) = reqwest::Url::parse(&http_equivalent(&url))
+        && let Some(cookies) = reqwest::cookie::CookieStore::cookies(jar.as_ref(), &u)
+        && let Ok(text) = cookies.to_str()
+        && let Ok(value) = HeaderValue::from_str(text)
+    {
+        request.headers_mut().append(header::COOKIE, value);
+    }
+    let host = request.uri().host().unwrap_or_default().to_string();
+    let connector = if ctx.settings.tls_choice(&host).verify {
+        None
+    } else {
+        let tls = native_tls::TlsConnector::builder()
+            .danger_accept_invalid_certs(true)
+            .build()
+            .map_err(|e| format!("Could not set up TLS: {e}"))?;
+        Some(tokio_tungstenite::Connector::NativeTls(tls))
+    };
+    let connect_timeout = (ctx.settings.connect_timeout_secs > 0)
+        .then(|| std::time::Duration::from_secs(ctx.settings.connect_timeout_secs.into()));
+    spawn_session(move |tx, cmds| ws_session(request, connector, connect_timeout, tx, cmds))
+}
+
+async fn ws_session(
+    request: tokio_tungstenite::tungstenite::handshake::client::Request,
+    connector: Option<tokio_tungstenite::Connector>,
+    connect_timeout: Option<std::time::Duration>,
+    tx: EventTx,
+    mut cmds: CommandRx,
+) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    use tokio_tungstenite::tungstenite::{Error as WsError, Message, Utf8Bytes};
+
+    let connect = tokio_tungstenite::connect_async_tls_with_config(request, None, false, connector);
+    let connecting = async {
+        match connect_timeout {
+            Some(limit) => tokio::time::timeout(limit, connect)
+                .await
+                .map_err(|_| limit),
+            None => Ok(connect.await),
+        }
+    };
+    let connected = tokio::select! {
+        r = connecting => r,
+        _ = wait_close(&mut cmds) => {
+            closed(&tx, None, "Disconnected");
+            return;
+        }
+    };
+    let (ws, resp) = match connected {
+        Err(limit) => {
+            let _ = tx.send(StreamEvent::Error(format!(
+                "Connecting timed out after {} s (Connect timeout in HTTP Client settings)",
+                limit.as_secs()
+            )));
+            closed(&tx, None, "Connection failed");
+            return;
+        }
+        Ok(Err(WsError::Http(r))) => {
+            let status = r.status().as_u16();
+            let _ = tx.send(StreamEvent::Error(format!(
+                "Server rejected the WebSocket upgrade: {status}"
+            )));
+            closed(&tx, Some(status), "Upgrade rejected");
+            return;
+        }
+        Ok(Err(e)) => {
+            let _ = tx.send(StreamEvent::Error(e.to_string()));
+            closed(&tx, None, "Connection failed");
+            return;
+        }
+        Ok(Ok(pair)) => pair,
+    };
+    let headers = resp
+        .headers()
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.to_string(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
+    let _ = tx.send(StreamEvent::Opened {
+        status: Some(resp.status().as_u16()),
+        headers,
+    });
+    let (mut sink, mut stream) = ws.split();
+    let received = |text: String, binary_len: Option<usize>| StreamEvent::Message {
+        dir: Direction::Received,
+        text,
+        binary_len,
+        event: None,
+        id: None,
+        at_ms: now_ms(),
+    };
+    loop {
+        tokio::select! {
+            frame = stream.next() => match frame {
+                Some(Ok(Message::Text(t))) => {
+                    let text = cap_text(t.as_str().to_string(), MAX_MESSAGE_TEXT);
+                    if tx.send(received(text, None)).is_err() {
+                        return;
+                    }
+                }
+                Some(Ok(Message::Binary(b))) => {
+                    if tx.send(received(hex_preview(&b), Some(b.len()))).is_err() {
+                        return;
+                    }
+                }
+                // tungstenite menjawab ping sendiri; ping/pong tidak dicatat.
+                Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
+                Some(Ok(Message::Close(frame))) => {
+                    let (code, reason) = match frame {
+                        Some(f) => (Some(u16::from(f.code)), f.reason.as_str().to_string()),
+                        None => (None, String::new()),
+                    };
+                    let reason = if reason.is_empty() {
+                        "Server closed the connection".to_string()
+                    } else {
+                        reason
+                    };
+                    closed(&tx, code, &reason);
+                    return;
+                }
+                Some(Err(e)) => {
+                    let _ = tx.send(StreamEvent::Error(e.to_string()));
+                    closed(&tx, None, "Connection lost");
+                    return;
+                }
+                None => {
+                    closed(&tx, None, "Server closed the connection");
+                    return;
+                }
+            },
+            cmd = cmds.recv() => match cmd {
+                Some(StreamCommand::SendText(text)) => {
+                    match sink.send(Message::text(text.clone())).await {
+                        Ok(()) => {
+                            let _ = tx.send(StreamEvent::Message {
+                                dir: Direction::Sent,
+                                text: cap_text(text, MAX_MESSAGE_TEXT),
+                                binary_len: None,
+                                event: None,
+                                id: None,
+                                at_ms: now_ms(),
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(StreamEvent::Error(e.to_string()));
+                            closed(&tx, None, "Connection lost");
+                            return;
+                        }
+                    }
+                }
+                Some(StreamCommand::Ping) => {
+                    let _ = sink.send(Message::Ping(Default::default())).await;
+                }
+                Some(StreamCommand::Close) | None => {
+                    let frame = CloseFrame {
+                        code: CloseCode::Normal,
+                        reason: Utf8Bytes::from_static(""),
+                    };
+                    let _ = sink.send(Message::Close(Some(frame))).await;
+                    // Tunggu balasan close paling lama 2 detik.
+                    let reply = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                        while let Some(f) = stream.next().await {
+                            match f {
+                                Ok(Message::Close(frame)) => return frame,
+                                Ok(_) => continue,
+                                Err(_) => break,
+                            }
+                        }
+                        None
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    let code = reply.map(|f| u16::from(f.code)).unwrap_or(1000);
+                    closed(&tx, Some(code), "Disconnected");
+                    return;
+                }
+            }
+        }
+    }
+}
+
 // ─── State UI per tab (headless supaya bisa dites) ──────────────────────────
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -697,6 +928,161 @@ pub(crate) mod tests {
             .recv_timeout(WAIT)
             .expect("server saw the connection end");
         assert!(dropped_at.elapsed() < Duration::from_secs(2));
+    }
+
+    // ─── WebSocket ──────────────────────────────────────────────────────────
+
+    /// Server WebSocket uji di runtime bersama; `handler` menerima koneksi
+    /// TCP pertama.
+    fn ws_server<F, Fut>(handler: F) -> String
+    where
+        F: FnOnce(tokio::net::TcpStream) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std_listener.set_nonblocking(true).unwrap();
+        let addr = std_listener.local_addr().unwrap();
+        crate::runtime::shared().unwrap().spawn(async move {
+            let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+            if let Ok((stream, _)) = listener.accept().await {
+                handler(stream).await;
+            }
+        });
+        format!("ws://{addr}/socket")
+    }
+
+    async fn echo(stream: tokio::net::TcpStream) {
+        use futures_util::{SinkExt, StreamExt};
+        let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+            return;
+        };
+        // Setelah frame Close, `next()` berikutnya mengirim balasan close.
+        while let Some(Ok(m)) = ws.next().await {
+            if m.is_text() || m.is_binary() {
+                let _ = ws.send(m).await;
+            }
+        }
+    }
+
+    fn message(ev: &StreamEvent) -> (Direction, String) {
+        match ev {
+            StreamEvent::Message { dir, text, .. } => (*dir, text.clone()),
+            other => panic!("expected a message, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn websocket_echo_roundtrip() {
+        let url = ws_server(echo);
+        let h = open_websocket(&SendContext::default(), spec(&url)).unwrap();
+        assert!(matches!(
+            next(&h),
+            StreamEvent::Opened {
+                status: Some(101),
+                ..
+            }
+        ));
+        h.send(StreamCommand::SendText("hi".into())).unwrap();
+        assert_eq!(message(&next(&h)), (Direction::Sent, "hi".into()));
+        assert_eq!(message(&next(&h)), (Direction::Received, "hi".into()));
+    }
+
+    #[test]
+    fn websocket_close_reports_code() {
+        let url = ws_server(echo);
+        let h = open_websocket(&SendContext::default(), spec(&url)).unwrap();
+        assert!(matches!(next(&h), StreamEvent::Opened { .. }));
+        h.send(StreamCommand::Close).unwrap();
+        match next(&h) {
+            StreamEvent::Closed { code, .. } => assert_eq!(code, Some(1000)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn websocket_headers_and_auth_are_sent() {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<(String, String)>>();
+        let url = ws_server(move |stream| async move {
+            use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+            let callback = move |req: &Request, resp: Response| {
+                let headers = req
+                    .headers()
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
+                    .collect();
+                let _ = tx.send(headers);
+                Ok(resp)
+            };
+            let _ = tokio_tungstenite::accept_hdr_async(stream, callback).await;
+        });
+        let mut s = spec(&url);
+        s.auth_type = HttpAuthType::BearerToken;
+        s.bearer_token = "T".into();
+        s.headers = vec![("X-A".into(), "1".into())];
+        let _h = open_websocket(&SendContext::default(), s).unwrap();
+        let headers = rx.recv_timeout(WAIT).unwrap();
+        let get = |name: &str| {
+            headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(get("authorization").as_deref(), Some("Bearer T"));
+        assert_eq!(get("x-a").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn websocket_upgrade_rejected_reports_status() {
+        let (url, _) = serve(vec![(
+            Duration::ZERO,
+            b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        )]);
+        let h = open_websocket(&SendContext::default(), spec(&url)).unwrap();
+        match next(&h) {
+            StreamEvent::Error(e) => assert_eq!(e, "Server rejected the WebSocket upgrade: 401"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            next(&h),
+            StreamEvent::Closed {
+                code: Some(401),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn websocket_dropping_handle_closes_connection() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let url = ws_server(move |stream| async move {
+            use futures_util::StreamExt;
+            let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                return;
+            };
+            // Selesai saat klien hilang (None atau galat).
+            while let Some(Ok(_)) = ws.next().await {}
+            let _ = tx.send(());
+        });
+        let h = open_websocket(&SendContext::default(), spec(&url)).unwrap();
+        assert!(matches!(next(&h), StreamEvent::Opened { .. }));
+        let dropped_at = std::time::Instant::now();
+        drop(h);
+        rx.recv_timeout(WAIT)
+            .expect("server saw the connection end");
+        assert!(dropped_at.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn websocket_unsupported_auth_fails_before_connect() {
+        let mut s = spec("ws://127.0.0.1:9/socket");
+        s.auth_type = HttpAuthType::NtlmAuth;
+        assert!(
+            open_websocket(&SendContext::default(), s)
+                .unwrap_err()
+                .starts_with("NTLM Auth is not supported")
+        );
+        assert_eq!(hex_preview(&[0, 255]), "00 ff");
+        assert_eq!(http_equivalent("wss://h/x"), "https://h/x");
     }
 
     /// Handle uji dengan channel buatan sendiri.

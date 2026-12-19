@@ -168,10 +168,14 @@ chacha20poly1305 = "0.11"
 # CRDT engine (Yjs port for Rust) — only needed for realtime collaborative editing.
 # small-client keeps 32-bit ClientID for wire-compat with tabular-server until server is also on 0.27
 yrs = { version = "0.27", features = ["small-client"], optional = true }
-# WebSocket client for collab rooms — only needed for realtime collaborative editing.
+# WebSocket client: request WebSocket di REST client (src/http_stream/) dan
+# room collab. Tidak opsional lagi sejak Wave 2G.
 tokio-tungstenite = { version = "0.30", features = [
        "native-tls",
-], optional = true }
+] }
+# Konektor TLS WebSocket yang melewati verifikasi sertifikat untuk host yang
+# diatur "Verify TLS: off" (sudah ada di pohon lewat sqlx/tokio-tungstenite).
+native-tls = "0.2"
 
 # ─── Vault crypto (src/sync/vault_crypto.rs) — NOT optional ────────────────
 # End-to-end encryption for synced connection credentials & HTTP client secrets.
@@ -358,7 +362,7 @@ pdf = ["dep:hayro"]
 # Enable realtime collaborative editing (CRDT rooms + WebSocket).
 # Vault/E2E crypto and REST sync are always compiled in — see the
 # "Vault crypto" dependency block above.
-collab = ["dep:yrs", "dep:tokio-tungstenite"]
+collab = ["dep:yrs"]
 
 # removed lapce_core in egui-only mode
 
