@@ -3220,12 +3220,13 @@ fn render_response_panel(
         render_response_loading(ui, state, toasts);
         return;
     }
-    if let Some(err) = state.response_error.clone() {
-        render_response_error(ui, state, &err, ai);
-        return;
-    }
-    if state.response_status.is_none() {
-        render_response_empty(ui);
+    // Entri riwayat yang sedang dilihat menggantikan respons terbaru di meta,
+    // Body, Headers dan Raw.
+    let history_entry = viewed_history_entry(state);
+    if history_entry.is_none()
+        && (state.response_error.is_some() || state.response_status.is_none())
+    {
+        render_no_response(ui, state, ai);
         return;
     }
 
@@ -3233,34 +3234,42 @@ fn render_response_panel(
     use crate::window_egui::style;
     let ctx = ui.ctx().clone();
     let muted = style::theme_muted_text(&ctx);
-    let syntax = response_syntax(&state.response_headers, &state.response_body);
+    let syntax = match &history_entry {
+        Some(e) => response_syntax(&e.headers, &e.body),
+        None => response_syntax(&state.response_headers, &state.response_body),
+    };
+    let meta = shown_meta(state, history_entry.as_deref());
 
     // ── Meta: status · waktu · ukuran · aksi ──
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let status = state.response_status.unwrap_or(0);
-        let status_text = format!("{} {}", status, state.response_status_text);
+        let status_text = format!("{} {}", meta.status_label, meta.status_text);
         crate::window_egui::style::pill(
             ui,
             None,
             status_text.trim(),
-            w::status_color(&ctx, status),
+            w::status_color(&ctx, meta.status),
         );
-        if let Some(ms) = state.response_time_ms {
+        if let Some(ms) = meta.time_ms {
+            let timing = if history_entry.is_none() {
+                state.response_timing.as_ref()
+            } else {
+                None
+            };
             crate::window_egui::style::pill(
                 ui,
                 Some(egui_icons::icons::ICON_TIMER.codepoint),
                 &w::format_duration(ms),
                 muted,
             )
-            .on_hover_ui(|ui| match &state.response_timing {
+            .on_hover_ui(|ui| match timing {
                 Some(timing) => render_timing_breakdown(ui, timing),
                 None => {
                     ui.label("Total time");
                 }
             });
         }
-        if let Some(bytes) = state.response_size_bytes {
+        if let Some(bytes) = meta.size {
             crate::window_egui::style::pill(
                 ui,
                 Some(egui_icons::icons::ICON_DATA_OBJECT.codepoint),
@@ -3269,17 +3278,18 @@ fn render_response_panel(
             )
             .on_hover_text("Response body size");
         }
-        if state.response_truncated {
+        if let Some((label, hover)) = meta.truncated {
             crate::window_egui::style::pill(
                 ui,
                 Some(egui_icons::icons::ICON_WARNING.codepoint),
-                "Truncated at 50 MB",
+                label,
                 style::tone_color(&ctx, style::Tone::Warning),
             )
-            .on_hover_text("The server sent more data; only the first 50 MB was read");
+            .on_hover_text(hover);
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let shown_body = history_entry.as_ref().map(|e| e.body.as_str());
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             if style::ai_icon_button(
                 ui,
@@ -3288,7 +3298,7 @@ fn render_response_panel(
             )
             .clicked()
             {
-                save_response_to_file(state, syntax, toasts);
+                save_response_to_file(state, syntax, toasts, shown_body);
             }
             if style::ai_icon_button(
                 ui,
@@ -3297,10 +3307,15 @@ fn render_response_panel(
             )
             .clicked()
             {
-                ui.ctx().copy_text(state.response_body.clone());
+                ui.ctx().copy_text(
+                    shown_body
+                        .map(str::to_string)
+                        .unwrap_or_else(|| state.response_body.clone()),
+                );
                 toasts.success("Response body copied");
             }
-            if matches!(syntax, Syntax::Json | Syntax::Xml)
+            if history_entry.is_none()
+                && matches!(syntax, Syntax::Json | Syntax::Xml)
                 && style::ai_icon_button(
                     ui,
                     egui_icons::icons::ICON_AUTO_FIX_HIGH.codepoint,
@@ -3373,7 +3388,11 @@ fn render_response_panel(
     };
     let show_body_tools = matches!(state.response_tab, HttpResponseTab::Body);
     let match_count = if show_body_tools && !state.response_search.is_empty() {
-        Some(w::match_ranges(&state.response_body, &state.response_search).len())
+        let body = match &history_entry {
+            Some(e) => e.body.as_str(),
+            None => state.response_body.as_str(),
+        };
+        Some(w::match_ranges(body, &state.response_search).len())
     } else {
         None
     };
@@ -3418,14 +3437,6 @@ fn render_response_panel(
     }
     ui.add_space(8.0);
 
-    // Entri riwayat yang sedang dilihat menggantikan respons terbaru di tab
-    // Body/Headers/Raw.
-    let history_entry = state
-        .viewing_history
-        .and_then(|i| state.history.as_ref()?.get(i).cloned());
-    if history_entry.is_none() {
-        state.viewing_history = None;
-    }
     if let Some(entry) = &history_entry
         && matches!(
             state.response_tab,
@@ -3494,11 +3505,19 @@ fn render_response_panel(
             None => render_response_headers(ui, &state.response_headers, toasts),
         },
         HttpResponseTab::Raw => {
-            let raw = match &history_entry {
-                Some(e) => raw_text(e.status, "", &e.headers, &e.body),
-                None => raw_response_text(state),
+            let raw: Arc<str> = match &history_entry {
+                // Teks Raw entri riwayat disimpan sekali, bukan dibangun tiap frame.
+                Some(e) => match &state.history_raw_cache {
+                    Some((at, text)) if *at == e.at_ms => text.clone(),
+                    _ => {
+                        let text: Arc<str> = raw_text(e.status, "", &e.headers, &e.body).into();
+                        state.history_raw_cache = Some((e.at_ms, text.clone()));
+                        text
+                    }
+                },
+                None => raw_response_text(state).into(),
             };
-            let mut raw_ref: &str = raw.as_str();
+            let mut raw_ref: &str = &raw;
             w::render_code_view(
                 ui,
                 &mut raw_ref,
@@ -4005,14 +4024,15 @@ pub(crate) fn relative_when(at_ms: i64, now_ms: i64) -> String {
 }
 
 /// Baris tampilan untuk daftar riwayat.
-pub(crate) fn history_rows(
-    entries: &[crate::http_history::HistoryEntry],
+pub(crate) fn history_rows<E: std::borrow::Borrow<crate::http_history::HistoryEntry>>(
+    entries: &[E],
     now_ms: i64,
 ) -> Vec<HistoryRow> {
     use crate::window_egui::style::Tone;
     entries
         .iter()
         .map(|e| {
+            let e: &crate::http_history::HistoryEntry = e.borrow();
             let (status, tone) = match (&e.error, e.status) {
                 (Some(_), _) => ("Error".to_string(), Tone::Danger),
                 (None, s) if s >= 500 => (s.to_string(), Tone::Danger),
@@ -4056,8 +4076,130 @@ fn render_history_banner(
                 }
             });
         });
+        if let Some(err) = &entry.error {
+            ui.label(
+                egui::RichText::new(format!("Request failed: {err}"))
+                    .size(tokens::TEXT_SMALL)
+                    .color(style::tone_color(&ctx, Tone::Danger)),
+            );
+        }
+        if entry.body_truncated {
+            ui.label(
+                egui::RichText::new("Body truncated at 1 MB in history")
+                    .size(tokens::TEXT_SMALL)
+                    .color(style::tone_color(&ctx, Tone::Warning)),
+            );
+        }
     });
     ui.add_space(tokens::SPACE_SM);
+}
+
+/// Entri riwayat yang sedang dilihat (index tidak valid → kembali ke terbaru).
+fn viewed_history_entry(
+    state: &mut HttpClientState,
+) -> Option<Arc<crate::http_history::HistoryEntry>> {
+    let entry = state
+        .viewing_history
+        .and_then(|i| state.history.as_ref()?.get(i).cloned());
+    if entry.is_none() {
+        state.viewing_history = None;
+    }
+    entry
+}
+
+/// Status, waktu, ukuran, dan catatan potong yang ditampilkan di baris meta:
+/// dari entri riwayat yang dilihat, atau dari respons terbaru.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ShownMeta {
+    pub status: u16,
+    pub status_label: String,
+    pub status_text: String,
+    pub time_ms: Option<u128>,
+    pub size: Option<usize>,
+    /// (label pill, teks hover) bila body dipotong.
+    pub truncated: Option<(&'static str, &'static str)>,
+}
+
+pub(crate) fn shown_meta(
+    state: &HttpClientState,
+    entry: Option<&crate::http_history::HistoryEntry>,
+) -> ShownMeta {
+    match entry {
+        Some(e) => ShownMeta {
+            status: e.status,
+            status_label: if e.error.is_some() {
+                "Error".to_string()
+            } else {
+                e.status.to_string()
+            },
+            status_text: String::new(),
+            time_ms: Some(e.time_ms),
+            size: Some(e.size_bytes),
+            truncated: e.body_truncated.then_some((
+                "Truncated at 1 MB",
+                "History keeps the first 1 MB of each response body",
+            )),
+        },
+        None => {
+            let status = state.response_status.unwrap_or(0);
+            ShownMeta {
+                status,
+                status_label: status.to_string(),
+                status_text: state.response_status_text.clone(),
+                time_ms: state.response_time_ms,
+                size: state.response_size_bytes,
+                truncated: state.response_truncated.then_some((
+                    "Truncated at 50 MB",
+                    "The server sent more data; only the first 50 MB was read",
+                )),
+            }
+        }
+    }
+}
+
+/// Tab History tersedia di panel walau belum ada respons atau kiriman
+/// terakhir gagal (bukan untuk tab langkah suite).
+pub(crate) fn offers_history(state: &HttpClientState) -> bool {
+    state.test_step.is_none()
+}
+
+/// Panel tanpa respons yang bisa ditampilkan (error atau belum kirim): tab
+/// "Response | History" supaya riwayat tetap bisa dibuka.
+fn render_no_response(ui: &mut egui::Ui, state: &mut HttpClientState, ai: &AiBackend) {
+    if offers_history(state) {
+        use crate::http_client_widgets::{self as w, TabItem};
+        let items = [
+            TabItem {
+                label: "Response",
+                badge: None,
+                dot: state.response_error.is_some(),
+            },
+            TabItem {
+                label: "History",
+                badge: state.history.as_ref().map(|h| h.len()),
+                dot: false,
+            },
+        ];
+        let active = usize::from(state.response_tab == HttpResponseTab::History);
+        if let Some(i) = w::render_tab_strip(ui, "http_response_tabs_empty", &items, active, |_| {})
+        {
+            state.response_tab = if i == 1 {
+                HttpResponseTab::History
+            } else {
+                HttpResponseTab::Body
+            };
+        }
+        ui.add_space(8.0);
+        if state.response_tab == HttpResponseTab::History {
+            render_response_history(ui, state);
+            return;
+        }
+    }
+    if let Some(err) = state.response_error.clone() {
+        render_response_error(ui, state, &err, ai);
+    } else {
+        render_response_empty(ui);
+    }
 }
 
 /// Pilihan tampilan body: Text | Tree (JSON) | Preview (gambar/SVG/HTML).
@@ -4093,8 +4235,10 @@ fn render_body_view_switch(ui: &mut egui::Ui, state: &mut HttpClientState) {
                 "Expand All",
             )
             .clicked()
+                && let Some(v) = &state.response_json
             {
-                state.json_tree.collapsed.clear();
+                // Dibatasi anggaran baris per frame di widget pohon.
+                state.json_tree.expanded = crate::data_table::json_tree::expandable_paths(v);
             }
             if crate::window_egui::style::ai_icon_button(
                 ui,
@@ -4102,9 +4246,8 @@ fn render_body_view_switch(ui: &mut egui::Ui, state: &mut HttpClientState) {
                 "Collapse All",
             )
             .clicked()
-                && let Some(v) = &state.response_json
             {
-                state.json_tree.collapsed = crate::data_table::json_tree::expandable_paths(v);
+                state.json_tree.expanded.clear();
             }
             crate::window_egui::style::render_search_field(
                 ui,
@@ -4137,12 +4280,84 @@ fn render_response_tree(
     }
 }
 
+/// Dialog konfirmasi "Clear History" (dari daftar atau dari status error).
+fn render_history_clear_confirm(ctx: &egui::Context, state: &mut HttpClientState) {
+    use crate::models::structs::HistoryAction;
+    use crate::window_egui::style;
+    if state.history_clear_confirm {
+        match style::confirm_dialog_with(
+            ctx,
+            "http_history_clear",
+            &style::ConfirmSpec {
+                title: "Clear response history for this request?",
+                body: "All saved responses of this request are deleted.",
+                action_label: "Clear History",
+                tone: style::ConfirmTone::Destructive,
+                irreversible: true,
+            },
+        ) {
+            style::ConfirmChoice::Pending => {}
+            style::ConfirmChoice::Confirmed => {
+                state.history_clear_confirm = false;
+                state.history_action = Some(HistoryAction::Clear);
+            }
+            style::ConfirmChoice::Cancelled => state.history_clear_confirm = false,
+        }
+    }
+}
+
 /// Tab History: daftar respons terakhir, centang untuk dibandingkan.
 fn render_response_history(ui: &mut egui::Ui, state: &mut HttpClientState) {
     use crate::http_history::HistoryEntry;
     use crate::models::structs::HistoryAction;
-    use crate::window_egui::style::{self, tokens};
+    use crate::window_egui::style::{self, Tone, tokens};
     let ctx = ui.ctx().clone();
+    render_history_clear_confirm(&ctx, state);
+    if state.test_step.is_some() {
+        ui.add_space(tokens::SPACE_XL);
+        style::empty_state(
+            ui,
+            egui_icons::icons::ICON_HISTORY.codepoint,
+            "Response history",
+            "Step tabs do not record history.",
+        );
+        return;
+    }
+    if let Some(err) = state.history_error.clone() {
+        // Berkas riwayat rusak: jangan buntu, tawarkan hapus atau pindahkan.
+        ui.add_space(tokens::SPACE_MD);
+        style::ai_notice_frame(style::tone_color(&ctx, Tone::Danger)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                egui::RichText::new("The response history of this request cannot be read.")
+                    .strong(),
+            );
+            ui.label(egui::RichText::new(&err).size(tokens::TEXT_SMALL));
+            ui.label(
+                egui::RichText::new("New responses are not recorded until this is resolved.")
+                    .size(tokens::TEXT_SMALL),
+            );
+            ui.horizontal(|ui| {
+                if ui
+                    .button(format!(
+                        "{}  Clear History",
+                        egui_icons::icons::ICON_DELETE_SWEEP.codepoint
+                    ))
+                    .clicked()
+                {
+                    state.history_clear_confirm = true;
+                }
+                if ui
+                    .button("Move Aside")
+                    .on_hover_text("Rename the file to .corrupt and start a new history")
+                    .clicked()
+                {
+                    state.history_action = Some(HistoryAction::MoveAside);
+                }
+            });
+        });
+        return;
+    }
     let Some(entries) = state.history.clone() else {
         ui.add_space(tokens::SPACE_XL);
         ui.horizontal(|ui| {
@@ -4170,7 +4385,7 @@ fn render_response_history(ui: &mut egui::Ui, state: &mut HttpClientState) {
     state
         .history_checked
         .retain(|at| entries.iter().any(|e| e.at_ms == *at));
-    let checked: Vec<&HistoryEntry> = entries
+    let checked: Vec<&Arc<HistoryEntry>> = entries
         .iter()
         .filter(|e| state.history_checked.contains(&e.at_ms))
         .collect();
@@ -4190,19 +4405,22 @@ fn render_response_history(ui: &mut egui::Ui, state: &mut HttpClientState) {
             {
                 // Daftar terbaru di depan: entri kedua yang lebih lama.
                 state.history_action = Some(HistoryAction::Compare(
-                    Box::new(checked[1].clone()),
-                    Box::new(checked[0].clone()),
+                    checked[1].clone(),
+                    checked[0].clone(),
                 ));
             }
         } else if checked.len() == 1 {
+            // Membandingkan entri terbaru dengan dirinya sendiri tidak berguna.
+            let is_latest = Arc::ptr_eq(checked[0], &entries[0]);
             if ui
-                .button(latest_label)
+                .add_enabled(!is_latest, egui::Button::new(latest_label))
                 .on_hover_text("Compare the checked response with the latest one")
+                .on_disabled_hover_text("This is the latest response")
                 .clicked()
             {
                 state.history_action = Some(HistoryAction::Compare(
-                    Box::new(checked[0].clone()),
-                    Box::new(entries[0].clone()),
+                    checked[0].clone(),
+                    entries[0].clone(),
                 ));
             }
         } else {
@@ -4265,27 +4483,6 @@ fn render_response_history(ui: &mut egui::Ui, state: &mut HttpClientState) {
                     }
                 });
         });
-
-    if state.history_clear_confirm {
-        match style::confirm_dialog_with(
-            &ctx,
-            "http_history_clear",
-            &style::ConfirmSpec {
-                title: "Clear response history for this request?",
-                body: "All saved responses of this request are deleted.",
-                action_label: "Clear History",
-                tone: style::ConfirmTone::Destructive,
-                irreversible: true,
-            },
-        ) {
-            style::ConfirmChoice::Pending => {}
-            style::ConfirmChoice::Confirmed => {
-                state.history_clear_confirm = false;
-                state.history_action = Some(HistoryAction::Clear);
-            }
-            style::ConfirmChoice::Cancelled => state.history_clear_confirm = false,
-        }
-    }
 }
 
 /// Response lengkap dalam format mirip wire: status line, header, baris
@@ -4519,10 +4716,11 @@ fn save_response_to_file(
     state: &HttpClientState,
     syntax: crate::http_client_widgets::Syntax,
     toasts: &mut crate::window_egui::notifications::ToastManager,
+    history_body: Option<&str>,
 ) {
     use crate::http_client_widgets::Syntax;
     let (name, ext) = match syntax {
-        _ if state.response_bytes.is_some() => ("response.bin", "bin"),
+        _ if history_body.is_none() && state.response_bytes.is_some() => ("response.bin", "bin"),
         Syntax::Json => ("response.json", "json"),
         Syntax::Xml => ("response.xml", "xml"),
         _ => ("response.txt", "txt"),
@@ -4535,9 +4733,10 @@ fn save_response_to_file(
         return;
     };
     // Body biner disimpan dari byte mentah, bukan cuplikan teksnya.
-    let data: &[u8] = match &state.response_bytes {
-        Some(bytes) => bytes.as_slice(),
-        None => state.response_body.as_bytes(),
+    let data: &[u8] = match (history_body, &state.response_bytes) {
+        (Some(body), _) => body.as_bytes(),
+        (None, Some(bytes)) => bytes.as_slice(),
+        (None, None) => state.response_body.as_bytes(),
     };
     match std::fs::write(&path, data) {
         Ok(()) => toasts.success(format!("Saved to {}", path.display())),
@@ -4589,13 +4788,16 @@ fn execute_request(state: &mut HttpClientState, net: &crate::http_send::HttpNet)
         .with_env_host(env_host);
     let (jar_key, ctx) = net.context_for(state.saved_workspace_id.as_deref());
     let jars = net.jars.clone();
+    let method = state.method.label().to_string();
+    let url = state.url.clone();
+    let record = state.test_step.is_none();
     std::thread::spawn(move || {
         let keep = ctx.settings.keep_cookies;
         if keep && let Err(e) = crate::http_cookies::load_stored(&jars, &jar_key) {
             crate::persist_notice::report("http_cookies", crate::persist_notice::Level::Warning, e);
         }
         let mut resp = crate::http_send::send_blocking_with(&ctx, spec);
-        resp.json = parse_json_for_tree(&resp);
+        prepare_response(&mut resp, &method, &url, record);
         if keep && let Some(jar) = &ctx.jar {
             crate::http_cookies::persist_or_report(&jar_key, jar);
         }
@@ -4682,26 +4884,32 @@ fn parse_json_for_tree(resp: &HttpClientResponse) -> Option<Arc<serde_json::Valu
         .map(Arc::new)
 }
 
-fn apply_response(state: &mut HttpClientState, resp: HttpClientResponse) {
-    // Entri riwayat dibuat dari respons asli (disamarkan di `entry_from`);
-    // tab langkah suite tidak mencatat riwayat.
-    if state.test_step.is_none() {
-        state.history_pending = Some(crate::http_history::entry_from(
-            state.method.label(),
-            &state.url,
-            &resp,
+/// Pekerjaan berat setelah respons tiba, di thread kirim: parse JSON untuk
+/// pohon dan bangun entri riwayat yang sudah disamarkan (`record` = bukan tab
+/// langkah suite).
+fn prepare_response(resp: &mut HttpClientResponse, method: &str, url: &str, record: bool) {
+    resp.json = parse_json_for_tree(resp);
+    if record {
+        resp.history_entry = Some(Arc::new(crate::http_history::entry_from(
+            method,
+            url,
+            resp,
             chrono::Utc::now().timestamp_millis(),
-        ));
+        )));
+    }
+}
+
+fn apply_response(state: &mut HttpClientState, resp: HttpClientResponse) {
+    // Entri riwayat sudah dibangun dan disamarkan di thread kirim; tab
+    // langkah suite tidak mencatat riwayat.
+    if state.test_step.is_none() {
+        state.history_pending = resp.history_entry.clone();
     }
     state.viewing_history = None;
-    state.json_tree = crate::data_table::json_tree::JsonTreeState {
-        collapsed: resp
-            .json
-            .as_deref()
-            .map(crate::data_table::json_tree::nested_paths)
-            .unwrap_or_default(),
-        search: std::mem::take(&mut state.json_tree.search),
-    };
+    state.history_raw_cache = None;
+    let search = std::mem::take(&mut state.json_tree.search);
+    state.json_tree = crate::data_table::json_tree::JsonTreeState::root_open();
+    state.json_tree.search = search;
     state.response_json = resp.json.clone();
     state.preview = crate::http_preview::PreviewState {
         kind: crate::http_preview::preview_kind(
@@ -5600,31 +5808,39 @@ mod tests {
     #[test]
     fn apply_response_queues_history_entry() {
         let mut state = HttpClientState {
-            url: "https://h/login?token=t".into(),
-            method: HttpMethod::POST,
             viewing_history: Some(3),
             ..Default::default()
         };
-        let resp = HttpClientResponse {
+        let mut resp = HttpClientResponse {
             status: 200,
             body: r#"{"access_token":"abc","items":[{"a":1}]}"#.into(),
             headers: vec![("Content-Type".into(), "application/json".into())],
-            json: Some(Arc::new(
-                serde_json::json!({"access_token":"abc","items":[{"a":1}]}),
-            )),
             ..Default::default()
         };
-        apply_response(&mut state, resp.clone());
-        let e = state.history_pending.take().expect("entry queued");
+        // Thread kirim: parse JSON dan bangun entri yang disamarkan.
+        prepare_response(&mut resp, "POST", "https://h/login?token=t", true);
+        assert!(resp.json.is_some());
+        let e = resp
+            .history_entry
+            .clone()
+            .expect("entry built on send thread");
         assert_eq!(e.method, "POST");
         assert_eq!(e.status, 200);
         assert!(!e.body.contains("abc"));
         assert!(!e.url.contains("token=t"));
+
+        apply_response(&mut state, resp.clone());
+        let queued = state.history_pending.take().expect("entry queued");
+        assert!(Arc::ptr_eq(&queued, &e));
         assert_eq!(state.viewing_history, None);
         assert!(state.response_json.is_some());
-        assert!(state.json_tree.collapsed.contains("$.items"));
+        assert_eq!(state.json_tree.expanded, ["$".to_string()].into());
 
         // Tab langkah suite tidak mencatat riwayat.
+        let mut not_recorded = resp.clone();
+        not_recorded.history_entry = None;
+        prepare_response(&mut not_recorded, "GET", "https://h/", false);
+        assert!(not_recorded.history_entry.is_none());
         let mut step = HttpClientState {
             test_step: Some(Default::default()),
             ..Default::default()
@@ -5691,6 +5907,75 @@ mod tests {
             crate::http_client_widgets::format_duration(1500)
         );
         assert_eq!(rows[0].size, crate::http_client_widgets::format_bytes(2048));
+    }
+
+    fn hist_entry(at_ms: i64, status: u16) -> Arc<crate::http_history::HistoryEntry> {
+        Arc::new(crate::http_history::HistoryEntry {
+            at_ms,
+            method: "GET".into(),
+            url: "https://h/".into(),
+            status,
+            error: None,
+            time_ms: 77,
+            size_bytes: 99,
+            headers: Vec::new(),
+            body: "old body".into(),
+            body_truncated: true,
+        })
+    }
+
+    #[test]
+    fn meta_follows_viewed_history_entry() {
+        let mut state = HttpClientState {
+            response_status: Some(200),
+            response_status_text: "OK".into(),
+            response_time_ms: Some(5),
+            response_size_bytes: Some(10),
+            history: Some(vec![hist_entry(2, 201), hist_entry(1, 500)]),
+            viewing_history: Some(1),
+            ..Default::default()
+        };
+        let entry = viewed_history_entry(&mut state).expect("viewed");
+        let meta = shown_meta(&state, Some(&entry));
+        assert_eq!(meta.status, 500);
+        assert_eq!(meta.time_ms, Some(77));
+        assert_eq!(meta.size, Some(99));
+        assert_eq!(meta.truncated.map(|t| t.0), Some("Truncated at 1 MB"));
+        let live = shown_meta(&state, None);
+        assert_eq!(
+            (live.status, live.time_ms, live.size),
+            (200, Some(5), Some(10))
+        );
+        assert_eq!(live.truncated, None);
+        // Index tidak valid → kembali ke respons terbaru.
+        state.viewing_history = Some(9);
+        assert!(viewed_history_entry(&mut state).is_none());
+        assert_eq!(state.viewing_history, None);
+    }
+
+    #[test]
+    fn history_is_offered_without_a_response() {
+        let ctx = egui::Context::default();
+        // Belum ada respons, dan kiriman terakhir gagal: strip Response | History.
+        for error in [None, Some("timed out".to_string())] {
+            let mut state = HttpClientState {
+                response_error: error,
+                response_tab: HttpResponseTab::History,
+                history: Some(vec![hist_entry(1, 200)]),
+                ..Default::default()
+            };
+            assert!(offers_history(&state));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                render_no_response(ui, &mut state, &Err(String::new()));
+            });
+            out.textures_delta.clear();
+            assert_eq!(state.response_tab, HttpResponseTab::History);
+        }
+        let step = HttpClientState {
+            test_step: Some(Default::default()),
+            ..Default::default()
+        };
+        assert!(!offers_history(&step));
     }
 
     #[test]

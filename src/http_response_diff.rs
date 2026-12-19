@@ -5,7 +5,7 @@
 //! server akan terhitung sebagai perubahan. Diff per baris memakai
 //! [`crate::ai_query_fix::line_diff`].
 
-use crate::ai_query_fix::{DiffKind, DiffLine, line_diff};
+use crate::ai_query_fix::{DiffKind, DiffLine, line_diff_checked};
 use crate::http_history::HistoryEntry;
 
 /// Hasil perbandingan respons `a` (lama) dengan `b` (baru).
@@ -16,6 +16,27 @@ pub struct ResponseDiff {
     pub headers: Vec<DiffLine>,
     pub body: Vec<DiffLine>,
     pub identical: bool,
+    /// Bagian yang berbeda terlalu besar untuk diff per baris yang presisi:
+    /// semua baris lama tampil terhapus dan semua baris baru tampil ditambah.
+    pub too_large: bool,
+    /// Ada baris yang dipendekkan ke [`MAX_LINE_CHARS`] untuk tampilan.
+    pub lines_shortened: bool,
+}
+
+/// Panjang maksimal satu baris diff yang ditampilkan (karakter).
+pub const MAX_LINE_CHARS: usize = 2_000;
+
+/// Pendekkan baris yang terlalu panjang; `true` bila ada yang dipendekkan.
+fn shorten_lines(lines: &mut [DiffLine]) -> bool {
+    let mut any = false;
+    for l in lines.iter_mut() {
+        if let Some((cut, _)) = l.text.char_indices().nth(MAX_LINE_CHARS) {
+            l.text.truncate(cut);
+            l.text.push('…');
+            any = true;
+        }
+    }
+    any
 }
 
 fn sort_keys(v: serde_json::Value) -> serde_json::Value {
@@ -61,15 +82,20 @@ fn header_lines(headers: &[(String, String)]) -> String {
 /// Bandingkan dua entri riwayat.
 pub fn diff(a: &HistoryEntry, b: &HistoryEntry) -> ResponseDiff {
     let status = (a.status != b.status).then_some((a.status, b.status));
-    let headers = line_diff(&header_lines(&a.headers), &header_lines(&b.headers));
-    let body = line_diff(&normalize_body(&a.body), &normalize_body(&b.body));
+    let (mut headers, headers_precise) =
+        line_diff_checked(&header_lines(&a.headers), &header_lines(&b.headers));
+    let (mut body, body_precise) =
+        line_diff_checked(&normalize_body(&a.body), &normalize_body(&b.body));
     let unchanged = |lines: &[DiffLine]| lines.iter().all(|l| l.kind == DiffKind::Same);
     let identical = status.is_none() && unchanged(&headers) && unchanged(&body);
+    let lines_shortened = shorten_lines(&mut headers) | shorten_lines(&mut body);
     ResponseDiff {
         status,
         headers,
         body,
         identical,
+        too_large: !(headers_precise && body_precise),
+        lines_shortened,
     }
 }
 
@@ -226,6 +252,29 @@ mod tests {
                 DiffRow::Line(added),
                 DiffRow::Folded(4)
             ]
+        );
+    }
+
+    #[test]
+    fn huge_change_is_flagged_not_precise() {
+        let a: String = (0..3000).map(|i| format!("a{i}\n")).collect();
+        let b: String = (0..3000).map(|i| format!("b{i}\n")).collect();
+        let d = diff(&entry(200, &[], &a), &entry(200, &[], &b));
+        assert!(d.too_large);
+        let small = diff(&entry(200, &[], "x\ny"), &entry(200, &[], "x\nz"));
+        assert!(!small.too_large);
+        assert!(!small.lines_shortened);
+    }
+
+    #[test]
+    fn long_lines_are_shortened() {
+        let long = "x".repeat(MAX_LINE_CHARS + 50);
+        let d = diff(&entry(200, &[], &long), &entry(200, &[], "y"));
+        assert!(d.lines_shortened);
+        assert!(
+            d.body
+                .iter()
+                .all(|l| l.text.chars().count() <= MAX_LINE_CHARS + 1)
         );
     }
 

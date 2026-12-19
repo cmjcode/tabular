@@ -980,16 +980,35 @@ row to show that response in Body, Headers and Raw; a banner says which
 response you are looking at, and **Back to Latest** returns to the newest one.
 
 - Responses of a saved request are stored in `<data dir>/http_history/<request
-  id>.json`. Before a response is stored, header values that carry secrets and
-  `Set-Cookie` values are masked, the URL loses its password and token query
-  values, and JSON body values under keys such as `token`, `password` or
-  `secret` are masked. Bodies over 1 MB are cut at 1 MB. The response shown in
-  the tab itself is not masked.
+  id>.json`, readable only by your user account. Before a response is stored:
+  - header values that carry secrets and `Set-Cookie` values are masked, and
+    URL-shaped header values such as `Location` lose their secret query and
+    fragment values;
+  - the URL loses its password and secret query and fragment values
+    (`token`, `code`, `signature`, `key`, `#access_token=`, …);
+  - an error message keeps no URL query at all;
+  - in a JSON body, values under keys such as `token`, `password`, `secret`,
+    `key`, `pin` or `otp` are masked, and URLs in string values are masked the
+    same way as the request URL;
+  - any other body (form-encoded, plain text, HTML, JSON that is cut off or
+    does not parse) has JWTs, `Bearer` tokens, `name=value` pairs with a
+    secret name and `"name": "value"` pairs with a secret name masked.
+
+  Bodies over 1 MB are cut at 1 MB. The response shown in the tab itself is not
+  masked.
 - Responses of an unsaved request stay in memory until the tab closes.
 - Integration test step tabs do not record history.
+- The History tab is also there before the first response and after a failed
+  send.
 - **Clear History** deletes the stored responses of the request after you
-  confirm. If the history file cannot be read or written, Tabular shows an
-  error and leaves the file as it is.
+  confirm. Deleting a request, folder or collection deletes its history too,
+  and at startup history files of requests that no longer exist (older than 7
+  days) are removed.
+- If the history file cannot be read, the History tab says so and offers
+  **Clear History** or **Move Aside** (renames the file to `.corrupt`); until
+  then new responses are not recorded. A failed write shows an error.
+- While you look at an older response, the status, time, size, Copy and Save
+  buttons refer to that response.
 
 ### Compare two responses
 
@@ -1002,26 +1021,34 @@ headers and the body as removed (`-`) and added (`+`) lines. Header names are
 compared without case. JSON bodies are compared with their keys sorted, so a
 server that returns the same keys in a different order shows no change. Runs of
 more than 6 unchanged lines are folded; **Show only changes** folds all of
-them.
+them. When the changed part is too large for a precise line diff, the window
+says so and shows every old line as removed and every new line as added. Lines
+longer than 2,000 characters are shortened.
 
 ### JSON tree
 
 When the body is JSON (up to 10 MB), the Body tab offers **Text | Tree**. The
-tree opens with the first level expanded. **Expand All** and **Collapse All**
-change every node, the search field highlights matching keys and values, and
-the right-click menu of a row copies its path (`$.items[0].id`) or value.
-Nesting deeper than 64 levels shows `…`; use the Text view for those parts.
+tree opens with the first level shown; opening a node shows its children
+closed. **Expand All** and **Collapse All** change every node. The search
+field highlights matching keys and values and the objects and arrays that
+contain them, and the right-click menu of a row copies its path
+(`$.items[0].id`) or its full value. To keep the app responsive the tree
+shows at most 5,000 rows at a time, 1,000 children per node and 300
+characters per value; nesting deeper than 64 levels shows `…`. Use the Text
+view for those parts.
 
 ### Preview
 
 Images (PNG, JPEG, GIF, WebP, BMP, ICO) and SVG show in **Preview**, decoded
 in the background, with **Fit** and **100%** sizes. An image that cannot be
-decoded shows the decoder's error.
+decoded shows the decoder's error. An SVG never loads files from your disk;
+only images embedded as `data:` URLs are drawn.
 
 For HTML, Preview shows the text of the page (scripts and styles removed).
 Tabular does not render HTML itself. **Open in Browser** writes the response to
-a temporary file and opens it in your default browser, where the page's scripts
-run; nothing opens until you click it.
+`<data dir>/http_preview/` (readable only by you, emptied at startup) and opens
+it in your default browser, where the page's scripts run; nothing opens until
+you click it.
 
 ## Import and export
 

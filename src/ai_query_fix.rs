@@ -143,6 +143,12 @@ pub struct DiffLine {
 
 /// Diff per baris berbasis LCS antara `old` dan `new`.
 pub fn line_diff(old: &str, new: &str) -> Vec<DiffLine> {
+    line_diff_checked(old, new).0
+}
+
+/// Seperti [`line_diff`], plus `false` bila bagian yang berbeda melebihi
+/// batas matriks sehingga hasilnya "hapus semua + tambah semua" (tidak presisi).
+pub fn line_diff_checked(old: &str, new: &str) -> (Vec<DiffLine>, bool) {
     let a: Vec<&str> = old.lines().collect();
     let b: Vec<&str> = new.lines().collect();
     let line = |kind, text: &str| DiffLine {
@@ -167,7 +173,8 @@ pub fn line_diff(old: &str, new: &str) -> Vec<DiffLine> {
         .collect();
 
     let (n, m) = (a_mid.len(), b_mid.len());
-    if n.saturating_mul(m) > MAX_DIFF_CELLS {
+    let precise = n.saturating_mul(m) <= MAX_DIFF_CELLS;
+    if !precise {
         out.extend(a_mid.iter().map(|t| line(DiffKind::Removed, t)));
         out.extend(b_mid.iter().map(|t| line(DiffKind::Added, t)));
     } else {
@@ -205,7 +212,7 @@ pub fn line_diff(old: &str, new: &str) -> Vec<DiffLine> {
             .iter()
             .map(|t| line(DiffKind::Same, t)),
     );
-    out
+    (out, precise)
 }
 
 /// Ganti kemunculan pertama `original` di `text` dengan `fixed`. `None` bila

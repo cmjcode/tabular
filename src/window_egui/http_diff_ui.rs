@@ -1,6 +1,8 @@
 //! Jendela perbandingan dua respons HTTP dari riwayat. Diff dihitung di
 //! thread latar (`http_response_diff::diff`), jendela hanya merender hasil.
 
+use std::sync::Arc;
+
 use eframe::egui;
 
 use super::Tabular;
@@ -44,7 +46,7 @@ fn build_items(diff: &ResponseDiff, only_changes: bool) -> Vec<Item> {
 }
 
 /// Hitung diff di latar lalu buka jendelanya.
-pub(crate) fn open(t: &mut Tabular, older: HistoryEntry, newer: HistoryEntry) {
+pub(crate) fn open(t: &mut Tabular, older: Arc<HistoryEntry>, newer: Arc<HistoryEntry>) {
     t.spawn_then(
         async move {
             tokio::task::spawn_blocking(move || {
@@ -153,6 +155,25 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
                         muted
                     }),
             );
+            if win.diff.too_large {
+                ui.label(
+                    egui::RichText::new(
+                        "These responses are too large for a precise diff: every old line is shown as removed and every new line as added.",
+                    )
+                    .size(tokens::TEXT_SMALL)
+                    .color(style::tone_color(ctx, Tone::Warning)),
+                );
+            }
+            if win.diff.lines_shortened {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Lines longer than {} characters are shortened.",
+                        crate::http_response_diff::MAX_LINE_CHARS
+                    ))
+                    .size(tokens::TEXT_SMALL)
+                    .color(muted),
+                );
+            }
             if win.diff.identical {
                 ui.add_space(tokens::SPACE_MD);
                 style::empty_state(

@@ -457,6 +457,7 @@ async fn send_inner(
                 truncated,
                 timing,
                 json: None,
+                history_entry: None,
             }
         }
         Err(e) => failed(e, start.elapsed().as_millis()),

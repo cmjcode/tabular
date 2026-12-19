@@ -4578,6 +4578,7 @@ impl App for Tabular {
             if let Ok(ws) = rx.try_recv() {
                 self.yaak_workspaces = ws;
                 self.workspaces_load_receiver = None;
+                super::http_history_jobs::sweep_at_startup(self);
                 crate::log_startup_step("async background loading of yaak_workspaces completed");
             }
         }

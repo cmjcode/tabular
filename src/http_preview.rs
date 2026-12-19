@@ -128,7 +128,7 @@ pub fn decode_preview(kind: PreviewKind, bytes: &[u8]) -> Result<DecodedPreview,
     let image = match kind {
         PreviewKind::Image => decode::decode_image(bytes).map_err(|e| e.to_string())?.0,
         PreviewKind::Svg => {
-            let tree = decode::parse_svg(bytes, None).map_err(|e| e.to_string())?;
+            let tree = decode::parse_svg_untrusted(bytes).map_err(|e| e.to_string())?;
             decode::rasterize_svg(&tree, 1.0).map_err(|e| e.to_string())?
         }
         PreviewKind::Html | PreviewKind::None => {
@@ -221,8 +221,12 @@ pub fn html_to_text(html: &str) -> String {
             }
             continue;
         }
+        // Entitas hanya dicari di 12 byte berikutnya (bukan sisa teks):
+        // deretan `&&&&…` tidak boleh membuat pemindaian kuadratik.
         if rest.starts_with('&')
-            && let Some(semi) = rest[1..].find(';').filter(|p| *p <= 10)
+            && let Some(semi) = rest.as_bytes()[1..rest.len().min(13)]
+                .iter()
+                .position(|b| *b == b';')
             && let Some(dec) = decode_entity(&rest[1..1 + semi])
         {
             out.push_str(&dec);
@@ -249,12 +253,30 @@ pub fn html_to_text(html: &str) -> String {
     lines.join("\n")
 }
 
+/// Folder berkas pratinjau HTML: di data dir user (bukan `/tmp` bersama).
+pub fn preview_dir() -> PathBuf {
+    crate::directory::get_app_data_dir().join("http_preview")
+}
+
 /// Berkas sementara untuk membuka respons HTML di browser:
-/// `<temp>/tabular-http-preview/<tab id>.html`.
+/// `<data dir>/http_preview/<tab id>.html`.
 pub fn preview_file_path(tab_id: usize) -> PathBuf {
-    std::env::temp_dir()
-        .join("tabular-http-preview")
-        .join(format!("{tab_id}.html"))
+    preview_dir().join(format!("{tab_id}.html"))
+}
+
+/// Tulis body HTML ke berkas pratinjau (mode 0600) dan kembalikan URL
+/// `file://` yang benar untuk path tersebut.
+pub fn write_preview_file(path: &std::path::Path, bytes: &[u8]) -> Result<String, String> {
+    crate::directory::write_file_atomically_with_mode(path, bytes, Some(0o600))
+        .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
+    url::Url::from_file_path(path)
+        .map(|u| u.to_string())
+        .map_err(|_| format!("Cannot build a file URL for {}", path.display()))
+}
+
+/// Hapus berkas pratinjau lama (startup). Folder yang tidak ada bukan error.
+pub fn clear_preview_dir() {
+    let _ = std::fs::remove_dir_all(preview_dir());
 }
 
 #[cfg(test)]
@@ -323,8 +345,54 @@ mod tests {
     }
 
     #[test]
-    fn preview_file_path_is_in_temp() {
+    fn preview_file_is_private_with_file_url() {
         let p = preview_file_path(7);
-        assert!(p.ends_with("tabular-http-preview/7.html"));
+        assert!(p.ends_with("http_preview/7.html"));
+        let dir = std::env::temp_dir().join(crate::http_collection::unique_id("tabular-preview"));
+        let path = dir.join("a b.html");
+        let url = write_preview_file(&path, b"<p>x</p>").unwrap();
+        assert!(url.starts_with("file://"), "{url}");
+        assert!(url.ends_with("a%20b.html"), "{url}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn many_ampersands_are_linear() {
+        let text = "&".repeat(400_000);
+        let start = std::time::Instant::now();
+        assert_eq!(html_to_text(&text).len(), 400_000);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn svg_image_href_does_not_read_local_files() {
+        // PNG merah 4x4 di disk; SVG merujuknya lewat path absolut.
+        let dir = std::env::temp_dir().join(crate::http_collection::unique_id("tabular-svg"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png_path = dir.join("red.png");
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
+            .save(&png_path)
+            .unwrap();
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><image href="{}" width="4" height="4"/></svg>"#,
+            png_path.display()
+        );
+        // Kontrol: parser File Viewer (tepercaya) memang membaca berkas itu.
+        let trusted = decode::parse_svg(svg.as_bytes(), None).unwrap();
+        let px = decode::rasterize_svg(&trusted, 1.0)
+            .unwrap()
+            .pixel(1, 1)
+            .unwrap();
+        assert_eq!(px[3], 255, "control render should draw the file");
+        // Pratinjau respons: berkas tidak dibaca, piksel tetap transparan.
+        let d = decode_preview(PreviewKind::Svg, svg.as_bytes()).unwrap();
+        assert_eq!(d.image.pixel(1, 1).unwrap()[3], 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

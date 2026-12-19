@@ -2054,9 +2054,11 @@ impl super::Tabular {
                     &req_id,
                 ) {
                     match crate::http_collection::save_workspaces(&self.yaak_workspaces) {
-                        Ok(()) => self
-                            .toasts
-                            .success(format!("Deleted request: {}", req_name)),
+                        Ok(()) => {
+                            self.toasts
+                                .success(format!("Deleted request: {}", req_name));
+                            super::http_history_jobs::forget(self, vec![req_id.clone()]);
+                        }
                         Err(e) => self.toasts.error(e),
                     }
                 }
@@ -2081,15 +2083,26 @@ impl super::Tabular {
         ) {
             super::style::ConfirmChoice::Pending => {}
             super::style::ConfirmChoice::Confirmed => {
+                // Id request di folder dikumpulkan sebelum folder dihapus,
+                // untuk menghapus riwayat responsnya.
+                let request_ids = self
+                    .yaak_workspaces
+                    .iter()
+                    .find(|w| w.id == ws_id)
+                    .and_then(|w| crate::http_history::find_folder(&w.folders, &folder_id))
+                    .map(crate::http_history::ids_in_folder)
+                    .unwrap_or_default();
                 crate::sidebar_collection::delete_folder_from_workspaces(
                     &mut self.yaak_workspaces,
                     &ws_id,
                     &folder_id,
                 );
                 match crate::http_collection::save_workspaces(&self.yaak_workspaces) {
-                    Ok(()) => self
-                        .toasts
-                        .success(format!("Deleted folder: {}", folder_name)),
+                    Ok(()) => {
+                        self.toasts
+                            .success(format!("Deleted folder: {}", folder_name));
+                        super::http_history_jobs::forget(self, request_ids);
+                    }
                     Err(e) => self.toasts.error(e),
                 }
                 self.pending_delete_http_folder = None;
@@ -2115,8 +2128,15 @@ impl super::Tabular {
         ) {
             super::style::ConfirmChoice::Pending => {}
             super::style::ConfirmChoice::Confirmed => {
+                let request_ids: Vec<String> = self
+                    .yaak_workspaces
+                    .iter()
+                    .filter(|w| w.id == ws_id)
+                    .flat_map(crate::http_history::ids_in_workspace)
+                    .collect();
                 crate::http_collection::delete_workspace(&ws_id);
                 self.yaak_workspaces.retain(|w| w.id != ws_id);
+                super::http_history_jobs::forget(self, request_ids);
                 self.toasts
                     .success(format!("Deleted collection: {}", ws_name));
                 self.pending_delete_http_workspace = None;

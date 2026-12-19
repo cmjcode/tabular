@@ -1,6 +1,5 @@
 use eframe::egui;
 use serde_json::Value as JsonValue;
-use std::collections::HashSet;
 
 /// Tabs available in the Cell Value Inspector
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -88,8 +87,8 @@ pub struct CellInspectorState {
     pub json_parsed: Option<JsonValue>,
     pub json_parse_error: Option<String>,
     pub json_view_mode: JsonViewMode,
-    pub json_search_query: String,
-    pub json_collapsed_paths: HashSet<String>,
+    /// Lipatan dan pencarian tampilan pohon JSON.
+    pub json_tree: super::json_tree::JsonTreeState,
     pub json_formatted_cache: Option<String>,
     pub json_minified_cache: Option<String>,
 
@@ -133,8 +132,7 @@ impl Default for CellInspectorState {
             json_parsed: None,
             json_parse_error: None,
             json_view_mode: JsonViewMode::Tree,
-            json_search_query: String::new(),
-            json_collapsed_paths: HashSet::new(),
+            json_tree: Default::default(),
             json_formatted_cache: None,
             json_minified_cache: None,
 
@@ -172,10 +170,15 @@ impl CellInspectorState {
         self.col_idx = Some(col_idx);
         self.is_open = true;
         self.image_texture = None; // Reset cached texture so new image loads
-        self.json_collapsed_paths.clear();
+        self.json_tree = Default::default();
         self.hex_selected_offset = None;
 
         self.reparse_all();
+        // Seperti sebelumnya: pohon inspector terbuka penuh (dibatasi
+        // anggaran baris per frame).
+        if let Some(parsed) = &self.json_parsed {
+            self.json_tree.expanded = super::json_tree::expandable_paths(parsed);
+        }
 
         // Auto-select best initial tab
         self.active_tab = self.detect_best_tab();
@@ -702,7 +705,9 @@ fn render_tab_json(
                 ))
                 .clicked()
             {
-                state.json_collapsed_paths.clear();
+                if let Some(json_val) = &state.json_parsed {
+                    state.json_tree.expanded = super::json_tree::expandable_paths(json_val);
+                }
             }
             if ui
                 .button(format!(
@@ -711,22 +716,20 @@ fn render_tab_json(
                 ))
                 .clicked()
             {
-                if let Some(json_val) = &state.json_parsed {
-                    state.json_collapsed_paths = super::json_tree::expandable_paths(json_val);
-                }
+                state.json_tree.expanded.clear();
             }
 
             ui.separator();
             crate::window_egui::style::render_search_field(
                 ui,
-                &mut state.json_search_query,
+                &mut state.json_tree.search,
                 "Search keys / values…",
                 180.0,
             );
-            if !state.json_search_query.is_empty()
+            if !state.json_tree.search.is_empty()
                 && ui.button(egui_icons::icons::ICON_CLOSE.codepoint).clicked()
             {
-                state.json_search_query.clear();
+                state.json_tree.search.clear();
             }
         }
 
@@ -764,22 +767,14 @@ fn render_tab_json(
 
     match state.json_view_mode {
         JsonViewMode::Tree => {
-            egui::ScrollArea::both()
-                .id_salt("json_tree_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    super::json_tree::render_json_node(
-                        ui,
-                        "$",
-                        None,
-                        &json_val,
-                        0,
-                        &mut state.json_collapsed_paths,
-                        &state.json_search_query,
-                        action_copy_text,
-                    );
-                });
+            if let Some(text) = super::json_tree::render_json_tree(
+                ui,
+                "json_tree_scroll",
+                &json_val,
+                &mut state.json_tree,
+            ) {
+                *action_copy_text = Some(text);
+            }
         }
         JsonViewMode::Formatted => {
             if let Some(formatted) = &state.json_formatted_cache {

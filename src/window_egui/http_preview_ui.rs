@@ -106,9 +106,8 @@ pub(crate) fn tick(t: &mut Tabular, idx: usize) {
             async move {
                 tokio::task::spawn_blocking(move || {
                     let path = http_preview::preview_file_path(tab_id);
-                    crate::directory::write_file_atomically(&path, &bytes)
-                        .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
-                    crate::url_opener::open_url(&format!("file://{}", path.display()))
+                    let url = http_preview::write_preview_file(&path, &bytes)?;
+                    crate::url_opener::open_url(&url)
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))

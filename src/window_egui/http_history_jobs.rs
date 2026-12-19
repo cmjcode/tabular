@@ -2,6 +2,8 @@
 //! riwayat di luar thread UI; hasil diterapkan ke tab berdasarkan id tab.
 //! Draft (request belum disimpan) menyimpan riwayatnya di memori saja.
 
+use std::sync::Arc;
+
 use super::Tabular;
 use crate::http_history::{self, HistoryEntry};
 use crate::models::structs::HistoryAction;
@@ -33,6 +35,11 @@ fn state_by_tab_id(
         .and_then(|tab| tab.http_client_state.as_mut())
 }
 
+/// Daftar riwayat dari disk sebagai entri bersama (`Arc`).
+fn shared(list: Vec<HistoryEntry>) -> Vec<Arc<HistoryEntry>> {
+    list.into_iter().map(Arc::new).collect()
+}
+
 /// Dipanggil di akhir `render_http_tab`: muat riwayat bila perlu, simpan
 /// entri yang menunggu, dan jalankan aksi riwayat (hapus, bandingkan).
 pub(crate) fn tick(t: &mut Tabular, idx: usize) {
@@ -46,16 +53,16 @@ pub(crate) fn tick(t: &mut Tabular, idx: usize) {
     // Tab langkah suite tidak punya riwayat.
     if state.test_step.is_some() {
         state.history_pending = None;
+        state.history_action = None;
         return;
     }
     let route = route_pending(state.saved_request_id.as_deref());
     let pending = state.history_pending.take();
     let action = state.history_action.take();
     let compare = match &action {
-        Some(HistoryAction::Compare(a, b)) => Some(((**a).clone(), (**b).clone())),
+        Some(HistoryAction::Compare(a, b)) => Some((a.clone(), b.clone())),
         _ => None,
     };
-    let clear = matches!(action, Some(HistoryAction::Clear));
 
     match route {
         HistoryRoute::Memory => {
@@ -63,7 +70,7 @@ pub(crate) fn tick(t: &mut Tabular, idx: usize) {
             if let Some(e) = pending {
                 http_history::push_capped(list, e);
             }
-            if clear {
+            if matches!(action, Some(HistoryAction::Clear)) {
                 list.clear();
                 state.viewing_history = None;
                 state.history_checked.clear();
@@ -77,8 +84,10 @@ pub(crate) fn tick(t: &mut Tabular, idx: usize) {
             if let Some(e) = pending {
                 start_append(t, tab_id, request_id.clone(), e);
             }
-            if clear {
-                start_clear(t, tab_id, request_id);
+            match action {
+                Some(HistoryAction::Clear) => start_clear(t, tab_id, request_id, false),
+                Some(HistoryAction::MoveAside) => start_clear(t, tab_id, request_id, true),
+                _ => {}
             }
         }
     }
@@ -100,7 +109,6 @@ fn start_load(t: &mut Tabular, tab_id: usize, request_id: String) {
             .unwrap_or_else(|e| Err(e.to_string()))
         },
         move |t, result: Result<Vec<HistoryEntry>, String>| {
-            let mut error = None;
             if let Some(state) = state_by_tab_id(t, tab_id)
                 && state.saved_request_id.as_deref() == Some(request_id.as_str())
             {
@@ -108,28 +116,33 @@ fn start_load(t: &mut Tabular, tab_id: usize, request_id: String) {
                 // Hasil append yang lebih baru sudah mengisi daftar: jangan timpa.
                 if state.history.is_none() {
                     match result {
-                        Ok(list) => state.history = Some(list),
+                        Ok(list) => {
+                            state.history = Some(shared(list));
+                            state.history_error = None;
+                        }
+                        // Berkas rusak: tab History menampilkan error dengan
+                        // pilihan Clear History / Move Aside.
                         Err(e) => {
                             state.history = Some(Vec::new());
-                            error = Some(e);
+                            state.history_error = Some(e);
                         }
                     }
                 }
-            }
-            if let Some(e) = error {
-                t.toasts
-                    .error(format!("Could not load response history: {e}"));
             }
         },
     );
 }
 
-fn start_append(t: &mut Tabular, tab_id: usize, request_id: String, entry: HistoryEntry) {
+fn start_append(t: &mut Tabular, tab_id: usize, request_id: String, entry: Arc<HistoryEntry>) {
     let rid = request_id.clone();
     t.spawn_then(
         async move {
             tokio::task::spawn_blocking(move || {
-                http_history::append_to(&http_history::history_dir(), &rid, entry)
+                http_history::append_to(
+                    &http_history::history_dir(),
+                    &rid,
+                    Arc::unwrap_or_clone(entry),
+                )
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
@@ -139,7 +152,8 @@ fn start_append(t: &mut Tabular, tab_id: usize, request_id: String, entry: Histo
                 if let Some(state) = state_by_tab_id(t, tab_id)
                     && state.saved_request_id.as_deref() == Some(request_id.as_str())
                 {
-                    state.history = Some(list);
+                    state.history = Some(shared(list));
+                    state.history_error = None;
                 }
             }
             Err(e) => t
@@ -149,12 +163,18 @@ fn start_append(t: &mut Tabular, tab_id: usize, request_id: String, entry: Histo
     );
 }
 
-fn start_clear(t: &mut Tabular, tab_id: usize, request_id: String) {
+/// Hapus berkas riwayat (`move_aside` = pindahkan ke `.corrupt`).
+fn start_clear(t: &mut Tabular, tab_id: usize, request_id: String, move_aside: bool) {
     let rid = request_id.clone();
     t.spawn_then(
         async move {
             tokio::task::spawn_blocking(move || {
-                http_history::clear_in(&http_history::history_dir(), &rid)
+                let dir = http_history::history_dir();
+                if move_aside {
+                    http_history::move_aside_in(&dir, &rid).map(|_| ())
+                } else {
+                    http_history::clear_in(&dir, &rid)
+                }
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
@@ -165,10 +185,15 @@ fn start_clear(t: &mut Tabular, tab_id: usize, request_id: String) {
                     && state.saved_request_id.as_deref() == Some(request_id.as_str())
                 {
                     state.history = Some(Vec::new());
+                    state.history_error = None;
                     state.viewing_history = None;
                     state.history_checked.clear();
                 }
-                t.toasts.success("Response history cleared");
+                t.toasts.success(if move_aside {
+                    "Unreadable history file moved aside"
+                } else {
+                    "Response history cleared"
+                });
             }
             Err(e) => t
                 .toasts
@@ -177,9 +202,65 @@ fn start_clear(t: &mut Tabular, tab_id: usize, request_id: String) {
     );
 }
 
+/// Hapus riwayat request yang baru dihapus dari collection (latar).
+pub(crate) fn forget(t: &mut Tabular, request_ids: Vec<String>) {
+    if request_ids.is_empty() {
+        return;
+    }
+    t.spawn_then(
+        async move {
+            tokio::task::spawn_blocking(move || {
+                http_history::remove_many_in(&http_history::history_dir(), &request_ids)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+        },
+        |t, result: Result<(), String>| {
+            if let Err(e) = result {
+                t.toasts
+                    .warning(format!("Could not delete response history: {e}"));
+            }
+        },
+    );
+}
+
+/// Sapu berkas riwayat yatim dan pratinjau HTML lama saat collection
+/// selesai dimuat (sekali per startup).
+pub(crate) fn sweep_at_startup(t: &mut Tabular) {
+    let mut known: std::collections::HashSet<String> = t
+        .yaak_workspaces
+        .iter()
+        .flat_map(http_history::ids_in_workspace)
+        .collect();
+    known.extend(
+        t.query_tabs
+            .iter()
+            .filter_map(|tab| tab.http_client_state.as_ref()?.saved_request_id.clone()),
+    );
+    t.spawn_then(
+        async move {
+            tokio::task::spawn_blocking(move || {
+                crate::http_preview::clear_preview_dir();
+                http_history::sweep_orphans_in(
+                    &http_history::history_dir(),
+                    &known,
+                    http_history::ORPHAN_MIN_AGE,
+                )
+            })
+            .await
+            .unwrap_or(0)
+        },
+        |_t, removed: usize| {
+            if removed > 0 {
+                log::info!("[HTTP] removed {removed} orphan response history files");
+            }
+        },
+    );
+}
+
 /// Dua entri terbaru riwayat tab yang difokuskan, untuk perintah
 /// "Compare Last Two Responses": (lama, baru).
-pub(crate) fn last_two(t: &Tabular) -> Option<(HistoryEntry, HistoryEntry)> {
+pub(crate) fn last_two(t: &Tabular) -> Option<(Arc<HistoryEntry>, Arc<HistoryEntry>)> {
     let idx = super::split_view::focused_tab_index(t);
     let list = t
         .query_tabs
@@ -219,7 +300,7 @@ mod tests {
         let idx = t.active_tab_index;
         t.query_tabs[idx].http_client_state = Some(Default::default());
         let state = t.query_tabs[idx].http_client_state.as_mut().unwrap();
-        state.history_pending = Some(entry(1));
+        state.history_pending = Some(Arc::new(entry(1)));
         tick(&mut t, idx);
         let state = t.query_tabs[idx].http_client_state.as_ref().unwrap();
         assert_eq!(state.history.as_ref().map(Vec::len), Some(1));
@@ -233,7 +314,7 @@ mod tests {
             .http_client_state
             .as_mut()
             .unwrap()
-            .history_pending = Some(entry(2));
+            .history_pending = Some(Arc::new(entry(2)));
         tick(&mut t, idx);
         let (older, newer) = last_two(&t).expect("two entries");
         assert_eq!((older.at_ms, newer.at_ms), (1, 2));
@@ -263,7 +344,7 @@ mod tests {
         let idx = t.active_tab_index;
         let state = crate::models::structs::HttpClientState {
             test_step: Some(Default::default()),
-            history_pending: Some(entry(1)),
+            history_pending: Some(Arc::new(entry(1))),
             ..Default::default()
         };
         t.query_tabs[idx].http_client_state = Some(state);

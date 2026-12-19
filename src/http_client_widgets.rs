@@ -927,9 +927,27 @@ pub fn is_sensitive_key(key: &str) -> bool {
         "proxy-authorization",
         "cookie",
         "set-cookie",
+        "key",
+        "auth",
+        "pin",
+        "otp",
     ];
     const PARTS: &[&str] = &[
-        "token", "secret", "password", "passwd", "api-key", "apikey", "api_key", "session",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "pwd",
+        "api-key",
+        "apikey",
+        "api_key",
+        "session",
+        "jwt",
+        "bearer",
+        "signature",
+        "private_key",
+        "private-key",
+        "privatekey",
     ];
     let k = key.trim().to_ascii_lowercase();
     EXACT.contains(&k.as_str()) || PARTS.iter().any(|p| k.contains(p))

@@ -88,6 +88,22 @@ impl HttpAiState {
 
 /// Samarkan userinfo (`user:pass@`) dan nilai query param sensitif di URL.
 pub fn redact_url(url: &str) -> String {
+    // Fragment (`#access_token=…` pada OAuth implicit) disamarkan per pasangan.
+    let (url, fragment) = match url.split_once('#') {
+        Some((u, f)) => (u, Some(f)),
+        None => (url, None),
+    };
+    let mask_pairs = |s: &str| -> String {
+        s.split('&')
+            .map(|pair| match pair.split_once('=') {
+                Some((k, _)) if crate::http_history::is_sensitive_param(k) => {
+                    format!("{k}={REDACTED}")
+                }
+                _ => pair.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("&")
+    };
     let (base, query) = match url.split_once('?') {
         Some((b, q)) => (b, Some(q)),
         None => (url, None),
@@ -111,15 +127,12 @@ pub fn redact_url(url: &str) -> String {
     };
 
     if let Some(q) = query {
-        let pairs: Vec<String> = q
-            .split('&')
-            .map(|pair| match pair.split_once('=') {
-                Some((k, _)) if is_sensitive_key(k) => format!("{k}={REDACTED}"),
-                _ => pair.to_string(),
-            })
-            .collect();
         out.push('?');
-        out.push_str(&pairs.join("&"));
+        out.push_str(&mask_pairs(q));
+    }
+    if let Some(f) = fragment {
+        out.push('#');
+        out.push_str(&mask_pairs(f));
     }
     out
 }

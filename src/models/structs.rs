@@ -155,6 +155,8 @@ pub struct HttpClientResponse {
     /// Body JSON yang sudah di-parse di thread kirim (≤ `MAX_TREE_BYTES`),
     /// untuk tampilan pohon tanpa parsing di thread UI.
     pub json: Option<Arc<serde_json::Value>>,
+    /// Entri riwayat (sudah disamarkan) yang dibangun di thread kirim.
+    pub history_entry: Option<Arc<crate::http_history::HistoryEntry>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -352,10 +354,10 @@ pub struct HttpClientState {
     // ── Riwayat, diff, pohon JSON, pratinjau respons ─────────────────────────
     /// Riwayat respons (terbaru di depan). `None` = belum dimuat.
     #[serde(skip)]
-    pub history: Option<Vec<crate::http_history::HistoryEntry>>,
+    pub history: Option<Vec<Arc<crate::http_history::HistoryEntry>>>,
     /// Entri dari respons terakhir, menunggu disimpan oleh pemanggil.
     #[serde(skip)]
-    pub history_pending: Option<crate::http_history::HistoryEntry>,
+    pub history_pending: Option<Arc<crate::http_history::HistoryEntry>>,
     /// Riwayat sedang dimuat dari disk.
     #[serde(skip)]
     pub history_loading: bool,
@@ -371,6 +373,14 @@ pub struct HttpClientState {
     /// Dialog konfirmasi "Clear History" sedang terbuka.
     #[serde(skip)]
     pub history_clear_confirm: bool,
+    /// Berkas riwayat tidak terbaca (rusak); ditampilkan di tab History
+    /// dengan pilihan Clear History / Move Aside.
+    #[serde(skip)]
+    pub history_error: Option<String>,
+    /// Teks Raw entri riwayat yang sedang dilihat (`at_ms`, teks), supaya
+    /// tidak dibangun ulang tiap frame.
+    #[serde(skip)]
+    pub history_raw_cache: Option<(i64, Arc<str>)>,
     /// Tampilan body: teks, pohon, atau pratinjau.
     #[serde(skip)]
     pub response_view: crate::data_table::json_tree::ResponseView,
@@ -390,10 +400,12 @@ pub struct HttpClientState {
 pub enum HistoryAction {
     /// Hapus seluruh riwayat request ini (sudah dikonfirmasi user).
     Clear,
+    /// Pindahkan berkas riwayat yang rusak ke `<id>.json.corrupt`.
+    MoveAside,
     /// Buka jendela diff: (lama, baru).
     Compare(
-        Box<crate::http_history::HistoryEntry>,
-        Box<crate::http_history::HistoryEntry>,
+        Arc<crate::http_history::HistoryEntry>,
+        Arc<crate::http_history::HistoryEntry>,
     ),
 }
 
@@ -473,6 +485,8 @@ impl Default for HttpClientState {
             history_checked: Vec::new(),
             history_action: None,
             history_clear_confirm: false,
+            history_error: None,
+            history_raw_cache: None,
             response_view: Default::default(),
             json_tree: Default::default(),
             response_json: None,

@@ -131,6 +131,22 @@ pub fn parse_svg(
     resvg::usvg::Tree::from_data(bytes, &opt).map_err(|e| FileViewError::Svg(e.to_string()))
 }
 
+/// Parse SVG dari sumber tak tepercaya (mis. respons HTTP): `<image href>`
+/// berupa path/URL tidak pernah dibaca dari disk; hanya `data:` URL yang
+/// dipakai.
+pub fn parse_svg_untrusted(bytes: &[u8]) -> Result<resvg::usvg::Tree, FileViewError> {
+    let opt = resvg::usvg::Options {
+        resources_dir: None,
+        fontdb: svg_fontdb(),
+        image_href_resolver: resvg::usvg::ImageHrefResolver {
+            resolve_data: resvg::usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
+    };
+    resvg::usvg::Tree::from_data(bytes, &opt).map_err(|e| FileViewError::Svg(e.to_string()))
+}
+
 /// Ukuran intrinsik SVG dalam piksel CSS.
 pub fn svg_size(tree: &resvg::usvg::Tree) -> (f32, f32) {
     let s = tree.size();
