@@ -272,6 +272,14 @@ impl ClientSettings {
         }
     }
 
+    /// Seperti [`Self::builder_for`] tanpa batas waktu total, untuk stream
+    /// (SSE) yang terbuka lama. Batas waktu koneksi tetap berlaku.
+    pub fn builder_for_stream(&self, url: &str) -> Result<reqwest::ClientBuilder, String> {
+        let mut no_total = self.clone();
+        no_total.timeout_secs = 0;
+        no_total.builder_for(url)
+    }
+
     /// Builder dengan timeout, redirect, proxy, TLS per host untuk URL ini.
     /// Galat bila URL proxy tidak valid atau file sertifikat klien tidak
     /// terbaca; request belum terkirim sama sekali.
