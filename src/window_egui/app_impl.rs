@@ -1124,7 +1124,7 @@ impl Tabular {
                             other => other,
                         };
                         ui.painter().text(
-                            egui::pos2(bar_rect.left() + 8.0, bar_rect.center().y),
+                            egui::pos2(bar_rect.left() + 2.0, bar_rect.center().y),
                             egui::Align2::LEFT_CENTER,
                             title,
                             egui::FontId::proportional(11.0),
@@ -1168,13 +1168,13 @@ impl Tabular {
                                         egui::Sense::click(),
                                     );
                                     db_area_response.context_menu(|ui| {
-                                        if ui.button("📁 Create Folder").clicked() {
+                                        if ui.button(format!("{} Create Folder", egui_icons::icons::ICON_CREATE_NEW_FOLDER.codepoint)).clicked() {
                                             self.subfolder_parent_path = String::new();
                                             self.new_subfolder_name.clear();
                                             self.show_create_subfolder_dialog = true;
                                             ui.close();
                                         }
-                                        if ui.button("➕ Add Connection").clicked() {
+                                        if ui.button(format!("{} Add Connection", egui_icons::icons::ICON_ADD.codepoint)).clicked() {
                                             self.new_connection.folder = Some("Default".to_string());
                                             self.show_add_connection = true;
                                             ui.close();
@@ -1277,9 +1277,9 @@ impl Tabular {
                                     if self.queries_tree.is_empty() && !is_searching_queries {
                                         ui.add_space(8.0);
                                         ui.label("No saved queries yet");
-                                        ui.label("Click ➕ to create a new query or 📂 to open a .sql file");
+                                        ui.label("Create a query with the + button, or open a .sql file.");
                                         ui.add_space(4.0);
-                                        if ui.button("📂 Open .sql File").clicked() {
+                                        if ui.button(format!("{} Open .sql File", egui_icons::icons::ICON_FOLDER_OPEN.codepoint)).clicked() {
                                             sidebar_query::prompt_open_sql_file(self, None);
                                         }
                                     }
@@ -1295,11 +1295,11 @@ impl Tabular {
                                             egui::Sense::click(),
                                         );
                                         empty_response.context_menu(|ui| {
-                                            if ui.button("📂 Open .sql File…").clicked() {
+                                            if ui.button(format!("{} Open .sql File…", egui_icons::icons::ICON_FOLDER_OPEN.codepoint)).clicked() {
                                                 sidebar_query::prompt_open_sql_file(self, None);
                                                 ui.close();
                                             }
-                                            if ui.button("📁 Create Folder").clicked() {
+                                            if ui.button(format!("{} Create Folder", egui_icons::icons::ICON_CREATE_NEW_FOLDER.codepoint)).clicked() {
                                                 self.show_create_folder_dialog = true;
                                                 ui.close();
                                             }
@@ -1379,10 +1379,13 @@ impl Tabular {
                                 match self.selected_menu.as_str() {
                                     "Database" => {
                                         match self.selected_database_sub_menu.as_str() {
+                                            // Saat belum ada koneksi, empty state di atas sudah
+                                            // menawarkan Add Connection; jangan tampilkan tombol ganda.
+                                            "Connections" if self.connections.is_empty() && self.items_tree.is_empty() => {}
                                             "Connections" => {
                                                 let plus_btn = ui.add_sized(
                                                     [24.0, 24.0],
-                                                    egui::Button::new(egui::RichText::new("➕").color(egui::Color32::WHITE))
+                                                    egui::Button::new(egui::RichText::new(egui_icons::icons::ICON_ADD.codepoint).color(egui::Color32::WHITE))
                                                         .fill(style::theme_accent(ctx)),
                                                 ).on_hover_text("Add Database Connection (right-click: add from a Git folder)");
 
@@ -1416,7 +1419,7 @@ impl Tabular {
                                             "Queries" => {
                                                 let open_btn = ui.add_sized(
                                                     [24.0, 24.0],
-                                                    egui::Button::new(egui::RichText::new("📂").color(egui::Color32::WHITE))
+                                                    egui::Button::new(egui::RichText::new(egui_icons::icons::ICON_FOLDER_OPEN.codepoint).color(egui::Color32::WHITE))
                                                         .fill(style::theme_accent(ctx)),
                                                 ).on_hover_text(format!("Open SQL File ({})", self.keymap.label(crate::keymap::Action::OpenFile)));
 
@@ -1426,7 +1429,7 @@ impl Tabular {
 
                                                 let plus_btn = ui.add_sized(
                                                     [24.0, 24.0],
-                                                    egui::Button::new(egui::RichText::new("➕").color(egui::Color32::WHITE))
+                                                    egui::Button::new(egui::RichText::new(egui_icons::icons::ICON_ADD.codepoint).color(egui::Color32::WHITE))
                                                         .fill(style::theme_accent(ctx)),
                                                 ).on_hover_text("New Query");
 
@@ -1450,7 +1453,7 @@ impl Tabular {
                                     "Git" => {
                                         let plus_btn = ui.add_sized(
                                             [24.0, 24.0],
-                                            egui::Button::new(egui::RichText::new("➕").color(egui::Color32::WHITE))
+                                            egui::Button::new(egui::RichText::new(egui_icons::icons::ICON_ADD.codepoint).color(egui::Color32::WHITE))
                                                 .fill(style::theme_accent(ctx)),
                                         ).on_hover_text("Add repository");
                                         egui::Popup::menu(&plus_btn).show(|ui| {
@@ -1460,20 +1463,20 @@ impl Tabular {
                                     "APIs" => {
                                         let plus_btn = ui.add_sized(
                                             [24.0, 24.0],
-                                            egui::Button::new(egui::RichText::new("➕").color(egui::Color32::WHITE))
+                                            egui::Button::new(egui::RichText::new(egui_icons::icons::ICON_ADD.codepoint).color(egui::Color32::WHITE))
                                                 .fill(style::theme_accent(ctx)),
                                         ).on_hover_text("New HTTP Request, Add Collection/Connection, or Import");
                                         egui::Popup::menu(&plus_btn).show(|ui| {
                                             ui.set_min_width(170.0);
-                                            if ui.button("📄 New HTTP Request").clicked() {
+                                            if ui.button(format!("{} New HTTP Request", egui_icons::icons::ICON_DESCRIPTION.codepoint)).clicked() {
                                                 editor::create_new_http_tab(self, "New Request".to_string(), None);
                                                 ui.close();
                                             }
-                                            if ui.button("📁 Add New Collection").clicked() {
+                                            if ui.button(format!("{} Add New Collection", egui_icons::icons::ICON_CREATE_NEW_FOLDER.codepoint)).clicked() {
                                                 self.pending_create_http_workspace = Some(String::new());
                                                 ui.close();
                                             }
-                                            if ui.button("🌐 Add HTTP Connection").clicked() {
+                                            if ui.button(format!("{} Add HTTP Connection", egui_icons::icons::ICON_LANGUAGE.codepoint)).clicked() {
                                                 self.test_connection_status = None;
                                                 self.test_connection_in_progress = false;
                                                 self.new_connection = models::structs::ConnectionConfig {
@@ -3264,7 +3267,8 @@ impl Tabular {
                                             let pin_size = 16.0;
                                             let tab_width = (title.len() as f32 * 8.0 + 64.0)
                                                 .clamp(min_single_tab_w, tab_width_cap);
-                                            let menu_tab_height = 34.0;
+                                            // Tab sedikit lebih pendek dari bar supaya ada jeda di atasnya.
+                                            let menu_tab_height = top_bar_height - 4.0;
                                             let (tab_rect, tab_resp) = ui.allocate_exact_size(
                                                 egui::vec2(tab_width, menu_tab_height),
                                                 egui::Sense::click_and_drag(),
@@ -3311,9 +3315,15 @@ impl Tabular {
                                                 tab_resp.scroll_to_me(Some(egui::Align::Center));
                                             }
 
+                                            // Kaca: sudut atas mengikuti radius kontrol kaca.
+                                            let top_radius = if super::style::glass_on() {
+                                                super::style::tokens::RADIUS_LG
+                                            } else {
+                                                super::style::tokens::RADIUS_SM
+                                            };
                                             let tab_radius = egui::CornerRadius {
-                                                nw: 4,
-                                                ne: 4,
+                                                nw: top_radius,
+                                                ne: top_radius,
                                                 sw: 0,
                                                 se: 0,
                                             };
@@ -3400,7 +3410,7 @@ impl Tabular {
                                                     ui.painter().text(
                                                         right_slot_rect.center(),
                                                         egui::Align2::CENTER_CENTER,
-                                                        "×",
+                                                        egui_icons::icons::ICON_CLOSE.codepoint,
                                                         egui::FontId::proportional(13.0),
                                                         text_color,
                                                     );
@@ -3781,13 +3791,19 @@ impl Tabular {
                                         } else {
                                             egui::Color32::from_rgb(230, 230, 230)
                                         };
+                                        let tab_button = top_bar_height - 4.0;
+                                        let tab_button_radius = if super::style::glass_on() {
+                                            super::style::tokens::RADIUS_LG
+                                        } else {
+                                            super::style::tokens::RADIUS_SM
+                                        };
                                         if ui
                                             .add_sized(
-                                                [34.0, 34.0],
-                                                egui::Button::new("+")
+                                                [tab_button, tab_button],
+                                                egui::Button::new(egui_icons::icons::ICON_ADD.codepoint)
                                                     .fill(plus_bg)
                                                     .stroke(egui::Stroke::new(1.0, ui.visuals().widgets.inactive.bg_stroke.color))
-                                                    .corner_radius(0.0),
+                                                    .corner_radius(tab_button_radius),
                                             )
                                             .on_hover_text(hover_text)
                                             .clicked()
@@ -3807,11 +3823,11 @@ impl Tabular {
                                         if !is_http_active
                                             && ui
                                                 .add_sized(
-                                                    [34.0, 34.0],
-                                                    egui::Button::new("📂")
+                                                    [tab_button, tab_button],
+                                                    egui::Button::new(egui_icons::icons::ICON_FOLDER_OPEN.codepoint)
                                                         .fill(plus_bg)
                                                         .stroke(egui::Stroke::new(1.0, ui.visuals().widgets.inactive.bg_stroke.color))
-                                                        .corner_radius(0.0),
+                                                        .corner_radius(tab_button_radius),
                                                 )
                                                 .on_hover_text(format!("Open SQL File ({})", self.keymap.label(crate::keymap::Action::OpenFile)))
                                                 .clicked()

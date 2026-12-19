@@ -14,6 +14,14 @@
   **View > Liquid Glass**. macOS falls back to solid surfaces when
   **Reduce transparency** is on in System Settings > Accessibility > Display.
 
+### A clearer Welcome tab
+
+- Start actions are cards that say what each one does.
+- The guides are a slider of illustrated cards: use the arrows, the dots or a
+  horizontal swipe on the trackpad.
+- The editor tab bar is shorter, and the status bar is no longer cut off at
+  the bottom of the window.
+
 ### Scheduled audits, audit trend and team sharing
 
 - **Project > Audit Schedule…** runs the Security Audit once a day while

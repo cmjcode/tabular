@@ -25,6 +25,9 @@ pub(crate) fn status_context_label(conn: Option<&str>, db: Option<&str>) -> Stri
     }
 }
 
+/// Tinggi status bar (termasuk margin).
+const STATUS_BAR_HEIGHT: f32 = 24.0;
+
 pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
     if !t.show_status_bar {
         render_popups(t, root_ui.ctx());
@@ -69,15 +72,27 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
     let terminal_visible = t.terminal.visible;
     let mut open_home = false;
     let panel_fill = root_ui.ctx().global_style().visuals.panel_fill;
+    // Margin vertikal nol: isi harus muat di STATUS_BAR_HEIGHT. Bila isi lebih
+    // tinggi, egui menumbuhkan frame ke bawah dan bagian bawahnya terpotong
+    // tepi jendela (teks status bar dulu terpotong separuh).
     let frame = egui::Frame::side_top_panel(&root_ui.ctx().global_style())
+        .inner_margin(egui::Margin::symmetric(
+            super::style::tokens::SPACE_MD as i8,
+            0,
+        ))
         .fill(super::style::chrome_fill(root_ui.ctx(), panel_fill));
     egui::Panel::bottom("status_bar")
         .resizable(false)
-        .exact_size(22.0)
+        .exact_size(STATUS_BAR_HEIGHT)
         .frame(frame)
         .show(root_ui, |ui| {
+            ui.set_max_height(STATUS_BAR_HEIGHT);
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
+                // Tombol tanpa frame tetap memakai tinggi interaksi minimum;
+                // perkecil supaya pas di satu baris status.
+                ui.spacing_mut().interact_size.y = STATUS_BAR_HEIGHT - 4.0;
+                ui.spacing_mut().button_padding = egui::vec2(4.0, 0.0);
                 ui.small(format!("{} {}", icons::ICON_DATABASE.codepoint, context));
                 if let Some(project) = &project
                     && ui

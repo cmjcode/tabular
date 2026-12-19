@@ -140,6 +140,7 @@ pub mod tree_loader;
 pub(crate) mod ui_scale;
 pub(crate) mod ui_tasks;
 pub mod update;
+pub(crate) mod welcome_art;
 pub(crate) mod welcome_ui;
 
 /// Callback untuk job query yang hasilnya ditangani sendiri oleh pemanggil

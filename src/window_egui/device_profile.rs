@@ -53,7 +53,7 @@ impl DeviceUiMetrics {
             font_heading_size: 18.0,
             table_row_height: 28.0,
             sidebar_item_height: 28.0,
-            tab_button_height: 38.0,
+            tab_button_height: 32.0,
             scrollbar_width: 7.0,
             panel_margin: egui::Margin::same(6),
         }
