@@ -92,6 +92,313 @@ impl GraphqlBody {
     }
 }
 
+// ─── Introspeksi dan model skema ────────────────────────────────────────────
+
+/// Query introspeksi standar graphql-js (tanpa directives): types, fields
+/// (termasuk deprecated), args, inputFields, enumValues, possibleTypes,
+/// description, dan `ofType` sampai 8 tingkat.
+pub const INTROSPECTION_QUERY: &str = "query IntrospectionQuery {
+  __schema {
+    queryType { name }
+    mutationType { name }
+    subscriptionType { name }
+    types { ...FullType }
+  }
+}
+fragment FullType on __Type {
+  kind
+  name
+  description
+  fields(includeDeprecated: true) {
+    name
+    description
+    args { ...InputValue }
+    type { ...TypeRef }
+    isDeprecated
+  }
+  inputFields { ...InputValue }
+  enumValues(includeDeprecated: true) { name }
+  possibleTypes { name }
+}
+fragment InputValue on __InputValue {
+  name
+  type { ...TypeRef }
+  defaultValue
+}
+fragment TypeRef on __Type {
+  kind
+  name
+  ofType {
+    kind
+    name
+    ofType {
+      kind
+      name
+      ofType {
+        kind
+        name
+        ofType {
+          kind
+          name
+          ofType {
+            kind
+            name
+            ofType {
+              kind
+              name
+              ofType {
+                kind
+                name
+                ofType {
+                  kind
+                  name
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}";
+
+/// Referensi tipe GraphQL, mis. `[User!]!`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TypeRef {
+    Named(String),
+    NonNull(Box<TypeRef>),
+    List(Box<TypeRef>),
+}
+
+impl TypeRef {
+    /// Nama tipe dasar tanpa pembungkus list/non-null.
+    pub fn named(&self) -> &str {
+        match self {
+            TypeRef::Named(n) => n,
+            TypeRef::NonNull(t) | TypeRef::List(t) => t.named(),
+        }
+    }
+
+    /// Bentuk tampilan SDL: `[User!]!`.
+    pub fn display(&self) -> String {
+        match self {
+            TypeRef::Named(n) => n.clone(),
+            TypeRef::NonNull(t) => format!("{}!", t.display()),
+            TypeRef::List(t) => format!("[{}]", t.display()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GqlArg {
+    pub name: String,
+    pub ty: TypeRef,
+    pub default: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GqlField {
+    pub name: String,
+    pub args: Vec<GqlArg>,
+    pub ty: TypeRef,
+    pub description: String,
+    pub deprecated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum GqlKind {
+    Object,
+    Interface,
+    Union,
+    Enum,
+    InputObject,
+    Scalar,
+}
+
+impl GqlKind {
+    fn from_introspection(kind: &str) -> Option<GqlKind> {
+        Some(match kind {
+            "OBJECT" => GqlKind::Object,
+            "INTERFACE" => GqlKind::Interface,
+            "UNION" => GqlKind::Union,
+            "ENUM" => GqlKind::Enum,
+            "INPUT_OBJECT" => GqlKind::InputObject,
+            "SCALAR" => GqlKind::Scalar,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GqlType {
+    pub name: String,
+    pub kind: GqlKind,
+    pub fields: Vec<GqlField>,
+    pub input_fields: Vec<GqlArg>,
+    pub enum_values: Vec<String>,
+    pub possible_types: Vec<String>,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GqlSchema {
+    pub query_type: Option<String>,
+    pub mutation_type: Option<String>,
+    pub subscription_type: Option<String>,
+    pub types: std::collections::BTreeMap<String, GqlType>,
+}
+
+impl GqlSchema {
+    pub fn field(&self, type_name: &str, field: &str) -> Option<&GqlField> {
+        self.types
+            .get(type_name)?
+            .fields
+            .iter()
+            .find(|f| f.name == field)
+    }
+
+    /// Tipe milik skema, tanpa tipe meta `__*`.
+    pub fn user_types(&self) -> impl Iterator<Item = &GqlType> {
+        self.types.values().filter(|t| !t.name.starts_with("__"))
+    }
+}
+
+/// Body JSON permintaan introspeksi: `{"query": INTROSPECTION_QUERY}`.
+pub fn introspection_body() -> String {
+    serde_json::json!({ "query": INTROSPECTION_QUERY }).to_string()
+}
+
+/// Batas kedalaman rantai `ofType` (sama dengan query introspeksi).
+const MAX_TYPE_DEPTH: usize = 8;
+
+fn parse_type_ref(v: &serde_json::Value, depth: usize) -> Option<TypeRef> {
+    if depth > MAX_TYPE_DEPTH {
+        return None;
+    }
+    let kind = v.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+    match kind {
+        "NON_NULL" => Some(TypeRef::NonNull(Box::new(parse_type_ref(
+            v.get("ofType")?,
+            depth + 1,
+        )?))),
+        "LIST" => Some(TypeRef::List(Box::new(parse_type_ref(
+            v.get("ofType")?,
+            depth + 1,
+        )?))),
+        _ => v
+            .get("name")
+            .and_then(|n| n.as_str())
+            .map(|n| TypeRef::Named(n.to_string())),
+    }
+}
+
+fn str_of(v: &serde_json::Value, key: &str) -> String {
+    v.get(key)
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn list_of<'a>(v: &'a serde_json::Value, key: &str) -> &'a [serde_json::Value] {
+    v.get(key)
+        .and_then(|x| x.as_array())
+        .map(|a| a.as_slice())
+        .unwrap_or(&[])
+}
+
+fn parse_args(list: &[serde_json::Value]) -> Vec<GqlArg> {
+    list.iter()
+        .filter_map(|a| {
+            Some(GqlArg {
+                name: a.get("name")?.as_str()?.to_string(),
+                ty: parse_type_ref(a.get("type")?, 0)?,
+                default: a
+                    .get("defaultValue")
+                    .and_then(|d| d.as_str())
+                    .map(|d| d.to_string()),
+            })
+        })
+        .collect()
+}
+
+fn root_name(schema: &serde_json::Value, key: &str) -> Option<String> {
+    schema
+        .get(key)
+        .and_then(|t| t.get("name"))
+        .and_then(|n| n.as_str())
+        .map(|n| n.to_string())
+}
+
+/// Baca respons introspeksi (`data.__schema`) menjadi `GqlSchema`.
+pub fn parse_introspection(body: &str) -> Result<GqlSchema, String> {
+    let root: serde_json::Value = serde_json::from_str(body)
+        .map_err(|_| "Schema not available: the server did not return JSON".to_string())?;
+    let schema = root.get("data").and_then(|d| d.get("__schema"));
+    let Some(schema) = schema.filter(|s| s.is_object()) else {
+        let message = root
+            .get("errors")
+            .and_then(|e| e.as_array())
+            .and_then(|e| e.first())
+            .and_then(|e| e.get("message"))
+            .and_then(|m| m.as_str())
+            .unwrap_or("the response has no data.__schema");
+        return Err(format!("Schema not available: {message}"));
+    };
+    let mut out = GqlSchema {
+        query_type: root_name(schema, "queryType"),
+        mutation_type: root_name(schema, "mutationType"),
+        subscription_type: root_name(schema, "subscriptionType"),
+        types: Default::default(),
+    };
+    for t in list_of(schema, "types") {
+        let name = str_of(t, "name");
+        let Some(kind) = t
+            .get("kind")
+            .and_then(|k| k.as_str())
+            .and_then(GqlKind::from_introspection)
+        else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let fields = list_of(t, "fields")
+            .iter()
+            .filter_map(|f| {
+                Some(GqlField {
+                    name: f.get("name")?.as_str()?.to_string(),
+                    args: parse_args(list_of(f, "args")),
+                    ty: parse_type_ref(f.get("type")?, 0)?,
+                    description: str_of(f, "description"),
+                    deprecated: f
+                        .get("isDeprecated")
+                        .and_then(|d| d.as_bool())
+                        .unwrap_or(false),
+                })
+            })
+            .collect();
+        let gql = GqlType {
+            name: name.clone(),
+            kind,
+            fields,
+            input_fields: parse_args(list_of(t, "inputFields")),
+            enum_values: list_of(t, "enumValues")
+                .iter()
+                .map(|e| str_of(e, "name"))
+                .filter(|n| !n.is_empty())
+                .collect(),
+            possible_types: list_of(t, "possibleTypes")
+                .iter()
+                .map(|e| str_of(e, "name"))
+                .filter(|n| !n.is_empty())
+                .collect(),
+            description: str_of(t, "description"),
+        };
+        out.types.insert(name, gql);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,5 +464,95 @@ mod tests {
             GraphqlBody::effective(&GraphqlBody::default(), "{ a }").query,
             "{ a }"
         );
+    }
+
+    /// Fixture introspeksi kecil: Query, Mutation, User, Post, Node, Role.
+    pub(crate) fn fixture_json() -> String {
+        let named = |kind: &str, name: &str| serde_json::json!({"kind": kind, "name": name, "ofType": null});
+        let non_null = |inner: serde_json::Value| serde_json::json!({"kind": "NON_NULL", "name": null, "ofType": inner});
+        let list = |inner: serde_json::Value| serde_json::json!({"kind": "LIST", "name": null, "ofType": inner});
+        let field = |name: &str, ty: serde_json::Value, args: serde_json::Value| {
+            serde_json::json!({"name": name, "description": null, "args": args, "type": ty, "isDeprecated": false})
+        };
+        let arg = |name: &str, ty: serde_json::Value| serde_json::json!({"name": name, "type": ty, "defaultValue": null});
+        serde_json::json!({"data": {"__schema": {
+            "queryType": {"name": "Query"},
+            "mutationType": {"name": "Mutation"},
+            "subscriptionType": null,
+            "types": [
+                {"kind": "OBJECT", "name": "Query", "description": null, "fields": [
+                    field("user", named("OBJECT", "User"), serde_json::json!([arg("id", non_null(named("SCALAR", "ID")))])),
+                    field("users", non_null(list(non_null(named("OBJECT", "User")))), serde_json::json!([])),
+                    field("node", named("INTERFACE", "Node"), serde_json::json!([arg("id", non_null(named("SCALAR", "ID")))]))
+                ], "inputFields": null, "enumValues": null, "possibleTypes": null},
+                {"kind": "OBJECT", "name": "Mutation", "description": null, "fields": [
+                    field("createUser", named("OBJECT", "User"), serde_json::json!([arg("name", non_null(named("SCALAR", "String")))]))
+                ], "inputFields": null, "enumValues": null, "possibleTypes": null},
+                {"kind": "OBJECT", "name": "User", "description": "A user", "fields": [
+                    field("id", non_null(named("SCALAR", "ID")), serde_json::json!([])),
+                    field("name", named("SCALAR", "String"), serde_json::json!([])),
+                    field("role", named("ENUM", "Role"), serde_json::json!([])),
+                    field("posts", non_null(list(non_null(named("OBJECT", "Post")))), serde_json::json!([arg("first", named("SCALAR", "Int"))])),
+                    {"name": "legacyName", "description": null, "args": [], "type": named("SCALAR", "String"), "isDeprecated": true}
+                ], "inputFields": null, "enumValues": null, "possibleTypes": null},
+                {"kind": "OBJECT", "name": "Post", "description": null, "fields": [
+                    field("id", non_null(named("SCALAR", "ID")), serde_json::json!([])),
+                    field("title", named("SCALAR", "String"), serde_json::json!([]))
+                ], "inputFields": null, "enumValues": null, "possibleTypes": null},
+                {"kind": "INTERFACE", "name": "Node", "description": null, "fields": [
+                    field("id", non_null(named("SCALAR", "ID")), serde_json::json!([]))
+                ], "inputFields": null, "enumValues": null, "possibleTypes": [{"name": "User"}, {"name": "Post"}]},
+                {"kind": "ENUM", "name": "Role", "description": null, "fields": null, "inputFields": null,
+                 "enumValues": [{"name": "ADMIN"}, {"name": "MEMBER"}], "possibleTypes": null},
+                {"kind": "SCALAR", "name": "ID", "description": null, "fields": null, "inputFields": null, "enumValues": null, "possibleTypes": null},
+                {"kind": "SCALAR", "name": "String", "description": null, "fields": null, "inputFields": null, "enumValues": null, "possibleTypes": null},
+                {"kind": "SCALAR", "name": "Int", "description": null, "fields": null, "inputFields": null, "enumValues": null, "possibleTypes": null},
+                {"kind": "OBJECT", "name": "__Type", "description": null, "fields": [], "inputFields": null, "enumValues": null, "possibleTypes": null},
+                {"kind": "MYSTERY", "name": "Weird", "description": null, "fields": null, "inputFields": null, "enumValues": null, "possibleTypes": null}
+            ]
+        }}})
+        .to_string()
+    }
+
+    pub(crate) fn fixture() -> GqlSchema {
+        parse_introspection(&fixture_json()).unwrap()
+    }
+
+    #[test]
+    fn parses_types_fields_args() {
+        let s = fixture();
+        assert_eq!(s.query_type.as_deref(), Some("Query"));
+        assert_eq!(s.mutation_type.as_deref(), Some("Mutation"));
+        assert_eq!(s.subscription_type, None);
+        let user = s.field("Query", "user").unwrap();
+        assert_eq!(user.ty.display(), "User");
+        assert_eq!(user.args[0].name, "id");
+        assert_eq!(user.args[0].ty.display(), "ID!");
+        let posts = s.field("User", "posts").unwrap();
+        assert_eq!(posts.ty.display(), "[Post!]!");
+        assert_eq!(posts.ty.named(), "Post");
+        assert!(s.field("User", "legacyName").unwrap().deprecated);
+        assert_eq!(s.types["Role"].enum_values, vec!["ADMIN", "MEMBER"]);
+        assert_eq!(s.types["Node"].possible_types, vec!["User", "Post"]);
+        // Kind tak dikenal dilewati.
+        assert!(!s.types.contains_key("Weird"));
+        assert!(introspection_body().contains("__schema"));
+    }
+
+    #[test]
+    fn introspection_errors_are_reported() {
+        let err = parse_introspection(r#"{"errors":[{"message":"introspection disabled"}]}"#)
+            .unwrap_err();
+        assert_eq!(err, "Schema not available: introspection disabled");
+        let err = parse_introspection("<html>400 Bad Request</html>").unwrap_err();
+        assert_eq!(err, "Schema not available: the server did not return JSON");
+    }
+
+    #[test]
+    fn user_types_hide_meta_types() {
+        let s = fixture();
+        assert!(s.types.contains_key("__Type"));
+        assert!(s.user_types().all(|t| !t.name.starts_with("__")));
+        assert!(s.user_types().any(|t| t.name == "User"));
     }
 }
