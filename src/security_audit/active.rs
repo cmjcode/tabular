@@ -1336,7 +1336,7 @@ impl OriginScope {
         env_name: Option<&str>,
         env_vars: &HashMap<String, String>,
     ) -> Self {
-        let env_keys = env_name
+        let env_keys: BTreeSet<String> = env_name
             .and_then(|n| project.env(n))
             .map(|e| {
                 e.variables
