@@ -784,6 +784,74 @@ step passes only when every round passes:
 also sets `{{var#n}}`. A cleanup step linked to a concurrent step runs once for
 every record the burst created. The report lists each response per round.
 
+### Load tests
+
+A burst (above) checks what happens when the same request arrives a few times
+at once. A load test measures how an endpoint behaves under steady traffic: it
+sends the request from several virtual users for a fixed time and reports
+latency percentiles, throughput and errors.
+
+Give a read-only HTTP step a load profile (step panel > **Load profile**):
+
+```json
+"load": { "duration_s": 60, "ramp_up_s": 10, "vus": 20, "target_rps": 100 },
+"assertions": [
+  { "target": "load:p95_ms", "op": "less_than", "value": "300" },
+  { "target": "load:error_rate", "op": "less_than", "value": "1" } ]
+```
+
+| Field | Limit | Meaning |
+|---|---|---|
+| `duration_s` | 1..600 | how long requests are sent |
+| `ramp_up_s` | 0..duration | virtual users start one after another over this time |
+| `vus` | 1..200 | virtual users (parallel senders) |
+| `target_rps` | 1..2,000, optional | total requests per second; without it every virtual user sends as fast as the server answers |
+
+Rules that keep load away from places it does harm:
+
+- **Read-only**: load profiles run only on GET, HEAD and OPTIONS requests. A
+  profile on a request that changes data is a check error, and the runner
+  refuses it, because cleanup cannot keep up with thousands of records.
+- **Never on Production**: Run load test is disabled on a Production
+  environment, `tabular test run --load` refuses it even with
+  `--allow-production`, and the MCP `run_test_suite` tool refuses Production
+  for any suite that has a load step.
+- **Never by accident**: an ordinary run skips load steps (Skipped, "Load step:
+  use Run load test"). Only **Run load test** in the toolbar (or Project > Run
+  Load Test) and `tabular test run --load` run them, after a confirmation that
+  shows about how many requests go to which server. Agents over MCP never run
+  them.
+- **Stop** ends every virtual user: no new request is sent, and requests
+  already in flight finish within the client timeout. The result is marked
+  "stopped early".
+
+Response bodies of load requests are not kept: only status, latency and
+whether the request failed (no response, or status 400 or higher). A load step
+can only use `load:` targets:
+
+| Target | Meaning |
+|---|---|
+| `load:requests` | requests sent |
+| `load:rps` | requests per second over the real duration |
+| `load:error_rate` | failed requests in percent (0..100) |
+| `load:p50_ms`, `load:p95_ms`, `load:p99_ms` | latency percentiles (nearest rank) |
+| `load:max_ms` | slowest request |
+
+While the step runs, the step panel charts requests and failures per second
+and the p95 latency per second; the chart stays in the result afterwards. The
+reports have a **Load** section with the summary, the status codes and up to
+120 seconds per step (the JSON report has every second), and JUnit adds the
+summary as `<system-out>`.
+
+On the command line, `--load` also runs load steps:
+
+```bash
+tabular test run "Catalog" --env Staging --load --junit junit.xml
+```
+
+Load in CI hits your staging server: run it on a schedule or by hand, not on
+every push.
+
 ### Data-driven runs
 
 A suite can run once per row of a data set. Open **Settings > Data set…** in

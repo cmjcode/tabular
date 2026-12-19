@@ -162,6 +162,17 @@
   `tabular test run --file suite.json --env-file .env.ci --junit junit.xml`
   runs it on a machine without Tabular's data directory.
 
+### Load tests
+
+- **Load profile** on a read-only HTTP step: duration, ramp-up, virtual users
+  and an optional target requests per second.
+- **Run load test** (toolbar, or Project > Run Load Test) charts requests,
+  failures and p95 latency per second while it runs, and checks `load:p95_ms`,
+  `load:error_rate` and other `load:` targets.
+- Reports gain a Load section; `tabular test run --load` runs load steps in CI.
+- Load never runs on a Production environment, never on requests that change
+  data, and ordinary runs skip load steps.
+
 ### HTTP client settings, cookies and timing
 
 - **Preferences > HTTP Client** (also Tools > HTTP Client Settings…): request
