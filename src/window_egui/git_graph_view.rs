@@ -40,6 +40,7 @@ pub(super) enum Act {
     SelectFile(usize),
     OpenFileTab(usize),
     RevealFile(String),
+    FileHistory(String),
     ToggleReview,
     Reload,
     LoadMore,
@@ -1633,6 +1634,10 @@ fn file_line(
             acts.push(Act::OpenFileTab(idx));
             ui.close();
         }
+        if ui.button("File History").clicked() {
+            acts.push(Act::FileHistory(path.clone()));
+            ui.close();
+        }
         if ui.button("Reveal in file manager").clicked() {
             acts.push(Act::RevealFile(path.clone()));
             ui.close();
@@ -1683,6 +1688,11 @@ fn handle(t: &mut Tabular, ctx: &egui::Context, tab_id: usize, key: &str, a: Act
         Act::Archive(rev) => gj::archive(t, tab_id, rev),
         Act::SelectFile(i) => gj::select_file(t, tab_id, i),
         Act::OpenFileTab(i) => gj::open_file_tab(t, tab_id, i),
+        Act::FileHistory(p) => {
+            if let Some(repo) = t.git.path_of(key) {
+                git_jobs::open_file_history(t, repo, p);
+            }
+        }
         Act::RevealFile(p) => {
             if let Some(repo) = t.git.path_of(key) {
                 let full = repo.join(&p);

@@ -335,6 +335,13 @@
   select lines (click, Shift-click, Cmd-click) and stage, unstage or discard
   just those.
 
+### Git: blame and file history
+
+- The File Viewer shows who last changed each line (Blame) for files in a git
+  repository. Click a line to open its commit.
+- File History lists the commits that changed a file, across renames, with the
+  diff of each revision.
+
 ### Git: readable diffs
 
 - Diffs in the Git tab, Git Graph and Merge Review show syntax colours and

@@ -55,6 +55,11 @@ Some files open read-only, and the toolbar says why:
 - Files larger than 5 MB show their first 5 MB.
 - Files that are not valid UTF-8, including UTF-16, would change encoding if saved.
 
+Files in a git repository have two more header buttons: **Blame** (the person icon) shows
+who last changed each line, and **File History** (the clock icon) opens the commits that
+changed the file. Blame is read-only and turns off when you edit; see
+[Git client](GIT_CLIENT.md#blame-and-file-history).
+
 `.env`, private key and similar files are marked **Sensitive**. Their content is never
 stored in the session file; only the path is remembered.
 

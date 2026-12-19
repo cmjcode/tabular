@@ -642,6 +642,10 @@ pub enum JobResult {
         skip: usize,
         res: Result<Vec<FileRevision>, GitError>,
     },
+    /// Repo dan path untuk [`open_file_history_for_file`].
+    FileHistoryTarget {
+        res: Result<(PathBuf, String), String>,
+    },
     /// Info commit untuk [`open_commit_by_hash`].
     CommitByHash {
         repo: PathBuf,
@@ -2376,6 +2380,21 @@ pub fn open_file_history(t: &mut Tabular, repo: PathBuf, path: String) {
     });
 }
 
+/// Riwayat file di disk: root repo dan path relatif dicari di job latar,
+/// lalu tab riwayat dibuka.
+pub fn open_file_history_for_file(t: &mut Tabular, file: PathBuf) {
+    t.git.spawn(move || JobResult::FileHistoryTarget {
+        res: (|| -> Result<(PathBuf, String), String> {
+            let dir = file.parent().ok_or("Not in a git repository")?;
+            let repo =
+                ops::discover_root(dir).map_err(|_| "Not in a git repository".to_string())?;
+            let rel =
+                super::blame_view::relative_path(&repo, &file).ok_or("Not in a git repository")?;
+            Ok((repo, rel))
+        })(),
+    });
+}
+
 /// Muat halaman riwayat berikutnya ("Load more").
 pub fn load_more_history(git: &mut GitUiState, tab_id: usize, st: &mut GitTabState) {
     let GitView::FileHistory { repo, path } = &st.view else {
@@ -3537,6 +3556,10 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                 }
             }
         }
+        JobResult::FileHistoryTarget { res } => match res {
+            Ok((repo, rel)) => open_file_history(t, repo, rel),
+            Err(e) => t.toasts.error(e),
+        },
         JobResult::CommitByHash { repo, res } => match res {
             Ok(Some(c)) => open_commit_in(t, repo, &c),
             Ok(None) => t.toasts.error("Commit not found in this repository"),

@@ -159,6 +159,25 @@ When no conflicts are left, the sidebar and the conflict tab show **Continue mer
 rebase, cherry-pick, revert). The command **Git: Open Next Conflict** opens the first
 conflicted file of the current repository.
 
+## Blame and file history
+
+**Blame** shows who last changed each line of a file, when, and in which commit. Open a
+tracked file in the File Viewer (for example from the **Files** list) and click the
+person icon in its header, or run **Git: Toggle Blame**. Each block of lines starts with
+the short hash, the author and the age; the coloured stripe is stronger for newer changes.
+Hover a line for the full summary, author email and date; click it to open the commit.
+Lines you have not committed yet show "Not committed yet". Blame is read-only: it is only
+available while the file has no unsaved changes, and it turns off as soon as you edit the
+text. Commits listed in `.git-blame-ignore-revs` at the repository root are skipped. The
+button is disabled with the reason for files outside a repository or not committed yet.
+
+**File History** lists every commit that changed a file, newest first, and follows
+renames (`git log --follow`). Pick a revision to see its diff against the parent, with
+the path the file had then; **Open commit** opens the whole commit. Open it from the
+history icon in the File Viewer header, **Git: File History of Current File**, the
+right-click menu of a file in **Files** or in the change lists, or of a file in the Git
+Graph commit details. In **Files**, **Open with Blame** opens a file with blame on.
+
 ## Git Graph
 
 **Git Graph** opens a repository's history in the editor area, modeled on the Git Graph
@@ -282,7 +301,8 @@ Preferences > Git.
 
 ## Not included yet
 
-Blame, interactive rebase, syntax highlighting inside conflict blocks, image diffs in
+Blame of an older revision, line history (`git log -L`), interactive rebase, syntax
+highlighting inside conflict blocks, image diffs in
 Merge Review and the Git Graph detail panel (open the file in a tab to see them),
 resolving the conflicts of a merge request in Merge Review,
 picking lines of an untracked file before it is staged, and editing a hunk by hand before

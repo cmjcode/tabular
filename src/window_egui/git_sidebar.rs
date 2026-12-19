@@ -700,6 +700,7 @@ fn render_status_lines(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
 
 enum RowAction {
     Open(FileChange, DiffSource),
+    History(String),
     /// Diff biasa untuk file konflik (bukan editor konflik).
     OpenDiff(FileChange),
     Stage(Vec<String>),
@@ -797,6 +798,10 @@ fn change_section(
                                 ui.close();
                             }
                         }
+                    }
+                    if source != DiffSource::Untracked && ui.button("File History").clicked() {
+                        actions.push(RowAction::History(f.path.clone()));
+                        ui.close();
                     }
                     if ui.button("Copy path").clicked() {
                         ui.ctx().copy_text(f.path.clone());
@@ -949,6 +954,11 @@ fn render_changes(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
             RowAction::Open(f, DiffSource::Conflict) => git_jobs::open_conflict(t, key, &f.path),
             RowAction::Open(f, src) => git_jobs::open_file_diff(t, key, &f, src),
             RowAction::OpenDiff(f) => git_jobs::open_file_diff(t, key, &f, DiffSource::Conflict),
+            RowAction::History(p) => {
+                if let Some(repo) = t.git.path_of(key) {
+                    git_jobs::open_file_history(t, repo, p);
+                }
+            }
             RowAction::Stage(p) => git_jobs::stage(t, key, p),
             RowAction::Unstage(p) => git_jobs::unstage(t, key, p),
             RowAction::Confirm(c) => t.git.confirm = Some((key.to_string(), c)),
@@ -1714,7 +1724,7 @@ fn render_files(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
         }
         return;
     };
-    let mut clicked: Option<String> = None;
+    let mut clicked: Option<FileAct> = None;
     let mut toggles: Vec<String> = Vec::new();
     egui::ScrollArea::vertical()
         .id_salt(("git_files_scroll", key))
@@ -1733,7 +1743,7 @@ fn render_files(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
                 for p in &hits {
                     let resp = git_view::file_row(ui, p, "", muted(ui), false);
                     if resp.clicked() {
-                        clicked = Some(p.clone());
+                        clicked = Some(FileAct::Open(p.clone()));
                     }
                     file_context_menu(&resp, p, &mut clicked);
                 }
@@ -1754,15 +1764,35 @@ fn render_files(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
             }
         }
     }
-    if let Some(rel) = clicked {
-        super::file_viewer_ui::open_path(t, &root.join(rel));
+    match clicked {
+        Some(FileAct::Open(rel)) => super::file_viewer_ui::open_path(t, &root.join(rel)),
+        Some(FileAct::Blame(rel)) => {
+            super::file_viewer_ui::open_path_with_blame(t, &root.join(rel));
+        }
+        Some(FileAct::History(rel)) => git_jobs::open_file_history(t, root, rel),
+        None => {}
     }
 }
 
-fn file_context_menu(resp: &egui::Response, path: &str, clicked: &mut Option<String>) {
+/// Aksi pada file di daftar Files.
+enum FileAct {
+    Open(String),
+    Blame(String),
+    History(String),
+}
+
+fn file_context_menu(resp: &egui::Response, path: &str, clicked: &mut Option<FileAct>) {
     resp.context_menu(|ui| {
         if ui.button("Open").clicked() {
-            *clicked = Some(path.to_string());
+            *clicked = Some(FileAct::Open(path.to_string()));
+            ui.close();
+        }
+        if ui.button("Open with Blame").clicked() {
+            *clicked = Some(FileAct::Blame(path.to_string()));
+            ui.close();
+        }
+        if ui.button("File History").clicked() {
+            *clicked = Some(FileAct::History(path.to_string()));
             ui.close();
         }
         if ui.button("Copy path").clicked() {
@@ -1779,7 +1809,7 @@ fn file_tree_rows(
     depth: usize,
     open: &std::collections::HashSet<String>,
     toggles: &mut Vec<String>,
-    clicked: &mut Option<String>,
+    clicked: &mut Option<FileAct>,
 ) {
     let indent = depth as f32 * 12.0;
     for (name, child) in &node.dirs {
@@ -1806,7 +1836,7 @@ fn file_tree_rows(
         let kind = crate::file_viewer::classify(std::path::Path::new(name), b"");
         let resp = tree_row(ui, indent, "", super::file_viewer_ui::kind_icon(kind), name);
         if resp.clicked() {
-            *clicked = Some(f.clone());
+            *clicked = Some(FileAct::Open(f.clone()));
         }
         file_context_menu(&resp, f, clicked);
     }

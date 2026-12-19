@@ -208,6 +208,8 @@ const MENUS: &[(&str, &[Entry])] = &[
             "Git: Cancel Network Operation",
             None,
         ),
+        Item("Git: Toggle Blame", "Git: Toggle Blame", None),
+        Item("Git: File History of Current File", "Git: File History of Current File", None),
         Item("Git: Toggle Syntax Highlighting in Diffs", "Git: Toggle Syntax Highlighting in Diffs", None),
         Item("Git: Toggle Changed-Word Highlighting", "Git: Toggle Changed-Word Highlighting", None),
         Separator,
@@ -507,6 +509,14 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Git: Cancel Network Operation",
         "Stop every running fetch, pull, push or clone",
+    ),
+    (
+        "Git: Toggle Blame",
+        "Show who last changed each line of the file open in the File Viewer",
+    ),
+    (
+        "Git: File History of Current File",
+        "Commits that changed the current file, following renames",
     ),
     (
         "Git: Toggle Syntax Highlighting in Diffs",
@@ -1218,6 +1228,50 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                 }
             }
         }
+        "Git: Toggle Blame" => {
+            let idx = super::split_view::focused_tab_index(t);
+            match t
+                .query_tabs
+                .get_mut(idx)
+                .and_then(|tab| tab.file_viewer_state.as_mut())
+                .filter(|st| st.blame_supported())
+            {
+                Some(st) if st.is_modified() && st.blame.is_none() => {
+                    t.toasts.info("Save first to see blame");
+                }
+                Some(st) => super::file_viewer_ui::toggle_blame(st),
+                None => t
+                    .toasts
+                    .error("Open a source file in the File Viewer first"),
+            }
+        }
+        "Git: File History of Current File" => {
+            let idx = super::split_view::focused_tab_index(t);
+            let tab = t.query_tabs.get(idx);
+            let file = tab
+                .and_then(|tab| tab.file_viewer_state.as_ref())
+                .map(|st| st.path.clone());
+            let diff = tab
+                .and_then(|tab| tab.git_state.as_ref())
+                .and_then(|s| match &s.view {
+                    super::git_jobs::GitView::FileDiff { repo, path, .. }
+                    | super::git_jobs::GitView::Conflict { repo, path, .. }
+                    | super::git_jobs::GitView::FileHistory { repo, path } => {
+                        Some((repo.clone(), path.clone()))
+                    }
+                    super::git_jobs::GitView::RangeDiff { repo, change, .. } => {
+                        Some((repo.clone(), change.path.clone()))
+                    }
+                    _ => None,
+                });
+            match (file, diff) {
+                (Some(file), _) => super::git_jobs::open_file_history_for_file(t, file),
+                (None, Some((repo, path))) => super::git_jobs::open_file_history(t, repo, path),
+                (None, None) => t
+                    .toasts
+                    .error("Open a file in the File Viewer or a Git diff first"),
+            }
+        }
         "Git: Cancel Network Operation" => {
             let n = super::git_jobs::cancel_network_ops(t);
             if n == 0 {
@@ -1636,6 +1690,8 @@ mod tests {
         "Diagram: Discard All Designs",
         "Git: Toggle Syntax Highlighting in Diffs",
         "Git: Toggle Changed-Word Highlighting",
+        "Git: Toggle Blame",
+        "Git: File History of Current File",
     ];
 
     #[test]

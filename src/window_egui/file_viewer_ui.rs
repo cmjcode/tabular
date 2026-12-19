@@ -369,6 +369,27 @@ pub fn open_path(t: &mut Tabular, path: &Path) {
     }
 }
 
+/// Buka `path` di File Viewer dengan blame menyala (langsung bila teks
+/// sudah dimuat, selain itu begitu teks selesai dimuat).
+pub fn open_path_with_blame(t: &mut Tabular, path: &Path) {
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    open_path(t, &canon);
+    if let Some(st) = t
+        .query_tabs
+        .iter_mut()
+        .filter_map(|tab| tab.file_viewer_state.as_mut())
+        .find(|s| s.path == canon)
+    {
+        if st.blame_supported() {
+            if st.blame.is_none() {
+                toggle_blame(st);
+            }
+        } else {
+            st.blame_on_load = true;
+        }
+    }
+}
+
 /// Buka `path` dan lompat ke baris `line` (mulai 1) di tampilan kode.
 /// Dipakai tautan stack trace log viewer dan terminal.
 pub fn open_path_at(t: &mut Tabular, path: &Path, line: u32) {
@@ -489,10 +510,11 @@ pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     let mut reload = false;
     let mut open_as_log = false;
     let mut blame_action = None;
+    let mut history = false;
     egui::Frame::NONE
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
-            (reload, open_as_log) = render_header(t, &mut st, ui);
+            (reload, open_as_log) = render_header(t, &mut st, ui, &mut history);
             ui.add_space(4.0);
             if let Some(err) = st.error.clone() {
                 render_error(ui, &st, &err);
@@ -519,6 +541,9 @@ pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     }
     if let Some(BlameAction::OpenCommit { repo, hash }) = blame_action {
         super::git_jobs::open_commit_by_hash(t, repo, hash);
+    }
+    if history {
+        super::git_jobs::open_file_history_for_file(t, path);
     }
 }
 
@@ -743,7 +768,12 @@ pub(crate) fn kind_icon(kind: FileKind) -> &'static str {
 
 /// Baris judul: ikon jenis, nama, path, ukuran, dan aksi file. `true` = reload.
 /// Header tab; hasil = (muat ulang, buka sebagai log).
-fn render_header(t: &mut Tabular, st: &mut FileViewerTabState, ui: &mut egui::Ui) -> (bool, bool) {
+fn render_header(
+    t: &mut Tabular,
+    st: &mut FileViewerTabState,
+    ui: &mut egui::Ui,
+    history: &mut bool,
+) -> (bool, bool) {
     let ctx = ui.ctx().clone();
     let muted = style::nav_text_muted(&ctx);
     let mut reload = false;
@@ -811,6 +841,12 @@ fn render_header(t: &mut Tabular, st: &mut FileViewerTabState, ui: &mut egui::Ui
                     .on_disabled_hover_text(tip.as_str());
                 if resp.clicked() {
                     toggle_blame(st);
+                }
+                if style::ai_icon_button(ui, icons::ICON_HISTORY.codepoint, "")
+                    .on_hover_text("File History")
+                    .clicked()
+                {
+                    *history = true;
                 }
             }
             if matches!(st.kind, FileKind::Code(_) | FileKind::Markdown)
