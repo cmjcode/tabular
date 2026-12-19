@@ -56,6 +56,7 @@ pub mod diagram_flow_layout;
 pub mod diagram_flow_play;
 pub mod diagram_flow_play_view;
 pub mod diagram_flow_view;
+pub mod diagram_forward;
 pub mod diagram_history;
 pub mod diagram_layout;
 pub mod diagram_links;
