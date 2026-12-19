@@ -209,7 +209,7 @@ pub fn build(run: &AuditRun, settings: &AuditSettings, previous: Option<&AuditRu
             accepted.push((
                 report_finding(f, id, "Accepted"),
                 entry.reason.clone(),
-                entry.at.clone(),
+                entry.day().to_string(),
             ));
             continue;
         }

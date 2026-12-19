@@ -10,6 +10,7 @@ pub mod api_client;
 pub mod auth;
 pub mod crdt_editor;
 pub mod legacy_crypto;
+pub mod sync_audit;
 pub mod sync_connections;
 pub mod sync_history;
 pub mod sync_http_requests;

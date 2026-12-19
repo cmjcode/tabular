@@ -10,8 +10,11 @@ use super::model::{AuditRun, AuditSettings};
 
 pub const MAX_RUNS_PER_PROJECT: usize = 50;
 
+/// Nama folder audit di bawah direktori data aplikasi.
+pub const AUDIT_DIR_NAME: &str = "security_audit";
+
 pub fn audit_dir() -> PathBuf {
-    crate::directory::get_app_data_dir().join("security_audit")
+    crate::directory::get_app_data_dir().join(AUDIT_DIR_NAME)
 }
 
 /// Nama file aman: hanya `[A-Za-z0-9_-]`, sisanya `_`.

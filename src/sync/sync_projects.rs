@@ -41,6 +41,10 @@ pub struct SharedProject {
     /// Data Health checks project, tanpa jadwal (jadwal tetap pribadi).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_checks: Option<crate::data_checks::DataCheckSet>,
+    /// Penerimaan risiko Security Audit dan run terbaru; tanpa pengaturan
+    /// pribadi (AI, setup, jadwal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit: Option<super::sync_audit::SharedAudit>,
 }
 
 /// Project hasil pull yang sudah didekripsi, siap di-merge di thread UI.
@@ -74,6 +78,15 @@ pub fn build_shared(app_dir: &std::path::Path, project: &Project) -> SharedProje
             &app_dir.join(crate::data_checks::CHECKS_DIR_NAME),
             &project.id,
         )),
+        audit: {
+            let dir = app_dir.join(crate::security_audit::store::AUDIT_DIR_NAME);
+            super::sync_audit::shareable_audit(
+                &crate::security_audit::store::load_settings_in(&dir, &project.id),
+                crate::security_audit::store::load_runs_in(&dir, &project.id, 1)
+                    .into_iter()
+                    .next(),
+            )
+        },
     }
 }
 

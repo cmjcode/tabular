@@ -154,6 +154,7 @@ fn scheduled_scopes(setup: &crate::security_audit::model::AuditSetup, has_repos:
 fn spawn_load(project_ids: Vec<String>) -> Slot<Vec<ScheduleInputs>> {
     spawn(move || {
         let dir = store::audit_dir();
+        let me = crate::http_tests::operator_and_host().0;
         project_ids
             .into_iter()
             .filter_map(|id| {
@@ -161,8 +162,10 @@ fn spawn_load(project_ids: Vec<String>) -> Slot<Vec<ScheduleInputs>> {
                 if !settings.schedule.as_ref().is_some_and(|s| s.enabled) {
                     return None;
                 }
-                let last_started = store::load_runs_in(&dir, &id, 1)
-                    .first()
+                // Run teman setim hasil sync tidak menggantikan run jadwal sendiri.
+                let last_started = store::load_runs_in(&dir, &id, 10)
+                    .iter()
+                    .find(|r| r.operator == me)
                     .and_then(|r| local_naive(&r.started_at));
                 Some(ScheduleInputs {
                     project_id: id,

@@ -1864,7 +1864,7 @@ fn lower_sections(ui: &mut egui::Ui, st: &mut State, run: &AuditRun, actions: &m
             }
             if let Some(e) = entry {
                 ui.indent(("sa_acc", &f.fingerprint), |ui| {
-                    hint(ui, &format!("Accepted {}: {}", e.at, e.reason));
+                    hint(ui, &format!("Accepted {}: {}", e.day(), e.reason));
                 });
             }
         }
@@ -1969,8 +1969,9 @@ fn apply(t: &mut Tabular, st: &mut State, project: &crate::project::Project, a: 
             }
             let mut next = st.data.settings.clone();
             next.project_id = project.id.clone();
-            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-            match next.accept(&fp, &reason, &today) {
+            // Waktu lengkap: sync tim membandingkan penerimaan dengan Reopen.
+            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            match next.accept(&fp, &reason, &now) {
                 Ok(()) => {
                     save_settings(t, st, next);
                     st.accepting = None;

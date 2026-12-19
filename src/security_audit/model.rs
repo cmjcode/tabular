@@ -407,6 +407,23 @@ pub fn diff(previous: Option<&AuditRun>, current: &AuditRun) -> RunDiff {
 pub struct Accepted {
     pub fingerprint: String,
     pub reason: String,
+    /// RFC 3339 (data lama: tanggal `YYYY-MM-DD`).
+    pub at: String,
+}
+
+impl Accepted {
+    /// Tanggal penerimaan untuk tampilan (`YYYY-MM-DD`).
+    pub fn day(&self) -> &str {
+        self.at.get(..10).unwrap_or(&self.at)
+    }
+}
+
+/// Jejak "Reopen" sebuah penerimaan risiko, supaya pull penerimaan lama dari
+/// tim tidak menghidupkannya lagi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tombstone {
+    pub fingerprint: String,
+    /// RFC 3339.
     pub at: String,
 }
 
@@ -432,6 +449,9 @@ pub struct AuditSettings {
     /// aturan, tanpa AI; tidak pernah dikirim ke tim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<crate::data_checks::CheckSchedule>,
+    /// Penerimaan yang dibuka lagi (Reopen); ikut sync tim.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unaccepted: Vec<Tombstone>,
 }
 
 /// Setup audit yang disimpan per project.
@@ -517,6 +537,7 @@ impl Default for AuditSettings {
             setup: None,
             active: Default::default(),
             schedule: None,
+            unaccepted: Vec::new(),
         }
     }
 }
@@ -563,7 +584,8 @@ impl AuditSettings {
         if reason.chars().count() < 10 {
             return Err("give a reason of at least 10 characters".into());
         }
-        self.unaccept(fingerprint);
+        self.accepted.retain(|a| a.fingerprint != fingerprint);
+        self.unaccepted.retain(|t| t.fingerprint != fingerprint);
         self.accepted.push(Accepted {
             fingerprint: fingerprint.to_string(),
             reason: reason.to_string(),
@@ -572,8 +594,22 @@ impl AuditSettings {
         Ok(())
     }
 
+    /// Buka lagi penerimaan risiko; jejaknya disimpan untuk sync tim.
     pub fn unaccept(&mut self, fingerprint: &str) {
+        let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        self.unaccept_at(fingerprint, &at);
+    }
+
+    pub fn unaccept_at(&mut self, fingerprint: &str, at: &str) {
+        let was_accepted = self.is_accepted(fingerprint);
         self.accepted.retain(|a| a.fingerprint != fingerprint);
+        if was_accepted {
+            self.unaccepted.retain(|t| t.fingerprint != fingerprint);
+            self.unaccepted.push(Tombstone {
+                fingerprint: fingerprint.to_string(),
+                at: at.to_string(),
+            });
+        }
     }
 }
 
@@ -730,6 +766,13 @@ mod tests {
         assert!(s.is_accepted("abc"));
         s.unaccept("abc");
         assert!(!s.is_accepted("abc"));
+        assert_eq!(s.unaccepted.len(), 1);
+        // Menerima lagi menghapus jejak Reopen.
+        s.accept("abc", "accepted again on purpose", "t2").unwrap();
+        assert!(s.unaccepted.is_empty());
+        // Reopen finding yang tidak diterima tidak meninggalkan jejak.
+        s.unaccept("zzz");
+        assert!(s.unaccepted.is_empty());
     }
 
     #[test]
