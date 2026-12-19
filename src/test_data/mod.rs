@@ -8,7 +8,9 @@
 //! [`run::statements`] merender SQL → [`run::execute`] menjalankan semuanya
 //! dalam satu transaksi lewat `connection_safety::assess`.
 
+pub mod meta;
 pub mod plan;
+pub mod sample;
 pub mod sql;
 pub mod values;
 pub mod words;
