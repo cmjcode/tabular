@@ -58,8 +58,43 @@ Environment:
   RUST_LOG                     log level for the MCP server (logs go to stderr + file)
 ";
 
+/// Konfigurasi askpass dari env (`TABULAR_ASKPASS`, `TABULAR_ASKPASS_TOKEN`).
+/// `None` bila salah satu tidak diset atau kosong.
+fn askpass_from_env(
+    addr: Option<std::ffi::OsString>,
+    token: Option<std::ffi::OsString>,
+) -> Option<(String, String)> {
+    let addr = addr?.into_string().ok()?;
+    let token = token?.into_string().ok()?;
+    if addr.trim().is_empty() || token.trim().is_empty() {
+        return None;
+    }
+    Some((addr, token))
+}
+
+/// Mode askpass: git menjalankan `tabular "<prompt>"` dengan env sesi.
+/// Jawaban dicetak ke stdout (dibaca git), tidak pernah ke log atau stderr.
+fn run_askpass(addr: &str, token: &str) -> Result<(), String> {
+    let prompt = std::env::args().nth(1).unwrap_or_default();
+    match crate::git::askpass::run_client(addr, token, &prompt, crate::git::askpass::CLIENT_TIMEOUT)
+    {
+        Ok(answer) => {
+            println!("{answer}");
+            Ok(())
+        }
+        Err(e) => Err(format!("askpass: {e}")),
+    }
+}
+
 /// Jalankan mode CLI bila argumen pertama dikenali. `None` berarti lanjut ke GUI.
 pub fn try_run_from_args() -> Option<Result<(), String>> {
+    // Diperiksa sebelum argumen: git memberi prompt sebagai argv[1].
+    if let Some((addr, token)) = askpass_from_env(
+        std::env::var_os(crate::git::askpass::ENV_ADDR),
+        std::env::var_os(crate::git::askpass::ENV_TOKEN),
+    ) {
+        return Some(run_askpass(&addr, &token));
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("mcp") => Some(run_mcp(&args[1..])),
@@ -332,4 +367,22 @@ fn print_config() {
     eprintln!(
         "Codex CLI:    add [mcp_servers.tabular] command = \"{exe}\" args = [\"mcp\"] to ~/.codex/config.toml"
     );
+}
+
+#[cfg(test)]
+mod askpass_env_tests {
+    use super::*;
+
+    #[test]
+    fn askpass_dir_from_env_cases() {
+        let os = |s: &str| Some(std::ffi::OsString::from(s));
+        assert_eq!(askpass_from_env(None, None), None);
+        assert_eq!(askpass_from_env(os("127.0.0.1:5"), None), None);
+        assert_eq!(askpass_from_env(os(""), os("t")), None);
+        assert_eq!(askpass_from_env(os("127.0.0.1:5"), os(" ")), None);
+        assert_eq!(
+            askpass_from_env(os("127.0.0.1:5"), os("tok")),
+            Some(("127.0.0.1:5".to_string(), "tok".to_string()))
+        );
+    }
 }
