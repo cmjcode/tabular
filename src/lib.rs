@@ -123,6 +123,7 @@ pub mod http_repo;
 pub mod http_response_diff;
 pub mod http_script;
 pub mod http_send;
+pub mod http_stream;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod http_test_cli;
 pub mod http_test_codefix;
