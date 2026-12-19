@@ -97,6 +97,22 @@ tabular mock Shop --host 0.0.0.0        # other devices on the network; prints a
 - Each request prints one line, such as `GET /users/1 -> 200 (200 OK)`.
 - The exit code is 1 when the collection is not found or the port is in use.
 
+### API documentation
+
+`tabular docs` writes documentation for a project's API collection (see
+[HTTP API: API documentation](HTTP_API_REPOSITORY.md#api-documentation)):
+
+```bash
+tabular docs Shop --out api.html                      # project name or id
+tabular docs Shop --env Staging --out docs/api.md     # fill {{variables}} from Staging
+tabular docs Shop --workspace "Shop API v2" --out api.pdf
+```
+
+- The format follows the extension of `--out`: `.html`, `.md`, `.pdf` or `.json`.
+- `--no-examples` and `--no-flows` leave out saved examples and business flows.
+- Tokens, passwords, cookies and secret variables are never written; the
+  keychain is not read.
+
 ### Migrations
 
 `tabular migrate` shows and applies a project's numbered SQL migrations (see

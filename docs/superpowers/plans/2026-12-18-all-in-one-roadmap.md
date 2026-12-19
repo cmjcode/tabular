@@ -237,7 +237,7 @@ Gelombang 2 sampai 6 saling bebas dan bisa dikerjakan paralel di worktree terpis
 3. Crow's-foot dan kardinalitas; sembunyikan kolom per tabel; minimap. *Selesai (Wave 5C, `2026-12-18-wave-5c-diagram-notation-columns-minimap.md`): `diagram_notation.rs` (kardinalitas dari metadata kolom, geometri simbol bersama kanvas dan ekspor SVG), `DiagramNode::hidden_columns` / `keys_only` (hanya tampilan; relasi ke kolom tersembunyi berlabuh di header), `diagram_minimap.rs` (minimap pojok kanan bawah, tombol M); notasi dan minimap preferensi lokal (tidak disinkronkan); menu Diagram > Crow's Foot Notation / Show Keys Only / Show All Columns / Minimap.*
 4. Forward engineering: tabel rancangan di diagram → DDL, memakai mesin schema compare Gelombang 3.
 5. Ekspor PNG, PDF, DBML; impor DBML dan SQL DDL.
-6. Data dictionary: dokumen skema (tabel, kolom, relasi, catatan, proses bisnis) ke Markdown/HTML/PDF lewat `ReportDoc` milik security audit.
+6. Data dictionary: dokumen skema (tabel, kolom, relasi, catatan, proses bisnis) ke Markdown/HTML/PDF lewat `ReportDoc` milik security audit. Penulis PDF bersama sudah ada di `src/pdf_writer.rs` (Wave 7D; dipakai Security Audit dan dokumentasi API).
 
 ### 3.6 Gelombang 6: test dan security
 
@@ -257,7 +257,7 @@ Diurutkan menurut seberapa kuat fitur itu memperkuat posisi "satu alat untuk pro
 |---|---|---|---|
 | 1 | **Terminal tersemat** (panel bawah, per project, cwd = repo) | Alasan terbesar orang tetap pindah aplikasi; juga tempat menjalankan `tabular test`, migrasi, skrip. *Selesai (Wave 7B).* | L |
 | 2 | **Mock server** dari koleksi atau OpenAPI | Frontend bisa jalan sebelum backend jadi; melengkapi REST client. *Selesai (Wave 7C), OpenAPI lewat importer Gelombang 2.* | M |
-| 3 | **Dokumentasi API otomatis** (koleksi + contoh response + proses bisnis → HTML/Markdown) | Bahan sudah ada; tinggal renderer | M |
+| 3 | **Dokumentasi API otomatis** (koleksi + contoh response + proses bisnis → HTML/Markdown) | Bahan sudah ada; tinggal renderer. *Selesai (Wave 7D), juga PDF dan JSON; `tabular docs`.* | M |
 | 4 | **Panel Docker / Compose** (container, log, start/stop, buka koneksi ke DB di container) | `repo_setup` sudah membaca compose; langkah alami berikutnya | M |
 | 5 | **Log viewer** (tail file dan log container, filter level, lompat dari stack trace ke file) | Debugging harian | M |
 | 6 | **Kotak alat dev** (JWT decode, Base64, hash, UUID, timestamp, regex tester, JSON↔YAML, cron) | Murah, dipakai tiap hari, semua lokal. *Selesai (Wave 7A).* | S |

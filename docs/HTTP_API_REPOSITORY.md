@@ -1411,3 +1411,74 @@ tabular mock Shop --host 0.0.0.0        # other devices on the network; prints a
 The command prints the URL and one line per request
 (`GET /users/1 -> 200 (200 OK)`) and stops with Ctrl+C.
 
+## API documentation
+
+**Project > API Documentation…** (or "Project: API Documentation" in the
+command palette, or **Generate Documentation…** in a collection's context menu
+in the APIs sidebar) writes readable documentation from what Tabular already
+holds about the API.
+
+### What goes in
+
+- The project's API collection (or any collection you pick): folders in
+  collection order, then the requests in each folder. Each endpoint shows its
+  method and path (the route template, else the path of the URL), name,
+  description, URL, auth type, query parameters, headers, request body, saved
+  example responses, linked tables and the route's source location.
+- **Business flows** found by AI from the repository (Project > Quick Test from
+  Repository). Each step links to its endpoint. Untick **Include business
+  flows** to leave them out.
+- **Saved example responses** (see [Mock server](#mock-server)). Bodies longer
+  than 16 KB are cut, with the total size noted. Untick **Include saved example
+  responses** to leave them out.
+- One **project environment**. `{{name}}` in URLs is replaced by the value of a
+  non-secret variable. Secret and unknown variables stay as `{{name}}` and are
+  listed in the Variables table as "secret" or "not set".
+
+### What is never printed
+
+- Auth values. Only the type is shown, such as "Bearer token", "Basic",
+  "API key in header `X-Api-Key`" or "Inherited from folder 'Shop': Bearer token".
+- Values of the `Authorization`, `Proxy-Authorization`, `Cookie` and
+  `Set-Cookie` headers, and of any header or parameter whose name looks secret
+  (`token`, `password`, `secret`, `api_key`, …). They print as `<redacted>`.
+  `Bearer …` and `Basic …` values print as `<redacted>` under any name.
+- In JSON bodies and examples, values under a secret-looking key, at any depth.
+  Other bodies are scanned for `key=value`, `"key": "value"` and
+  `<key>value</key>`. A value that is only a `{{variable}}` stays, because it
+  holds no secret.
+- Passwords in URLs (`https://user:pass@host` becomes
+  `https://user:<redacted>@host`) and secret-looking query parameters.
+- Local file paths of file bodies and multipart parts: only the file name.
+- Secret environment values. Tabular does not read the keychain to make the
+  document.
+
+Example response headers other than `Content-Type` are not printed.
+
+### Formats
+
+- **Preview** opens the document as Markdown in a tab.
+- **Export…** saves one of:
+  - **HTML**: one file with a table of contents and method badges, inline CSS,
+    no JavaScript and nothing loaded from the network. It follows the light or
+    dark system theme and prints cleanly.
+  - **Markdown** (CommonMark with tables).
+  - **PDF**: cover page, then the same chapters. Characters outside Latin-1 print
+    as `?`.
+  - **JSON**: the document model, for your own tooling.
+
+A collection without requests gives a short document that says "This
+collection has no requests yet."
+
+### Command line
+
+```bash
+tabular docs Shop --out api.html                      # project name or id
+tabular docs Shop --env Staging --out docs/api.md     # fill {{variables}} from Staging
+tabular docs Shop --workspace "Shop API v2" --out api.pdf
+tabular docs Shop --no-examples --no-flows --out api.json
+```
+
+The format follows the extension of `--out`. The command prints
+`Wrote <file> (<n> endpoints)`. The exit code is 1 when the project, the
+collection or the environment is not found, or the file cannot be written.

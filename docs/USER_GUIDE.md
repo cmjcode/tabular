@@ -156,7 +156,7 @@ works everywhere, for example `{"_id": {"$oid": "..."}}`,
 - **DBA Process Monitoring, User Management & Enterprise Security**: process
   lists, users and roles.
 - **Platform integration**: the `tabular` command line (query, schema, export,
-  test, audit, migrate, mock).
+  test, audit, migrate, mock, docs).
 - **Tabular as an MCP server**: let AI agents use your saved connections safely.
 
 ## Mock Server
@@ -169,6 +169,17 @@ imports bring the spec's examples. Press **Start** to serve, and watch each
 request in the log. The server only listens on this computer unless you tick
 **Allow other devices on the network**, and it stops when you close the tab or
 quit. See [HTTP API: Mock server](HTTP_API_REPOSITORY.md#mock-server).
+
+## API Documentation
+
+Project > API Documentation… (or "Project: API Documentation" in the command
+palette, or **Generate Documentation…** in a collection's context menu in the
+APIs sidebar) turns a project's API collection, saved example responses and
+business flows into documentation. Pick the collection and an environment, then
+**Preview** it as Markdown or **Export…** it as HTML, Markdown, PDF or JSON.
+Tokens, passwords, cookies and secret variables are never included. From a
+terminal: `tabular docs <project> --out api.html`. See
+[HTTP API: API documentation](HTTP_API_REPOSITORY.md#api-documentation).
 
 ## Dev Toolbox
 

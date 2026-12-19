@@ -13,6 +13,8 @@
 //!   tersimpan (lihat `query_cli`).
 //! - `tabular mock <collection|project>` → mock server dari contoh respons
 //!   (lihat `mock_server::cli`).
+//! - `tabular docs <project> --out <file>` → dokumentasi API (lihat
+//!   `api_docs::cli`).
 //! - `tabular tabular://...`       → sama dengan `open` (dipakai handler skema
 //!   URL di Linux/Windows).
 //! - `tabular --help` / `--version`.
@@ -49,6 +51,9 @@ USAGE:
                                (see `tabular audit --help`)
   tabular mock <workspace|project> [--port 4010] [--host 127.0.0.1] [--no-cors]
                                serve an API collection from its saved examples until Ctrl+C
+  tabular docs <project> [--workspace <w>] [--env <e>] --out api.html|api.md|api.pdf|api.json
+                               write API documentation from the project's collection, examples
+                               and business flows (see `tabular docs --help`)
   tabular --version
   tabular --help
 
@@ -120,6 +125,10 @@ pub fn try_run_from_args() -> Option<Result<(), String>> {
         Some("mock") => {
             init_headless_data_dir();
             Some(crate::mock_server::cli::run(&args[1..]))
+        }
+        Some("docs") => {
+            init_headless_data_dir();
+            Some(crate::api_docs::cli::run(&args[1..]))
         }
         Some("query") => {
             init_headless_data_dir();

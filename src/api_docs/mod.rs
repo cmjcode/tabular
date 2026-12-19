@@ -5,6 +5,7 @@
 //! `redact` satu-satunya tempat yang memutuskan apa yang boleh tampil. Semua
 //! renderer (Markdown, HTML, PDF, JSON) membaca `ApiDoc` yang sama.
 
+pub mod cli;
 pub mod html;
 pub mod markdown;
 pub mod model;

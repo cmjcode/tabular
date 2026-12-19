@@ -102,6 +102,16 @@
   you allow the network, and stops when you close the tab or quit. From a
   terminal: `tabular mock <collection>`.
 
+### API documentation
+
+- **Project > API Documentation…** writes documentation of a project's API
+  collection: endpoints in collection order, saved example responses, business
+  flows linked to their endpoints, and the servers and variables used.
+- Preview it as Markdown, or export one self-contained HTML file (no scripts,
+  nothing loaded from the network), Markdown, PDF or JSON.
+- Tokens, passwords, cookies and secret variables are never included. From a
+  terminal or CI: `tabular docs <project> --out api.html`.
+
 ### Terminal
 
 - **View > Toggle Terminal** (Ctrl+Backtick, Cmd+Backtick on macOS, or the terminal button in the
