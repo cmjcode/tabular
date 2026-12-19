@@ -1991,6 +1991,31 @@ fn apply_pulled(t: &mut Tabular, pulled: Vec<PulledProject>) {
                 }
             }
         }
+        // Suite, data checks dan audit tim: aturan yang sama dengan flows.
+        if action != MergeAction::Skip || t.projects.list.iter().any(|p| p.id == remote.id) {
+            let now = chrono::Utc::now();
+            for (what, res) in
+                sync_projects::apply_pulled_extras(&dir, &remote.id, &item.shared, now)
+            {
+                match res {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        changed += n;
+                        if what == sync_projects::EXTRA_SUITES {
+                            crate::http_tests::note_suites_written();
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("[PROJECT] Cannot save the team's {what}: {e}");
+                        crate::persist_notice::report(
+                            &format!("team_sync:{what}"),
+                            crate::persist_notice::Level::Warning,
+                            format!("Could not save the team's {what}: {e}"),
+                        );
+                    }
+                }
+            }
+        }
         if action == MergeAction::Skip {
             continue;
         }

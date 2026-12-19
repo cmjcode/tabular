@@ -141,6 +141,58 @@ pub fn apply_pulled_flows(
     Ok(true)
 }
 
+/// Bagian payload tim selain project dan flows, untuk pesan ke user.
+pub const EXTRA_SUITES: &str = "suites";
+pub const EXTRA_CHECKS: &str = "data checks";
+pub const EXTRA_AUDIT: &str = "audit";
+
+/// Terapkan suite, data checks dan audit hasil pull ke store di bawah
+/// `app_dir`. Per bagian: jumlah item yang ditulis, atau pesan gagal.
+/// Tidak pernah menghapus item lokal.
+pub fn apply_pulled_extras(
+    app_dir: &std::path::Path,
+    project_id: &str,
+    shared: &SharedProject,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<(&'static str, Result<usize, String>)> {
+    let mut out = Vec::new();
+    if !shared.test_suites.is_empty() {
+        out.push((
+            EXTRA_SUITES,
+            super::sync_suites::apply_pulled_suites(
+                &app_dir.join(crate::http_tests::SUITES_DIR_NAME),
+                project_id,
+                &shared.test_suites,
+                now,
+            ),
+        ));
+    }
+    if let Some(checks) = &shared.data_checks {
+        out.push((
+            EXTRA_CHECKS,
+            super::sync_suites::apply_pulled_checks(
+                &app_dir.join(crate::data_checks::CHECKS_DIR_NAME),
+                project_id,
+                checks,
+                now,
+            )
+            .map(usize::from),
+        ));
+    }
+    if let Some(audit) = &shared.audit {
+        out.push((
+            EXTRA_AUDIT,
+            super::sync_audit::apply_pulled_audit(
+                &app_dir.join(crate::security_audit::store::AUDIT_DIR_NAME),
+                project_id,
+                audit,
+            )
+            .map(usize::from),
+        ));
+    }
+    out
+}
+
 /// Checksum isi plaintext (tanpa timestamp memory yang berubah tiap tulis).
 pub fn checksum(shared: &SharedProject) -> String {
     let mut s = shared.clone();
@@ -543,5 +595,64 @@ mod tests {
         assert_eq!(loaded.project_id, "p1");
         assert_eq!(loaded.flows, remote.flows);
         assert!(!dir.path().join("other.json").exists());
+    }
+
+    #[test]
+    fn apply_extras_writes_all_three_into_temp_dir() {
+        let app = tmp();
+        let suite = crate::http_tests::HttpTestSuite {
+            id: "suite1".into(),
+            name: "Checkout".into(),
+            project_id: Some("remote-p".into()),
+            updated_at: "2026-12-18T00:00:00Z".into(),
+            ..Default::default()
+        };
+        let mut check = crate::data_checks::DataCheck::new("No orphan orders");
+        check.id = "c1".into();
+        check.sql = "SELECT id FROM orders WHERE customer_id IS NULL".into();
+        let checks = crate::data_checks::DataCheckSet {
+            project_id: "remote-p".into(),
+            checks: vec![check],
+            updated_at: "2026-12-18T00:00:00Z".into(),
+            ..Default::default()
+        };
+        let audit = super::super::sync_audit::SharedAudit {
+            accepted: vec![crate::security_audit::model::Accepted {
+                fingerprint: "fp1".into(),
+                reason: "accepted on purpose".into(),
+                at: "2026-12-18T00:00:00Z".into(),
+            }],
+            unaccepted: vec![],
+            latest_run: None,
+        };
+        let shared = SharedProject {
+            project: Project::new("Shop"),
+            test_suites: vec![suite],
+            data_checks: Some(checks),
+            audit: Some(audit),
+            ..Default::default()
+        };
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-18T01:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let first = apply_pulled_extras(app.path(), "local-p", &shared, now);
+        assert_eq!(
+            first,
+            vec![
+                (EXTRA_SUITES, Ok(1)),
+                (EXTRA_CHECKS, Ok(1)),
+                (EXTRA_AUDIT, Ok(1)),
+            ]
+        );
+        assert!(app.path().join("http_tests").join("suite1.json").exists());
+        assert!(app.path().join("data_checks").join("local-p.json").exists());
+        assert!(
+            app.path()
+                .join("security_audit")
+                .join("local-p.settings.json")
+                .exists()
+        );
+        let second = apply_pulled_extras(app.path(), "local-p", &shared, now);
+        assert!(second.iter().all(|(_, r)| r == &Ok(0)));
     }
 }
