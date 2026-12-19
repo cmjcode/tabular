@@ -7,7 +7,9 @@ use egui_icons::icons as i;
 
 use super::git_jobs::{self, GitTabState, GitView, MrConfirm};
 use super::git_view;
-use crate::git::review::{MergeMethod, MergeRequest, MrState, Provider, Recommendation};
+use crate::git::review::{
+    CiState, CiStatus, MergeMethod, MergeRequest, MrState, Provider, Recommendation,
+};
 use crate::window_egui::{PrefTab, Tabular, style};
 
 fn provider_icon(p: Provider) -> &'static str {
@@ -15,6 +17,91 @@ fn provider_icon(p: Provider) -> &'static str {
         Provider::GitHub => i::ICON_GITHUB.codepoint,
         Provider::GitLab => i::ICON_GITLAB.codepoint,
     }
+}
+
+/// Ikon dan warna status CI.
+fn ci_icon(ctx: &egui::Context, state: CiState) -> (&'static str, egui::Color32) {
+    use style::Tone;
+    match state {
+        CiState::Success => (
+            i::ICON_CHECK_CIRCLE.codepoint,
+            style::tone_color(ctx, Tone::Success),
+        ),
+        CiState::Failure | CiState::Cancelled => (
+            i::ICON_CANCEL.codepoint,
+            style::tone_color(ctx, Tone::Danger),
+        ),
+        CiState::Running => (
+            i::ICON_PENDING.codepoint,
+            style::tone_color(ctx, Tone::Warning),
+        ),
+        CiState::Pending => (
+            i::ICON_SCHEDULE.codepoint,
+            style::tone_color(ctx, Tone::Warning),
+        ),
+        CiState::Skipped | CiState::Unknown => (
+            i::ICON_SCHEDULE.codepoint,
+            style::tone_color(ctx, Tone::Muted),
+        ),
+    }
+}
+
+/// Badge CI di header MR; klik membuka daftar check. `true` = minta refresh.
+fn ci_badge(t: &mut Tabular, ui: &mut egui::Ui, ci: &CiStatus, loading: bool) -> bool {
+    let ctx = ui.ctx().clone();
+    let (icon, color) = ci_icon(&ctx, ci.summary());
+    let mut refresh = false;
+    let text = egui::RichText::new(format!("{icon} {}", ci.label())).color(color);
+    ui.menu_button(text, |ui| {
+        ui.set_min_width(320.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Checks").strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        !loading,
+                        egui::Button::new(format!("{} Refresh", i::ICON_REFRESH.codepoint)),
+                    )
+                    .clicked()
+                {
+                    refresh = true;
+                }
+                if loading {
+                    ui.spinner();
+                }
+            });
+        });
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .id_salt("git_mr_ci_checks")
+            .max_height(320.0)
+            .show(ui, |ui| {
+                for c in &ci.checks {
+                    ui.horizontal(|ui| {
+                        let (icon, color) = ci_icon(&ctx, c.state);
+                        ui.label(egui::RichText::new(icon).color(color));
+                        ui.label(&c.name);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if let Some(url) = &c.url
+                                && ui.link("Details").clicked()
+                                && let Err(e) = crate::url_opener::open_url(url)
+                            {
+                                t.toasts.error(e);
+                            }
+                        });
+                    });
+                }
+            });
+        if let Some(url) = &ci.url {
+            ui.separator();
+            if ui.link("Open all checks").clicked()
+                && let Err(e) = crate::url_opener::open_url(url)
+            {
+                t.toasts.error(e);
+            }
+        }
+    });
+    refresh
 }
 
 fn state_badge(ui: &mut egui::Ui, mr: &MergeRequest) {
@@ -197,6 +284,13 @@ fn render_header(
                 .size(14.0),
         );
         state_badge(ui, mr);
+        if let Some(ci) = st.extras.as_ref().and_then(|x| x.ci.clone())
+            && ci_badge(t, ui, &ci, st.extras_loading)
+        {
+            git_jobs::load_mr_extras(t, tab_id, st);
+        } else if st.extras_loading && st.extras.is_none() {
+            ui.spinner();
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let ai_label = if st.show_ai { "Hide AI" } else { "AI Review" };
             if ui

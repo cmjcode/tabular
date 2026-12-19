@@ -245,6 +245,16 @@ pub struct GitTabState {
     pub selected_rev: Option<usize>,
     /// Editor rencana rebase (hanya untuk [`GitView::Rebase`]).
     pub rebase: Option<super::git_rebase_view::RebaseEditor>,
+    /// MR: komentar baris, CI, diff_refs/head terbaru.
+    pub extras: Option<review::MrExtras>,
+    pub extras_loading: bool,
+    pub extras_error: Option<String>,
+    /// Waktu CI terakhir diperiksa (auto-refresh tiap 30 detik saat pending).
+    pub ci_checked_at: Option<Instant>,
+    /// Baris diff yang sedang diberi komentar.
+    pub comment_anchor: Option<review::LineAnchor>,
+    pub line_comment: String,
+    pub line_comment_preview: bool,
 }
 
 impl GitTabState {
@@ -289,6 +299,13 @@ impl GitTabState {
             revisions_error: None,
             selected_rev: None,
             rebase: None,
+            extras: None,
+            extras_loading: false,
+            extras_error: None,
+            ci_checked_at: None,
+            comment_anchor: None,
+            line_comment: String::new(),
+            line_comment_preview: false,
         }
     }
 
@@ -703,6 +720,16 @@ pub enum JobResult {
     PrCreated {
         key: String,
         res: Result<MergeRequest, GitError>,
+    },
+    /// Komentar baris + CI tab MR.
+    MrExtras {
+        tab_id: usize,
+        res: Result<review::MrExtras, GitError>,
+    },
+    /// Komentar baris atau balasan utas terkirim.
+    LineComment {
+        tab_id: usize,
+        res: Result<(), GitError>,
     },
 }
 
@@ -2819,6 +2846,69 @@ pub fn post_comment(t: &mut Tabular, tab_id: usize, st: &mut GitTabState, body: 
     });
 }
 
+/// Jeda auto-refresh CI selama check masih berjalan/menunggu.
+pub(crate) const CI_REFRESH: Duration = Duration::from_secs(30);
+
+/// CI perlu dicek ulang: masih pending/running, sudah ≥ 30 detik, dan tidak
+/// sedang memuat.
+pub(crate) fn ci_due(st: &GitTabState, now: Instant) -> bool {
+    if st.extras_loading {
+        return false;
+    }
+    let active = st
+        .extras
+        .as_ref()
+        .and_then(|x| x.ci.as_ref())
+        .is_some_and(|ci| ci.summary().is_active());
+    active
+        && st
+            .ci_checked_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= CI_REFRESH)
+}
+
+/// Muat komentar baris, CI dan head terbaru untuk tab MR (job latar).
+pub fn load_mr_extras(t: &mut Tabular, tab_id: usize, st: &mut GitTabState) {
+    let GitView::MergeRequest { mr } = &st.view else {
+        return;
+    };
+    if st.extras_loading {
+        return;
+    }
+    let access = t.git.provider_access();
+    let mr = mr.clone();
+    st.extras_loading = true;
+    t.git.spawn(move || JobResult::MrExtras {
+        tab_id,
+        res: review::load_extras(&access, &mr),
+    });
+}
+
+/// Kirim komentar baris baru (`reply_to` = None) atau balasan utas.
+pub fn post_line_comment(
+    t: &mut Tabular,
+    tab_id: usize,
+    st: &mut GitTabState,
+    body: String,
+    reply_to: Option<review::ReviewComment>,
+) {
+    let GitView::MergeRequest { mr } = &st.view else {
+        return;
+    };
+    let access = t.git.provider_access();
+    let mr = mr.clone();
+    let extras = st.extras.clone().unwrap_or_default();
+    let anchor = st.comment_anchor.clone();
+    st.busy = Some("Posting comment…".to_string());
+    t.git.spawn(move || JobResult::LineComment {
+        tab_id,
+        res: match (reply_to, anchor) {
+            (Some(c), _) => review::reply_comment(&access, &mr, &c, &body),
+            (None, Some(a)) => review::add_line_comment(&access, &mr, &extras, &a, &body),
+            (None, None) => Err(GitError::Parse("Choose a line to comment on".to_string())),
+        },
+    });
+}
+
 // ─── Merge Review: daftar & AI ──────────────────────────────────────────────
 
 /// Muat daftar MR: milik repository `key`, atau semua yang relevan untuk user
@@ -3376,8 +3466,46 @@ pub fn poll(t: &mut Tabular, ctx: &egui::Context) {
         }
     }
 
+    refresh_visible_ci(t, ctx);
+
     if t.git.has_pending() || t.git.avatars.is_loading() {
         ctx.request_repaint_after(Duration::from_millis(100));
+    }
+}
+
+/// Auto-refresh CI tab MR yang terlihat selama check masih berjalan. Hanya
+/// tab yang dibuka pengguna; tab tersembunyi tidak menghubungi provider.
+fn refresh_visible_ci(t: &mut Tabular, ctx: &egui::Context) {
+    let now = Instant::now();
+    let mut due = Vec::new();
+    let mut watching = false;
+    for q in &t.query_tabs {
+        let Some(st) = q.git_state.as_ref() else {
+            continue;
+        };
+        if !matches!(st.view, GitView::MergeRequest { .. })
+            || !super::split_view::is_tab_visible(t, q.id)
+        {
+            continue;
+        }
+        if st
+            .extras
+            .as_ref()
+            .and_then(|x| x.ci.as_ref())
+            .is_some_and(|ci| ci.summary().is_active())
+        {
+            watching = true;
+        }
+        if ci_due(st, now) {
+            due.push(q.id);
+        }
+    }
+    for id in due {
+        with_tab_state(t, id, |t, st| load_mr_extras(t, id, st));
+    }
+    if watching {
+        // Bangunkan UI supaya refresh berikutnya tetap terjadi tanpa input.
+        ctx.request_repaint_after(Duration::from_secs(5));
     }
 }
 
@@ -3624,7 +3752,10 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                     if !st.mr_files.is_empty() {
                         select_mr_file(st, 0);
                     }
-                    with_tab_state(t, tab_id, |t, st| start_insights(t, tab_id, st));
+                    with_tab_state(t, tab_id, |t, st| {
+                        start_insights(t, tab_id, st);
+                        load_mr_extras(t, tab_id, st);
+                    });
                 }
                 Err(e) => st.error = Some(e.to_string()),
             }
@@ -3877,6 +4008,49 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
             super::git_review_create::apply_created(t, &key, res);
             ctx.request_repaint();
         }
+        JobResult::MrExtras { tab_id, res } => {
+            let Some(st) = tab_by_id(t, tab_id) else {
+                return;
+            };
+            st.extras_loading = false;
+            st.ci_checked_at = Some(Instant::now());
+            match res {
+                Ok(x) => {
+                    st.extras = Some(x);
+                    st.extras_error = None;
+                }
+                Err(e) => {
+                    log::warn!("[GIT] loading comments and CI failed: {e}");
+                    st.extras_error = Some(e.to_string());
+                }
+            }
+        }
+        JobResult::LineComment { tab_id, res } => {
+            let stale = res
+                .as_ref()
+                .err()
+                .is_some_and(review::github::is_stale_head);
+            if let Some(st) = tab_by_id(t, tab_id) {
+                st.busy = None;
+                if res.is_ok() {
+                    st.line_comment.clear();
+                    st.line_comment_preview = false;
+                    st.comment_anchor = None;
+                }
+            }
+            match res {
+                Ok(()) => {
+                    t.toasts.success("Comment posted");
+                    with_tab_state(t, tab_id, |t, st| load_mr_extras(t, tab_id, st));
+                }
+                Err(_) if stale => {
+                    // Head PR bergeser: muat ulang detail (dan head baru), lalu minta coba lagi.
+                    t.toasts.error(review::github::STALE_HEAD);
+                    with_tab_state(t, tab_id, |t, st| reload_merge_request(t, tab_id, st));
+                }
+                Err(e) => t.toasts.error(format!("Comment failed: {e}")),
+            }
+        }
     }
 }
 
@@ -3922,6 +4096,63 @@ fn engram_git_note(t: &Tabular, key: &str, label: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ci_due_rules() {
+        let mr_view = GitView::MergeRequest {
+            mr: crate::git::review::MergeRequest {
+                id: 1,
+                number: 1,
+                title: String::new(),
+                description: String::new(),
+                author: String::new(),
+                source_branch: String::new(),
+                target_branch: String::new(),
+                state: review::MrState::Open,
+                url: String::new(),
+                created_at: String::new(),
+                updated_at: String::new(),
+                provider: Provider::GitHub,
+                repo_full_name: "o/r".into(),
+                labels: Vec::new(),
+                reviewers: Vec::new(),
+                comment_count: 0,
+                additions: 0,
+                deletions: 0,
+                changed_files_count: 0,
+                is_draft: false,
+                gitlab_project_id: None,
+                head_sha: None,
+            },
+        };
+        let with_ci = |state| {
+            let mut st = GitTabState::new(mr_view.clone());
+            st.extras = Some(review::MrExtras {
+                ci: Some(review::CiStatus {
+                    checks: vec![review::CiCheck {
+                        name: "build".into(),
+                        state,
+                        url: None,
+                    }],
+                    url: None,
+                }),
+                ..Default::default()
+            });
+            st
+        };
+        let start = Instant::now();
+        let mut st = with_ci(review::CiState::Success);
+        st.ci_checked_at = Some(start);
+        assert!(!ci_due(&st, start + Duration::from_secs(60)));
+
+        let mut st = with_ci(review::CiState::Pending);
+        st.ci_checked_at = Some(start);
+        assert!(!ci_due(&st, start + Duration::from_secs(10)));
+        assert!(ci_due(&st, start + Duration::from_secs(31)));
+
+        st.extras_loading = true;
+        assert!(!ci_due(&st, start + Duration::from_secs(31)));
+    }
 
     fn ask_req(id: &str) -> AskRequest {
         AskRequest {
