@@ -101,6 +101,19 @@ Some diffs can only be staged as a whole: binary files, renamed files in Staged 
 untracked files (stage the new file first, then pick lines in Staged Changes), a file
 replaced by a symlink (or the other way round) and files that are not UTF-8 text. The diff says which case applies.
 
+### Stashes
+
+The **Stashes** list sits under the changes (also when the working tree is clean).
+**Stash changes…** opens a dialog with an optional message and three choices: **All
+changes** (optionally with untracked files), **Only staged changes** (needs git 2.35 or
+newer) and **Selected files**. Right-click a file for **Stash this file…**, or a section
+header for **Stash staged changes…** / **Stash all changes…**; the same dialog opens with
+that choice made. Right-click a stash to **Open** it (its message and changed files, like a
+commit), **Apply**, **Apply and restore index**, **Pop**, **Create branch…** (the stash is
+applied on the new branch and dropped) or **Drop…**. **Drop…** and **Drop all stashes…**
+ask first and cannot be undone. Also in the Tools menu and the command palette: **Git:
+Stash Changes…** and **Git: Stash Staged Changes…**.
+
 ## Branches and history
 
 - **Branches**: create a branch from HEAD, double-click a branch to check it out (a
@@ -127,6 +140,41 @@ example "Receiving objects 42%") with a cancel button. **Git: Cancel Network
 Operation** (Tools menu, command palette) stops every running fetch, pull, push and
 clone, including the ssh and credential-helper processes git started. Quitting
 Tabular stops them too.
+
+### Reflog
+
+Switch the History section from **Commits** to **Reflog** (or run **Git: Show Reflog**)
+to see where HEAD has been: checkouts, commits, resets, rebases, with the newest first and
+**Load more** after 200 entries. Double-click an entry to open its commit. Right-click for
+**Create branch here…**, **Checkout (detached)**, **Reset current branch here…** and
+**Copy hash**. A hard reset discards uncommitted changes and asks for confirmation; a soft
+or mixed reset keeps them. The reflog is a quick way to find a commit lost after a reset or
+a rebase.
+
+### Worktrees
+
+The Branches section lists the repository's worktrees: the main folder plus each linked
+worktree with its branch (or detached commit), and a mark when one is locked or its folder
+is gone. **Add worktree…** (also **Git: Add Worktree…**) checks out a new branch, an
+existing branch or a detached commit in a second folder; the suggested folder is next to
+the repository, named `<repository>-<branch>`. The folder must not exist yet or be empty,
+and a branch can be checked out in only one worktree at a time. Right-click a worktree for
+**Open as repository**, **Reveal in file manager**, **Copy path**, **Remove…** and **Force
+remove (discard changes)…**; both remove actions ask first. **Prune** forgets worktrees
+whose folder was deleted. A worktree opened as a repository has the same remote URL, so it
+does not get a separate sidebar entry when the repository list is merged by URL; open it
+with **Open as repository**.
+
+### Submodules
+
+When a repository has submodules, the Branches section lists them with their commit and
+state (up to date, not initialized, modified, conflict). Right-click for **Initialize and
+update**, **Update**, **Sync URLs**, **Open as repository**, **Reveal in file manager** and
+**Deinitialize…** (asks first; it removes the submodule's checked-out files, not its entry
+in `.gitmodules`). **Git: Update Submodules** initializes and updates every submodule;
+like Fetch it can ask for credentials and shows progress with a cancel button. In Changes,
+a submodule gets a "submodule" badge, and its diff shows the old and new commit with
+**Open as repository**.
 
 ### Resolving conflicts
 

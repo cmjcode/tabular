@@ -393,6 +393,14 @@
   incoming side, both, or edit the result, block by block. Then save, mark it
   resolved and continue the merge, rebase, cherry-pick or revert.
 
+### Git: stashes, reflog, worktrees and submodules
+
+- Stash all changes, only the staged ones, or selected files, and open, apply,
+  pop, branch from or drop a stash in the Git sidebar.
+- The History section has a Reflog view to find and restore lost commits.
+- Add, open and remove worktrees, and initialize, update, sync or
+  deinitialize submodules from the Branches section.
+
 ### Project Home and the trail
 
 - **Project > Project Home** shows a project's connections, repositories, test

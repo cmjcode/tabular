@@ -352,3 +352,20 @@ computer, and `sshpass` for password sign-in.
 Passwords are passed to `sshpass` through its environment only, never on the
 command line or in logs. The SSH file browser is not available in the mobile
 apps.
+
+## Git: stashes, reflog, worktrees and submodules
+
+- **Stash**: Tools > Git: Stash Changes… (or right-click a file or section in
+  the Git sidebar) stashes all changes, only staged changes (git 2.35 or newer)
+  or chosen files. The Stashes list under the changes opens, applies, pops,
+  turns into a branch or drops a stash; dropping asks first.
+- **Reflog**: Tools > Git: Show Reflog, or the Reflog switch in History, lists
+  where HEAD has been. Right-click an entry to branch, check it out or reset
+  the current branch to it (a hard reset asks first).
+- **Worktrees**: Tools > Git: Add Worktree… checks out a branch in a second
+  folder. The Branches section lists worktrees; removing one asks first.
+- **Submodules**: Tools > Git: Update Submodules initializes and updates all of
+  them. The Branches section lists each submodule with its state;
+  Deinitialize asks first.
+
+See `docs/GIT_CLIENT.md` for details.

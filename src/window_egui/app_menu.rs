@@ -203,6 +203,11 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Git: Unstage Selected Lines", "Git: Unstage Selected Lines", None),
         Item("Git: Discard Selected Lines…", "Git: Discard Selected Lines", None),
         Item("Git: Open Next Conflict", "Git: Open Next Conflict", None),
+        Item("Git: Stash Changes…", "Git: Stash Changes…", None),
+        Item("Git: Stash Staged Changes…", "Git: Stash Staged Changes…", None),
+        Item("Git: Show Reflog", "Git: Show Reflog", None),
+        Item("Git: Add Worktree…", "Git: Add Worktree…", None),
+        Item("Git: Update Submodules", "Git: Update Submodules", None),
         Item(
             "Git: Cancel Network Operation",
             "Git: Cancel Network Operation",
@@ -554,6 +559,26 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Git: Open Next Conflict",
         "Open the next conflicted file in the conflict editor",
+    ),
+    (
+        "Git: Stash Changes…",
+        "Stash all changes of the current repository",
+    ),
+    (
+        "Git: Stash Staged Changes…",
+        "Stash only the staged changes (git 2.35 or newer)",
+    ),
+    (
+        "Git: Show Reflog",
+        "Show the reflog of HEAD in the Git sidebar",
+    ),
+    (
+        "Git: Add Worktree…",
+        "Check out a branch in a second folder",
+    ),
+    (
+        "Git: Update Submodules",
+        "Initialize and update every submodule",
     ),
     (
         "Git: Discard Selected Lines",
@@ -1326,6 +1351,32 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                 t.toasts.info(format!("Cancelling {n} git operation(s)"));
             }
         }
+        "Git: Stash Changes…"
+        | "Git: Stash Staged Changes…"
+        | "Git: Show Reflog"
+        | "Git: Add Worktree…"
+        | "Git: Update Submodules" => {
+            // Semua perintah ini memakai repo aktif; stash butuh status untuk daftar file
+            let needs_status = matches!(key, "Git: Stash Changes…" | "Git: Stash Staged Changes…");
+            match super::git_jobs::command_target(t, needs_status) {
+                Ok(repo) => match key {
+                    "Git: Stash Changes…" => super::git_extras_ui::stash_push_dialog(
+                        t,
+                        &repo,
+                        super::git_extras_ui::StashPreset::All,
+                    ),
+                    "Git: Stash Staged Changes…" => super::git_extras_ui::stash_push_dialog(
+                        t,
+                        &repo,
+                        super::git_extras_ui::StashPreset::Staged,
+                    ),
+                    "Git: Show Reflog" => super::git_extras_ui::show_reflog(t, &repo),
+                    "Git: Add Worktree…" => super::git_extras_ui::add_worktree_dialog(t, &repo),
+                    _ => super::git_extras_ui::update_submodules(t, &repo, true),
+                },
+                Err(e) => t.toasts.error(e),
+            }
+        }
         "Git: Open Next Conflict" => {
             if let Err(e) = super::git_jobs::open_next_conflict_command(t) {
                 t.toasts.error(e);
@@ -1747,6 +1798,11 @@ mod tests {
         "Git: Unstage Selected Lines",
         "Git: Discard Selected Lines",
         "Git: Open Next Conflict",
+        "Git: Stash Changes…",
+        "Git: Stash Staged Changes…",
+        "Git: Show Reflog",
+        "Git: Add Worktree…",
+        "Git: Update Submodules",
         "HTTP: New Request",
         "HTTP: Send Request",
         "Tests: Run Suite",
