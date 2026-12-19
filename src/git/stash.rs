@@ -71,6 +71,81 @@ pub fn push(repo: &Path, message: &str, include_untracked: bool) -> Result<(), G
     cli::run_text(repo, &args).map(|_| ())
 }
 
+/// Pesan bila git terlalu lama untuk `stash push --staged`.
+pub const STAGED_NEEDS: &str = "Stashing only staged changes needs git 2.35 or newer";
+
+/// Ganti pesan "unknown option `staged'" dari git lama dengan pesan yang
+/// bisa dibaca user.
+pub fn map_stash_error(e: GitError) -> GitError {
+    match e {
+        GitError::Command { detail, .. }
+            if detail.contains("unknown option") && detail.contains("staged") =>
+        {
+            GitError::Command {
+                action: "stash".to_string(),
+                detail: STAGED_NEEDS.to_string(),
+            }
+        }
+        other => other,
+    }
+}
+
+/// Stash hanya file `paths` (`stash push [-u] [-m msg] -- paths`).
+pub fn push_paths(
+    repo: &Path,
+    message: &str,
+    paths: &[String],
+    include_untracked: bool,
+) -> Result<(), GitError> {
+    if paths.is_empty() {
+        return Err(GitError::Parse("Choose at least one file to stash".to_string()));
+    }
+    let mut args = vec!["stash", "push"];
+    if include_untracked {
+        args.push("--include-untracked");
+    }
+    if !message.trim().is_empty() {
+        args.push("-m");
+        args.push(message);
+    }
+    // Path selalu sesudah `--`, jadi nama yang diawali `-` tidak dibaca
+    // sebagai opsi.
+    args.push("--");
+    args.extend(paths.iter().map(String::as_str));
+    cli::run_text(repo, &args).map(|_| ())
+}
+
+/// Stash hanya perubahan yang sudah di-stage (`stash push --staged`, git ≥ 2.35).
+pub fn push_staged(repo: &Path, message: &str) -> Result<(), GitError> {
+    let mut args = vec!["stash", "push", "--staged"];
+    if !message.trim().is_empty() {
+        args.push("-m");
+        args.push(message);
+    }
+    cli::run_text(repo, &args)
+        .map(|_| ())
+        .map_err(map_stash_error)
+}
+
+/// File tracked yang berubah di stash, dibanding commit dasarnya.
+pub fn files(
+    repo: &Path,
+    s: &StashInfo,
+) -> Result<Vec<crate::git::history::FileStat>, GitError> {
+    crate::git::history::range_files(
+        repo,
+        &crate::git::history::DiffRange::Commit {
+            hash: s.hash.clone(),
+            parent: Some(s.base.clone()),
+        },
+    )
+}
+
+/// Buang semua stash (`stash clear`, tidak bisa dibatalkan dari UI).
+pub fn clear(repo: &Path) -> Result<(), GitError> {
+    cli::run_text(repo, &["stash", "clear"]).map(|_| ())
+}
+
 pub fn apply(repo: &Path, selector: &str, reinstate_index: bool) -> Result<(), GitError> {
     check_selector(selector)?;
     let mut args = vec!["stash", "apply"];
@@ -117,5 +192,93 @@ mod tests {
         assert_eq!(s[0].selector, "stash@{0}");
         assert!(check_selector("stash@{3}").is_ok());
         assert!(check_selector("--all").is_err());
+    }
+
+    use crate::git::test_support::{commit_file, git, temp_repo};
+
+    /// Versi git (mayor, minor) di mesin tes.
+    fn git_version(r: &Path) -> (u32, u32) {
+        let out = git(r, &["--version"]);
+        let v = out.split_whitespace().nth(2).unwrap_or("0.0");
+        let mut it = v.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+        (it.next().unwrap_or(0), it.next().unwrap_or(0))
+    }
+
+    fn modified(r: &Path) -> String {
+        git(r, &["status", "--porcelain"])
+    }
+
+    #[test]
+    fn stash_selected_file_only() {
+        let Some(repo) = temp_repo("stash-paths") else {
+            return;
+        };
+        let r = &repo.0;
+        commit_file(r, "a.txt", "a\n", "a");
+        commit_file(r, "b.txt", "b\n", "b");
+        std::fs::write(r.join("a.txt"), "a2\n").unwrap();
+        std::fs::write(r.join("b.txt"), "b2\n").unwrap();
+        push_paths(r, "only a", &["a.txt".to_string()], false).unwrap();
+        let st = modified(r);
+        assert!(!st.contains("a.txt"), "{st}");
+        assert!(st.contains("b.txt"), "{st}");
+        let list = list(r).unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].message.contains("only a"));
+        assert!(push_paths(r, "", &[], false).is_err());
+    }
+
+    #[test]
+    fn stash_staged_only() {
+        let Some(repo) = temp_repo("stash-staged") else {
+            return;
+        };
+        let r = &repo.0;
+        if git_version(r) < (2, 35) {
+            return;
+        }
+        commit_file(r, "a.txt", "a\n", "a");
+        commit_file(r, "b.txt", "b\n", "b");
+        std::fs::write(r.join("a.txt"), "a2\n").unwrap();
+        std::fs::write(r.join("b.txt"), "b2\n").unwrap();
+        git(r, &["add", "a.txt"]);
+        push_staged(r, "staged").unwrap();
+        let st = modified(r);
+        assert!(st.contains("b.txt"), "{st}");
+        assert!(!st.contains("a.txt"), "{st}");
+        let s = &list(r).unwrap()[0];
+        let changed = files(r, s).unwrap();
+        assert!(changed.iter().any(|f| f.change.path == "a.txt"));
+    }
+
+    #[test]
+    fn staged_stash_error_is_mapped() {
+        let e = map_stash_error(GitError::Command {
+            action: "stash".into(),
+            detail: "error: unknown option `staged'\nusage: git stash ...".into(),
+        });
+        assert!(e.to_string().contains(STAGED_NEEDS), "{e}");
+        let other = map_stash_error(GitError::Command {
+            action: "stash".into(),
+            detail: "No local changes to save".into(),
+        });
+        assert!(other.to_string().contains("No local changes"));
+    }
+
+    #[test]
+    fn stash_files_lists_tracked_changes() {
+        let Some(repo) = temp_repo("stash-files") else {
+            return;
+        };
+        let r = &repo.0;
+        commit_file(r, "a.txt", "a\n", "a");
+        std::fs::write(r.join("a.txt"), "a2\n").unwrap();
+        push(r, "wip", false).unwrap();
+        let s = &list(r).unwrap()[0];
+        let changed = files(r, s).unwrap();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].change.path, "a.txt");
+        clear(r).unwrap();
+        assert!(list(r).unwrap().is_empty());
     }
 }
