@@ -444,3 +444,26 @@ fn fetched_names_become_nodes_sorted_case_insensitively() {
 ## 6. Langkah berikutnya
 
 Setelah Gelombang 0, tulis plan Gelombang 1 lebih dulu. Butir 3.1.2 (session restore) dan 3.1.3 (nol `block_on`) paling mendesak karena langsung terasa pengguna; butir 3.1.11 (design system) berjalan bertahap di sela pekerjaan lain.
+
+## 7. Status pelaksanaan (2026-12-19)
+
+Gelombang 2 sampai 7 selesai: 43 sub-plan masuk `main`, lalu satu gate akhir
+(cargo check, clippy `-D warnings` dengan dan tanpa `collab`, `cargo fmt --check`,
+`cargo test`) dan satu review akhir per area dengan satu putaran perbaikan
+(2 Critical, 32 Important).
+
+Ditunda atas keputusan pemilik project, belum dikerjakan:
+
+| Sub-plan | Isi |
+|---|---|
+| 3I | Plugin Elasticsearch |
+| 4I | Bitbucket (PR, komentar, CI) |
+| 7E | Panel Docker Compose (log viewer sudah punya `log_viewer_ui::open_stream` untuk dipakai) |
+| 7J | Perekaman traffic |
+| 7K | Plugin queue browser |
+
+Belum diverifikasi: pemeriksaan visual UI fitur baru (tidak ada screenshot yang
+dijalankan) dan uji manual terhadap server sungguhan (Redis, SQL Server, SSH/SFTP,
+GitHub/GitLab, OAuth). Sisa catatan review yang tidak diperbaiki: jam rekan tim yang
+jauh di depan masih bisa memenangkan pull berikutnya (sync suite), dan nilai secret
+environment Production tidak dibaca saat mengecek origin probe aktif.
