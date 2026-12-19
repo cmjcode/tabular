@@ -9,6 +9,7 @@
 //! pada `egui`/`window_egui`.
 
 pub mod collect;
+pub mod matrix;
 
 use sha2::{Digest, Sha256};
 
