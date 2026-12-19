@@ -1222,7 +1222,7 @@ pub(crate) async fn load_redis_connection_config(
 
     let id = row.try_get::<i64, _>("id").ok()?;
 
-    Some(models::structs::ConnectionConfig {
+    let mut cfg = models::structs::ConnectionConfig {
         id: Some(id),
         plugin_options: Default::default(),
         name: row.try_get::<String, _>("name").unwrap_or_default(),
@@ -1282,7 +1282,9 @@ pub(crate) async fn load_redis_connection_config(
         replication_master_id: None,
         ssh_profile_id: None,
         credential_profile_id: None,
-    })
+    };
+    crate::connection_profiles::apply_linked(cache_pool, &mut cfg).await;
+    Some(cfg)
 }
 
 pub(crate) async fn fetch_cluster_keys_with_types(

@@ -12,6 +12,7 @@
 use sqlx::{Row, SqlitePool};
 
 use crate::models::enums::SshAuthMethod;
+use crate::models::structs::ConnectionConfig;
 use crate::secrets;
 
 /// Profil SSH (bastion).
@@ -402,6 +403,163 @@ pub fn find_matching_ssh_profile<'a>(
     })
 }
 
+// ─── Menerapkan profil ke koneksi ───────────────────────────────────────────
+
+/// Salin nilai profil ke config. Error bila rahasia profil SSH berbasis
+/// password tidak bisa dibaca (tunnel tidak boleh dicoba dengan password
+/// kosong).
+pub fn apply_profiles(
+    cfg: &mut ConnectionConfig,
+    ssh: Option<&SshProfile>,
+    cred: Option<&CredentialProfile>,
+) -> Result<(), String> {
+    if let Some(p) = ssh {
+        cfg.ssh_enabled = true;
+        cfg.ssh_host = p.host.clone();
+        cfg.ssh_port = norm_port(&p.port).to_string();
+        cfg.ssh_username = p.username.clone();
+        cfg.ssh_auth_method = p.auth_method;
+        cfg.ssh_private_key = p.private_key_path.clone();
+        cfg.ssh_password = p.password.clone();
+        cfg.ssh_jump_host = p.jump_host.clone();
+        cfg.ssh_accept_unknown_host_keys = p.accept_unknown_host_keys;
+    }
+    if let Some(c) = cred {
+        cfg.username = c.username.clone();
+        cfg.password = c.password.clone();
+    }
+    if let Some(p) = ssh
+        && p.auth_method == SshAuthMethod::Password
+        && p.password.is_empty()
+    {
+        return Err(format!("SSH profile '{}' password unavailable", p.name));
+    }
+    Ok(())
+}
+
+/// Salinan config untuk disimpan: password milik profil yang ditautkan
+/// dikosongkan, sehingga rahasia profil hanya ada di bawah nama profil.
+pub fn without_profile_secrets(cfg: &ConnectionConfig) -> ConnectionConfig {
+    let mut out = cfg.clone();
+    if out.ssh_profile_id.is_some() {
+        out.ssh_password.clear();
+    }
+    if out.credential_profile_id.is_some() {
+        out.password.clear();
+    }
+    out
+}
+
+/// Error profil terakhir per id koneksi. Dibaca `ssh_tunnel` sebelum tunnel
+/// dibuat, supaya koneksi gagal dengan pesan jelas tanpa mencoba SSH.
+static LOAD_ERRORS: std::sync::Mutex<Vec<(i64, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn set_load_error(connection_id: i64, err: Option<String>) {
+    let mut list = LOAD_ERRORS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    list.retain(|(id, _)| *id != connection_id);
+    if let Some(e) = err {
+        list.push((connection_id, e));
+    }
+}
+
+/// Error profil koneksi ini dari pemuatan terakhir, bila ada.
+pub fn load_error(connection_id: i64) -> Option<String> {
+    LOAD_ERRORS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(id, _)| *id == connection_id)
+        .map(|(_, e)| e.clone())
+}
+
+async fn ssh_profile_by_id(pool: &SqlitePool, id: i64) -> Result<Option<SshProfile>, String> {
+    Ok(list_ssh_profiles(pool)
+        .await?
+        .into_iter()
+        .find(|p| p.id == Some(id)))
+}
+
+async fn credential_profile_by_id(
+    pool: &SqlitePool,
+    id: i64,
+) -> Result<Option<CredentialProfile>, String> {
+    Ok(list_credential_profiles(pool)
+        .await?
+        .into_iter()
+        .find(|p| p.id == Some(id)))
+}
+
+/// Baca id profil koneksi dari `connections` (kolom boleh belum ada di
+/// database lama) lalu terapkan profilnya ke `cfg`. Kegagalan dicatat untuk
+/// [`load_error`] dan di-log; `cfg` tetap dikembalikan apa adanya.
+pub async fn apply_linked(pool: &SqlitePool, cfg: &mut ConnectionConfig) {
+    let Some(conn_id) = cfg.id else {
+        return;
+    };
+    let ids =
+        sqlx::query("SELECT ssh_profile_id, credential_profile_id FROM connections WHERE id = ?")
+            .bind(conn_id)
+            .fetch_optional(pool)
+            .await;
+    let (ssh_id, cred_id) = match ids {
+        Ok(Some(r)) => (
+            r.try_get::<Option<i64>, _>("ssh_profile_id").ok().flatten(),
+            r.try_get::<Option<i64>, _>("credential_profile_id")
+                .ok()
+                .flatten(),
+        ),
+        // Kolom belum ada (database belum dimigrasi) atau baris hilang.
+        _ => (None, None),
+    };
+    cfg.ssh_profile_id = ssh_id;
+    cfg.credential_profile_id = cred_id;
+    if ssh_id.is_none() && cred_id.is_none() {
+        set_load_error(conn_id, None);
+        return;
+    }
+    let res = match load_linked(pool, ssh_id, cred_id).await {
+        Ok((ssh, cred)) => apply_profiles(cfg, ssh.as_ref(), cred.as_ref()),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = &res {
+        log::warn!("[PROFILES] connection {conn_id}: {e}");
+    }
+    set_load_error(conn_id, res.err());
+}
+
+async fn load_linked(
+    pool: &SqlitePool,
+    ssh_id: Option<i64>,
+    cred_id: Option<i64>,
+) -> Result<(Option<SshProfile>, Option<CredentialProfile>), String> {
+    let ssh = match ssh_id {
+        Some(id) => Some(
+            ssh_profile_by_id(pool, id)
+                .await?
+                .ok_or_else(|| "The linked SSH profile no longer exists".to_string())?,
+        ),
+        None => None,
+    };
+    let cred = match cred_id {
+        Some(id) => Some(
+            credential_profile_by_id(pool, id)
+                .await?
+                .ok_or_else(|| "The linked credential profile no longer exists".to_string())?,
+        ),
+        None => None,
+    };
+    Ok((ssh, cred))
+}
+
+/// [`apply_linked`] untuk daftar koneksi (pemuat sidebar).
+pub async fn fill_profiles(pool: &SqlitePool, connections: &mut [ConnectionConfig]) {
+    for c in connections.iter_mut() {
+        apply_linked(pool, c).await;
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -561,5 +719,109 @@ pub(crate) mod tests {
         let back: crate::models::structs::ConnectionConfig = serde_json::from_value(v).expect("de");
         assert_eq!(back.ssh_profile_id, None);
         assert_eq!(back.credential_profile_id, None);
+    }
+
+    fn pg() -> ConnectionConfig {
+        ConnectionConfig {
+            id: Some(5),
+            username: "own".into(),
+            password: "own-pw".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn apply_ssh_profile_overrides_fields() {
+        let mut cfg = pg();
+        let mut p = bastion();
+        p.port.clear();
+        p.jump_host = "jump.example".into();
+        apply_profiles(&mut cfg, Some(&p), None).expect("apply");
+        assert!(cfg.ssh_enabled);
+        assert_eq!(cfg.ssh_host, "Bastion.Example");
+        assert_eq!(cfg.ssh_port, "22");
+        assert_eq!(cfg.ssh_username, "deploy");
+        assert_eq!(cfg.ssh_auth_method, SshAuthMethod::Password);
+        assert_eq!(cfg.ssh_password, "s3cret");
+        assert_eq!(cfg.ssh_jump_host, "jump.example");
+        assert_eq!(cfg.username, "own");
+    }
+
+    #[test]
+    fn apply_credential_profile_sets_user_and_password() {
+        let mut cfg = pg();
+        let c = CredentialProfile {
+            id: Some(1),
+            name: "app".into(),
+            username: "app".into(),
+            password: "pw".into(),
+        };
+        apply_profiles(&mut cfg, None, Some(&c)).expect("apply");
+        assert_eq!(
+            (cfg.username.as_str(), cfg.password.as_str()),
+            ("app", "pw")
+        );
+        assert!(!cfg.ssh_enabled);
+    }
+
+    #[test]
+    fn missing_profile_secret_fails_connect_clearly() {
+        let mut cfg = pg();
+        cfg.id = Some(987_654);
+        let mut p = bastion();
+        p.password.clear();
+        let e = apply_profiles(&mut cfg, Some(&p), None).expect_err("no secret");
+        assert_eq!(e, "SSH profile 'bastion' password unavailable");
+        // Pemuat mencatat error; tunnel menolak sebelum menjalankan ssh.
+        set_load_error(987_654, Some(e.clone()));
+        assert_eq!(crate::ssh_tunnel::ensure_tunnel(&cfg), Err(e));
+        set_load_error(987_654, None);
+        assert_eq!(load_error(987_654), None);
+        // Profil berbasis key tidak butuh password.
+        let mut k = bastion();
+        k.auth_method = SshAuthMethod::Key;
+        k.password.clear();
+        assert!(apply_profiles(&mut pg(), Some(&k), None).is_ok());
+    }
+
+    #[test]
+    fn unlinked_connection_is_unchanged() {
+        let mut cfg = pg();
+        apply_profiles(&mut cfg, None, None).expect("apply");
+        let orig = pg();
+        assert_eq!(cfg.username, orig.username);
+        assert_eq!(cfg.password, orig.password);
+        assert_eq!(cfg.ssh_enabled, orig.ssh_enabled);
+        assert_eq!(cfg.ssh_host, orig.ssh_host);
+    }
+
+    #[test]
+    fn linked_secrets_are_not_saved_on_the_connection() {
+        let mut cfg = pg();
+        cfg.ssh_password = "profile-pw".into();
+        let same = without_profile_secrets(&cfg);
+        assert_eq!(same.password, "own-pw");
+        cfg.ssh_profile_id = Some(1);
+        cfg.credential_profile_id = Some(2);
+        let out = without_profile_secrets(&cfg);
+        assert!(out.ssh_password.is_empty());
+        assert!(out.password.is_empty());
+    }
+
+    #[tokio::test]
+    async fn apply_linked_tolerates_old_schema() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory sqlite");
+        sqlx::query("CREATE TABLE connections (id INTEGER PRIMARY KEY, name TEXT)")
+            .execute(&pool)
+            .await
+            .expect("table");
+        let mut cfg = pg();
+        apply_linked(&pool, &mut cfg).await;
+        assert_eq!(cfg.ssh_profile_id, None);
+        assert_eq!(cfg.username, "own");
     }
 }

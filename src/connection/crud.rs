@@ -765,6 +765,8 @@ pub(crate) async fn refresh_connection_background_async(
                     crate::driver_api::connect::load_plugin_options(cache_pool_arc.as_ref(), id)
                         .await;
             }
+            crate::connection_profiles::apply_linked(cache_pool_arc.as_ref(), &mut connection)
+                .await;
 
             let existing_pool = crate::connection::pool::lock_or_recover(shared_pools)
                 .get(&connection_id)

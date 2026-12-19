@@ -1242,6 +1242,8 @@ pub(crate) async fn load_connection_by_id(
         connection.plugin_options =
             crate::driver_api::connect::load_plugin_options(cache_pool, cid).await;
     }
+    // Profil SSH/kredensial yang ditautkan menimpa field koneksi.
+    crate::connection_profiles::apply_linked(cache_pool, &mut connection).await;
     Some(connection)
 }
 
@@ -1387,6 +1389,7 @@ pub(crate) async fn create_connection_pool_by_id(
         connection.plugin_options =
             crate::driver_api::connect::load_plugin_options(cache_pool, id).await;
     }
+    crate::connection_profiles::apply_linked(cache_pool, &mut connection).await;
 
     match create_connection_pool_for_config(&connection).await {
         // Disconnect/cancel bisa datang tepat setelah connect selesai. Pool

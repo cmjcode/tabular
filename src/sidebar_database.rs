@@ -955,10 +955,19 @@ pub(crate) fn load_connections(tabular: &mut window_egui::Tabular) {
                     })
                 })
                 .collect();
-            rt.block_on(crate::driver_api::connect::fill_plugin_options(
-                rewrite_pool.as_ref(),
-                &mut tabular.connections,
-            ));
+            rt.block_on(async {
+                crate::driver_api::connect::fill_plugin_options(
+                    rewrite_pool.as_ref(),
+                    &mut tabular.connections,
+                )
+                .await;
+                // Nilai profil yang ditautkan disalin ke config di memori.
+                crate::connection_profiles::fill_profiles(
+                    rewrite_pool.as_ref(),
+                    &mut tabular.connections,
+                )
+                .await;
+            });
             crate::log_startup_step(&format!(
                 "load_connections: resolved secrets for {} connections",
                 tabular.connections.len()
@@ -1274,6 +1283,8 @@ pub(crate) fn save_connection_to_database_id(
     let display_name = connection.name.clone();
     if let Some(ref pool) = tabular.db_pool {
         let pool_clone = pool.clone();
+        // Rahasia milik profil tidak disalin ke kolom/secret koneksi.
+        let connection = &crate::connection_profiles::without_profile_secrets(connection);
         let secret_password = connection.password.clone();
         let secret_ssh_key = connection.ssh_private_key.clone();
         let secret_ssh_password = connection.ssh_password.clone();
@@ -1283,7 +1294,7 @@ pub(crate) fn save_connection_to_database_id(
 
         let result = rt.block_on(async {
           sqlx::query(
-          "INSERT INTO connections (name, host, port, username, password, database_name, connection_type, folder, ssh_enabled, ssh_host, ssh_port, ssh_username, ssh_auth_method, ssh_private_key, ssh_password, ssh_accept_unknown_host_keys, custom_views, replication_master_id, ssh_jump_host, ssl_enabled, ssl_ca_cert, ssl_client_cert, ssl_client_key, ssl_key_passphrase, ssl_verify_server) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+          "INSERT INTO connections (name, host, port, username, password, database_name, connection_type, folder, ssh_enabled, ssh_host, ssh_port, ssh_username, ssh_auth_method, ssh_private_key, ssh_password, ssh_accept_unknown_host_keys, custom_views, replication_master_id, ssh_jump_host, ssl_enabled, ssl_ca_cert, ssl_client_cert, ssl_client_key, ssl_key_passphrase, ssl_verify_server, ssh_profile_id, credential_profile_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
           )
           .bind(connection.name)
           .bind(connection.host)
@@ -1310,6 +1321,8 @@ pub(crate) fn save_connection_to_database_id(
             .bind(connection.ssl_client_key)
             .bind(connection.ssl_key_passphrase)
             .bind(if connection.ssl_verify_server { 1 } else { 0 })
+            .bind(connection.ssh_profile_id)
+            .bind(connection.credential_profile_id)
             .execute(pool_clone.as_ref())
             .await
        });
@@ -1360,6 +1373,8 @@ pub(crate) fn save_connection_to_database_id(
 fn externalize_credentials_for_update(
     connection: &models::structs::ConnectionConfig,
 ) -> (String, String, String) {
+    // Rahasia milik profil tidak disalin ke kolom/secret koneksi.
+    let connection = &crate::connection_profiles::without_profile_secrets(connection);
     match connection.id {
         Some(id) => (
             crate::secrets::store_or_keep(
@@ -1392,7 +1407,7 @@ async fn exec_update_connection(
 ) -> Result<(), sqlx::Error> {
     let with_options = connection.clone();
     sqlx::query(
-          "UPDATE connections SET name = ?, host = ?, port = ?, username = ?, password = ?, database_name = ?, connection_type = ?, folder = ?, ssh_enabled = ?, ssh_host = ?, ssh_port = ?, ssh_username = ?, ssh_auth_method = ?, ssh_private_key = ?, ssh_password = ?, ssh_accept_unknown_host_keys = ?, custom_views = ?, replication_master_id = ?, ssh_jump_host = ?, ssl_enabled = ?, ssl_ca_cert = ?, ssl_client_cert = ?, ssl_client_key = ?, ssl_key_passphrase = ?, ssl_verify_server = ? WHERE id = ?"
+          "UPDATE connections SET name = ?, host = ?, port = ?, username = ?, password = ?, database_name = ?, connection_type = ?, folder = ?, ssh_enabled = ?, ssh_host = ?, ssh_port = ?, ssh_username = ?, ssh_auth_method = ?, ssh_private_key = ?, ssh_password = ?, ssh_accept_unknown_host_keys = ?, custom_views = ?, replication_master_id = ?, ssh_jump_host = ?, ssl_enabled = ?, ssl_ca_cert = ?, ssl_client_cert = ?, ssl_client_key = ?, ssl_key_passphrase = ?, ssl_verify_server = ?, ssh_profile_id = ?, credential_profile_id = ? WHERE id = ?"
       )
       .bind(connection.name)
       .bind(connection.host)
@@ -1419,6 +1434,8 @@ async fn exec_update_connection(
       .bind(connection.ssl_client_key)
       .bind(connection.ssl_key_passphrase)
       .bind(if connection.ssl_verify_server { 1 } else { 0 })
+      .bind(connection.ssh_profile_id)
+      .bind(connection.credential_profile_id)
       .bind(connection.id)
       .execute(pool)
       .await?;
@@ -1893,10 +1910,10 @@ pub(crate) fn initialize_database_background() -> Option<DatabaseInitResult> {
         });
     }
     let mut connections = connections;
-    rt.block_on(crate::driver_api::connect::fill_plugin_options(
-        &pool,
-        &mut connections,
-    ));
+    rt.block_on(async {
+        crate::driver_api::connect::fill_plugin_options(&pool, &mut connections).await;
+        crate::connection_profiles::fill_profiles(&pool, &mut connections).await;
+    });
 
     // Load connection folders
     let connection_folders: Vec<String> = rt.block_on(async {

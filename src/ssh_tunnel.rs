@@ -414,6 +414,13 @@ fn spawn_tunnel(
 }
 
 fn ensure_tunnel_internal(connection: &models::structs::ConnectionConfig) -> Result<u16, String> {
+    // Profil SSH yang rahasianya tidak terbaca: jangan coba ssh tanpa password.
+    if let Some(e) = connection
+        .id
+        .and_then(crate::connection_profiles::load_error)
+    {
+        return Err(e);
+    }
     if connection.ssh_host.trim().is_empty() {
         return Err("SSH host cannot be empty".to_string());
     }

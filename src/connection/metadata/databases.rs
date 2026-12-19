@@ -524,6 +524,7 @@ pub async fn fetch_databases_background_task(
         connection.plugin_options =
             crate::driver_api::connect::load_plugin_options(cache_pool, connection_id).await;
     }
+    crate::connection_profiles::apply_linked(cache_pool, &mut connection).await;
 
     // 2. Get or create pool (check shared first)
     let pool = {
