@@ -46,6 +46,8 @@ pub struct AuditRequest {
     pub scan_history: bool,
     /// Rencana uji Active API; hanya diisi pemanggil yang lolos `active::allowed`.
     pub active: Option<super::active::ActivePlan>,
+    /// Run dimulai oleh jadwal harian (bukan oleh pengguna).
+    pub scheduled: bool,
 }
 
 pub struct AuditDeps<'a> {
@@ -353,6 +355,7 @@ pub fn run_audit(
         operator: req.operator.clone(),
         scopes: req.scopes.clone(),
         skipped: req.extra_skipped.clone(),
+        scheduled: req.scheduled,
         ..Default::default()
     };
     let has = |s: Scope| req.scopes.contains(&s);

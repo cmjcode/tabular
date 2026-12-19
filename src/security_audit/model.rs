@@ -238,6 +238,9 @@ pub struct AuditRun {
     /// Sumber OSV yang dipakai ("online"/"offline"); None = tidak dicek.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub osv_mode: Option<String>,
+    /// Run dimulai oleh jadwal harian (aturan saja, tanpa AI).
+    #[serde(default)]
+    pub scheduled: bool,
 }
 
 /// Urutan tampilan temuan: severity turun, lalu check, lalu target.

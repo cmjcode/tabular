@@ -833,6 +833,7 @@ impl HeadlessSession {
                 scan_history: true,
                 // MCP tidak pernah menjalankan scope Active (ADR 0053).
                 active: None,
+                scheduled: false,
             };
             let db_facts = move |_: &Project, _: Option<&str>| Ok(db.clone());
             let requests =

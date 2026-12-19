@@ -159,6 +159,29 @@ pub fn is_running(ctx: &egui::Context) -> bool {
     })
 }
 
+/// Audit project ini sedang berjalan atau dimuat dari tab (dipakai penjadwal).
+pub(crate) fn project_running(ctx: &egui::Context, project_id: &str) -> bool {
+    ctx.data_mut(|d| {
+        d.get_temp::<States>(states_id())
+            .and_then(|all| all.0.get(project_id).map(|s| s.run_job.is_some()))
+            .unwrap_or(false)
+    })
+}
+
+/// Muat ulang tab yang terbuka setelah run di luar tab (run terjadwal),
+/// kecuali tab itu sedang menjalankan atau memuat sesuatu.
+pub(crate) fn reload_if_idle(t: &Tabular, ctx: &egui::Context, project_id: &str) {
+    let mut st = load(ctx, project_id);
+    if st.project_id.is_none() || st.run_job.is_some() || st.load_job.is_some() {
+        return;
+    }
+    let Some(project) = t.projects.list.iter().find(|p| p.id == project_id).cloned() else {
+        return;
+    };
+    begin_load(t, &mut st, &project);
+    store_state(ctx, st);
+}
+
 fn take<T>(slot: &Option<Slot<T>>) -> Option<T> {
     slot.as_ref()
         .and_then(|s| s.lock().ok().and_then(|mut g| g.take()))
@@ -631,6 +654,16 @@ pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     let mut actions: Vec<Action> = Vec::new();
     page(ui, &mut st, &project, &ai, &mut actions);
     for a in actions {
+        // Satu audit per project: run manual menunggu run terjadwal.
+        if matches!(a, Action::Run)
+            && super::security_audit_schedule::scheduled_running(&ctx, &id)
+        {
+            t.toasts.info(
+                "A scheduled audit of this project is running. Try again when it finishes."
+                    .to_string(),
+            );
+            continue;
+        }
         apply(t, &mut st, &project, a);
     }
     persist_setup(t, &mut st, &project);
@@ -1627,6 +1660,7 @@ fn persist_setup(t: &mut Tabular, st: &mut State, project: &crate::project::Proj
         changed_code_only: st.changed_only,
         osv_online: st.osv_online,
         scan_history: st.scan_history,
+        scheduled: false,
     };
     if st.data.settings.setup.as_ref() == Some(&setup) {
         return;

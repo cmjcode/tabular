@@ -220,6 +220,7 @@ pub fn run(rest: &[String]) -> Result<(), String> {
         osv: args.osv.clone(),
         scan_history: true,
         active,
+        scheduled: false,
     };
     let cancel = AtomicBool::new(false);
     let run = run_and_save(
