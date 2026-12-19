@@ -3824,6 +3824,11 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
         ui.data_mut(|d| d.insert_temp::<egui::Rect>(egui::Id::new("gutter_rect"), gutter_rect));
     }
 
+    // Salinan teks sebelum edit, hanya bila ada bookmark/lipatan yang perlu digeser.
+    let marks_pre_text = (!tabular.editor_bookmarks.is_empty()
+        || !tabular.editor_folds.folded.is_empty())
+    .then(|| tabular.editor.text.clone());
+
     // Build TextEdit widget directly and capture full output (galley, clip rect, etc.)
     // NOTE: Removed .code_editor() as it may interfere with cursor rendering
     let text_edit = egui::TextEdit::multiline(&mut tabular.editor.text)
@@ -3856,6 +3861,26 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
     }
 
     let cursor_range_after = cursor_range;
+
+    // Edit di TextEdit menggeser bookmark dan baris awal lipatan.
+    if let Some(old) = marks_pre_text
+        && old != tabular.editor.text
+    {
+        crate::editor_bookmarks::shift_for_text_change(
+            &mut tabular.editor_bookmarks,
+            &old,
+            &tabular.editor.text,
+        );
+        crate::editor_bookmarks::shift_for_text_change(
+            &mut tabular.editor_folds.folded,
+            &old,
+            &tabular.editor.text,
+        );
+    }
+    // Teks yang diganti di luar editor (format, buka file, AI) bisa lebih
+    // pendek: buang bookmark di luar teks.
+    let line_total = tabular.editor.line_count().max(1);
+    tabular.editor_bookmarks.retain(|l| *l < line_total);
 
     // `sql_semantic_snapshot` dulu disalin dari parser tree-sitter di setiap
     // frame, tetapi tidak ada yang membacanya; parse per ketikan itu sudah

@@ -95,6 +95,7 @@ pub mod editor_autocomplete;
 pub mod editor_autocomplete_new; // temporary clean implementation backing the shim
 pub mod editor_buffer;
 pub mod editor_folding;
+pub mod editor_bookmarks;
 pub mod editor_ghost;
 pub mod editor_selection;
 pub mod editor_state_adapter;
