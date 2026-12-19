@@ -210,6 +210,10 @@ pub struct HttpTestStep {
     /// Percobaan ulang langkah HTTP biasa (bukan concurrent/DB).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<crate::http_test_control::RetryPolicy>,
+    /// Profil load test (durasi, ramp-up, VU, RPS). Hanya dijalankan oleh
+    /// "Run load test" / `--load`; run biasa melewati langkah ini.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<crate::http_test_load::LoadProfile>,
 }
 
 fn default_true() -> bool {
@@ -1406,6 +1410,13 @@ pub fn lint(
             });
         }
         out.extend(control_issues(suite, &pos, i));
+        for message in crate::http_test_load::load_step_warnings(step) {
+            out.push(LintIssue {
+                level: LintLevel::Warning,
+                step: Some(i),
+                message,
+            });
+        }
         if let Some(c) = step.concurrent()
             && (c.count < 2 || c.count > MAX_CONCURRENCY || c.rounds > MAX_ROUNDS)
         {
@@ -1617,7 +1628,7 @@ pub fn step_kind_issues(step: &HttpTestStep) -> Vec<String> {
                 ));
             }
         }
-    } else if step.concurrent().is_none() {
+    } else if step.concurrent().is_none() && step.load.is_none() {
         for a in &step.assertions {
             if is_aggregate_target(&a.target) {
                 out.push(format!(
@@ -1627,6 +1638,7 @@ pub fn step_kind_issues(step: &HttpTestStep) -> Vec<String> {
             }
         }
     }
+    out.extend(crate::http_test_load::load_step_issues(step));
     out
 }
 
@@ -4143,6 +4155,12 @@ fn parse_step(v: &Value, catalogs: &[FolderCatalog]) -> Option<HttpTestStep> {
         concurrency: parse_concurrency(v),
         skip_if: parse_skip_if(v),
         retry: parse_retry(v),
+        load: v
+            .get("load")
+            .and_then(|l| {
+                serde_json::from_value::<crate::http_test_load::LoadProfile>(l.clone()).ok()
+            })
+            .map(crate::http_test_load::LoadProfile::clamped),
         ..Default::default()
     })
 }
@@ -6565,6 +6583,85 @@ mod tests {
             vec![assertion("row_count", AssertOp::Equals, "0")],
         );
         assert!(step_kind_issues(&ok).is_empty());
+    }
+
+    #[test]
+    fn lint_rejects_bad_load_steps() {
+        use crate::http_test_load::LoadProfile;
+        let profile = LoadProfile {
+            duration_s: 10,
+            ramp_up_s: 0,
+            vus: 2,
+            target_rps: Some(500),
+        };
+        let mut post = step("p", "", StepPhase::Test, HttpMethod::POST, "{{base}}/x");
+        post.load = Some(profile);
+        post.assertions = vec![assertion("load:p95_ms", AssertOp::LessThan, "300")];
+        let suite = HttpTestSuite {
+            steps: vec![post],
+            ..Default::default()
+        };
+        let errors = lint_texts(&suite, LintLevel::Error);
+        assert!(
+            errors.iter().any(|m| m.contains("GET, HEAD and OPTIONS")),
+            "{errors:?}"
+        );
+        let warnings = lint_texts(&suite, LintLevel::Warning);
+        assert!(
+            warnings
+                .iter()
+                .any(|m| m.contains("more than 50 requests per second")),
+            "{warnings:?}"
+        );
+
+        let mut get = step("g", "", StepPhase::Test, HttpMethod::GET, "{{base}}/x");
+        get.load = Some(LoadProfile::default());
+        get.concurrency = Some(Concurrency::default());
+        // Target `status` bukan target load.
+        let issues = step_kind_issues(&get);
+        assert!(
+            issues
+                .iter()
+                .any(|m| m.contains("both a load profile and concurrency"))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|m| m.contains("does not apply to a load step")),
+            "{issues:?}"
+        );
+
+        let mut db = db_step(
+            "SELECT 1",
+            None,
+            vec![assertion("load:requests", AssertOp::GreaterThan, "0")],
+        );
+        db.load = Some(LoadProfile::default());
+        assert!(
+            step_kind_issues(&db)
+                .iter()
+                .any(|m| m.contains("database step"))
+        );
+
+        let mut ok = step("ok", "", StepPhase::Test, HttpMethod::GET, "{{base}}/x");
+        ok.load = Some(LoadProfile::default());
+        ok.assertions = vec![
+            assertion("load:p95_ms", AssertOp::LessThan, "300"),
+            assertion("load:error_rate", AssertOp::LessThan, "1"),
+        ];
+        assert!(
+            step_kind_issues(&ok).is_empty(),
+            "{:?}",
+            step_kind_issues(&ok)
+        );
+
+        let mut stray = step("s", "", StepPhase::Test, HttpMethod::GET, "{{base}}/x");
+        stray.assertions = vec![assertion("load:rps", AssertOp::GreaterThan, "1")];
+        assert!(
+            step_kind_issues(&stray)
+                .iter()
+                .any(|m| m.contains("needs a load profile"))
+        );
     }
 
     #[test]
