@@ -185,6 +185,9 @@ fn seed(rest: &[String]) -> Result<(), String> {
             added += 1;
         }
     }
+    if added > 0 {
+        set.touch();
+    }
     data_checks::save_set(&set)?;
     println!(
         "Added {added} check(s) to {} ({} total). Set the connection variable in each environment.",

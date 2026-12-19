@@ -702,7 +702,14 @@ fn schedule_section(
     }
 }
 
+/// Simpan setelah daftar check berubah (waktu perubahan ikut diperbarui).
 fn save_set(t: &mut Tabular, st: &mut State) -> bool {
+    st.set.touch();
+    write_set(t, st)
+}
+
+/// Simpan tanpa mengubah `updated_at` (perubahan jadwal pribadi saja).
+fn write_set(t: &mut Tabular, st: &mut State) -> bool {
     match data_checks::save_set(&st.set) {
         Ok(()) => true,
         Err(e) => {
@@ -777,7 +784,7 @@ fn apply(t: &mut Tabular, st: &mut State, project: &crate::project::Project, a: 
         Action::AcceptAi => st.editing = st.ai_proposal.take(),
         Action::RejectAi => st.ai_proposal = None,
         Action::SaveSchedule => {
-            save_set(t, st);
+            write_set(t, st);
         }
     }
 }

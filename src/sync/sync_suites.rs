@@ -134,6 +134,41 @@ pub fn apply_pulled_suites(
     Ok(written)
 }
 
+// ─── Data Health checks ─────────────────────────────────────────────────────
+
+/// Set check yang dibagikan: tanpa jadwal (pribadi). None bila kosong.
+pub fn shareable_checks(
+    mut set: crate::data_checks::DataCheckSet,
+) -> Option<crate::data_checks::DataCheckSet> {
+    if set.checks.is_empty() {
+        return None;
+    }
+    set.schedule = None;
+    Some(set)
+}
+
+/// Ganti set check lokal dengan set remote bila lebih baru; jadwal lokal
+/// dipertahankan. `true` bila menulis.
+pub fn apply_pulled_checks(
+    dir: &Path,
+    project_id: &str,
+    remote: &crate::data_checks::DataCheckSet,
+    now: DateTime<Utc>,
+) -> Result<bool, String> {
+    if remote.checks.is_empty() {
+        return Ok(false);
+    }
+    let local = crate::data_checks::load_set_in(dir, project_id);
+    if !newer(&remote.updated_at, &local.updated_at, now) {
+        return Ok(false);
+    }
+    let mut copy = remote.clone();
+    copy.project_id = project_id.to_string();
+    copy.schedule = local.schedule;
+    crate::data_checks::save_set_in(dir, &copy)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,6 +222,62 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    pub(crate) fn check_set(project: &str, updated_at: &str) -> crate::data_checks::DataCheckSet {
+        let mut c = crate::data_checks::DataCheck::new("No orphan orders");
+        c.id = "c1".into();
+        c.sql = "SELECT id FROM orders WHERE customer_id IS NULL".into();
+        crate::data_checks::DataCheckSet {
+            project_id: project.into(),
+            checks: vec![c],
+            schedule: Some(crate::data_checks::CheckSchedule {
+                enabled: true,
+                daily_at: "07:00".into(),
+                environment: Some("Staging".into()),
+            }),
+            updated_at: updated_at.into(),
+        }
+    }
+
+    #[test]
+    fn shared_checks_never_carry_schedule() {
+        let shared = shareable_checks(check_set("p", "2026-12-18T00:00:00Z")).unwrap();
+        assert!(shared.schedule.is_none());
+        let json = serde_json::to_string(&shared).unwrap();
+        assert!(!json.contains("daily_at") && !json.contains("schedule"));
+        assert!(shareable_checks(crate::data_checks::DataCheckSet::default()).is_none());
+    }
+
+    #[test]
+    fn pulled_checks_keep_local_schedule() {
+        let dir = Tmp::new("checks");
+        let mut local = check_set("local-p", "2026-12-17T00:00:00Z");
+        local.schedule.as_mut().unwrap().daily_at = "05:30".into();
+        crate::data_checks::save_set_in(dir.path(), &local).unwrap();
+        let mut remote = shareable_checks(check_set("remote-p", "2026-12-18T00:00:00Z")).unwrap();
+        remote.checks[0].name = "Renamed".into();
+        let now = at("2026-12-18T01:00:00Z");
+        assert!(apply_pulled_checks(dir.path(), "local-p", &remote, now).unwrap());
+        let got = crate::data_checks::load_set_in(dir.path(), "local-p");
+        assert_eq!(got.checks[0].name, "Renamed");
+        assert_eq!(got.schedule.unwrap().daily_at, "05:30");
+        assert_eq!(got.project_id, "local-p");
+    }
+
+    #[test]
+    fn older_remote_checks_are_ignored() {
+        let dir = Tmp::new("checks_old");
+        let local = check_set("p", "2026-12-18T00:00:00Z");
+        crate::data_checks::save_set_in(dir.path(), &local).unwrap();
+        let mut remote = check_set("p", "2026-12-17T00:00:00Z");
+        remote.checks[0].name = "Old".into();
+        let now = at("2026-12-18T01:00:00Z");
+        assert!(!apply_pulled_checks(dir.path(), "p", &remote, now).unwrap());
+        assert_eq!(
+            crate::data_checks::load_set_in(dir.path(), "p").checks[0].name,
+            "No orphan orders"
+        );
     }
 
     #[test]

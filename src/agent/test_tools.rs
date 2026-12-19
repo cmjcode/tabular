@@ -936,6 +936,7 @@ impl HeadlessSession {
         let existed = set.check(&check.id).is_some() || set.check(&check.name).is_some();
         let name = check.name.clone();
         let id = set.upsert(check);
+        set.touch();
         data_checks::save_set(&set).map_err(AgentError::Refused)?;
         Ok(SavedDataCheck {
             project: project.name.clone(),

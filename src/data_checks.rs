@@ -142,9 +142,19 @@ pub struct DataCheckSet {
     pub checks: Vec<DataCheck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<CheckSchedule>,
+    /// RFC 3339, perubahan terakhir pada daftar check (bukan jadwal). Dipakai
+    /// sync tim: yang lebih baru menang. File lama tanpa field ini = "".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub updated_at: String,
 }
 
 impl DataCheckSet {
+    /// Tandai daftar check berubah sekarang. Jangan dipanggil untuk
+    /// perubahan jadwal saja: jadwal bersifat pribadi.
+    pub fn touch(&mut self) {
+        self.updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    }
+
     pub fn check(&self, key: &str) -> Option<&DataCheck> {
         let key = key.trim();
         self.checks.iter().find(|c| c.id == key).or_else(|| {
@@ -214,8 +224,11 @@ pub fn validate(check: &DataCheck) -> Result<(), String> {
 
 pub const MAX_RUNS_PER_PROJECT: usize = 100;
 
+/// Nama folder set check di bawah direktori data aplikasi.
+pub const CHECKS_DIR_NAME: &str = "data_checks";
+
 pub fn checks_dir() -> PathBuf {
-    crate::directory::get_app_data_dir().join("data_checks")
+    crate::directory::get_app_data_dir().join(CHECKS_DIR_NAME)
 }
 
 fn safe_id(id: &str) -> String {
@@ -1053,7 +1066,18 @@ mod tests {
             project_id: "p1".into(),
             checks: vec![a, b, c],
             schedule: None,
+            updated_at: String::new(),
         }
+    }
+
+    #[test]
+    fn touch_sets_updated_at() {
+        let mut set = DataCheckSet::default();
+        assert!(set.updated_at.is_empty());
+        set.touch();
+        assert!(chrono::DateTime::parse_from_rfc3339(&set.updated_at).is_ok());
+        let old: DataCheckSet = serde_json::from_str(r#"{"project_id":"p","checks":[]}"#).unwrap();
+        assert_eq!(old.updated_at, "");
     }
 
     fn req() -> RunRequest {

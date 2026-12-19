@@ -38,6 +38,9 @@ pub struct SharedProject {
     /// (`sync_suites::shareable_suites`). Kosong = tidak ditulis.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub test_suites: Vec<crate::http_tests::HttpTestSuite>,
+    /// Data Health checks project, tanpa jadwal (jadwal tetap pribadi).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_checks: Option<crate::data_checks::DataCheckSet>,
 }
 
 /// Project hasil pull yang sudah didekripsi, siap di-merge di thread UI.
@@ -67,6 +70,10 @@ pub fn build_shared(app_dir: &std::path::Path, project: &Project) -> SharedProje
             (!set.flows.is_empty()).then_some(set)
         },
         test_suites: shared_suites(app_dir, project),
+        data_checks: super::sync_suites::shareable_checks(crate::data_checks::load_set_in(
+            &app_dir.join(crate::data_checks::CHECKS_DIR_NAME),
+            &project.id,
+        )),
     }
 }
 
