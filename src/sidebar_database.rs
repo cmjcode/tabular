@@ -1406,22 +1406,32 @@ pub(crate) fn save_connection_to_database_id(
 
 // Externalize credentials to the secret store; columns get the
 // sentinel (or plaintext when no backend is available).
-fn externalize_credentials_for_update(
+pub(crate) fn externalize_credentials_for_update(
     connection: &models::structs::ConnectionConfig,
+) -> (String, String, String) {
+    externalize_credentials_with(connection, &mut crate::secrets::store_or_keep)
+}
+
+/// Inti [`externalize_credentials_for_update`] dengan penyimpan rahasia yang
+/// bisa diganti (tes memakai penyimpan palsu). `store(nama, nilai)` mengembalikan
+/// nilai yang ditulis ke kolom.
+fn externalize_credentials_with(
+    connection: &models::structs::ConnectionConfig,
+    store: &mut dyn FnMut(&str, &str) -> String,
 ) -> (String, String, String) {
     // Rahasia milik profil tidak disalin ke kolom/secret koneksi.
     let connection = &crate::connection_profiles::without_profile_secrets(connection);
     match connection.id {
         Some(id) => (
-            crate::secrets::store_or_keep(
+            store(
                 &crate::secrets::connection_secret_name(id, "password"),
                 &connection.password,
             ),
-            crate::secrets::store_or_keep(
+            store(
                 &crate::secrets::connection_secret_name(id, "ssh_private_key"),
                 &connection.ssh_private_key,
             ),
-            crate::secrets::store_or_keep(
+            store(
                 &crate::secrets::connection_secret_name(id, "ssh_password"),
                 &connection.ssh_password,
             ),
@@ -1434,7 +1444,7 @@ fn externalize_credentials_for_update(
     }
 }
 
-async fn exec_update_connection(
+pub(crate) async fn exec_update_connection(
     pool: &SqlitePool,
     connection: models::structs::ConnectionConfig,
     password_stored: String,
@@ -1481,47 +1491,7 @@ async fn exec_update_connection(
     Ok(())
 }
 
-pub(crate) fn update_connection_in_database(
-    tabular: &mut window_egui::Tabular,
-    connection: &models::structs::ConnectionConfig,
-) -> bool {
-    let display_name = connection.name.clone();
-    let Some(pool_clone) = tabular.db_pool.clone() else {
-        log::error!("[CONN] cannot update connection '{display_name}': local database not open");
-        tabular.toasts.error(format!(
-            "Could not update connection \"{display_name}\": the local database is not available."
-        ));
-        return false;
-    };
-    let connection = connection.clone();
-    // Shared runtime: a fresh Runtime per call spawns new worker threads on
-    // every save and stalls the UI thread far longer than the query itself.
-    let rt = tabular.get_runtime();
-
-    let (password_stored, ssh_key_stored, ssh_password_stored) =
-        externalize_credentials_for_update(&connection);
-
-    let result = rt.block_on(exec_update_connection(
-        pool_clone.as_ref(),
-        connection,
-        password_stored,
-        ssh_key_stored,
-        ssh_password_stored,
-    ));
-
-    match result {
-        Ok(()) => true,
-        Err(e) => {
-            log::error!("[CONN] failed to update connection '{display_name}': {e}");
-            tabular.toasts.error(format!(
-                "Could not update connection \"{display_name}\": {e}"
-            ));
-            false
-        }
-    }
-}
-
-/// Non-blocking variant of [`update_connection_in_database`]: the UPDATE runs
+/// Non-blocking variant of [`crate::connection::update_connection_in_database`]: the UPDATE runs
 /// on the shared runtime and its result arrives via
 /// `custom_view_save_receiver`, so the UI thread never waits on the pool.
 pub(crate) fn update_connection_in_database_background(
@@ -4002,5 +3972,77 @@ mod sqlite_failure_tests {
             "shm"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod update_connection_tests {
+    use super::*;
+
+    /// Koneksi yang tertaut profil: password profil tidak boleh sampai ke
+    /// secret koneksi, dan kedua id profil ikut tersimpan.
+    #[tokio::test]
+    async fn linked_connection_update_keeps_profile_secrets_out() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory pool");
+        sqlx::query(
+            "CREATE TABLE connections (id INTEGER PRIMARY KEY, name TEXT, host TEXT, port TEXT, username TEXT, password TEXT, database_name TEXT, connection_type TEXT, folder TEXT, ssh_enabled INTEGER, ssh_host TEXT, ssh_port TEXT, ssh_username TEXT, ssh_auth_method TEXT, ssh_private_key TEXT, ssh_password TEXT, ssh_accept_unknown_host_keys INTEGER, custom_views TEXT, replication_master_id INTEGER, ssh_jump_host TEXT, ssl_enabled INTEGER, ssl_ca_cert TEXT, ssl_client_cert TEXT, ssl_client_key TEXT, ssl_key_passphrase TEXT, ssl_verify_server INTEGER, ssh_profile_id INTEGER, credential_profile_id INTEGER, plugin_options TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .expect("connections table");
+        sqlx::query("INSERT INTO connections (id, name, password) VALUES (7, 'old', '')")
+            .execute(&pool)
+            .await
+            .expect("seed row");
+
+        let conn = models::structs::ConnectionConfig {
+            id: Some(7),
+            name: "linked".to_string(),
+            // Nilai ini disalin dari profil saat koneksi dimuat.
+            password: "profile-db-secret".to_string(),
+            ssh_password: "profile-ssh-secret".to_string(),
+            ssh_private_key: "own-key".to_string(),
+            ssh_profile_id: Some(3),
+            credential_profile_id: Some(4),
+            ..Default::default()
+        };
+
+        let mut stored: Vec<(String, String)> = Vec::new();
+        let mut fake_store = |name: &str, value: &str| -> String {
+            stored.push((name.to_string(), value.to_string()));
+            if value.is_empty() {
+                String::new()
+            } else {
+                "__fake_sentinel__".to_string()
+            }
+        };
+        let (pw, key, ssh_pw) = externalize_credentials_with(&conn, &mut fake_store);
+        assert!(pw.is_empty());
+        assert!(ssh_pw.is_empty());
+        assert_eq!(key, "__fake_sentinel__");
+        for (name, value) in &stored {
+            assert!(
+                !value.contains("profile-"),
+                "profile secret reached connection secret {name}"
+            );
+        }
+
+        exec_update_connection(&pool, conn, pw, key, ssh_pw)
+            .await
+            .expect("update");
+        let row: (String, String, Option<i64>, Option<i64>) = sqlx::query_as(
+            "SELECT password, ssh_password, ssh_profile_id, credential_profile_id FROM connections WHERE id = 7",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("row");
+        assert_eq!(row.0, "");
+        assert_eq!(row.1, "");
+        assert_eq!(row.2, Some(3));
+        assert_eq!(row.3, Some(4));
     }
 }

@@ -6007,7 +6007,7 @@ impl App for Tabular {
                             .cloned()
                         {
                             conn.replication_master_id = Some(source_id);
-                            if sidebar_database::update_connection_in_database(self, &conn)
+                            if crate::connection::update_connection_in_database(self, &conn)
                                 && let Some(existing) = self
                                     .connections
                                     .iter_mut()
