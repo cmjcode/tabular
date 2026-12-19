@@ -293,6 +293,9 @@ pub async fn fetch_user_manager_data(
         (DatabaseType::SQLite, DatabasePool::SQLite(sq_pool)) => {
             fetch_sqlite_user_data(sq_pool).await
         }
+        (DatabaseType::MsSQL, DatabasePool::MsSQL(ms_pool)) => {
+            fetch_mssql_user_data(ms_pool.clone(), database_name).await
+        }
         _ => Err(format!(
             "User and Role Management is not supported for {:?}",
             db_type
@@ -1588,6 +1591,392 @@ async fn fetch_sqlite_user_data(
 // ---------------------------------------------------------------------------
 // SQL Statement Generators
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// SQL Server Fetcher
+// ---------------------------------------------------------------------------
+
+/// Login server (`sys.server_principals`) dan principal database aktif
+/// (`sys.database_principals`), termasuk role (`type = 'R'`). Principal
+/// internal `##…##` dan principal sistem database tidak ikut.
+pub(crate) const MSSQL_PRINCIPALS_SQL: &str = "\
+SELECT N'server' AS scope, sp.name AS name, sp.type AS type, \
+CAST(sp.is_disabled AS int) AS is_disabled, \
+ISNULL(sp.default_database_name, N'') AS default_database, \
+N'' AS authentication_type, N'' AS login_name \
+FROM sys.server_principals sp \
+WHERE sp.type IN ('S','U','G','E','X','R') AND sp.name NOT LIKE N'##%' \
+UNION ALL \
+SELECT N'database', dp.name, dp.type, 0, ISNULL(dp.default_schema_name, N''), \
+ISNULL(dp.authentication_type_desc, N''), ISNULL(sp.name, N'') \
+FROM sys.database_principals dp \
+LEFT JOIN sys.server_principals sp ON dp.sid = sp.sid AND dp.type <> 'R' \
+WHERE dp.type IN ('S','U','G','E','X','R') \
+AND dp.name NOT IN (N'sys', N'INFORMATION_SCHEMA', N'guest', N'public') \
+AND dp.name NOT LIKE N'##%'";
+
+/// Keanggotaan role server dan database.
+pub(crate) const MSSQL_ROLE_MEMBERS_SQL: &str = "\
+SELECT N'server' AS scope, r.name AS role_name, m.name AS member_name \
+FROM sys.server_role_members rm \
+JOIN sys.server_principals r ON rm.role_principal_id = r.principal_id \
+JOIN sys.server_principals m ON rm.member_principal_id = m.principal_id \
+UNION ALL \
+SELECT N'database', r.name, m.name \
+FROM sys.database_role_members rm \
+JOIN sys.database_principals r ON rm.role_principal_id = r.principal_id \
+JOIN sys.database_principals m ON rm.member_principal_id = m.principal_id";
+
+/// Izin database (class 0) dan objek (class 1) per principal.
+pub(crate) const MSSQL_GRANTS_SQL: &str = "\
+SELECT pr.name AS grantee, ISNULL(s.name, N'') AS schema_name, \
+ISNULL(o.name, N'') AS object_name, p.permission_name AS permission_name, \
+p.state_desc AS state_desc, p.class_desc AS class_desc \
+FROM sys.database_permissions p \
+JOIN sys.database_principals pr ON p.grantee_principal_id = pr.principal_id \
+LEFT JOIN sys.objects o ON p.class = 1 AND p.major_id = o.object_id \
+LEFT JOIN sys.schemas s ON o.schema_id = s.schema_id \
+WHERE p.class IN (0, 1)";
+
+/// Objek user (tabel, view, prosedur, fungsi) untuk matriks grant.
+pub(crate) const MSSQL_OBJECTS_SQL: &str = "\
+SELECT TOP 5000 DB_NAME() AS database_name, s.name AS schema_name, o.name AS object_name, \
+o.type AS object_type \
+FROM sys.objects o JOIN sys.schemas s ON o.schema_id = s.schema_id \
+WHERE o.is_ms_shipped = 0 AND o.type IN ('U','V','P','FN','IF','TF') \
+ORDER BY s.name, o.name";
+
+/// Principal sistem yang tidak ditampilkan di matriks grant.
+const MSSQL_SYSTEM_PRINCIPALS: &[&str] = &["public", "dbo", "guest", "sys", "INFORMATION_SCHEMA"];
+
+/// Nilai kolom `name` di satu baris hasil MsSQL; NULL menjadi teks kosong.
+fn mssql_col(headers: &[String], row: &[String], name: &str) -> String {
+    headers
+        .iter()
+        .position(|h| h.eq_ignore_ascii_case(name))
+        .and_then(|i| row.get(i))
+        .filter(|v| v.as_str() != crate::models::structs::NULL_CELL && v.as_str() != "NULL")
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Label jenis principal untuk kolom "Type".
+pub fn mssql_principal_type_label(scope: &str, type_code: &str, auth: &str) -> &'static str {
+    let server = scope.eq_ignore_ascii_case("server");
+    match (server, type_code.trim()) {
+        (true, "S") => "SQL login",
+        (true, "U") => "Windows login",
+        (true, "G") => "Windows group",
+        (_, "E") => "Azure AD",
+        (_, "X") => "Azure AD group",
+        (false, "S") if auth.eq_ignore_ascii_case("DATABASE") => "Contained user",
+        (false, "S") if auth.eq_ignore_ascii_case("NONE") => "User without login",
+        (false, "S") => "Database user",
+        (false, "U") => "Windows user",
+        (false, "G") => "Windows group user",
+        _ => "Principal",
+    }
+}
+
+/// Jenis yang berarti principal punya login di server.
+fn mssql_type_has_login(type_label: &str) -> bool {
+    matches!(type_label, "SQL login" | "Windows login" | "Windows group")
+}
+
+/// Ubah baris [`MSSQL_PRINCIPALS_SQL`] menjadi user dan role. User database
+/// yang dipetakan ke login digabung ke login itu (atribut "Database user");
+/// user tanpa login (contained, tanpa login, Windows) tampil sendiri.
+fn parse_mssql_principals(
+    headers: &[String],
+    rows: &[Vec<String>],
+) -> (Vec<UserInfo>, Vec<RoleInfo>) {
+    let mut users: Vec<UserInfo> = Vec::new();
+    let mut roles: Vec<RoleInfo> = Vec::new();
+    let mut mapped: Vec<(String, String)> = Vec::new();
+    for row in rows {
+        let scope = mssql_col(headers, row, "scope");
+        let name = mssql_col(headers, row, "name");
+        let type_code = mssql_col(headers, row, "type");
+        if name.is_empty() || name.starts_with("##") {
+            continue;
+        }
+        if type_code.trim() == "R" {
+            let role_name = if scope.eq_ignore_ascii_case("server") {
+                format!("server: {name}")
+            } else {
+                name
+            };
+            roles.push(RoleInfo {
+                role_name,
+                can_login: false,
+                is_superuser: false,
+                member_count: 0,
+                members: Vec::new(),
+            });
+            continue;
+        }
+        let auth = mssql_col(headers, row, "authentication_type");
+        let login = mssql_col(headers, row, "login_name");
+        let label = mssql_principal_type_label(&scope, &type_code, &auth);
+        if !scope.eq_ignore_ascii_case("server") && !login.is_empty() {
+            // User database untuk login yang sudah tercantum.
+            mapped.push((login, name));
+            continue;
+        }
+        let disabled = mssql_col(headers, row, "is_disabled") == "1";
+        let mut attributes = vec![
+            ("Type".to_string(), label.to_string()),
+            (
+                "Disabled".to_string(),
+                if disabled { "Yes" } else { "No" }.to_string(),
+            ),
+        ];
+        let default_db = mssql_col(headers, row, "default_database");
+        if !default_db.is_empty() {
+            let key = if scope.eq_ignore_ascii_case("server") {
+                "Default database"
+            } else {
+                "Default schema"
+            };
+            attributes.push((key.to_string(), default_db));
+        }
+        users.push(UserInfo {
+            username: name,
+            host: String::new(),
+            is_superuser: false,
+            can_login: !disabled && label != "User without login",
+            can_create_db: false,
+            can_create_role: false,
+            is_locked: disabled,
+            password_expired: false,
+            valid_until: None,
+            member_of: Vec::new(),
+            attributes,
+        });
+    }
+    for (login, db_user) in mapped {
+        match users.iter_mut().find(|u| u.username == login) {
+            Some(user) => {
+                user.attributes
+                    .push(("Database user".to_string(), db_user.clone()));
+                user.attributes.push(("Mapped login".to_string(), login));
+            }
+            // Login tidak terlihat (izin VIEW ANY DEFINITION): tampilkan user-nya.
+            None => users.push(UserInfo {
+                username: db_user,
+                host: String::new(),
+                is_superuser: false,
+                can_login: true,
+                can_create_db: false,
+                can_create_role: false,
+                is_locked: false,
+                password_expired: false,
+                valid_until: None,
+                member_of: Vec::new(),
+                attributes: vec![
+                    ("Type".to_string(), "Database user".to_string()),
+                    ("Mapped login".to_string(), login),
+                ],
+            }),
+        }
+    }
+    (users, roles)
+}
+
+/// Nama user database yang dipetakan ke `user` (sama dengan namanya bila tidak ada).
+fn mssql_database_user_name(user: &UserInfo) -> &str {
+    user.attributes
+        .iter()
+        .find(|(k, _)| k == "Database user")
+        .map(|(_, v)| v.as_str())
+        .unwrap_or(&user.username)
+}
+
+/// Pasang keanggotaan role ([`MSSQL_ROLE_MEMBERS_SQL`]) ke user dan role.
+fn apply_mssql_role_members(
+    users: &mut [UserInfo],
+    roles: &mut [RoleInfo],
+    headers: &[String],
+    rows: &[Vec<String>],
+) {
+    for row in rows {
+        let server = mssql_col(headers, row, "scope").eq_ignore_ascii_case("server");
+        let role = mssql_col(headers, row, "role_name");
+        let member = mssql_col(headers, row, "member_name");
+        let role_label = if server {
+            format!("server: {role}")
+        } else {
+            role.clone()
+        };
+        let user = users.iter_mut().find(|u| {
+            if server {
+                u.username == member
+            } else {
+                mssql_database_user_name(u) == member
+            }
+        });
+        if let Some(user) = user {
+            if !user.member_of.contains(&role_label) {
+                user.member_of.push(role_label.clone());
+            }
+            if server && role.eq_ignore_ascii_case("sysadmin") {
+                user.is_superuser = true;
+            }
+        }
+        if let Some(r) = roles.iter_mut().find(|r| r.role_name == role_label)
+            && !r.members.contains(&member)
+        {
+            r.members.push(member);
+            r.member_count = r.members.len();
+        }
+    }
+}
+
+/// Ubah baris [`MSSQL_GRANTS_SQL`] menjadi peta `(grantee, schema, objek)` →
+/// (izin, grant option). Izin tingkat database (tanpa objek), `DENY`, dan
+/// principal sistem dilewati.
+fn parse_mssql_grants(
+    headers: &[String],
+    rows: &[Vec<String>],
+) -> HashMap<(String, String, String), (HashSet<String>, bool)> {
+    let mut map: HashMap<(String, String, String), (HashSet<String>, bool)> = HashMap::new();
+    for row in rows {
+        let grantee = mssql_col(headers, row, "grantee");
+        if grantee.is_empty()
+            || grantee.starts_with("##")
+            || MSSQL_SYSTEM_PRINCIPALS
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(&grantee))
+        {
+            continue;
+        }
+        let object = mssql_col(headers, row, "object_name");
+        if object.is_empty() {
+            continue;
+        }
+        let state = mssql_col(headers, row, "state_desc").to_ascii_uppercase();
+        if !state.starts_with("GRANT") {
+            continue;
+        }
+        let schema = mssql_col(headers, row, "schema_name");
+        let entry = map
+            .entry((grantee, schema, object))
+            .or_insert_with(|| (HashSet::new(), false));
+        entry
+            .0
+            .insert(mssql_col(headers, row, "permission_name").to_ascii_uppercase());
+        if state == "GRANT_WITH_GRANT_OPTION" {
+            entry.1 = true;
+        }
+    }
+    map
+}
+
+/// Hasil set terakhir yang punya kolom (`USE` di depan batch tidak punya).
+fn last_result_set(sets: Vec<(Vec<String>, Vec<Vec<String>>)>) -> (Vec<String>, Vec<Vec<String>>) {
+    sets.into_iter()
+        .rev()
+        .find(|(headers, _)| !headers.is_empty())
+        .unwrap_or_default()
+}
+
+async fn fetch_mssql_user_data(
+    pool: std::sync::Arc<mssql_driver_pool::Pool>,
+    database: Option<&str>,
+) -> Result<UserManagerDataPayload, String> {
+    let use_prefix = database
+        .filter(|d| !d.trim().is_empty())
+        .map(|d| {
+            format!(
+                "USE {};\n",
+                crate::schema_objects::sql::quote_ident(&DatabaseType::MsSQL, d)
+            )
+        })
+        .unwrap_or_default();
+    let mut executed_queries = Vec::new();
+    let mut run = async |step: &str, sql: &str| -> Option<(Vec<String>, Vec<Vec<String>>)> {
+        let batch = format!("{use_prefix}{sql}");
+        match crate::driver_mssql::execute_query_multi(pool.clone(), &batch).await {
+            Ok(sets) => {
+                let set = last_result_set(sets);
+                executed_queries.push(ExecutedQueryLog {
+                    step_name: step.to_string(),
+                    sql: batch,
+                    row_count: Some(set.1.len()),
+                    error: None,
+                });
+                Some(set)
+            }
+            Err(e) => {
+                executed_queries.push(ExecutedQueryLog {
+                    step_name: step.to_string(),
+                    sql: batch,
+                    row_count: None,
+                    error: Some(e),
+                });
+                None
+            }
+        }
+    };
+    let Some((p_headers, p_rows)) = run("Fetch SQL Server principals", MSSQL_PRINCIPALS_SQL).await
+    else {
+        return Err("Cannot read SQL Server principals (needs VIEW ANY DEFINITION or membership in the database)".to_string());
+    };
+    let (mut users, mut roles) = parse_mssql_principals(&p_headers, &p_rows);
+    if let Some((h, r)) = run("Fetch SQL Server role members", MSSQL_ROLE_MEMBERS_SQL).await {
+        apply_mssql_role_members(&mut users, &mut roles, &h, &r);
+    }
+    let priv_map = run("Fetch SQL Server permissions", MSSQL_GRANTS_SQL)
+        .await
+        .map(|(h, r)| parse_mssql_grants(&h, &r))
+        .unwrap_or_default();
+    let objects = run("Fetch SQL Server objects", MSSQL_OBJECTS_SQL)
+        .await
+        .unwrap_or_default();
+    let default_grantee = users
+        .first()
+        .map(|u| mssql_database_user_name(u).to_string())
+        .unwrap_or_default();
+    let (o_headers, o_rows) = objects;
+    let object_grants = o_rows
+        .iter()
+        .map(|row| {
+            let schema = mssql_col(&o_headers, row, "schema_name");
+            let object_name = mssql_col(&o_headers, row, "object_name");
+            let object_type = match mssql_col(&o_headers, row, "object_type").trim() {
+                "V" => "VIEW",
+                "P" | "FN" | "IF" | "TF" => "ROUTINE",
+                _ => "TABLE",
+            };
+            let (privs, grant_option) = priv_map
+                .get(&(default_grantee.clone(), schema.clone(), object_name.clone()))
+                .cloned()
+                .unwrap_or_default();
+            let has = |p: &str| privs.contains(p);
+            ObjectPrivilegeEntry {
+                database: mssql_col(&o_headers, row, "database_name"),
+                schema,
+                object_name,
+                object_type: object_type.to_string(),
+                has_select: has("SELECT"),
+                has_insert: has("INSERT"),
+                has_update: has("UPDATE"),
+                has_delete: has("DELETE"),
+                has_execute: has("EXECUTE"),
+                has_all: has("SELECT") && has("INSERT") && has("UPDATE") && has("DELETE"),
+                grant_option,
+                is_modified: false,
+            }
+        })
+        .collect();
+    Ok(UserManagerDataPayload {
+        users,
+        roles,
+        object_grants,
+        all_privileges_map: priv_map,
+        executed_queries,
+    })
+}
 
 pub fn generate_create_user_sql(form: &NewUserForm, db_type: &DatabaseType) -> String {
     let mut stmts = Vec::new();
@@ -3637,6 +4026,150 @@ pub fn is_user_entry_visible(user: &UserInfo, search_text: &str) -> bool {
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
+
+    fn strs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn principal_headers() -> Vec<String> {
+        strs(&[
+            "scope",
+            "name",
+            "type",
+            "is_disabled",
+            "default_database",
+            "authentication_type",
+            "login_name",
+        ])
+    }
+
+    fn principal_rows() -> Vec<Vec<String>> {
+        vec![
+            strs(&["server", "app", "S", "0", "shop", "", ""]),
+            strs(&["server", "CORP\\ana", "U", "0", "master", "", ""]),
+            strs(&["server", "sysadmin", "R", "0", "", "", ""]),
+            strs(&["server", "##MS_Agent##", "S", "0", "", "", ""]),
+            strs(&["database", "app", "S", "0", "dbo", "INSTANCE", "app"]),
+            strs(&["database", "reporter", "S", "0", "dbo", "DATABASE", ""]),
+            strs(&["database", "app_reader", "R", "0", "", "", ""]),
+        ]
+    }
+
+    #[test]
+    fn mssql_principal_types_parse() {
+        let (users, roles) = parse_mssql_principals(&principal_headers(), &principal_rows());
+        assert_eq!(users.len(), 3, "{users:?}");
+        let ty = |name: &str| {
+            users
+                .iter()
+                .find(|u| u.username == name)
+                .and_then(|u| u.attributes.iter().find(|(k, _)| k == "Type"))
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(ty("app").as_deref(), Some("SQL login"));
+        assert_eq!(ty("CORP\\ana").as_deref(), Some("Windows login"));
+        assert_eq!(ty("reporter").as_deref(), Some("Contained user"));
+        assert!(users.iter().all(|u| u.host.is_empty()));
+        let app = users.iter().find(|u| u.username == "app").unwrap();
+        assert!(
+            app.attributes
+                .contains(&("Database user".to_string(), "app".to_string()))
+        );
+        let role_names: Vec<&str> = roles.iter().map(|r| r.role_name.as_str()).collect();
+        assert_eq!(role_names, vec!["server: sysadmin", "app_reader"]);
+    }
+
+    #[test]
+    fn mssql_role_members_attach_to_users() {
+        let (mut users, mut roles) =
+            parse_mssql_principals(&principal_headers(), &principal_rows());
+        let headers = strs(&["scope", "role_name", "member_name"]);
+        let rows = vec![
+            strs(&["server", "sysadmin", "CORP\\ana"]),
+            strs(&["database", "app_reader", "app"]),
+            strs(&["database", "app_reader", "reporter"]),
+        ];
+        apply_mssql_role_members(&mut users, &mut roles, &headers, &rows);
+        let user = |n: &str| users.iter().find(|u| u.username == n).unwrap();
+        assert!(user("CORP\\ana").is_superuser);
+        assert_eq!(
+            user("CORP\\ana").member_of,
+            vec!["server: sysadmin".to_string()]
+        );
+        assert_eq!(user("app").member_of, vec!["app_reader".to_string()]);
+        assert_eq!(user("reporter").member_of, vec!["app_reader".to_string()]);
+        let reader = roles.iter().find(|r| r.role_name == "app_reader").unwrap();
+        assert_eq!(reader.member_count, 2);
+    }
+
+    fn grant_headers() -> Vec<String> {
+        strs(&[
+            "grantee",
+            "schema_name",
+            "object_name",
+            "permission_name",
+            "state_desc",
+            "class_desc",
+        ])
+    }
+
+    #[test]
+    fn mssql_grants_parse_schema_objects() {
+        let rows = vec![
+            strs(&[
+                "app_reader",
+                "sales",
+                "orders",
+                "SELECT",
+                "GRANT",
+                "OBJECT_OR_COLUMN",
+            ]),
+            strs(&[
+                "app_reader",
+                "sales",
+                "orders",
+                "UPDATE",
+                "GRANT_WITH_GRANT_OPTION",
+                "OBJECT_OR_COLUMN",
+            ]),
+            strs(&["app_reader", "", "", "CONNECT", "GRANT", "DATABASE"]),
+            strs(&[
+                "app_reader",
+                "sales",
+                "secrets",
+                "SELECT",
+                "DENY",
+                "OBJECT_OR_COLUMN",
+            ]),
+        ];
+        let map = parse_mssql_grants(&grant_headers(), &rows);
+        let key = (
+            "app_reader".to_string(),
+            "sales".to_string(),
+            "orders".to_string(),
+        );
+        let (privs, grant_option) = map.get(&key).expect("sales.orders");
+        assert!(privs.contains("SELECT") && privs.contains("UPDATE"));
+        assert!(*grant_option);
+        assert_eq!(map.len(), 1, "database-level and DENY rows are skipped");
+    }
+
+    #[test]
+    fn mssql_grants_skip_system_principals() {
+        let rows = vec![
+            strs(&["public", "dbo", "t", "SELECT", "GRANT", "OBJECT_OR_COLUMN"]),
+            strs(&["dbo", "dbo", "t", "SELECT", "GRANT", "OBJECT_OR_COLUMN"]),
+            strs(&[
+                "##MS_PolicyEventProcessingLogin##",
+                "dbo",
+                "t",
+                "SELECT",
+                "GRANT",
+                "OBJECT_OR_COLUMN",
+            ]),
+        ];
+        assert!(parse_mssql_grants(&grant_headers(), &rows).is_empty());
+    }
 
     #[test]
     fn test_generate_create_user_sql_postgres() {
