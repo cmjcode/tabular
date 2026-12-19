@@ -6,6 +6,7 @@
 //! thread latar. UI ada di `window_egui::git_*`.
 
 pub mod askpass;
+pub mod blame;
 pub mod branch;
 pub mod cli;
 pub mod conflict;
