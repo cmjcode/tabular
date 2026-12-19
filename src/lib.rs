@@ -150,6 +150,7 @@ pub mod os_notify;
 pub mod outside_mcp;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod outside_mcp_client;
+pub mod pdf_writer;
 pub mod persist_notice;
 #[cfg(target_os = "ios")]
 pub mod platform_ios;
