@@ -837,10 +837,15 @@ impl HeadlessSession {
                 changed_code_only: false,
                 // MCP tidak bisa meminta persetujuan user: tidak ada pencarian OSV.
                 osv: crate::security_audit::osv::OsvChoice::Off,
+                // Riwayat git dibaca lokal dan read-only; aman untuk MCP.
+                scan_history: true,
             };
             let db_facts = move |_: &Project, _: Option<&str>| Ok(db.clone());
             let requests =
                 |p: &Project| crate::security_audit::api::project_requests(p, &workspaces);
+            let history_scan = |t: &code::RepoTarget, hits: &[code::CodeHit], c: &AtomicBool| {
+                crate::security_audit::history::scan_history(&t.root, hits, c)
+            };
             let deps = AuditDeps {
                 db_facts: &db_facts,
                 requests: &requests,
@@ -850,6 +855,7 @@ impl HeadlessSession {
                 ai_code: None,
                 changed_since: &|_, _, _| None,
                 osv: None,
+                history: Some(&history_scan),
             };
             let run = run_audit(&req, &deps, &mut |_| {}, &AtomicBool::new(false));
             store::save_run_in(&dir, &run).map(|()| run)

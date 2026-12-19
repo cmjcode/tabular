@@ -42,6 +42,8 @@ pub struct AuditRequest {
     pub changed_code_only: bool,
     /// Sumber kerentanan dependensi (OSV). MCP selalu `Off`.
     pub osv: super::osv::OsvChoice,
+    /// Pindai riwayat git untuk rahasia yang sudah dihapus (CODE-SEC-003).
+    pub scan_history: bool,
 }
 
 pub struct AuditDeps<'a> {
@@ -60,6 +62,49 @@ pub struct AuditDeps<'a> {
     pub changed_since: ChangedFn<'a>,
     /// Sumber OSV; None = pencarian kerentanan dependensi mati.
     pub osv: Option<&'a dyn super::osv::OsvSource>,
+    /// Pemindai riwayat git; None = tidak tersedia (dicatat sebagai lewatan).
+    pub history: Option<HistoryFn<'a>>,
+}
+
+/// (repository, hit HEAD, batal) -> hit riwayat git dan lewatan.
+pub type HistoryFn<'a> = &'a dyn Fn(
+    &RepoTarget,
+    &[CodeHit],
+    &AtomicBool,
+) -> (Vec<super::history::HistoryHit>, Vec<Skipped>);
+
+/// Tahap riwayat git untuk satu repository (CODE-SEC-003).
+fn history_stage(
+    target: &RepoTarget,
+    facts: &CodeFacts,
+    hits: &[CodeHit],
+    history: Option<HistoryFn<'_>>,
+    run: &mut AuditRun,
+    cancel: &AtomicBool,
+) {
+    let skip = |reason: &str| Skipped {
+        check: "CODE-SEC-003".into(),
+        target: facts.repo.clone(),
+        reason: reason.into(),
+    };
+    if facts.tracked.is_none() {
+        run.skipped.push(skip("not a git repository"));
+        return;
+    }
+    let Some(scan) = history else {
+        run.skipped
+            .push(skip("the git history scan is not available here"));
+        return;
+    };
+    let (found, skipped) = scan(target, hits, cancel);
+    let (findings, more) = super::code::check_history(&facts.repo, &found);
+    run.findings.extend(findings);
+    run.skipped.extend(more);
+    // Lewatan dari pemindai memakai path folder; tampilkan nama repository.
+    run.skipped.extend(skipped.into_iter().map(|mut s| {
+        s.target = facts.repo.clone();
+        s
+    }));
 }
 
 /// Alasan "Not checked" bila pencarian OSV mati.
@@ -294,6 +339,9 @@ pub fn run_audit(
                 run.findings.extend(found);
                 run.skipped.extend(skipped);
                 dependency_stage(&facts, deps.osv, &mut run, cancel);
+                if req.scan_history {
+                    history_stage(target, &facts, &hits, deps.history, &mut run, cancel);
+                }
             }
             repos.push((facts, hits));
         }
@@ -538,6 +586,9 @@ pub fn run_and_save(
         super::api::project_requests(project, &crate::http_collection::load_workspaces())
     };
     let osv = super::osv::source_for(&req.osv);
+    let history_scan = |t: &RepoTarget, hits: &[CodeHit], c: &AtomicBool| {
+        super::history::scan_history(&t.root, hits, c)
+    };
     let deps = AuditDeps {
         db_facts: &db_facts,
         requests: &requests,
@@ -547,6 +598,7 @@ pub fn run_and_save(
         ai_code,
         changed_since: &crate::repo_scan::changed_files,
         osv: osv.as_deref(),
+        history: Some(&history_scan),
     };
     let run = run_audit(
         req,
@@ -687,6 +739,7 @@ mod tests {
             ai_code,
             changed_since: &|_, _, _| None,
             osv: None,
+            history: None,
         };
         let stages = RefCell::new(Vec::new());
         let run = run_audit(
@@ -803,6 +856,7 @@ mod tests {
             ai_code: Some(("Agent", ai)),
             changed_since: changed,
             osv: None,
+            history: None,
         };
         run_audit(req, &deps, &mut |_| {}, &AtomicBool::new(false))
     }
@@ -918,6 +972,7 @@ mod tests {
             ai_code: Some(("Agent", &ai_code)),
             changed_since: &|_, _, _| None,
             osv: None,
+            history: None,
         };
         let events = RefCell::new(Vec::new());
         run_audit(
@@ -1352,6 +1407,7 @@ mod tests {
             ai_code: None,
             changed_since: &|_, _, _| None,
             osv: None,
+            history: None,
         };
         let cancel = AtomicBool::new(false);
         let run = run_audit(

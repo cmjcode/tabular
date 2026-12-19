@@ -149,6 +149,140 @@ pub fn split_chunks(buf: &mut String, incoming: &str) -> Vec<String> {
     out
 }
 
+/// Jalankan git dan baca stdout per baris tanpa menampung semuanya. `on_line`
+/// mengembalikan `false` untuk berhenti. Hasil: `Ok(true)` bila dihentikan
+/// oleh `max_bytes`/`on_line`, `Ok(false)` bila git selesai sendiri.
+pub fn run_lines(
+    cwd: &Path,
+    args: &[&str],
+    cancel: &AtomicBool,
+    timeout: Duration,
+    max_bytes: u64,
+    on_line: &mut dyn FnMut(&str) -> bool,
+) -> Result<bool, GitError> {
+    let action = args
+        .iter()
+        .find(|a| !a.starts_with('-'))
+        .copied()
+        .unwrap_or("command")
+        .to_string();
+    let git = harness::resolve_binary("git").ok_or(GitError::GitMissing)?;
+    let mut child = Command::new(git)
+        .args(args)
+        .current_dir(cwd)
+        .env("PATH", harness::augmented_path())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                GitError::GitMissing
+            } else {
+                GitError::Command {
+                    action: action.clone(),
+                    detail: format!("cannot start git: {e}"),
+                }
+            }
+        })?;
+    let stop = |child: &mut std::process::Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    // Pembaca stdout mengirim baris lewat kanal berbatas: memori tetap kecil
+    // dan thread utama tetap bisa memeriksa pembatalan dan batas waktu.
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(256);
+    let reader = child.stdout.take().map(|out| {
+        std::thread::spawn(move || {
+            let mut out = std::io::BufReader::new(out);
+            loop {
+                let mut line = Vec::new();
+                match std::io::BufRead::read_until(&mut out, b'\n', &mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if tx.send(line).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+    });
+    let stderr_reader = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut err, &mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    });
+    let start = Instant::now();
+    let mut read: u64 = 0;
+    let mut stopped = false;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            stop(&mut child);
+            return Err(GitError::Cancelled);
+        }
+        if start.elapsed() > timeout {
+            stop(&mut child);
+            return Err(GitError::Command {
+                action,
+                detail: format!("timed out after {}s", timeout.as_secs()),
+            });
+        }
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(bytes) => {
+                read += bytes.len() as u64;
+                if read > max_bytes {
+                    stopped = true;
+                    break;
+                }
+                let text = String::from_utf8_lossy(&bytes);
+                let line = text.trim_end_matches(['\n', '\r']);
+                if !on_line(line) {
+                    stopped = true;
+                    break;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    if stopped {
+        // Kanal ditutup dulu supaya pembaca berhenti, lalu git dimatikan.
+        drop(rx);
+        stop(&mut child);
+        if let Some(h) = reader {
+            let _ = h.join();
+        }
+        return Ok(true);
+    }
+    if let Some(h) = reader {
+        let _ = h.join();
+    }
+    let status = child.wait().map_err(|e| GitError::Command {
+        action: action.clone(),
+        detail: format!("wait failed: {e}"),
+    })?;
+    let stderr = stderr_reader
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
+        let detail = clean_stderr(&stderr);
+        if is_auth_failure(&stderr) {
+            return Err(GitError::Auth { action, detail });
+        }
+        if stderr.contains("not a git repository") {
+            return Err(GitError::NotARepo(cwd.display().to_string()));
+        }
+        return Err(GitError::Command { action, detail });
+    }
+    Ok(false)
+}
+
 /// Jalankan git dengan stdin, env tambahan dan exit code sukses pilihan.
 /// Stdin ditulis dari thread sendiri lalu ditutup, supaya patch besar tidak
 /// macet melawan pipe stdout yang penuh.
@@ -483,6 +617,65 @@ pub fn is_auth_failure(stderr: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_lines_stops_at_max_bytes() {
+        if harness::resolve_binary("git").is_none() {
+            eprintln!("git not installed; skipping");
+            return;
+        }
+        let dir = std::env::temp_dir();
+        let mut seen = Vec::new();
+        let stopped = run_lines(
+            &dir,
+            &["--version"],
+            &NEVER,
+            Duration::from_secs(30),
+            1 << 20,
+            &mut |l| {
+                seen.push(l.to_string());
+                true
+            },
+        )
+        .unwrap();
+        assert!(!stopped);
+        assert!(
+            seen.iter().any(|l| l.starts_with("git version")),
+            "{seen:?}"
+        );
+
+        let mut bytes = 0usize;
+        let stopped = run_lines(
+            &dir,
+            &["help", "-a"],
+            &NEVER,
+            Duration::from_secs(30),
+            200,
+            &mut |l| {
+                bytes += l.len() + 1;
+                true
+            },
+        )
+        .unwrap();
+        assert!(stopped);
+        assert!(bytes <= 200, "{bytes}");
+
+        let mut count = 0;
+        let stopped = run_lines(
+            &dir,
+            &["help", "-a"],
+            &NEVER,
+            Duration::from_secs(30),
+            1 << 20,
+            &mut |_| {
+                count += 1;
+                count < 2
+            },
+        )
+        .unwrap();
+        assert!(stopped);
+        assert_eq!(count, 2);
+    }
 
     #[test]
     fn auth_markers_detected() {

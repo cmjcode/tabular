@@ -245,7 +245,7 @@ fn random_token(tok: &str) -> bool {
 /// entropi ≥ 4.5, bukan hex murni, bukan UUID, bukan path/URL, dan baris
 /// tidak cocok cek rahasia lain. Kunci = nama variabel di kiri `=`/`:` atau
 /// "string_literal".
-fn entropy_secret(line: &str) -> Option<String> {
+pub(crate) fn entropy_secret(line: &str) -> Option<String> {
     let lower = line.to_ascii_lowercase();
     if ["integrity", "sha256-", "sha512-", "data:image/"]
         .iter()
@@ -278,7 +278,7 @@ fn entropy_secret(line: &str) -> Option<String> {
 }
 
 /// File yang dilewati CODE-SEC-004: lockfile, bundel minified, source map, SVG, tes.
-fn skip_entropy(rel: &str) -> bool {
+pub(crate) fn skip_entropy(rel: &str) -> bool {
     let name = file_name(rel).to_ascii_lowercase();
     super::deps::is_lockfile(rel)
         || name.ends_with(".min.js")
@@ -488,7 +488,7 @@ fn line_key(redacted: &str) -> String {
 }
 
 /// Kunci CODE-SEC-001 di satu baris: nama variabel atau jenis token.
-fn secret_key(line: &str) -> Option<String> {
+pub(crate) fn secret_key(line: &str) -> Option<String> {
     for c in SECRET_ASSIGN.captures_iter(line) {
         let value = c.get(2).map(|m| m.as_str()).unwrap_or("");
         if !is_placeholder(value) {
@@ -721,6 +721,13 @@ pub const CODE_CHECKS: &[CheckInfo] = &[
         "Remove the file from git (git rm --cached <file>), add it to .gitignore, and rotate every credential it held; it stays in the history until rewritten.",
     ),
     c(
+        "CODE-SEC-003",
+        "Secret in the git history",
+        Category::Secrets,
+        "CWE-798; CWE-540",
+        "Rotate the credential now; removing it from the current files does not remove it from the history. Rewrite the history (git filter-repo) only after rotating.",
+    ),
+    c(
         "CODE-SEC-004",
         "High-entropy string that looks like a secret",
         Category::Secrets,
@@ -915,6 +922,54 @@ fn vuln_line(v: &super::osv::Vuln) -> String {
 
 /// CODE-DEP-001: satu temuan per paket rentan, severity = kerentanan
 /// tertinggi. Paket yang tidak bisa dicek masuk "Not checked".
+/// Temuan CODE-SEC-003 dari hit riwayat git; High, Info di path tes.
+pub fn check_history(
+    repo: &str,
+    hits: &[super::history::HistoryHit],
+) -> (Vec<Finding>, Vec<Skipped>) {
+    let i = info("CODE-SEC-003");
+    let mut out = Vec::new();
+    let mut skipped = Vec::new();
+    for h in hits.iter().take(MAX_HITS_PER_CHECK) {
+        let mut evidence = format!(
+            "commit {}: literal secret in `{}`: {}",
+            h.commit, h.key, h.excerpt
+        );
+        if h.in_tests {
+            evidence.push_str(" (test or example code)");
+        }
+        out.push(Finding {
+            check: i.id.to_string(),
+            fingerprint: code_fingerprint(i.id, repo, &h.file, &h.key, 0),
+            scope: Scope::Code,
+            category: i.category,
+            severity: if h.in_tests {
+                Severity::Info
+            } else {
+                Severity::High
+            },
+            title: i.title.to_string(),
+            target: format!("{repo} / {} # {}", h.file, h.commit),
+            evidence,
+            advice: i.advice.to_string(),
+            reference: i.reference.to_string(),
+            source: FindingSource::Rule,
+            ai: None,
+        });
+    }
+    if hits.len() > MAX_HITS_PER_CHECK {
+        skipped.push(Skipped {
+            check: i.id.to_string(),
+            target: repo.to_string(),
+            reason: format!(
+                "{} more matches are not listed",
+                hits.len() - MAX_HITS_PER_CHECK
+            ),
+        });
+    }
+    (out, skipped)
+}
+
 pub fn check_dependencies(
     repo: &str,
     pkgs: &[super::deps::Package],
@@ -1419,7 +1474,7 @@ mod tests {
         for c in CODE_CHECKS {
             assert!(seen.insert(c.id), "duplicate {}", c.id);
         }
-        assert_eq!(CODE_CHECKS.len(), 13);
+        assert_eq!(CODE_CHECKS.len(), 14);
         let text = "password = \"s3cret-Pa55w0rd\"\nq = \"SELECT * FROM t WHERE a = \" + b\nrequests.get(u, verify=False)\n";
         let mut f = facts("r");
         f.tracked = Some(vec![".env".into(), "package.json".into()]);

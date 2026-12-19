@@ -181,6 +181,7 @@ pub fn run(rest: &[String]) -> Result<(), String> {
         previous: None,
         changed_code_only: false,
         osv: args.osv.clone(),
+        scan_history: true,
     };
     let cancel = AtomicBool::new(false);
     let run = run_and_save(

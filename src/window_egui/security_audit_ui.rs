@@ -1560,6 +1560,7 @@ fn persist_setup(t: &mut Tabular, st: &mut State, project: &crate::project::Proj
         code: st.code,
         changed_code_only: st.changed_only,
         osv_online: false,
+        scan_history: true,
     };
     if st.data.settings.setup.as_ref() == Some(&setup) {
         return;
@@ -1709,6 +1710,7 @@ fn start_run(t: &mut Tabular, st: &mut State, project: &crate::project::Project,
         previous: st.data.latest.clone(),
         changed_code_only: st.changed_only,
         osv: crate::security_audit::osv::OsvChoice::Off,
+        scan_history: true,
     };
     st.plan = plan_steps(
         req.scopes.contains(&Scope::Database),

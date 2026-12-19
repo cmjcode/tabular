@@ -431,6 +431,9 @@ pub struct AuditSetup {
     /// Tanyakan kerentanan dependensi ke OSV.dev (opt-in; hanya nama dan versi paket).
     #[serde(default)]
     pub osv_online: bool,
+    /// Pindai riwayat git untuk rahasia yang sudah dihapus (CODE-SEC-003).
+    #[serde(default = "yes")]
+    pub scan_history: bool,
 }
 
 impl Default for AuditSetup {
@@ -442,6 +445,7 @@ impl Default for AuditSetup {
             code: true,
             changed_code_only: true,
             osv_online: false,
+            scan_history: true,
         }
     }
 }

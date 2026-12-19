@@ -10,6 +10,7 @@ pub mod code_ai;
 pub mod db_checks;
 pub mod db_facts;
 pub mod deps;
+pub mod history;
 pub mod model;
 pub mod osv;
 pub mod pdf;
