@@ -20,9 +20,23 @@ use crate::window_egui::Tabular;
 
 #[derive(Debug)]
 pub enum SessionCommand {
-    Execute { job_id: u64, sql: String },
-    Commit { job_id: u64 },
-    Rollback { job_id: u64 },
+    Execute {
+        job_id: u64,
+        sql: String,
+    },
+    /// Simpan grid di dalam transaksi sesi yang terbuka: dibungkus savepoint,
+    /// gagal/jumlah baris tidak cocok → kembali ke savepoint. Tidak pernah
+    /// commit; satu `QueryResultMessage` dengan total baris terdampak.
+    ExecuteBatch {
+        job_id: u64,
+        statements: Vec<super::atomic::TransactionalStatement>,
+    },
+    Commit {
+        job_id: u64,
+    },
+    Rollback {
+        job_id: u64,
+    },
     Close,
 }
 
@@ -371,6 +385,155 @@ async fn run_session(
                 message.server_messages = server_messages;
                 send(message);
             }
+            SessionCommand::ExecuteBatch { job_id, statements } => {
+                let started = Instant::now();
+                let label = statements
+                    .iter()
+                    .map(|s| s.sql.as_str())
+                    .collect::<Vec<_>>()
+                    .join(";\n");
+                if conn.is_none() {
+                    match acquire(&pool, &connection_type, database_name.as_deref()).await {
+                        Ok((c, pid)) => {
+                            conn = Some(c);
+                            set_pid(pid);
+                        }
+                        Err(e) => {
+                            send(session_message(
+                                job_id,
+                                tab_id,
+                                connection_id,
+                                &label,
+                                Err(format!("Cannot open session connection: {}", e)),
+                                started,
+                            ));
+                            continue;
+                        }
+                    }
+                }
+                let c = conn.as_mut().expect("session connection acquired");
+                if tx_aborted {
+                    send(session_message(
+                        job_id,
+                        tab_id,
+                        connection_id,
+                        &label,
+                        Err("Grid changes were not saved: the transaction is aborted by an earlier error. Roll back first.".to_string()),
+                        started,
+                    ));
+                    continue;
+                }
+                if !tx_open {
+                    let begin = match connection_type {
+                        models::enums::DatabaseType::MySQL => "START TRANSACTION",
+                        models::enums::DatabaseType::MsSQL => "BEGIN TRANSACTION",
+                        _ => "BEGIN",
+                    };
+                    if let Err(e) = run_simple(c, begin).await {
+                        send(session_message(
+                            job_id,
+                            tab_id,
+                            connection_id,
+                            &label,
+                            Err(format!("BEGIN failed: {}", e)),
+                            started,
+                        ));
+                        continue;
+                    }
+                    tx_open = true;
+                }
+                let (create, rollback_to, release) =
+                    savepoint_sql(&connection_type, &format!("tabular_grid_{job_id}"));
+                if let Err(e) = run_simple(c, &create).await {
+                    if matches!(connection_type, models::enums::DatabaseType::PostgreSQL) {
+                        tx_aborted = true;
+                    }
+                    send(session_message(
+                        job_id,
+                        tab_id,
+                        connection_id,
+                        &label,
+                        Err(format!(
+                            "Grid changes were not saved: SAVEPOINT failed: {}",
+                            e
+                        )),
+                        started,
+                    ));
+                    continue;
+                }
+
+                let interrupt = match c {
+                    SessionConn::Sqlite(sqlite) => {
+                        SqliteInterruptHandle::for_connection(sqlite).await
+                    }
+                    _ => None,
+                };
+                let statement_guard = SqliteStatementGuard::new(interrupt);
+                let batch = run_batch(c, &statements);
+                let timed = match limits.timeout {
+                    Some(limit) => tokio::time::timeout(limit, batch).await.map_err(|_| limit),
+                    None => Ok(batch.await),
+                };
+                let outcome = match timed {
+                    Ok(Ok(total)) => {
+                        statement_guard.finish();
+                        if let Some(release) = release
+                            && let Err(e) = run_simple(c, &release).await
+                        {
+                            // Savepoint yang tidak dilepas ikut selesai saat
+                            // COMMIT/ROLLBACK; perubahan tetap di transaksi.
+                            warn!("session: RELEASE SAVEPOINT failed: {}", e);
+                        }
+                        Ok((Vec::new(), Vec::new(), Some(total), false))
+                    }
+                    Ok(Err(failure)) => {
+                        statement_guard.finish();
+                        match run_simple(c, &rollback_to).await {
+                            Ok(()) => {
+                                // PostgreSQL: kembali ke savepoint memulihkan
+                                // transaksi dari status aborted.
+                                tx_aborted = false;
+                                if let Some(release) = release {
+                                    let _ = run_simple(c, &release).await;
+                                }
+                                Err(format!(
+                                    "{failure}. No grid changes were written; the open transaction is unchanged."
+                                ))
+                            }
+                            Err(e) => {
+                                if matches!(
+                                    connection_type,
+                                    models::enums::DatabaseType::PostgreSQL
+                                ) {
+                                    tx_aborted = true;
+                                }
+                                Err(format!(
+                                    "{failure}. Undoing the grid changes failed ({e}); roll back the transaction."
+                                ))
+                            }
+                        }
+                    }
+                    Err(limit) => {
+                        drop(statement_guard);
+                        discard_session_connection(conn.take());
+                        set_pid(None);
+                        tx_open = false;
+                        tx_aborted = false;
+                        Err(format!(
+                            "Saving grid changes timed out after {}s. The session connection was closed and its open transaction was rolled back.",
+                            limit.as_secs()
+                        ))
+                    }
+                };
+                send(session_message(
+                    job_id,
+                    tab_id,
+                    connection_id,
+                    &label,
+                    outcome,
+                    started,
+                ));
+            }
             SessionCommand::Commit { job_id } => {
                 let started = Instant::now();
                 tx_aborted = false;
@@ -685,6 +848,76 @@ async fn run_query(
     }
 }
 
+/// SQL savepoint per dialek: `(buat, kembali ke, lepas)`. MsSQL tidak punya
+/// RELEASE.
+fn savepoint_sql(db: &models::enums::DatabaseType, name: &str) -> (String, String, Option<String>) {
+    match db {
+        models::enums::DatabaseType::MsSQL => (
+            format!("SAVE TRANSACTION {name}"),
+            format!("ROLLBACK TRANSACTION {name}"),
+            None,
+        ),
+        _ => (
+            format!("SAVEPOINT {name}"),
+            format!("ROLLBACK TO SAVEPOINT {name}"),
+            Some(format!("RELEASE SAVEPOINT {name}")),
+        ),
+    }
+}
+
+/// Jalankan statement grid berurutan dan periksa jumlah baris terdampak.
+/// `Ok(total)` bila semua cocok; `Err` menyebut statement yang gagal.
+async fn run_batch(
+    conn: &mut SessionConn,
+    statements: &[super::atomic::TransactionalStatement],
+) -> Result<u64, String> {
+    let mut total = 0u64;
+    for (i, statement) in statements.iter().enumerate() {
+        let preview: String = statement.sql.trim().chars().take(80).collect();
+        let affected = run_write(conn, &statement.sql)
+            .await
+            .map_err(|e| format!("Statement {} failed: {e} ({preview})", i + 1))?;
+        if let Some(expected) = statement.expected_rows
+            && affected != expected
+        {
+            return Err(format!(
+                "Statement {} affected {affected} rows instead of {expected} ({preview})",
+                i + 1
+            ));
+        }
+        total += affected;
+    }
+    Ok(total)
+}
+
+/// Jalankan satu statement pengubah data dan kembalikan jumlah baris terdampak.
+async fn run_write(conn: &mut SessionConn, sql: &str) -> Result<u64, String> {
+    match conn {
+        SessionConn::MySql(c) => {
+            run_mysql_statement(c, sql, false, 0, &StopFlag::default(), &mut |_| {})
+                .await
+                .map(|(_, _, _, affected)| affected.unwrap_or(0))
+                .map_err(|e| e.to_string())
+        }
+        SessionConn::Postgres(c) => sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut **c)
+            .await
+            .map(|r| r.rows_affected())
+            .map_err(|e| e.to_string()),
+        SessionConn::Sqlite(c) => sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut **c)
+            .await
+            .map(|r| r.rows_affected())
+            .map_err(|e| e.to_string()),
+        SessionConn::MsSQL(c) => c
+            .client_mut()
+            .ok_or_else(|| "MsSQL pooled connection unavailable".to_string())?
+            .execute(sql, &[])
+            .await
+            .map_err(|e| e.to_string()),
+    }
+}
+
 fn session_message(
     job_id: u64,
     tab_id: Option<usize>,
@@ -740,5 +973,169 @@ fn session_message(
             timing: None,
             server_messages: Vec::new(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection::atomic::TransactionalStatement;
+    use crate::models::enums::{DatabasePool, DatabaseType};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// Sesi SQLite di file sementara (tabel `t` berisi satu baris `x`) dan
+    /// saluran perintah/hasilnya.
+    struct Fixture {
+        commands: tokio::sync::mpsc::UnboundedSender<SessionCommand>,
+        results: std::sync::mpsc::Receiver<QueryResultMessage>,
+        path: std::path::PathBuf,
+        next_job: u64,
+    }
+
+    impl Fixture {
+        async fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "tabular_session_{tag}_{}_{}.db",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos())
+                    .unwrap_or_default()
+            ));
+            let url = format!("sqlite://{}?mode=rwc", path.display());
+            let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                .max_connections(2)
+                .connect(&url)
+                .await
+                .expect("sqlite file");
+            for stmt in [
+                "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)",
+                "INSERT INTO t VALUES (1, 'x')",
+            ] {
+                sqlx::query(stmt).execute(&pool).await.expect("seed");
+            }
+            let (commands, rx) = tokio::sync::mpsc::unbounded_channel();
+            let (result_tx, results) = std::sync::mpsc::channel();
+            tokio::spawn(run_session(
+                DatabasePool::SQLite(Arc::new(pool)),
+                DatabaseType::SQLite,
+                None,
+                1,
+                None,
+                SessionLimits {
+                    max_rows: 100,
+                    timeout: None,
+                },
+                rx,
+                result_tx,
+                None,
+                Default::default(),
+                Default::default(),
+            ));
+            Self {
+                commands,
+                results,
+                path,
+                next_job: 1,
+            }
+        }
+
+        fn send(&mut self, make: impl FnOnce(u64) -> SessionCommand) -> QueryResultMessage {
+            let job_id = self.next_job;
+            self.next_job += 1;
+            self.commands.send(make(job_id)).expect("session alive");
+            let msg =
+                tokio::task::block_in_place(|| self.results.recv_timeout(Duration::from_secs(10)))
+                    .expect("session result");
+            assert_eq!(msg.job_id, job_id);
+            msg
+        }
+
+        fn exec(&mut self, sql: &str) -> QueryResultMessage {
+            let sql = sql.to_string();
+            self.send(move |job_id| SessionCommand::Execute { job_id, sql })
+        }
+
+        fn batch(&mut self, statements: Vec<TransactionalStatement>) -> QueryResultMessage {
+            self.send(move |job_id| SessionCommand::ExecuteBatch { job_id, statements })
+        }
+
+        fn names(&mut self) -> Vec<String> {
+            let msg = self.exec("SELECT name FROM t ORDER BY id");
+            assert!(msg.success, "{:?}", msg.error);
+            msg.rows.into_iter().map(|r| r[0].clone()).collect()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = self.commands.send(SessionCommand::Close);
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    fn st(sql: &str, expected: u64) -> TransactionalStatement {
+        TransactionalStatement {
+            sql: sql.to_string(),
+            expected_rows: Some(expected),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn grid_batch_runs_inside_open_transaction() {
+        let mut f = Fixture::new("open").await;
+        assert!(f.exec("INSERT INTO t VALUES (2, 'a')").success);
+        let msg = f.batch(vec![st("UPDATE t SET name = 'b' WHERE id = 1", 1)]);
+        assert!(msg.success, "{:?}", msg.error);
+        assert_eq!(msg.affected_rows, Some(1));
+        assert_eq!(f.names(), vec!["b".to_string(), "a".to_string()]);
+        let rollback = f.send(|job_id| SessionCommand::Rollback { job_id });
+        assert!(rollback.success, "{:?}", rollback.error);
+        // Batch tidak meng-commit: ROLLBACK membatalkan keduanya.
+        assert_eq!(f.names(), vec!["x".to_string()]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn grid_batch_failure_rolls_back_to_savepoint() {
+        let mut f = Fixture::new("fail").await;
+        assert!(f.exec("INSERT INTO t VALUES (2, 'a')").success);
+        let msg = f.batch(vec![
+            st("UPDATE t SET name = 'u' WHERE id = 1", 1),
+            st("UPDATE t SET name = 'v' WHERE id = 99", 1),
+        ]);
+        assert!(!msg.success);
+        let error = msg.error.unwrap_or_default();
+        assert!(error.contains("Statement 2"), "{error}");
+        let commit = f.send(|job_id| SessionCommand::Commit { job_id });
+        assert!(commit.success, "{:?}", commit.error);
+        // Insert sebelum batch tetap ada; update pertama batch dibatalkan.
+        assert_eq!(f.names(), vec!["x".to_string(), "a".to_string()]);
+    }
+
+    #[test]
+    fn savepoint_sql_per_dialect() {
+        for db in [
+            DatabaseType::PostgreSQL,
+            DatabaseType::MySQL,
+            DatabaseType::SQLite,
+        ] {
+            assert_eq!(
+                savepoint_sql(&db, "sp"),
+                (
+                    "SAVEPOINT sp".to_string(),
+                    "ROLLBACK TO SAVEPOINT sp".to_string(),
+                    Some("RELEASE SAVEPOINT sp".to_string())
+                )
+            );
+        }
+        assert_eq!(
+            savepoint_sql(&DatabaseType::MsSQL, "sp"),
+            (
+                "SAVE TRANSACTION sp".to_string(),
+                "ROLLBACK TRANSACTION sp".to_string(),
+                None
+            )
+        );
     }
 }
