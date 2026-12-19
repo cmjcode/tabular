@@ -576,50 +576,63 @@ pub fn render_panel(t: &mut Tabular, root_ui: &mut egui::Ui) {
 fn header(t: &Tabular, ui: &mut egui::Ui, ids: &[u64], actions: &mut Vec<PanelAction>) {
     // Tombol dulu (kanan), lalu tab di sisa ruang dengan gulir horizontal,
     // supaya judul panjang tidak pernah mendorong tombol keluar panel.
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = tokens::SPACE_XS;
-        if style::ai_icon_button(ui, icons::ICON_CLOSE.codepoint, "Hide panel").clicked() {
-            actions.push(PanelAction::Hide);
-        }
-        if let Some(active) = t.terminal.active
-            && style::ai_icon_button(ui, icons::ICON_DELETE.codepoint, "Kill terminal").clicked()
-        {
-            actions.push(PanelAction::Kill(active));
-        }
-        if style::ai_icon_button(ui, icons::ICON_ADD.codepoint, "New terminal").clicked() {
-            actions.push(PanelAction::New);
-        }
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            egui::ScrollArea::horizontal()
-                .id_salt("terminal_tabs")
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for id in ids {
-                            let Some(tab) = t.terminal.tabs.iter().find(|tab| tab.id == *id) else {
-                                continue;
-                            };
-                            let program_title =
-                                tab.session.as_ref().map(|s| s.title()).unwrap_or_default();
-                            let title = if program_title.trim().is_empty() {
-                                tab.title.as_str()
-                            } else {
-                                program_title.as_str()
-                            };
-                            let text = egui::RichText::new(format!(
-                                "{} {}",
-                                icons::ICON_TERMINAL.codepoint,
-                                elide_title(title, TAB_TITLE_CHARS)
-                            ))
-                            .size(tokens::TEXT_SMALL);
-                            let resp = ui.selectable_label(t.terminal.active == Some(*id), text);
-                            if resp.clicked() {
-                                actions.push(PanelAction::Select(*id));
-                            }
-                        }
-                    });
+    // Tinggi baris dibatasi: layout kanan-ke-kiri tanpa batas memakai seluruh
+    // tinggi panel dan area terminal tidak mendapat ruang.
+    let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    {
+        ui.allocate_ui_with_layout(
+            row,
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = tokens::SPACE_XS;
+                if style::ai_icon_button(ui, icons::ICON_CLOSE.codepoint, "Hide panel").clicked() {
+                    actions.push(PanelAction::Hide);
+                }
+                if let Some(active) = t.terminal.active
+                    && style::ai_icon_button(ui, icons::ICON_DELETE.codepoint, "Kill terminal")
+                        .clicked()
+                {
+                    actions.push(PanelAction::Kill(active));
+                }
+                if style::ai_icon_button(ui, icons::ICON_ADD.codepoint, "New terminal").clicked() {
+                    actions.push(PanelAction::New);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("terminal_tabs")
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for id in ids {
+                                    let Some(tab) =
+                                        t.terminal.tabs.iter().find(|tab| tab.id == *id)
+                                    else {
+                                        continue;
+                                    };
+                                    let program_title =
+                                        tab.session.as_ref().map(|s| s.title()).unwrap_or_default();
+                                    let title = if program_title.trim().is_empty() {
+                                        tab.title.as_str()
+                                    } else {
+                                        program_title.as_str()
+                                    };
+                                    let text = egui::RichText::new(format!(
+                                        "{} {}",
+                                        icons::ICON_TERMINAL.codepoint,
+                                        elide_title(title, TAB_TITLE_CHARS)
+                                    ))
+                                    .size(tokens::TEXT_SMALL);
+                                    let resp =
+                                        ui.selectable_label(t.terminal.active == Some(*id), text);
+                                    if resp.clicked() {
+                                        actions.push(PanelAction::Select(*id));
+                                    }
+                                }
+                            });
+                        });
                 });
-        });
-    });
+            },
+        );
+    }
 }
 
 /// Input dan status fokus yang diteruskan `render_panel` ke `body`.
