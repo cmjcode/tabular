@@ -637,11 +637,13 @@ tabular test run --file tests/api/orders.suite.json --env-file .env.ci --junit j
 |---|---|
 | `--file <path>` | Run a suite file instead of a saved suite. |
 | `--env-file <path>` | `NAME=value` lines (dotenv syntax). Repeatable; a later file wins. |
-| `--var NAME=VALUE` | One variable; wins over env files. Repeatable. |
+| `--var-from-env NAME` | Variable `NAME`, read from the environment variable `NAME` of the `tabular` process. Repeatable. Use this or an env file for secrets. |
+| `--var NAME=VALUE` | One variable; wins over env files. Repeatable. The value is visible in the process list and shell history, so do not use it for secrets. |
 | `--with-saved-connections` | Let database steps use this machine's saved Tabular connections. |
 | `--group`, `--report`, `--junit` | As for a saved suite. |
 
-Variables are taken in this order, first wins: `--var`, then the env files
+Variables are taken in this order, first wins: `--var` and `--var-from-env`
+(the last one on the command line wins between them), then the env files
 (a later file wins), then the values in the suite file. Env files are read
 strictly: one `NAME=value` per line, `#` comments, an optional `export`
 prefix, single or double quotes, Windows line endings. Nothing is expanded:
@@ -674,8 +676,18 @@ GitHub Actions example:
   run: tabular test run --file tests/api/orders.suite.json --env-file .env.ci --junit junit.xml
 ```
 
-Write `.env.ci` in an earlier step from the repository's secrets, or pass
-them with `--var`.
+Write `.env.ci` in an earlier step from the repository's secrets, or map them
+to environment variables and pass `--var-from-env`:
+
+```yaml
+- name: API tests
+  env:
+    API_TOKEN: ${{ secrets.API_TOKEN }}
+  run: tabular test run --file tests/api/orders.suite.json --var-from-env API_TOKEN --junit junit.xml
+```
+
+Avoid `--var` for secrets: command-line arguments show up in the process
+list and in logs.
 
 ### Contract tests
 
