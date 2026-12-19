@@ -195,6 +195,10 @@ async fn import_job(location: String) -> Result<Imported, String> {
             for ws in &mut result.workspaces {
                 ws.openapi_source = Some(src.clone());
             }
+            // Contoh respons dari spec untuk mock server.
+            if let Ok(doc) = crate::http_import::parse_document(&text) {
+                crate::openapi_examples::fill_examples(&doc, &mut result.workspaces);
+            }
         }
         Ok(Imported { result, format })
     })
@@ -420,11 +424,16 @@ pub(crate) fn start_resync(t: &mut Tabular, workspace_id: String) {
                     source.location
                 ));
             }
-            let fresh = result
+            let mut fresh = result
                 .workspaces
                 .into_iter()
                 .next()
                 .ok_or_else(|| "The spec has no operations".to_string())?;
+            // Request baru dari spec ikut membawa contoh respons; request
+            // lama mempertahankan contoh miliknya (lihat `resync::merge_request`).
+            if let Ok(doc) = crate::http_import::parse_document(&text) {
+                crate::openapi_examples::fill_examples(&doc, std::slice::from_mut(&mut fresh));
+            }
             let plan = resync::plan_resync(&existing, &fresh);
             Ok(Some(PendingResync {
                 workspace_id: existing.id.clone(),
