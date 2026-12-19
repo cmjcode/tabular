@@ -365,7 +365,11 @@ pub async fn fetch_schemas(ep: &Endpoint, tables: &[String]) -> Result<Vec<Table
                     p
                 }
             };
-            let pk: Vec<String> = parent.primary_key().iter().map(|c| c.name.clone()).collect();
+            let pk: Vec<String> = parent
+                .primary_key()
+                .iter()
+                .map(|c| c.name.clone())
+                .collect();
             if pk.len() != out[i].fks[f].columns.len() {
                 return Err(format!(
                     "The foreign key {} on \"{}\" references \"{}\" without naming columns, \
@@ -399,9 +403,27 @@ mod tests {
         let set = ResultSet {
             headers: vec![],
             rows: vec![
-                vec!["fk1".into(), "a".into(), "public".into(), "p".into(), "x".into()],
-                vec!["fk1".into(), "b".into(), "public".into(), "p".into(), "y".into()],
-                vec!["fk2".into(), "c".into(), "audit".into(), "q".into(), "id".into()],
+                vec![
+                    "fk1".into(),
+                    "a".into(),
+                    "public".into(),
+                    "p".into(),
+                    "x".into(),
+                ],
+                vec![
+                    "fk1".into(),
+                    "b".into(),
+                    "public".into(),
+                    "p".into(),
+                    "y".into(),
+                ],
+                vec![
+                    "fk2".into(),
+                    "c".into(),
+                    "audit".into(),
+                    "q".into(),
+                    "id".into(),
+                ],
             ],
         };
         let fks = parse_fks(&set, "public");
@@ -425,7 +447,10 @@ mod tests {
             assert_eq!(check_read(&db, &c), Ok(()), "{db:?} columns");
             assert_eq!(check_read(&db, &f), Ok(()), "{db:?} fks");
         }
-        assert_eq!(check_read(&DatabaseType::SQLite, &sqlite_unique_sql("users")), Ok(()));
+        assert_eq!(
+            check_read(&DatabaseType::SQLite, &sqlite_unique_sql("users")),
+            Ok(())
+        );
     }
 
     #[tokio::test]
@@ -453,11 +478,19 @@ mod tests {
         assert_eq!(email.max_len, None);
         assert!(people.column("joined").expect("joined").has_default);
         assert_eq!(people.fks.len(), 2);
-        let team_fk = people.fks.iter().find(|f| f.ref_table == "teams").expect("team fk");
+        let team_fk = people
+            .fks
+            .iter()
+            .find(|f| f.ref_table == "teams")
+            .expect("team fk");
         assert_eq!(team_fk.columns, vec!["team_id"]);
         assert_eq!(team_fk.ref_columns, vec!["id"]);
         assert!(!people.fk_nullable(team_fk));
-        let mgr = people.fks.iter().find(|f| f.ref_table == "people").expect("self fk");
+        let mgr = people
+            .fks
+            .iter()
+            .find(|f| f.ref_table == "people")
+            .expect("self fk");
         assert!(people.fk_nullable(mgr));
         assert!(schemas[1].column("code").expect("code").unique);
     }

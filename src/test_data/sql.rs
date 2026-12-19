@@ -161,8 +161,18 @@ mod tests {
 
     #[test]
     fn mysql_quotes_and_escapes() {
-        let out = insert_batches(&DatabaseType::MySQL, "shop.users", &cols(), &rows(1), 500, false);
-        assert_eq!(out, vec!["INSERT INTO `shop`.`users` (`id`, `name`) VALUES\n  (0, 'o''neil 0')"]);
+        let out = insert_batches(
+            &DatabaseType::MySQL,
+            "shop.users",
+            &cols(),
+            &rows(1),
+            500,
+            false,
+        );
+        assert_eq!(
+            out,
+            vec!["INSERT INTO `shop`.`users` (`id`, `name`) VALUES\n  (0, 'o''neil 0')"]
+        );
         assert_eq!(
             literal(&DatabaseType::MySQL, &Lit::Text("a\\b".into())),
             "'a\\\\b'"
@@ -180,7 +190,10 @@ mod tests {
         ));
         assert_eq!(literal(&db, &Lit::Bool(false)), "FALSE");
         assert_eq!(literal(&db, &Lit::Bytes(vec![0xab, 1])), "'\\xab01'::bytea");
-        assert_eq!(literal(&db, &Lit::Json("{\"a\": 1}".into())), "'{\"a\": 1}'");
+        assert_eq!(
+            literal(&db, &Lit::Json("{\"a\": 1}".into())),
+            "'{\"a\": 1}'"
+        );
         assert_eq!(
             pg_sync_sequence("public.users", "id"),
             "SELECT setval(pg_get_serial_sequence('\"public\".\"users\"', 'id'), \
@@ -193,7 +206,10 @@ mod tests {
         let db = DatabaseType::MsSQL;
         let out = insert_batches(&db, "dbo.t", &cols(), &rows(2500), 5000, false);
         assert_eq!(out.len(), 3);
-        assert!(out.iter().all(|s| s.matches("),").count() < MSSQL_MAX_VALUES));
+        assert!(
+            out.iter()
+                .all(|s| s.matches("),").count() < MSSQL_MAX_VALUES)
+        );
         assert!(out[0].starts_with("INSERT INTO [dbo].[t] ([id], [name]) VALUES"));
         assert!(out[0].contains("N'o''neil 0'"));
         assert_eq!(
@@ -201,7 +217,10 @@ mod tests {
             "N'2024-05-01T10:00:00'"
         );
         assert_eq!(literal(&db, &Lit::Bytes(vec![0xff])), "0xff");
-        assert_eq!(mssql_identity_insert("dbo.t", true), "SET IDENTITY_INSERT [dbo].[t] ON");
+        assert_eq!(
+            mssql_identity_insert("dbo.t", true),
+            "SET IDENTITY_INSERT [dbo].[t] ON"
+        );
     }
 
     #[test]
@@ -223,6 +242,9 @@ mod tests {
             &[("manager_id".into(), Lit::Int(3))],
             &[("id".into(), Lit::Int(7))],
         );
-        assert_eq!(sql, "UPDATE \"employees\" SET \"manager_id\" = 3 WHERE \"id\" = 7");
+        assert_eq!(
+            sql,
+            "UPDATE \"employees\" SET \"manager_id\" = 3 WHERE \"id\" = 7"
+        );
     }
 }

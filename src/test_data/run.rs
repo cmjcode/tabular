@@ -80,7 +80,12 @@ fn fk_columns(schema: &TableSchema) -> HashSet<String> {
 }
 
 /// Kolom urutan (MAX) dan kunci induk yang perlu dibaca untuk rencana ini.
-pub fn needs(db: &DatabaseType, plan: &GenPlan, schemas: &[TableSchema], opts: &GenOptions) -> Needs {
+pub fn needs(
+    db: &DatabaseType,
+    plan: &GenPlan,
+    schemas: &[TableSchema],
+    opts: &GenOptions,
+) -> Needs {
     let mut out = Needs::default();
     for step in &plan.steps {
         let Some(schema) = schemas.iter().find(|s| same_table(&s.name, &step.table)) else {
@@ -92,7 +97,8 @@ pub fn needs(db: &DatabaseType, plan: &GenPlan, schemas: &[TableSchema], opts: &
                 continue;
             }
             if opts.gen_for(db, &schema.name, col) == Gen::Sequence {
-                out.seq_columns.push((schema.name.clone(), col.name.clone()));
+                out.seq_columns
+                    .push((schema.name.clone(), col.name.clone()));
             }
         }
         for fk in &schema.fks {
@@ -152,12 +158,19 @@ fn parent_pool(
 ) -> Vec<Vec<Lit>> {
     let mut pool: Vec<Vec<Lit>> = Vec::new();
     if include_generated
-        && let Some(parent) = generated.iter().find(|t| same_table(&t.table, &fk.ref_table))
+        && let Some(parent) = generated
+            .iter()
+            .find(|t| same_table(&t.table, &fk.ref_table))
     {
         let idx: Option<Vec<usize>> = fk
             .ref_columns
             .iter()
-            .map(|rc| parent.columns.iter().position(|c| c.eq_ignore_ascii_case(rc)))
+            .map(|rc| {
+                parent
+                    .columns
+                    .iter()
+                    .position(|c| c.eq_ignore_ascii_case(rc))
+            })
             .collect();
         if let Some(idx) = idx {
             pool.extend(
@@ -284,9 +297,9 @@ pub fn generate(
             .filter(|f| {
                 let fk = &schema.fks[*f];
                 fk.columns.len() == 1
-                    && schema
-                        .column(&fk.columns[0])
-                        .is_some_and(|c| c.unique || (c.primary_key && schema.primary_key().len() == 1))
+                    && schema.column(&fk.columns[0]).is_some_and(|c| {
+                        c.unique || (c.primary_key && schema.primary_key().len() == 1)
+                    })
             })
             .collect();
 
@@ -294,7 +307,11 @@ pub fn generate(
         let pk_idx: Vec<usize> = schema
             .primary_key()
             .iter()
-            .filter_map(|pk| columns.iter().position(|c| c.eq_ignore_ascii_case(&pk.name)))
+            .filter_map(|pk| {
+                columns
+                    .iter()
+                    .position(|c| c.eq_ignore_ascii_case(&pk.name))
+            })
             .collect();
         let pk_has_fk = schema
             .primary_key()
@@ -330,18 +347,16 @@ pub fn generate(
                 let row: Vec<Lit> = sources
                     .iter()
                     .map(|s| match s {
-                        Source::Value(generator, unique, max_len, start) => {
-                            generator.value(
-                                &mut rng,
-                                &Ctx {
-                                    row: r,
-                                    seq_start: *start,
-                                    run_tag: &tag,
-                                    unique: *unique,
-                                    max_len: *max_len,
-                                },
-                            )
-                        }
+                        Source::Value(generator, unique, max_len, start) => generator.value(
+                            &mut rng,
+                            &Ctx {
+                                row: r,
+                                seq_start: *start,
+                                run_tag: &tag,
+                                unique: *unique,
+                                max_len: *max_len,
+                            },
+                        ),
                         Source::Fk(f, pos) => picked
                             .get(f)
                             .and_then(|t| t.get(*pos))
@@ -350,7 +365,11 @@ pub fn generate(
                     })
                     .collect();
                 if pk_has_fk && !pk_idx.is_empty() {
-                    let key = pk_idx.iter().map(|&i| lit_key(&row[i])).collect::<Vec<_>>().join("\u{1f}");
+                    let key = pk_idx
+                        .iter()
+                        .map(|&i| lit_key(&row[i]))
+                        .collect::<Vec<_>>()
+                        .join("\u{1f}");
                     if !seen_pk.insert(key) {
                         attempt += 1;
                         if attempt > 200 {
@@ -384,7 +403,10 @@ pub fn generate(
         let Some(schema) = schemas.iter().find(|s| same_table(&s.name, &step.table)) else {
             continue;
         };
-        let Some(own) = tables.iter().position(|t| same_table(&t.table, &schema.name)) else {
+        let Some(own) = tables
+            .iter()
+            .position(|t| same_table(&t.table, &schema.name))
+        else {
             continue;
         };
         let pk_idx: Option<Vec<(String, usize)>> = {
@@ -438,15 +460,27 @@ pub fn generate(
                         continue;
                     }
                     let k = rng.random_range(0..candidates);
-                    if k < r { k } else { tables[own].rows.len() + (k - r) }
+                    if k < r {
+                        k
+                    } else {
+                        tables[own].rows.len() + (k - r)
+                    }
                 } else {
                     rng.random_range(0..pool.len())
                 };
                 let Some(tuple) = pool.get(choice) else {
                     continue;
                 };
-                let set: Vec<(String, Lit)> = fk.columns.iter().cloned().zip(tuple.iter().cloned()).collect();
-                let key: Vec<(String, Lit)> = pk_idx.iter().map(|(n, i)| (n.clone(), row[*i].clone())).collect();
+                let set: Vec<(String, Lit)> = fk
+                    .columns
+                    .iter()
+                    .cloned()
+                    .zip(tuple.iter().cloned())
+                    .collect();
+                let key: Vec<(String, Lit)> = pk_idx
+                    .iter()
+                    .map(|(n, i)| (n.clone(), row[*i].clone()))
+                    .collect();
                 updates.push(sql::update_row(db, &schema.name, &set, &key));
             }
         }
@@ -472,7 +506,9 @@ pub fn statements(generator: &Generated) -> Vec<String> {
         if identity && matches!(db, DatabaseType::MsSQL) {
             out.push(sql::mssql_identity_insert(&t.table, true));
         }
-        out.extend(sql::insert_batches(db, &t.table, &t.columns, &t.rows, BATCH_ROWS, identity));
+        out.extend(sql::insert_batches(
+            db, &t.table, &t.columns, &t.rows, BATCH_ROWS, identity,
+        ));
         if identity && matches!(db, DatabaseType::MsSQL) {
             out.push(sql::mssql_identity_insert(&t.table, false));
         }
@@ -498,7 +534,9 @@ pub fn refusal(env: Option<Environment>, mode: SafetyMode) -> Option<String> {
         );
     }
     if mode == SafetyMode::ReadOnly {
-        return Some("This connection is in Read-only Safety mode, so no rows can be written".into());
+        return Some(
+            "This connection is in Read-only Safety mode, so no rows can be written".into(),
+        );
     }
     None
 }
@@ -628,14 +666,16 @@ mod tests {
     async fn prepared(ep: &Endpoint, seed: u64, people: usize) -> Generated {
         let names = vec!["people".to_string(), "teams".to_string()];
         let schemas = fetch_schemas(ep, &names).await.expect("schemas");
-        let plan = build_plan(&schemas, &[("people".into(), people), ("teams".into(), 3)])
-            .expect("plan");
+        let plan =
+            build_plan(&schemas, &[("people".into(), people), ("teams".into(), 3)]).expect("plan");
         let opts = GenOptions {
             seed,
             ..Default::default()
         };
         let n = needs(ep.db_type(), &plan, &schemas, &opts);
-        let samples = sample(ep, &n.seq_columns, &n.parents).await.expect("sample");
+        let samples = sample(ep, &n.seq_columns, &n.parents)
+            .await
+            .expect("sample");
         generate(ep.db_type(), &plan, &schemas, &samples, &opts).expect("generate")
     }
 
@@ -669,18 +709,32 @@ mod tests {
         assert_eq!(count(&ep, "SELECT COUNT(*) FROM teams").await, 1);
 
         let control = Arc::new(RunControl::default());
-        let n = execute(&ep, stmts.clone(), None, SafetyMode::Standard, true, control.clone())
-            .await
-            .expect("run");
+        let n = execute(
+            &ep,
+            stmts.clone(),
+            None,
+            SafetyMode::Standard,
+            true,
+            control.clone(),
+        )
+        .await
+        .expect("run");
         assert_eq!(n, stmts.len());
         assert_eq!(control.done.load(Ordering::Relaxed), stmts.len());
         assert_eq!(count(&ep, "SELECT COUNT(*) FROM people").await, 1200);
         assert_eq!(count(&ep, "SELECT COUNT(*) FROM teams").await, 4);
         // Kunci baru mulai setelah MAX yang ada.
-        assert_eq!(count(&ep, "SELECT MIN(id) FROM teams WHERE id <> 5").await, 6);
+        assert_eq!(
+            count(&ep, "SELECT MIN(id) FROM teams WHERE id <> 5").await,
+            6
+        );
         // Setiap FK menunjuk baris yang ada.
         assert_eq!(
-            count(&ep, "SELECT COUNT(*) FROM people WHERE team_id NOT IN (SELECT id FROM teams)").await,
+            count(
+                &ep,
+                "SELECT COUNT(*) FROM people WHERE team_id NOT IN (SELECT id FROM teams)"
+            )
+            .await,
             0
         );
         assert_eq!(
@@ -692,8 +746,14 @@ mod tests {
             .await,
             0
         );
-        assert_eq!(count(&ep, "SELECT COUNT(*) FROM people WHERE manager_id IS NULL").await, 1);
-        assert_eq!(count(&ep, "SELECT COUNT(DISTINCT email) FROM people").await, 1200);
+        assert_eq!(
+            count(&ep, "SELECT COUNT(*) FROM people WHERE manager_id IS NULL").await,
+            1
+        );
+        assert_eq!(
+            count(&ep, "SELECT COUNT(DISTINCT email) FROM people").await,
+            1200
+        );
     }
 
     #[tokio::test]
@@ -714,7 +774,11 @@ mod tests {
         let db = DatabaseType::SQLite;
         let stmts = vec!["INSERT INTO t (a) VALUES (1)".to_string()];
         assert!(preflight(&db, &stmts, SafetyMode::ReadOnly).is_err());
-        assert!(!preflight(&db, &stmts, SafetyMode::ConfirmWrites).expect("not blocked").is_empty());
+        assert!(
+            !preflight(&db, &stmts, SafetyMode::ConfirmWrites)
+                .expect("not blocked")
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -722,7 +786,15 @@ mod tests {
         let ep = sqlite_endpoint("CREATE TABLE t (a INT);").await;
         let stmts = vec!["INSERT INTO t (a) VALUES (1)".to_string()];
         let control = Arc::new(RunControl::default());
-        let res = execute(&ep, stmts.clone(), Some(Environment::Production), SafetyMode::Standard, true, control.clone()).await;
+        let res = execute(
+            &ep,
+            stmts.clone(),
+            Some(Environment::Production),
+            SafetyMode::Standard,
+            true,
+            control.clone(),
+        )
+        .await;
         assert!(matches!(res, Err(RunError::Refused(_))));
         let res = execute(&ep, stmts, None, SafetyMode::ConfirmWrites, false, control).await;
         assert!(matches!(res, Err(RunError::NeedsConfirmation(_))));
@@ -737,8 +809,14 @@ mod tests {
             vec![fk("customer_id", "customers", "id")],
         )];
         let plan = build_plan(&tables, &[("orders".into(), 2)]).expect("plan");
-        let err = generate(&DatabaseType::SQLite, &plan, &tables, &Samples::default(), &GenOptions::default())
-            .unwrap_err();
+        let err = generate(
+            &DatabaseType::SQLite,
+            &plan,
+            &tables,
+            &Samples::default(),
+            &GenOptions::default(),
+        )
+        .unwrap_err();
         assert!(err.contains("\"customers\""), "{err}");
     }
 
@@ -751,16 +829,34 @@ mod tests {
         let tables = vec![
             table("a", vec![pk("id")], vec![]),
             table("b", vec![pk("id")], vec![]),
-            table("ab", vec![a, b], vec![fk("a_id", "a", "id"), fk("b_id", "b", "id")]),
+            table(
+                "ab",
+                vec![a, b],
+                vec![fk("a_id", "a", "id"), fk("b_id", "b", "id")],
+            ),
         ];
         let plan = build_plan(
             &tables,
             &[("a".into(), 3), ("b".into(), 3), ("ab".into(), 9)],
         )
         .expect("plan");
-        let opts = GenOptions { seed: 3, ..Default::default() };
-        let generator = generate(&DatabaseType::SQLite, &plan, &tables, &Samples::default(), &opts).expect("gen");
-        let ab = generator.tables.iter().find(|t| t.table == "ab").expect("ab");
+        let opts = GenOptions {
+            seed: 3,
+            ..Default::default()
+        };
+        let generator = generate(
+            &DatabaseType::SQLite,
+            &plan,
+            &tables,
+            &Samples::default(),
+            &opts,
+        )
+        .expect("gen");
+        let ab = generator
+            .tables
+            .iter()
+            .find(|t| t.table == "ab")
+            .expect("ab");
         let keys: HashSet<String> = ab.rows.iter().map(|r| format!("{r:?}")).collect();
         assert_eq!(keys.len(), 9);
         let plan = build_plan(
@@ -768,7 +864,16 @@ mod tests {
             &[("a".into(), 2), ("b".into(), 2), ("ab".into(), 5)],
         )
         .expect("plan");
-        assert!(generate(&DatabaseType::SQLite, &plan, &tables, &Samples::default(), &opts).is_err());
+        assert!(
+            generate(
+                &DatabaseType::SQLite,
+                &plan,
+                &tables,
+                &Samples::default(),
+                &opts
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -776,10 +881,25 @@ mod tests {
         let tables = vec![table("t", vec![pk("id"), col("name", "text")], vec![])];
         let plan = build_plan(&tables, &[("t".into(), 2)]).expect("plan");
         for (db, first, last) in [
-            (DatabaseType::MsSQL, "SET IDENTITY_INSERT [t] ON", "SET IDENTITY_INSERT [t] OFF"),
-            (DatabaseType::PostgreSQL, "INSERT INTO \"t\"", "SELECT setval("),
+            (
+                DatabaseType::MsSQL,
+                "SET IDENTITY_INSERT [t] ON",
+                "SET IDENTITY_INSERT [t] OFF",
+            ),
+            (
+                DatabaseType::PostgreSQL,
+                "INSERT INTO \"t\"",
+                "SELECT setval(",
+            ),
         ] {
-            let generator = generate(&db, &plan, &tables, &Samples::default(), &GenOptions::default()).expect("gen");
+            let generator = generate(
+                &db,
+                &plan,
+                &tables,
+                &Samples::default(),
+                &GenOptions::default(),
+            )
+            .expect("gen");
             let s = statements(&generator);
             assert!(s[0].starts_with(first), "{db:?}: {}", s[0]);
             assert!(s.last().expect("last").starts_with(last), "{db:?}");

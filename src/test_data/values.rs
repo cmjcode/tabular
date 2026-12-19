@@ -39,8 +39,14 @@ pub enum Gen {
     Null,
     /// `start + nomor baris`; `start` dari MAX yang sudah ada + 1.
     Sequence,
-    Integer { min: i64, max: i64 },
-    Decimal { max: i64, scale: u32 },
+    Integer {
+        min: i64,
+        max: i64,
+    },
+    Decimal {
+        max: i64,
+        scale: u32,
+    },
     Bool,
     Words,
     Sentence,
@@ -121,7 +127,10 @@ pub fn family(data_type: &str, db: &DatabaseType) -> Family {
         })
         .unwrap_or_default();
     let mysql = matches!(db, DatabaseType::MySQL);
-    if base == "bool" || base == "boolean" || base == "bit" || (mysql && t.starts_with("tinyint(1)"))
+    if base == "bool"
+        || base == "boolean"
+        || base == "bit"
+        || (mysql && t.starts_with("tinyint(1)"))
     {
         return Family::Bool;
     }
@@ -133,7 +142,11 @@ pub fn family(data_type: &str, db: &DatabaseType) -> Family {
     }
     if base.contains("serial") || base.contains("int") {
         let max = if base.starts_with("tinyint") {
-            if matches!(db, DatabaseType::MsSQL) { 255 } else { 127 }
+            if matches!(db, DatabaseType::MsSQL) {
+                255
+            } else {
+                127
+            }
         } else if base.starts_with("smallint") || base == "int2" || base == "smallserial" {
             32_767
         } else if base.starts_with("mediumint") {
@@ -184,11 +197,7 @@ pub fn family(data_type: &str, db: &DatabaseType) -> Family {
     if base == "json" || base == "jsonb" {
         return Family::Json;
     }
-    if base.contains("blob")
-        || base == "bytea"
-        || base.ends_with("binary")
-        || base == "image"
-    {
+    if base.contains("blob") || base == "bytea" || base.ends_with("binary") || base == "image" {
         return Family::Bytes;
     }
     if base.is_empty()
@@ -237,8 +246,7 @@ pub fn generator_for(col: &ColumnSchema, db: &DatabaseType) -> Gen {
                 (18, 90)
             } else if n == "year" || n.ends_with("_year") {
                 (1990, 2026)
-            } else if name_is(&n, &["qty", "quantity", "count", "stock"]) || n.ends_with("_count")
-            {
+            } else if name_is(&n, &["qty", "quantity", "count", "stock"]) || n.ends_with("_count") {
                 (0, 500)
             } else if n == "rating" || n == "score" {
                 (1, 5)
@@ -252,9 +260,11 @@ pub fn generator_for(col: &ColumnSchema, db: &DatabaseType) -> Gen {
         }
         Family::Decimal { precision, scale } => {
             let room = 10_i64.saturating_pow(precision.saturating_sub(scale)) - 1;
-            let money = ["price", "amount", "total", "cost", "salary", "balance", "fee"]
-                .iter()
-                .any(|w| n.contains(w));
+            let money = [
+                "price", "amount", "total", "cost", "salary", "balance", "fee",
+            ]
+            .iter()
+            .any(|w| n.contains(w));
             Gen::Decimal {
                 max: room.clamp(0, if money { 1_000 } else { 1_000_000 }),
                 scale: scale.min(4),
@@ -289,29 +299,58 @@ fn text_generator(n: &str, max_len: Option<usize>) -> Gen {
     let ends = |s: &str| n.ends_with(s);
     if name_is(n, &["email", "e_mail", "mail", "email_address"]) || ends("_email") {
         Gen::Email
-    } else if name_is(n, &["phone", "mobile", "tel", "telephone", "fax", "phone_number"])
-        || ends("_phone")
+    } else if name_is(
+        n,
+        &["phone", "mobile", "tel", "telephone", "fax", "phone_number"],
+    ) || ends("_phone")
     {
         Gen::Phone
     } else if name_is(n, &["first_name", "firstname", "given_name", "fname"]) {
         Gen::FirstName
-    } else if name_is(n, &["last_name", "lastname", "surname", "family_name", "lname"]) {
+    } else if name_is(
+        n,
+        &["last_name", "lastname", "surname", "family_name", "lname"],
+    ) {
         Gen::LastName
     } else if name_is(n, &["username", "user_name", "login", "handle", "nickname"]) {
         Gen::Username
     } else if name_is(
         n,
-        &["name", "full_name", "fullname", "display_name", "contact_name", "customer_name", "author"],
+        &[
+            "name",
+            "full_name",
+            "fullname",
+            "display_name",
+            "contact_name",
+            "customer_name",
+            "author",
+        ],
     ) {
         Gen::FullName
-    } else if ["company", "organization", "organisation", "employer", "vendor", "supplier"]
-        .iter()
-        .any(|w| n.contains(w))
+    } else if [
+        "company",
+        "organization",
+        "organisation",
+        "employer",
+        "vendor",
+        "supplier",
+    ]
+    .iter()
+    .any(|w| n.contains(w))
     {
         Gen::Company
     } else if name_is(n, &["city", "town"]) || ends("_city") {
         Gen::City
-    } else if name_is(n, &["street", "address", "address1", "address_line1", "street_address"]) {
+    } else if name_is(
+        n,
+        &[
+            "street",
+            "address",
+            "address1",
+            "address_line1",
+            "street_address",
+        ],
+    ) {
         Gen::Street
     } else if n == "country" || ends("_country") {
         Gen::Country
@@ -327,7 +366,18 @@ fn text_generator(n: &str, max_len: Option<usize>) -> Gen {
         Gen::DateTime
     } else if name_is(
         n,
-        &["description", "comment", "comments", "notes", "note", "bio", "summary", "body", "content", "message"],
+        &[
+            "description",
+            "comment",
+            "comments",
+            "notes",
+            "note",
+            "bio",
+            "summary",
+            "body",
+            "content",
+            "message",
+        ],
     ) {
         Gen::Sentence
     } else {
@@ -449,7 +499,11 @@ impl Gen {
             Gen::Sentence => text(ctx, sentence(rng)),
             Gen::FullName => text(
                 ctx,
-                format!("{} {}", pick(rng, words::FIRST_NAMES), pick(rng, words::LAST_NAMES)),
+                format!(
+                    "{} {}",
+                    pick(rng, words::FIRST_NAMES),
+                    pick(rng, words::LAST_NAMES)
+                ),
             ),
             Gen::FirstName => text(ctx, pick(rng, words::FIRST_NAMES).to_string()),
             Gen::LastName => text(ctx, pick(rng, words::LAST_NAMES).to_string()),
@@ -531,7 +585,9 @@ impl Gen {
             Gen::DateTime => {
                 let date = random_date(rng);
                 let secs: i64 = rng.random_range(0..86_400);
-                let at = date.and_hms_opt(0, 0, 0).map(|d| d + Duration::seconds(secs));
+                let at = date
+                    .and_hms_opt(0, 0, 0)
+                    .map(|d| d + Duration::seconds(secs));
                 let s = at
                     .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
                     .unwrap_or_else(|| "2024-01-01 00:00:00".into());
@@ -550,7 +606,11 @@ impl Gen {
             Gen::Uuid => {
                 let mut bytes = [0u8; 16];
                 rng.fill(&mut bytes[..]);
-                Lit::Uuid(uuid::Builder::from_random_bytes(bytes).into_uuid().to_string())
+                Lit::Uuid(
+                    uuid::Builder::from_random_bytes(bytes)
+                        .into_uuid()
+                        .to_string(),
+                )
             }
             Gen::Json => {
                 let n: u32 = rng.random_range(1..10_000);
@@ -660,7 +720,12 @@ mod tests {
         assert_eq!(family("tinyint(1)", &my), Family::Bool);
         assert_eq!(family("tinyint(4)", &my), Family::Int { max: 127 });
         assert_eq!(family("bit", &ms), Family::Bool);
-        assert_eq!(family("int unsigned", &my), Family::Int { max: i32::MAX as i64 });
+        assert_eq!(
+            family("int unsigned", &my),
+            Family::Int {
+                max: i32::MAX as i64
+            }
+        );
         assert_eq!(family("bigint", &pg), Family::Int { max: i64::MAX });
         assert_eq!(
             family("numeric(10,2)", &pg),
@@ -682,7 +747,10 @@ mod tests {
         assert_eq!(family("interval", &pg), Family::Other);
         // Afinitas SQLite.
         assert_eq!(family("", &lite), Family::Text);
-        assert_eq!(family("UNSIGNED BIG INT", &lite), Family::Int { max: i64::MAX });
+        assert_eq!(
+            family("UNSIGNED BIG INT", &lite),
+            Family::Int { max: i64::MAX }
+        );
         assert_eq!(family("DOUBLE PRECISION", &lite), Family::Float);
         assert_eq!(family("BLOB", &lite), Family::Bytes);
     }
@@ -703,13 +771,22 @@ mod tests {
         assert_eq!(g("created_at", "timestamp"), Gen::DateTime);
         assert_eq!(g("company_name", "text"), Gen::Company);
         assert_eq!(g("product_name", "text"), Gen::Words);
-        assert!(matches!(g("price", "numeric(10,2)"), Gen::Decimal { max: 1_000, scale: 2 }));
+        assert!(matches!(
+            g("price", "numeric(10,2)"),
+            Gen::Decimal {
+                max: 1_000,
+                scale: 2
+            }
+        ));
         assert_eq!(g("age", "integer"), Gen::Integer { min: 18, max: 90 });
         let status = ColumnSchema {
             enum_values: vec!["new".into(), "paid".into()],
             ..col("status", "order_status")
         };
-        assert_eq!(generator_for(&status, &db), Gen::Choice(vec!["new".into(), "paid".into()]));
+        assert_eq!(
+            generator_for(&status, &db),
+            Gen::Choice(vec!["new".into(), "paid".into()])
+        );
         let id = super::super::fixtures::pk("id");
         assert_eq!(generator_for(&id, &db), Gen::Sequence);
     }
@@ -738,7 +815,11 @@ mod tests {
         let rows = |seed: u64| {
             let mut rng = StdRng::seed_from_u64(seed);
             (0..20)
-                .map(|r| gens.iter().map(|g| g.value(&mut rng, &ctx(r))).collect::<Vec<_>>())
+                .map(|r| {
+                    gens.iter()
+                        .map(|g| g.value(&mut rng, &ctx(r)))
+                        .collect::<Vec<_>>()
+                })
                 .collect::<Vec<_>>()
         };
         assert_eq!(rows(42), rows(42));
@@ -768,18 +849,39 @@ mod tests {
     fn values_have_expected_shapes() {
         let mut rng = StdRng::seed_from_u64(9);
         let c = ctx(3);
-        assert_eq!(Gen::Sequence.value(&mut rng, &Ctx { seq_start: 100, ..c }), Lit::Int(103));
-        let Lit::Date(d) = Gen::Date.value(&mut rng, &c) else { panic!() };
+        assert_eq!(
+            Gen::Sequence.value(
+                &mut rng,
+                &Ctx {
+                    seq_start: 100,
+                    ..c
+                }
+            ),
+            Lit::Int(103)
+        );
+        let Lit::Date(d) = Gen::Date.value(&mut rng, &c) else {
+            panic!()
+        };
         assert!(NaiveDate::parse_from_str(&d, "%Y-%m-%d").is_ok());
-        let Lit::DateTime(dt) = Gen::DateTime.value(&mut rng, &c) else { panic!() };
+        let Lit::DateTime(dt) = Gen::DateTime.value(&mut rng, &c) else {
+            panic!()
+        };
         assert!(chrono::NaiveDateTime::parse_from_str(&dt, "%Y-%m-%d %H:%M:%S").is_ok());
-        let Lit::Uuid(u) = Gen::Uuid.value(&mut rng, &c) else { panic!() };
+        let Lit::Uuid(u) = Gen::Uuid.value(&mut rng, &c) else {
+            panic!()
+        };
         assert!(uuid::Uuid::parse_str(&u).is_ok());
-        let Lit::Json(j) = Gen::Json.value(&mut rng, &c) else { panic!() };
+        let Lit::Json(j) = Gen::Json.value(&mut rng, &c) else {
+            panic!()
+        };
         assert!(serde_json::from_str::<serde_json::Value>(&j).is_ok());
-        let Lit::Num(n) = Gen::Decimal { max: 9, scale: 2 }.value(&mut rng, &c) else { panic!() };
+        let Lit::Num(n) = Gen::Decimal { max: 9, scale: 2 }.value(&mut rng, &c) else {
+            panic!()
+        };
         assert_eq!(n.split('.').nth(1).map(str::len), Some(2));
-        let Lit::Text(p) = Gen::Phone.value(&mut rng, &c) else { panic!() };
+        let Lit::Text(p) = Gen::Phone.value(&mut rng, &c) else {
+            panic!()
+        };
         assert!(p.starts_with("+1-555-"));
     }
 }

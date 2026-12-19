@@ -112,7 +112,9 @@ pub fn open(t: &mut Tabular, conn_id: i64, database: Option<String>, table: Opti
     let refused = if supported {
         run::refusal(env, mode)
     } else {
-        Some("Test data can be generated for MySQL, PostgreSQL, SQL Server and SQLite tables".into())
+        Some(
+            "Test data can be generated for MySQL, PostgreSQL, SQL Server and SQLite tables".into(),
+        )
     };
     let tables = table
         .map(|name| {
@@ -177,7 +179,8 @@ fn load_tables(t: &mut Tabular) {
                     }
                 }
                 Err(e) => {
-                    t.test_data.status = Some((Tone::Danger, format!("Could not list the tables: {e}")));
+                    t.test_data.status =
+                        Some((Tone::Danger, format!("Could not list the tables: {e}")));
                 }
             }
         },
@@ -237,8 +240,7 @@ fn start_prepare(t: &mut Tabular) {
             let work_db = db.clone();
             let work_schemas = schemas.clone();
             let (generated, statements) = tokio::task::spawn_blocking(move || {
-                let generated =
-                    run::generate(&work_db, &plan, &work_schemas, &samples, &opts)?;
+                let generated = run::generate(&work_db, &plan, &work_schemas, &samples, &opts)?;
                 let statements = run::statements(&generated);
                 Ok::<_, String>((generated, statements))
             })
@@ -355,7 +357,9 @@ fn start_run(t: &mut Tabular, confirmed: bool) {
                 Err(e @ RunError::Cancelled) => st.status = Some((Tone::Info, e.to_string())),
                 Err(e) => {
                     let mut msg = e.to_string();
-                    if msg.to_lowercase().contains("unique") || msg.to_lowercase().contains("duplicate") {
+                    if msg.to_lowercase().contains("unique")
+                        || msg.to_lowercase().contains("duplicate")
+                    {
                         msg.push_str(". Try another seed");
                     }
                     t.toasts.error(msg.clone());
@@ -419,7 +423,10 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
                 if loading {
                     ui.spinner();
                 } else if ui
-                    .button(format!("{} Reload", egui_icons::icons::ICON_REFRESH.codepoint))
+                    .button(format!(
+                        "{} Reload",
+                        egui_icons::icons::ICON_REFRESH.codepoint
+                    ))
                     .clicked()
                 {
                     act = Some(Act::Reload);
@@ -435,13 +442,14 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
                         .num_columns(2)
                         .spacing([style::tokens::SPACE_MD, style::tokens::SPACE_XS])
                         .show(ui, |ui| {
-                            for c in st
-                                .tables
-                                .iter_mut()
-                                .filter(|c| filter.is_empty() || c.name.to_lowercase().contains(&filter))
-                            {
+                            for c in st.tables.iter_mut().filter(|c| {
+                                filter.is_empty() || c.name.to_lowercase().contains(&filter)
+                            }) {
                                 changed |= ui
-                                    .add_enabled(!busy, egui::Checkbox::new(&mut c.include, c.name.as_str()))
+                                    .add_enabled(
+                                        !busy,
+                                        egui::Checkbox::new(&mut c.include, c.name.as_str()),
+                                    )
                                     .changed();
                                 changed |= ui
                                     .add_enabled(
@@ -467,7 +475,10 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
                 if ui
                     .add_enabled(
                         !busy,
-                        egui::Button::new(format!("{} New Seed", egui_icons::icons::ICON_SHUFFLE.codepoint)),
+                        egui::Button::new(format!(
+                            "{} New Seed",
+                            egui_icons::icons::ICON_SHUFFLE.codepoint
+                        )),
                     )
                     .clicked()
                 {
@@ -486,7 +497,11 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
             let shown: Vec<&TableSchema> = st
                 .schemas
                 .iter()
-                .filter(|s| included.iter().any(|n| crate::test_data::same_table(n, &s.name)))
+                .filter(|s| {
+                    included
+                        .iter()
+                        .any(|n| crate::test_data::same_table(n, &s.name))
+                })
                 .collect();
             if !shown.is_empty() {
                 ui.add_space(style::tokens::SPACE_SM);
@@ -508,29 +523,44 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
                                         .num_columns(2)
                                         .spacing([style::tokens::SPACE_MD, style::tokens::SPACE_XS])
                                         .show(ui, |ui| {
-                                            for col in schema.columns.iter().filter(|c| !c.generated) {
-                                                ui.label(format!("{}  {}", col.name, col.data_type));
+                                            for col in
+                                                schema.columns.iter().filter(|c| !c.generated)
+                                            {
+                                                ui.label(format!(
+                                                    "{}  {}",
+                                                    col.name, col.data_type
+                                                ));
                                                 if fk_cols.contains(&col.name.to_lowercase()) {
                                                     ui.weak("From the referenced table");
                                                     ui.end_row();
                                                     continue;
                                                 }
-                                                let key = (table_key(&schema.name), col.name.to_lowercase());
-                                                let current = st
-                                                    .overrides
-                                                    .get(&key)
-                                                    .cloned()
-                                                    .unwrap_or_else(|| crate::test_data::values::generator_for(col, &db));
+                                                let key = (
+                                                    table_key(&schema.name),
+                                                    col.name.to_lowercase(),
+                                                );
+                                                let current =
+                                                    st.overrides.get(&key).cloned().unwrap_or_else(
+                                                        || {
+                                                            crate::test_data::values::generator_for(
+                                                                col, &db,
+                                                            )
+                                                        },
+                                                    );
                                                 let mut picked = current.clone();
-                                                egui::ComboBox::from_id_salt(("test_data_gen", key.0.as_str(), key.1.as_str()))
-                                                    .selected_text(current.label())
-                                                    .width(220.0)
-                                                    .show_ui(ui, |ui| {
-                                                        for g in Gen::choices_for(col, &db) {
-                                                            let label = g.label();
-                                                            ui.selectable_value(&mut picked, g, label);
-                                                        }
-                                                    });
+                                                egui::ComboBox::from_id_salt((
+                                                    "test_data_gen",
+                                                    key.0.as_str(),
+                                                    key.1.as_str(),
+                                                ))
+                                                .selected_text(current.label())
+                                                .width(220.0)
+                                                .show_ui(ui, |ui| {
+                                                    for g in Gen::choices_for(col, &db) {
+                                                        let label = g.label();
+                                                        ui.selectable_value(&mut picked, g, label);
+                                                    }
+                                                });
                                                 if picked != current {
                                                     st.overrides.insert(key, picked);
                                                     changed = true;
@@ -653,7 +683,13 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
             "{}\n\nAll rows are written in one transaction; if any statement fails nothing is kept.",
             reasons
         );
-        match style::confirm_dialog(ctx, "test_data_confirm", "Insert test data?", &body, "Insert Rows") {
+        match style::confirm_dialog(
+            ctx,
+            "test_data_confirm",
+            "Insert test data?",
+            &body,
+            "Insert Rows",
+        ) {
             style::ConfirmChoice::Pending => {}
             style::ConfirmChoice::Confirmed => {
                 t.test_data.confirming = false;
@@ -695,9 +731,21 @@ mod tests {
     fn targets_skip_unticked_and_zero_rows() {
         let st = TestDataUi {
             tables: vec![
-                TableChoice { name: "a".into(), include: true, rows: 5 },
-                TableChoice { name: "b".into(), include: false, rows: 5 },
-                TableChoice { name: "c".into(), include: true, rows: 0 },
+                TableChoice {
+                    name: "a".into(),
+                    include: true,
+                    rows: 5,
+                },
+                TableChoice {
+                    name: "b".into(),
+                    include: false,
+                    rows: 5,
+                },
+                TableChoice {
+                    name: "c".into(),
+                    include: true,
+                    rows: 0,
+                },
             ],
             seed_text: " 42 ".into(),
             ..Default::default()

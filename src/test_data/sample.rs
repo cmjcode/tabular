@@ -76,9 +76,9 @@ pub fn keys_sql(db: &DatabaseType, table: &str, columns: &[String], limit: usize
     let list = cols.join(", ");
     let target = quote_qualified(db, table);
     match db {
-        DatabaseType::MsSQL => format!(
-            "SELECT TOP {limit} {list} FROM {target} WHERE {not_null} ORDER BY {first}"
-        ),
+        DatabaseType::MsSQL => {
+            format!("SELECT TOP {limit} {list} FROM {target} WHERE {not_null} ORDER BY {first}")
+        }
         _ => format!("SELECT {list} FROM {target} WHERE {not_null} ORDER BY {first} LIMIT {limit}"),
     }
 }
@@ -136,8 +136,16 @@ mod tests {
             keys_sql(&DatabaseType::MySQL, "users", &cols, 10),
             "SELECT `id` FROM `users` WHERE `id` IS NOT NULL ORDER BY `id` LIMIT 10"
         );
-        assert_eq!(max_sql(&DatabaseType::PostgreSQL, "public.t", "id"), "SELECT MAX(\"id\") FROM \"public\".\"t\"");
-        for db in [DatabaseType::MySQL, DatabaseType::PostgreSQL, DatabaseType::MsSQL, DatabaseType::SQLite] {
+        assert_eq!(
+            max_sql(&DatabaseType::PostgreSQL, "public.t", "id"),
+            "SELECT MAX(\"id\") FROM \"public\".\"t\""
+        );
+        for db in [
+            DatabaseType::MySQL,
+            DatabaseType::PostgreSQL,
+            DatabaseType::MsSQL,
+            DatabaseType::SQLite,
+        ] {
             assert_eq!(check_read(&db, &keys_sql(&db, "t", &cols, 5)), Ok(()));
             assert_eq!(check_read(&db, &max_sql(&db, "t", "id")), Ok(()));
         }
@@ -153,7 +161,10 @@ mod tests {
         .await;
         let s = sample(
             &ep,
-            &[("teams".into(), "id".into()), ("empty_t".into(), "id".into())],
+            &[
+                ("teams".into(), "id".into()),
+                ("empty_t".into(), "id".into()),
+            ],
             &[("teams".into(), vec!["id".into()])],
         )
         .await
@@ -161,6 +172,9 @@ mod tests {
         assert_eq!(s.start_for("teams", "ID"), 42);
         assert_eq!(s.start_for("empty_t", "id"), 1);
         let keys = s.parents("Teams", &["id".into()]);
-        assert_eq!(keys, &[vec!["3".to_string()], vec!["7".into()], vec!["41".into()]]);
+        assert_eq!(
+            keys,
+            &[vec!["3".to_string()], vec!["7".into()], vec!["41".into()]]
+        );
     }
 }

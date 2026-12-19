@@ -72,7 +72,10 @@ pub fn build_plan(
             .iter()
             .find(|t| same_table(&t.name, name))
             .ok_or_else(|| PlanError::UnknownTable(name.clone()))?;
-        if chosen.iter().any(|(t, _)| same_table(&t.name, &schema.name)) {
+        if chosen
+            .iter()
+            .any(|(t, _)| same_table(&t.name, &schema.name))
+        {
             continue;
         }
         chosen.push((schema, *rows));
@@ -179,8 +182,15 @@ mod tests {
         let tables = vec![
             table(
                 "order_items",
-                vec![pk("id"), col("order_id", "integer"), col("product_id", "integer")],
-                vec![fk("order_id", "orders", "id"), fk("product_id", "products", "id")],
+                vec![
+                    pk("id"),
+                    col("order_id", "integer"),
+                    col("product_id", "integer"),
+                ],
+                vec![
+                    fk("order_id", "orders", "id"),
+                    fk("product_id", "products", "id"),
+                ],
             ),
             table(
                 "orders",
@@ -244,13 +254,13 @@ mod tests {
                 vec![fk("department_id", "departments", "id")],
             ),
         ];
-        let plan = build_plan(
-            &tables,
-            &[("people".into(), 5), ("departments".into(), 2)],
-        )
-        .expect("plan");
+        let plan =
+            build_plan(&tables, &[("people".into(), 5), ("departments".into(), 2)]).expect("plan");
         assert_eq!(order(&plan), vec!["departments", "people"]);
-        assert_eq!(plan.step("departments").expect("step").deferred_fks, vec![0]);
+        assert_eq!(
+            plan.step("departments").expect("step").deferred_fks,
+            vec![0]
+        );
     }
 
     #[test]
@@ -280,7 +290,10 @@ mod tests {
     #[test]
     fn limits_and_unknown_tables() {
         let tables = vec![table("t", vec![pk("id")], vec![])];
-        assert_eq!(build_plan(&tables, &[("t".into(), 0)]), Err(PlanError::NoRows));
+        assert_eq!(
+            build_plan(&tables, &[("t".into(), 0)]),
+            Err(PlanError::NoRows)
+        );
         assert!(matches!(
             build_plan(&tables, &[("t".into(), MAX_ROWS + 1)]),
             Err(PlanError::TooManyRows { .. })
