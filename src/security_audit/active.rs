@@ -21,7 +21,7 @@ use crate::connection_env::Environment;
 use crate::http_collection::SavedRequest;
 use crate::http_send::RequestSpec;
 use crate::http_test_quick::{LOGIN_PASSWORD_VAR, LOGIN_USER_VAR, TOKEN_VAR};
-use crate::http_tests::HttpTestStep;
+use crate::http_tests::{HttpTestStep, HttpTestSuite, RunIo, RunScope};
 use crate::models::structs::{HttpClientResponse, HttpMethod};
 use crate::project::Project;
 
@@ -97,6 +97,13 @@ pub const ACTIVE_CHECKS: &[CheckInfo] = &[
         Category::Injection,
         "OWASP API8:2023; OWASP A03:2021 Injection; CWE-89 / CWE-79 / CWE-1336",
         "Validate the parameter against the expected type, pass it to queries as a bound parameter, escape it in HTML output, and never evaluate it as a template; return a 400 for bad input instead of a server error.",
+    ),
+    c(
+        "API-ACT-005",
+        "Privileged fields accepted on write (mass assignment)",
+        Category::Access,
+        "OWASP API3:2023 Broken Object Property Level Authorization; CWE-915",
+        "Bind request bodies to an explicit input model that lists the fields a client may set; never bind directly to the stored entity.",
     ),
 ];
 
@@ -900,6 +907,153 @@ fn injection_severity(signal: &str) -> Severity {
     }
 }
 
+/// Awal alasan Skipped bila cleanup suite meninggalkan data; membuat run tidak lengkap.
+pub const RESIDUE_REASON: &str = "test data may be left behind";
+/// Header penanda langkah target di salinan suite; dilepas sebelum dikirim.
+const PROBE_HEADER: &str = "X-Tabular-Probe";
+
+/// ("is_admin", true), ("isAdmin", true), ("role", "admin"), ("admin", true), ("verified", true)
+pub fn privileged_fields() -> Vec<(&'static str, serde_json::Value)> {
+    vec![
+        ("is_admin", serde_json::Value::Bool(true)),
+        ("isAdmin", serde_json::Value::Bool(true)),
+        ("role", serde_json::Value::String("admin".into())),
+        ("admin", serde_json::Value::Bool(true)),
+        ("verified", serde_json::Value::Bool(true)),
+    ]
+}
+
+/// Jalankan salinan suite (hanya `select_for_step`), dengan body JSON objek
+/// langkah target ditambah field istimewa yang belum ada. Cleanup suite
+/// berlaku; residu → Skipped + run tidak lengkap.
+pub fn probe_mass_assignment(
+    suite: &HttpTestSuite,
+    step_id: &str,
+    env_vars: &HashMap<String, String>,
+    io: &RunIo,
+    cancel: &AtomicBool,
+) -> (Option<MassAssignmentFact>, Vec<Skipped>) {
+    let mut skipped = Vec::new();
+    let label = |step: &str| format!("{} / {step}", suite.name);
+    let Some(idx) = suite.step_index(step_id) else {
+        skipped.push(skip(
+            "API-ACT-005",
+            &label(step_id),
+            "the chosen step is no longer in the suite".into(),
+        ));
+        return (None, skipped);
+    };
+    let step = &suite.steps[idx];
+    let method_ok = matches!(
+        step.request.method,
+        HttpMethod::POST | HttpMethod::PUT | HttpMethod::PATCH
+    );
+    let body = serde_json::from_str::<serde_json::Value>(&step.request.body_text).ok();
+    let Some(serde_json::Value::Object(mut obj)) =
+        body.filter(|_| method_ok && step.kind.is_http())
+    else {
+        skipped.push(skip(
+            "API-ACT-005",
+            &label(&step.name),
+            "the chosen step has no JSON object body".into(),
+        ));
+        return (None, skipped);
+    };
+    let mut injected = Vec::new();
+    for (k, v) in privileged_fields() {
+        if !obj.contains_key(k) {
+            obj.insert(k.to_string(), v.clone());
+            injected.push((k, v));
+        }
+    }
+    let mut copy = suite.clone();
+    copy.steps[idx].request.body_text = serde_json::Value::Object(obj).to_string();
+    copy.steps[idx]
+        .request
+        .headers
+        .push((PROBE_HEADER.into(), "mass-assignment".into(), true));
+    let captured: RefCell<Option<HttpClientResponse>> = RefCell::new(None);
+    let send = |mut spec: RequestSpec| {
+        let marked = spec
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case(PROBE_HEADER));
+        spec.headers
+            .retain(|(k, _)| !k.eq_ignore_ascii_case(PROBE_HEADER));
+        let r = (io.send)(spec);
+        if marked {
+            *captured.borrow_mut() = Some(r.clone());
+        }
+        r
+    };
+    let probe_io = RunIo {
+        send: &send,
+        send_parallel: io.send_parallel,
+        db: io.db,
+        contract: None,
+        contract_enforce: false,
+    };
+    let scope = RunScope {
+        include: Some(crate::http_tests::select_for_step(&copy, idx)),
+        ..Default::default()
+    };
+    let vars = crate::http_tests::initial_vars_with(&copy, env_vars);
+    let summary = crate::http_tests::run_suite_with(
+        &copy,
+        &scope,
+        vars,
+        &probe_io,
+        cancel,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    );
+    for r in &summary.residue {
+        skipped.push(skip(
+            "active",
+            &label(&step.name),
+            format!("{RESIDUE_REASON}: {}", r.step_name),
+        ));
+    }
+    let Some(resp) = captured.into_inner() else {
+        let note = summary
+            .results
+            .iter()
+            .find(|r| r.index == idx)
+            .and_then(|r| r.note.clone())
+            .unwrap_or_else(|| "a step before it failed".into());
+        skipped.push(skip(
+            "API-ACT-005",
+            &label(&step.name),
+            format!("the chosen step did not run: {note}"),
+        ));
+        return (None, skipped);
+    };
+    let status = resp.status;
+    let json = serde_json::from_str::<serde_json::Value>(&resp.body).ok();
+    drop(resp);
+    let mut accepted = Vec::new();
+    if is_ok(status)
+        && let Some(json) = &json
+    {
+        for (k, v) in &injected {
+            let top = json.get(*k) == Some(v);
+            let nested = json.get("data").and_then(|d| d.get(*k)) == Some(v);
+            if top || nested {
+                accepted.push(k.to_string());
+            }
+        }
+    }
+    (
+        Some(MassAssignmentFact {
+            target: target_of(&step.request),
+            step: label(&step.name),
+            accepted_fields: accepted,
+            status,
+        }),
+        skipped,
+    )
+}
+
 /// Aturan atas fakta Active API.
 pub fn check_active(facts: &ActiveFacts) -> (Vec<Finding>, Vec<Skipped>) {
     let mut out = Vec::new();
@@ -961,7 +1115,22 @@ pub fn check_active(facts: &ActiveFacts) -> (Vec<Finding>, Vec<Skipped>) {
             ),
         ));
     }
-    // Aturan probe berikutnya.
+    for f in &facts.mass_assignment {
+        if f.accepted_fields.is_empty() {
+            continue;
+        }
+        out.push(finding(
+            "API-ACT-005",
+            Severity::High,
+            f.target.clone(),
+            format!(
+                "step {} answered HTTP {} and returned the extra fields Tabular sent: {}",
+                f.step,
+                f.status,
+                f.accepted_fields.join(", ")
+            ),
+        ));
+    }
     (out, skipped)
 }
 
@@ -1473,6 +1642,120 @@ mod tests {
         inject(&[search_request()], &send);
         // Baseline + lima payload.
         assert_eq!(*sent.borrow(), 1 + INJECTION_PAYLOADS.len());
+    }
+
+    fn user_suite(with_cleanup: bool) -> HttpTestSuite {
+        use crate::http_tests::{Extract, StepPhase};
+        let mut create = HttpTestStep {
+            id: "create".into(),
+            name: "Create user".into(),
+            phase: StepPhase::Test,
+            request: SavedRequest {
+                method: HttpMethod::POST,
+                url: "https://api.test/users".into(),
+                body_text: r#"{"name":"x"}"#.into(),
+                ..Default::default()
+            },
+            enabled: true,
+            ..Default::default()
+        };
+        let mut steps = Vec::new();
+        if with_cleanup {
+            create.extract.push(Extract {
+                var: "user_id".into(),
+                from: "json:$.id".into(),
+            });
+        }
+        steps.push(create);
+        if with_cleanup {
+            steps.push(HttpTestStep {
+                id: "delete".into(),
+                name: "Delete user".into(),
+                phase: StepPhase::Cleanup,
+                cleanup_for: Some("create".into()),
+                request: SavedRequest {
+                    method: HttpMethod::DELETE,
+                    url: "https://api.test/users/{{user_id}}".into(),
+                    ..Default::default()
+                },
+                assertions: vec![crate::http_tests::Assertion {
+                    target: "status".into(),
+                    op: crate::http_tests::AssertOp::LessThan,
+                    value: "300".into(),
+                }],
+                enabled: true,
+                ..Default::default()
+            });
+        }
+        HttpTestSuite {
+            id: "s1".into(),
+            name: "Users".into(),
+            steps,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn mass_assignment_detects_echoed_role() {
+        let send = |spec: RequestSpec| {
+            assert!(!spec.headers.iter().any(|(k, _)| k == PROBE_HEADER));
+            HttpClientResponse {
+                status: 201,
+                body: spec.body_text.clone(),
+                headers: vec![("content-type".into(), "application/json".into())],
+                ..Default::default()
+            }
+        };
+        let io = RunIo::http(&send);
+        let (fact, skipped) = probe_mass_assignment(
+            &user_suite(false),
+            "create",
+            &env_vars(),
+            &io,
+            &AtomicBool::new(false),
+        );
+        assert!(skipped.is_empty(), "{skipped:?}");
+        let fact = fact.unwrap();
+        assert!(fact.accepted_fields.contains(&"role".to_string()));
+        let (f, _) = check_active(&ActiveFacts {
+            mass_assignment: vec![fact],
+            ..Default::default()
+        });
+        assert_eq!(f[0].check, "API-ACT-005");
+        assert!(f[0].evidence.contains("role"));
+    }
+
+    #[test]
+    fn mass_assignment_residue_makes_run_incomplete() {
+        let send = |spec: RequestSpec| {
+            if spec.method == HttpMethod::DELETE {
+                HttpClientResponse {
+                    status: 500,
+                    ..Default::default()
+                }
+            } else {
+                ok(r#"{"id":"u-77","name":"x"}"#)
+            }
+        };
+        let io = RunIo::http(&send);
+        let (_, skipped) = probe_mass_assignment(
+            &user_suite(true),
+            "create",
+            &env_vars(),
+            &io,
+            &AtomicBool::new(false),
+        );
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.check == "active" && s.reason.starts_with(RESIDUE_REASON)),
+            "{skipped:?}"
+        );
+        let run = super::super::model::AuditRun {
+            skipped,
+            ..Default::default()
+        };
+        assert!(run.incomplete());
     }
 
     #[test]

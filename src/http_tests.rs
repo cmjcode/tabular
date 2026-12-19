@@ -1256,6 +1256,37 @@ pub fn select_for_groups(suite: &HttpTestSuite, groups: &[String]) -> Vec<bool> 
     include
 }
 
+/// Langkah `idx`, prasyaratnya secara transitif, Setup tanpa group, dan
+/// cleanup untuk semuanya.
+pub fn select_for_step(suite: &HttpTestSuite, idx: usize) -> Vec<bool> {
+    let n = suite.steps.len();
+    let deps = dependencies(suite);
+    let mut include: Vec<bool> = suite
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            (i == idx && s.phase != StepPhase::Cleanup)
+                || (s.phase == StepPhase::Setup && s.group.trim().is_empty())
+        })
+        .collect();
+    let mut stack: Vec<usize> = (0..n).filter(|&i| include[i]).collect();
+    while let Some(i) = stack.pop() {
+        for &p in &deps[i].depends_on {
+            if !include[p] && suite.steps[p].phase != StepPhase::Cleanup {
+                include[p] = true;
+                stack.push(p);
+            }
+        }
+    }
+    for i in 0..n {
+        if suite.steps[i].phase == StepPhase::Cleanup {
+            include[i] = cleanup_target(suite, &deps, i).is_some_and(|t| include[t]);
+        }
+    }
+    include
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LintLevel {
     Error,
@@ -5628,6 +5659,26 @@ mod tests {
         );
         assert!(summary.aborted);
         assert_eq!(summary.residue.len(), 3);
+    }
+
+    #[test]
+    fn select_for_step_pulls_prerequisites_and_cleanup() {
+        let suite = erp_suite();
+        let po = suite.step_index("po").unwrap();
+        let include = select_for_step(&suite, po);
+        let picked: Vec<&str> = suite
+            .steps
+            .iter()
+            .zip(&include)
+            .filter(|(_, inc)| **inc)
+            .map(|(s, _)| s.id.as_str())
+            .collect();
+        for id in ["login", "vendor", "po", "del_po", "del_vendor"] {
+            assert!(picked.contains(&id), "{id} missing from {picked:?}");
+        }
+        for id in ["receipt", "del_receipt"] {
+            assert!(!picked.contains(&id), "{id} in {picked:?}");
+        }
     }
 
     #[test]

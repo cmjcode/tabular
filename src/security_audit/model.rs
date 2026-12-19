@@ -259,6 +259,7 @@ impl AuditRun {
                 || (s.check == "facts" && s.target == "databases")
                 || s.reason == CANCELLED_REASON
                 || (s.check == "CODE-DEP-001" && s.reason.starts_with(super::osv::OSV_UNREACHABLE))
+                || (s.check == "active" && s.reason.starts_with(super::active::RESIDUE_REASON))
         })
     }
 
