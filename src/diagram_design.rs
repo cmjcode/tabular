@@ -729,6 +729,104 @@ mod tests {
         assert_eq!(set_design(&mut s, &id, design), Err(DesignError::Linked));
     }
 
+    fn snapshot(state: &DiagramState) -> crate::diagram_schema::SchemaSnapshot {
+        let columns = state
+            .nodes
+            .iter()
+            .filter(|n| !n.detached)
+            .map(|n| (n.id.clone(), n.column_meta.clone()))
+            .collect();
+        let fks = state
+            .nodes
+            .iter()
+            .flat_map(|n| n.foreign_keys.iter().cloned())
+            .collect();
+        crate::diagram_schema::SchemaSnapshot {
+            tables: Some(
+                state
+                    .nodes
+                    .iter()
+                    .filter(|n| !n.detached)
+                    .map(|n| n.id.clone())
+                    .collect(),
+            ),
+            columns: Some(columns),
+            foreign_keys: Some(fks),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn schema_merge_keeps_design() {
+        let mut s = shop();
+        begin(&mut s.nodes[1])
+            .expect("begin")
+            .columns
+            .push(col("total", "integer", false, true));
+        let snap = snapshot(&shop());
+        crate::diagram_schema::merge_schema(&mut s, &snap, 1, "shop", None);
+        let orders = s.nodes.iter().find(|n| n.id == "orders").expect("orders");
+        assert_eq!(orders.design.as_ref().expect("kept").columns.len(), 4);
+        assert_eq!(reconcile(&mut s, &pg()), 0, "not applied yet");
+    }
+
+    #[test]
+    fn applied_design_is_cleared_partial_stays() {
+        let mut s = shop();
+        begin(&mut s.nodes[0])
+            .expect("begin users")
+            .columns
+            .push(col("name", "text", false, true));
+        {
+            let d = begin(&mut s.nodes[1]).expect("begin orders");
+            d.columns.push(col("total", "integer", false, true));
+            d.columns.push(col("note", "text", false, true));
+        }
+        // Database sekarang punya users.name dan orders.total (belum orders.note).
+        let mut applied = shop();
+        applied.nodes[0].columns.push("name".into());
+        applied.nodes[0]
+            .column_meta
+            .push(col("name", "text", false, true));
+        applied.nodes[1].columns.push("total".into());
+        applied.nodes[1]
+            .column_meta
+            .push(col("total", "integer", false, true));
+        crate::diagram_schema::merge_schema(&mut s, &snapshot(&applied), 1, "shop", None);
+        assert_eq!(reconcile(&mut s, &pg()), 1);
+        let users = s.nodes.iter().find(|n| n.id == "users").expect("users");
+        assert!(users.design.is_none());
+        let orders = s.nodes.iter().find(|n| n.id == "orders").expect("orders");
+        let left = changes(orders, &pg());
+        assert_eq!(
+            left,
+            [ColumnChange {
+                column: "note".into(),
+                kind: ChangeKind::Added,
+            }]
+        );
+    }
+
+    #[test]
+    fn new_table_becomes_live_and_design_clears() {
+        let mut s = shop();
+        new_table(&mut s, "invoices", egui::Pos2::ZERO, "integer").expect("new");
+        assert_eq!(reconcile(&mut s, &pg()), 0, "still detached");
+        let mut live_db = shop();
+        live_db
+            .nodes
+            .push(live("invoices", &[col("id", "integer", true, false)]));
+        crate::diagram_schema::merge_schema(&mut s, &snapshot(&live_db), 1, "shop", None);
+        let inv = s
+            .nodes
+            .iter()
+            .find(|n| n.id == "invoices")
+            .expect("invoices");
+        assert!(!inv.detached, "merge_schema marks it live");
+        assert_eq!(reconcile(&mut s, &pg()), 1);
+        assert!(s.nodes.iter().all(|n| n.design.is_none()));
+    }
+
     #[test]
     fn type_suggestions_by_frequency() {
         let s = shop();

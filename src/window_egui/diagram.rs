@@ -1154,6 +1154,11 @@ impl super::Tabular {
         let host_tabs: Vec<usize> = (0..self.query_tabs.len())
             .filter(|&i| Self::is_diagram_host_tab(&self.query_tabs[i], conn_id, db_name))
             .collect();
+        let engine = self
+            .connections
+            .iter()
+            .find(|c| c.id == Some(conn_id))
+            .map(|c| c.connection_type.clone());
 
         let mut source: Option<models::structs::DiagramState> = None;
         let mut messages: Vec<String> = Vec::new();
@@ -1184,6 +1189,14 @@ impl super::Tabular {
                 }
             }
             merge_schema(&mut state, snapshot, conn_id, db_name, conn_name.as_deref());
+            // Design yang sudah diterapkan ke database dibuang; sisanya tetap.
+            state.engine = engine.clone();
+            if let Some(db) = engine.as_ref() {
+                let n = crate::diagram_design::reconcile(&mut state, db);
+                if n > 0 {
+                    messages.push(format!("{n} table design(s) now match the database"));
+                }
+            }
             // Skema baru: langkah undo lama bisa menghidupkan lagi kolom atau
             // tabel yang sudah di-drop, jadi riwayat dimulai ulang.
             state.history.clear();

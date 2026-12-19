@@ -1423,6 +1423,10 @@ pub struct DiagramState {
     /// disinkronkan skema, atau dipakai sebagai sumber link.
     #[serde(skip)]
     pub scoped_to: Option<String>,
+    /// Engine database diagram ini (diisi app dari koneksi) agar design
+    /// dibandingkan dengan aturan tipe engine yang benar.
+    #[serde(skip)]
+    pub engine: Option<crate::models::enums::DatabaseType>,
     /// Tabel asal diagram fokus (tab "<tabel> + related"); digambar dengan
     /// glow agar mudah ditemukan di antara tabel yang berelasi.
     #[serde(skip)]
@@ -2068,6 +2072,7 @@ impl Default for DiagramState {
             relations_panel: None,
             relations_panel_query: String::new(),
             scoped_to: None,
+            engine: None,
             focus_origin: None,
             group_repo_editor: None,
             group_table_suggestions: None,
