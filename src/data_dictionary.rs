@@ -395,6 +395,393 @@ pub fn to_json(doc: &DictionaryDoc) -> String {
     serde_json::to_string_pretty(doc).unwrap_or_default()
 }
 
+// ─── Markdown ───────────────────────────────────────────────────────────────
+
+/// Sel tabel Markdown: `|` di-escape, baris baru menjadi `<br>` supaya satu baris.
+fn md_cell(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('|', "\\|")
+        .replace("\r\n", "<br>")
+        .replace(['\n', '\r'], "<br>")
+}
+
+fn null_label(nullable: Option<bool>) -> &'static str {
+    match nullable {
+        Some(true) => "Yes",
+        Some(false) => "No",
+        None => "",
+    }
+}
+
+/// Anchor unik per tabel: huruf kecil, non-alfanumerik menjadi `-`; slug
+/// yang berulang mendapat `-2`, `-3`, … menurut urutan tabel.
+fn table_anchors(doc: &DictionaryDoc) -> Vec<String> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+    doc.tables
+        .iter()
+        .map(|t| {
+            let base: String = t
+                .name
+                .chars()
+                .map(|c| {
+                    if c.is_alphanumeric() {
+                        c.to_lowercase().next().unwrap_or(c)
+                    } else {
+                        '-'
+                    }
+                })
+                .collect();
+            let base = format!("table-{base}");
+            let n = seen.entry(base.clone()).or_insert(0);
+            *n += 1;
+            let mut slug = if *n == 1 {
+                base.clone()
+            } else {
+                format!("{base}-{n}")
+            };
+            // Hindari bentrok dengan slug asli yang kebetulan berakhiran -2.
+            let mut k = *n;
+            while taken.contains(&slug) {
+                k += 1;
+                slug = format!("{base}-{k}");
+            }
+            taken.insert(slug.clone());
+            slug
+        })
+        .collect()
+}
+
+fn summary_lines(doc: &DictionaryDoc) -> Vec<String> {
+    let c = &doc.counts;
+    vec![
+        format!("Tables: {}", c.tables),
+        format!("Columns: {}", c.columns),
+        format!("Relations: {}", c.relations),
+        format!("Groups: {}", c.groups),
+        format!("Business processes: {}", c.processes),
+        format!("Notes: {}", c.notes),
+    ]
+}
+
+fn md_quote(out: &mut String, note: &NoteEntry) {
+    use std::fmt::Write as _;
+    let title = if note.title.trim().is_empty() {
+        "Note"
+    } else {
+        note.title.trim()
+    };
+    let _ = writeln!(out, "> **{}**", title.replace('\n', " "));
+    for line in note.body.lines() {
+        if line.trim().is_empty() {
+            out.push_str(">\n");
+        } else {
+            let _ = writeln!(out, "> {line}");
+        }
+    }
+    out.push('\n');
+}
+
+/// Dokumen Markdown (GitHub-flavoured).
+pub fn to_markdown(doc: &DictionaryDoc) -> String {
+    use std::fmt::Write as _;
+    let anchors = table_anchors(doc);
+    let mut out = String::new();
+    let _ = writeln!(out, "# {}\n", doc.title);
+    let _ = writeln!(out, "{}\n", doc.subtitle);
+    let _ = writeln!(out, "Generated on {}\n", doc.generated_at);
+    for line in summary_lines(doc) {
+        let _ = writeln!(out, "- {line}");
+    }
+    out.push('\n');
+    for w in &doc.warnings {
+        let _ = writeln!(out, "> {w}\n");
+    }
+
+    out.push_str("## Contents\n\n");
+    for (t, a) in doc.tables.iter().zip(&anchors) {
+        let _ = writeln!(out, "- [{}](#{a})", md_cell(&t.name));
+    }
+    out.push('\n');
+
+    if !doc.groups.is_empty() {
+        out.push_str("## Groups\n\n");
+        for g in &doc.groups {
+            let _ = writeln!(out, "### {}\n", g.title);
+            if g.tables.is_empty() {
+                out.push_str("No tables.\n\n");
+            } else {
+                let _ = writeln!(out, "Tables: {}\n", g.tables.join(", "));
+            }
+            for n in &g.notes {
+                md_quote(&mut out, n);
+            }
+        }
+    }
+
+    out.push_str("## Tables\n\n");
+    for (t, a) in doc.tables.iter().zip(&anchors) {
+        let _ = writeln!(out, "<a id=\"{a}\"></a>\n");
+        let _ = writeln!(out, "### {}\n", t.name);
+        if t.not_in_database {
+            out.push_str("*Not in the database (added to the diagram only).*\n\n");
+        }
+        if let Some(c) = &t.comment {
+            let _ = writeln!(out, "{c}\n");
+        }
+        if !t.groups.is_empty() {
+            let _ = writeln!(out, "Groups: {}\n", t.groups.join(", "));
+        }
+        out.push_str("| Column | Type | Key | Null | References |\n");
+        out.push_str("|---|---|---|---|---|\n");
+        for c in &t.columns {
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {} |",
+                md_cell(&c.name),
+                md_cell(&c.type_name),
+                c.key,
+                null_label(c.nullable),
+                md_cell(c.references.as_deref().unwrap_or(""))
+            );
+        }
+        out.push('\n');
+        for (label, items) in [
+            ("References", &t.references),
+            ("Referenced by", &t.referenced_by),
+        ] {
+            if !items.is_empty() {
+                let _ = writeln!(out, "{label}:\n");
+                for i in items {
+                    let _ = writeln!(out, "- {i}");
+                }
+                out.push('\n');
+            }
+        }
+        if !t.endpoints.is_empty() {
+            out.push_str("API endpoints:\n\n");
+            for e in &t.endpoints {
+                let _ = writeln!(out, "- `{}`", e.replace('`', "'"));
+            }
+            out.push('\n');
+        }
+        for n in &t.notes {
+            md_quote(&mut out, n);
+        }
+    }
+
+    out.push_str("## Relations\n\n");
+    if doc.relations.is_empty() {
+        out.push_str("None.\n\n");
+    } else {
+        out.push_str("| From | To | Kind |\n|---|---|---|\n");
+        for r in &doc.relations {
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} |",
+                md_cell(&format!("{}.{}", r.child, r.child_column)),
+                md_cell(&format!("{}.{}", r.parent, r.parent_column)),
+                r.kind
+            );
+        }
+        out.push('\n');
+    }
+
+    if !doc.processes.is_empty() {
+        out.push_str("## Business processes\n\n");
+        for p in &doc.processes {
+            let _ = writeln!(out, "### {}\n", p.title);
+            if !p.summary.is_empty() {
+                let _ = writeln!(out, "{}\n", p.summary);
+            }
+            for s in &p.steps {
+                let _ = writeln!(out, "{s}");
+            }
+            out.push('\n');
+        }
+    }
+    while out.ends_with("\n\n") {
+        out.pop();
+    }
+    out
+}
+
+// ─── HTML ───────────────────────────────────────────────────────────────────
+
+const HTML_STYLE: &str = "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#222;max-width:960px;margin:2em auto;padding:0 1em;line-height:1.45}\
+h1{border-bottom:2px solid #222;padding-bottom:.2em}h2{border-bottom:1px solid #ccc;margin-top:2em}\
+table{border-collapse:collapse;width:100%;margin:.6em 0 1em}th,td{border:1px solid #d0d4d9;padding:4px 8px;text-align:left;vertical-align:top}\
+th{background:#e6e8ec}code{font-family:Menlo,Consolas,monospace;font-size:.92em}\
+.sub{color:#666}.note{white-space:pre-wrap;background:#fff8d6;border-left:4px solid #e0c040;padding:6px 10px;margin:.5em 0}\
+.note b{display:block;white-space:normal}.warn{background:#fdecea;border-left:4px solid #d9534f;padding:6px 10px}\
+img.diagram{max-width:100%;border:1px solid #ddd}@media print{a{color:inherit;text-decoration:none}}";
+
+fn esc(s: &str) -> String {
+    crate::security_audit::report::escape_html(s)
+}
+
+fn html_note(out: &mut String, note: &NoteEntry) {
+    use std::fmt::Write as _;
+    let title = if note.title.trim().is_empty() {
+        "Note"
+    } else {
+        note.title.trim()
+    };
+    // Isi catatan apa adanya (tanpa render Markdown, tanpa HTML mentah).
+    let _ = writeln!(
+        out,
+        "<div class=\"note\"><b>{}</b>{}</div>",
+        esc(title),
+        esc(&note.body)
+    );
+}
+
+fn html_list(out: &mut String, label: &str, items: &[String], code: bool) {
+    use std::fmt::Write as _;
+    if items.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "<p>{}:</p><ul>", esc(label));
+    for i in items {
+        if code {
+            let _ = writeln!(out, "<li><code>{}</code></li>", esc(i));
+        } else {
+            let _ = writeln!(out, "<li>{}</li>", esc(i));
+        }
+    }
+    out.push_str("</ul>\n");
+}
+
+/// HTML mandiri (CSS inline, tanpa skrip), daftar isi dengan anchor per tabel.
+/// `diagram_png` = gambar diagram opsional, disisipkan sebagai data URI.
+pub fn to_html(doc: &DictionaryDoc, diagram_png: Option<&[u8]>) -> String {
+    use base64::Engine as _;
+    use std::fmt::Write as _;
+    let anchors = table_anchors(doc);
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>{}</title><style>{HTML_STYLE}</style></head><body>\n",
+        esc(&doc.title)
+    );
+    let _ = writeln!(out, "<h1>{}</h1>", esc(&doc.title));
+    let _ = writeln!(
+        out,
+        "<p class=\"sub\">{}<br>Generated on {}</p>",
+        esc(&doc.subtitle),
+        esc(&doc.generated_at)
+    );
+    out.push_str("<ul>\n");
+    for line in summary_lines(doc) {
+        let _ = writeln!(out, "<li>{}</li>", esc(&line));
+    }
+    out.push_str("</ul>\n");
+    for w in &doc.warnings {
+        let _ = writeln!(out, "<p class=\"warn\">{}</p>", esc(w));
+    }
+    if let Some(png) = diagram_png {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(png);
+        let _ = writeln!(
+            out,
+            "<h2>Diagram</h2>\n<img class=\"diagram\" alt=\"Diagram\" src=\"data:image/png;base64,{b64}\">"
+        );
+    }
+
+    out.push_str("<h2>Contents</h2>\n<ul>\n");
+    for (t, a) in doc.tables.iter().zip(&anchors) {
+        let _ = writeln!(out, "<li><a href=\"#{a}\">{}</a></li>", esc(&t.name));
+    }
+    out.push_str("</ul>\n");
+
+    if !doc.groups.is_empty() {
+        out.push_str("<h2>Groups</h2>\n");
+        for g in &doc.groups {
+            let _ = writeln!(out, "<h3>{}</h3>", esc(&g.title));
+            if g.tables.is_empty() {
+                out.push_str("<p>No tables.</p>\n");
+            } else {
+                let _ = writeln!(out, "<p>Tables: {}</p>", esc(&g.tables.join(", ")));
+            }
+            for n in &g.notes {
+                html_note(&mut out, n);
+            }
+        }
+    }
+
+    out.push_str("<h2>Tables</h2>\n");
+    for (t, a) in doc.tables.iter().zip(&anchors) {
+        let _ = writeln!(out, "<h3 id=\"{a}\">{}</h3>", esc(&t.name));
+        if t.not_in_database {
+            out.push_str("<p><em>Not in the database (added to the diagram only).</em></p>\n");
+        }
+        if let Some(c) = &t.comment {
+            let _ = writeln!(out, "<p>{}</p>", esc(c));
+        }
+        if !t.groups.is_empty() {
+            let _ = writeln!(out, "<p>Groups: {}</p>", esc(&t.groups.join(", ")));
+        }
+        out.push_str(
+            "<table><thead><tr><th>Column</th><th>Type</th><th>Key</th><th>Null</th><th>References</th></tr></thead><tbody>\n",
+        );
+        for c in &t.columns {
+            let _ = writeln!(
+                out,
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                esc(&c.name),
+                esc(&c.type_name),
+                esc(&c.key),
+                null_label(c.nullable),
+                esc(c.references.as_deref().unwrap_or(""))
+            );
+        }
+        out.push_str("</tbody></table>\n");
+        html_list(&mut out, "References", &t.references, false);
+        html_list(&mut out, "Referenced by", &t.referenced_by, false);
+        html_list(&mut out, "API endpoints", &t.endpoints, true);
+        for n in &t.notes {
+            html_note(&mut out, n);
+        }
+    }
+
+    out.push_str("<h2>Relations</h2>\n");
+    if doc.relations.is_empty() {
+        out.push_str("<p>None.</p>\n");
+    } else {
+        out.push_str(
+            "<table><thead><tr><th>From</th><th>To</th><th>Kind</th></tr></thead><tbody>\n",
+        );
+        for r in &doc.relations {
+            let _ = writeln!(
+                out,
+                "<tr><td>{}</td><td>{}</td><td>{}</td></tr>",
+                esc(&format!("{}.{}", r.child, r.child_column)),
+                esc(&format!("{}.{}", r.parent, r.parent_column)),
+                esc(&r.kind)
+            );
+        }
+        out.push_str("</tbody></table>\n");
+    }
+
+    if !doc.processes.is_empty() {
+        out.push_str("<h2>Business processes</h2>\n");
+        for p in &doc.processes {
+            let _ = writeln!(out, "<h3>{}</h3>", esc(&p.title));
+            if !p.summary.is_empty() {
+                let _ = writeln!(out, "<p>{}</p>", esc(&p.summary));
+            }
+            if !p.steps.is_empty() {
+                out.push_str("<ul>\n");
+                for s in &p.steps {
+                    let _ = writeln!(out, "<li>{}</li>", esc(s));
+                }
+                out.push_str("</ul>\n");
+            }
+        }
+    }
+    out.push_str("</body></html>\n");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -719,5 +1106,95 @@ mod tests {
         assert_eq!(doc.counts.groups, doc.groups.len());
         assert_eq!(doc.counts.processes, doc.processes.len());
         assert_eq!(doc.counts.columns, 7);
+    }
+
+    #[test]
+    fn markdown_has_sections_and_column_table() {
+        let md = to_markdown(&build(&shop(), &opts(), day()));
+        assert!(md.starts_with("# Data dictionary: shop\n"), "{md}");
+        for section in ["## Contents", "## Tables", "## Relations", "### orders"] {
+            assert!(md.contains(section), "missing {section}");
+        }
+        assert!(md.contains("| Column | Type | Key | Null | References |"));
+        assert!(
+            md.contains("| user_id | integer | FK | Yes | users.id |"),
+            "{md}"
+        );
+        assert!(md.contains("- [orders](#table-orders)"));
+        assert!(md.contains("- orders.user_id -> users.id"));
+    }
+
+    #[test]
+    fn markdown_table_cells_escape_pipes_and_newlines() {
+        let mut state = shop();
+        state.nodes[0].columns.push("a|b".into());
+        state.nodes[0]
+            .column_meta
+            .push(col("a|b", "enum('x'|'y')", false, None));
+        state.virtual_relations.clear();
+        let md = to_markdown(&build(&state, &opts(), day()));
+        let row = md
+            .lines()
+            .find(|l| l.starts_with("| a\\|b "))
+            .unwrap_or_else(|| panic!("row not found: {md}"));
+        assert_eq!(row, "| a\\|b | enum('x'\\|'y') |  |  |  |");
+        assert_eq!(md_cell("one\ntwo\r\nthree"), "one<br>two<br>three");
+    }
+
+    #[test]
+    fn html_escapes_user_text() {
+        let mut state = shop();
+        state
+            .table_comments
+            .insert("users".into(), "<script>alert(1)</script> & \"x\"".into());
+        state.notes = vec![note(
+            "n1",
+            NoteAnchor::Table("users".into()),
+            "<b>bold</b>",
+            "<img src=x onerror=alert(1)>",
+            "2026-01-01T00:00:00Z",
+        )];
+        state.nodes[0].columns.push("<i>".into());
+        let html = to_html(&build(&state, &opts(), day()), None);
+        assert!(!html.contains("<script>"), "{html}");
+        assert!(!html.contains("<img src=x"));
+        assert!(!html.contains("<b>bold"));
+        assert!(!html.contains("<td><i></td>"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;x&quot;"));
+        assert!(html.contains("&lt;img src=x onerror=alert(1)&gt;"));
+        assert!(html.contains("<td>&lt;i&gt;</td>"));
+    }
+
+    #[test]
+    fn html_anchors_are_unique_for_similar_names() {
+        let mut state = DiagramState::default();
+        state.nodes = vec![
+            table("order-items", &[col("id", "int", true, Some(false))]),
+            table("order_items", &[col("id", "int", true, Some(false))]),
+            table("Order Items", &[col("id", "int", true, Some(false))]),
+        ];
+        let doc = build(&state, &opts(), day());
+        let anchors = table_anchors(&doc);
+        let mut unique = anchors.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), 3, "{anchors:?}");
+        let html = to_html(&doc, None);
+        for a in &anchors {
+            assert!(html.contains(&format!("id=\"{a}\"")), "{a}");
+            assert!(html.contains(&format!("href=\"#{a}\"")), "{a}");
+        }
+    }
+
+    #[test]
+    fn html_embeds_image_when_given() {
+        let doc = build(&shop(), &opts(), day());
+        let html = to_html(&doc, Some(b"\x89PNG fake"));
+        assert!(
+            html.contains("src=\"data:image/png;base64,iVBORyBmYWtl\""),
+            "{html}"
+        );
+        assert!(!to_html(&doc, None).contains("data:image/png"));
+        assert!(!html.contains("<script"));
     }
 }
