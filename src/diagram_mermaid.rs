@@ -83,13 +83,29 @@ impl ErModel {
     /// Bangun model dari state diagram; entity diurutkan per nama supaya
     /// output deterministik (diff catatan di vault tetap kecil).
     pub fn from_diagram(state: &DiagramState) -> Self {
+        Self::build(state, false)
+    }
+
+    /// Model untuk ekspor berkas/clipboard (DBML, Mermaid): tanpa tabel milik
+    /// database yang di-link (id `lnk_…::tabel`) dan tanpa relasi ke tabel
+    /// itu. Tabel link bukan milik diagram ini; bila ikut ditulis, impor
+    /// ulang membuat node ber-id link yang dibuang saat disimpan.
+    pub fn for_export(state: &DiagramState) -> Self {
+        Self::build(state, true)
+    }
+
+    fn build(state: &DiagramState, local_only: bool) -> Self {
         let group_titles: HashMap<&str, &str> = state
             .groups
             .iter()
             .map(|g| (g.id.as_str(), g.title.as_str()))
             .collect();
 
-        let mut nodes: Vec<&DiagramNode> = state.nodes.iter().collect();
+        let mut nodes: Vec<&DiagramNode> = state
+            .nodes
+            .iter()
+            .filter(|n| !local_only || !crate::diagram_links::is_linked_id(&n.id))
+            .collect();
         nodes.sort_by(|a, b| a.id.cmp(&b.id));
 
         let mut entities = Vec::with_capacity(nodes.len());
@@ -168,6 +184,12 @@ impl ErModel {
                     inferred: v.origin != RelationOrigin::Imported,
                 });
             }
+        }
+        if local_only {
+            relations.retain(|r| {
+                !crate::diagram_links::is_linked_id(&r.child)
+                    && !crate::diagram_links::is_linked_id(&r.parent)
+            });
         }
         Self {
             entities,
@@ -743,6 +765,15 @@ fn parse_relation(line: &str) -> Option<(String, String, String, String)> {
 /// di posisinya; kolom diganti bila entity impor punya kolom. Tabel baru
 /// diletakkan dalam grid di kanan diagram (atau auto-layout bila kosong).
 pub fn merge_into_state(state: &mut DiagramState, model: &ErModel) -> MergeStats {
+    // Nama berbentuk id link (`lnk_…::tabel`, mis. dari ekspor lama) diganti
+    // supaya node impor tidak dianggap milik link lalu dibuang saat disimpan.
+    let renamed;
+    let model = if has_linked_names(model) {
+        renamed = without_linked_names(model);
+        &renamed
+    } else {
+        model
+    };
     let mut stats = MergeStats::default();
     let was_empty = state.nodes.is_empty();
 
@@ -866,6 +897,36 @@ pub fn merge_into_state(state: &mut DiagramState, model: &ErModel) -> MergeStats
         state.is_centered = false;
     }
     stats
+}
+
+/// Nama impor yang aman: id berbentuk link diubah `::` menjadi `__`.
+fn unlinked_name(name: &str) -> String {
+    if crate::diagram_links::is_linked_id(name) {
+        name.replace("::", "__")
+    } else {
+        name.to_string()
+    }
+}
+
+fn has_linked_names(model: &ErModel) -> bool {
+    let linked = crate::diagram_links::is_linked_id;
+    model.entities.iter().any(|e| linked(&e.name))
+        || model
+            .relations
+            .iter()
+            .any(|r| linked(&r.child) || linked(&r.parent))
+}
+
+fn without_linked_names(model: &ErModel) -> ErModel {
+    let mut out = model.clone();
+    for e in out.entities.iter_mut() {
+        e.name = unlinked_name(&e.name);
+    }
+    for r in out.relations.iter_mut() {
+        r.child = unlinked_name(&r.child);
+        r.parent = unlinked_name(&r.parent);
+    }
+    out
 }
 
 /// Id group berdasarkan judul; dibuat baru bila belum ada.
@@ -1315,6 +1376,80 @@ mod tests {
             parse_mermaid_er("erDiagram\n  A ||--o{ B : x\n  style A fill:#f9f\n").unwrap();
         assert_eq!(parsed.model.relations.len(), 1);
         assert_eq!(parsed.warnings.len(), 1);
+    }
+
+    #[test]
+    fn export_skips_linked_tables_and_reimport_keeps_tables() {
+        let linked = crate::diagram_links::namespaced("lnk_0a0b0c0d", "users");
+        let node = |id: &str| DiagramNode {
+            id: id.into(),
+            title: id.into(),
+            columns: vec!["id".into(), "user_id".into()],
+            ..Default::default()
+        };
+        let mut state = DiagramState::default();
+        state.nodes.push(node("orders"));
+        state.nodes.push(node(&linked));
+        state.virtual_relations.push(VirtualRelation {
+            child: "orders".into(),
+            child_column: "user_id".into(),
+            parent: linked.clone(),
+            parent_column: "id".into(),
+            origin: RelationOrigin::Manual,
+        });
+        let model = ErModel::for_export(&state);
+        assert_eq!(model.entities.len(), 1);
+        assert_eq!(model.entities[0].name, "orders");
+        assert!(model.relations.is_empty());
+        let dbml = crate::diagram_dbml::to_dbml(&model, &HashMap::new());
+        assert!(!dbml.contains("lnk_"), "{dbml}");
+        // `from_diagram` (kanvas, konteks AI) tetap membawa tabel link.
+        assert_eq!(ErModel::from_diagram(&state).entities.len(), 2);
+    }
+
+    #[test]
+    fn merge_never_creates_linked_ids() {
+        // Berkas lama hasil ekspor sebelum perbaikan berisi nama `lnk_…::`.
+        let linked = crate::diagram_links::namespaced("lnk_0a0b0c0d", "users");
+        let model = ErModel {
+            entities: vec![
+                ErEntity {
+                    name: linked.clone(),
+                    columns: vec![col("id", "int", true, false, None)],
+                    ..Default::default()
+                },
+                ErEntity {
+                    name: "orders".into(),
+                    columns: vec![col("user_id", "int", false, true, None)],
+                    ..Default::default()
+                },
+            ],
+            relations: vec![ErRelation {
+                child: "orders".into(),
+                child_column: "user_id".into(),
+                parent: linked.clone(),
+                parent_column: "id".into(),
+                inferred: false,
+            }],
+        };
+        let mut state = DiagramState::default();
+        let stats = merge_into_state(&mut state, &model);
+        assert_eq!(stats.added_tables, 2);
+        assert!(
+            state
+                .nodes
+                .iter()
+                .all(|n| !crate::diagram_links::is_linked_id(&n.id))
+        );
+        assert!(state.nodes.iter().any(|n| n.id == "lnk_0a0b0c0d__users"));
+        // Tabel impor bertahan saat disimpan.
+        assert_eq!(crate::diagram_links::persistable(&state).nodes.len(), 2);
+        assert!(
+            state
+                .virtual_relations
+                .iter()
+                .all(|v| !crate::diagram_links::is_linked_id(&v.parent))
+        );
     }
 
     #[test]

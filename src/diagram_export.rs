@@ -96,7 +96,26 @@ pub fn diagram_rgb(
     })
 }
 
-/// Satu halaman seukuran diagram (1 pt per unit diagram), raster `scale` di atas putih.
+/// Batas implementasi PDF 1.4 untuk ukuran halaman (unit pengguna / pt).
+const MAX_PDF_PAGE_SIDE: f32 = 14_400.0;
+
+/// Ukuran halaman untuk diagram `w` x `h`: 1 pt per unit diagram, diperkecil
+/// proporsional bila sisi terpanjang melewati `MAX_PDF_PAGE_SIDE`.
+fn pdf_page_size(w: f32, h: f32) -> (f32, f32) {
+    let longest = w.max(h);
+    if longest <= MAX_PDF_PAGE_SIDE {
+        return (w, h);
+    }
+    let k = MAX_PDF_PAGE_SIDE / longest;
+    // Pembulatan float tidak boleh membuat sisi melewati batas.
+    (
+        (w * k).min(MAX_PDF_PAGE_SIDE),
+        (h * k).min(MAX_PDF_PAGE_SIDE),
+    )
+}
+
+/// Satu halaman seukuran diagram (1 pt per unit diagram, paling besar 14.400
+/// pt per sisi), raster `scale` di atas putih digambar memenuhi halaman.
 pub fn diagram_pdf(
     state: &DiagramState,
     opts: &SvgOptions,
@@ -104,17 +123,18 @@ pub fn diagram_pdf(
 ) -> Result<Rendered, ExportError> {
     let (image, scaled_down, w, h) = rasterize(state, opts, scale)?;
     let (width, height) = (image.width, image.height);
+    let (pw, ph) = pdf_page_size(w, h);
     let page = Page {
         ops: vec![Op::Image {
             x: 0.0,
             y: 0.0,
-            w,
-            h,
+            w: pw,
+            h: ph,
             index: 0,
         }],
         // Tanpa header/footer: halaman hanya berisi diagram.
         cover: true,
-        size: Some((w, h)),
+        size: Some((pw, ph)),
     };
     let pdf_image = PdfImage {
         width,
@@ -188,6 +208,33 @@ mod tests {
         assert!(
             !text.contains("Page 1 of"),
             "no header or footer on the diagram page"
+        );
+    }
+
+    #[test]
+    fn pdf_page_of_huge_diagram_stays_within_limit() {
+        assert_eq!(pdf_page_size(300.0, 200.0), (300.0, 200.0));
+        let (pw, ph) = pdf_page_size(40_000.0, 10_000.0);
+        assert!(pw <= MAX_PDF_PAGE_SIDE && ph <= MAX_PDF_PAGE_SIDE);
+        assert!((pw / ph - 4.0).abs() < 0.01, "aspect ratio kept");
+        // Diagram lebar > 14.400 unit; skala kecil supaya raster murah.
+        let state = DiagramState {
+            nodes: vec![node("a", 0.0, 0.0), node("b", 30_000.0, 0.0)],
+            ..Default::default()
+        };
+        let r = diagram_pdf(&state, &opts(), 0.05).expect("pdf");
+        let text = String::from_utf8_lossy(&r.bytes);
+        let start = text.find("/MediaBox [0 0 ").expect("media box") + "/MediaBox [0 0 ".len();
+        let end = start + text[start..].find(']').expect("end of media box");
+        let sides: Vec<f32> = text[start..end]
+            .split_whitespace()
+            .map(|v| v.parse().expect("number"))
+            .collect();
+        assert_eq!(sides.len(), 2);
+        assert!(sides.iter().all(|s| *s <= MAX_PDF_PAGE_SIDE), "{sides:?}");
+        assert!(
+            sides[0] > 14_000.0,
+            "page still uses the full width: {sides:?}"
         );
     }
 

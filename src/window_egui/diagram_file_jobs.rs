@@ -96,6 +96,15 @@ pub(crate) fn export_image_job(
     Ok(rendered)
 }
 
+/// Salinan state untuk ekspor gambar: seluruh isi kanvas, termasuk tabel,
+/// group dan edge milik database yang di-link (sama dengan ekspor SVG),
+/// tanpa riwayat undo. `persistable` hanya untuk simpan dan data dictionary.
+pub(crate) fn image_snapshot(state: &DiagramState) -> DiagramState {
+    let mut snapshot = state.clone();
+    snapshot.history.clear();
+    snapshot
+}
+
 /// Baca berkas impor dengan batas ukuran, lalu parse menjadi model.
 pub(crate) fn read_import_job(
     path: &Path,
@@ -148,9 +157,8 @@ impl Tabular {
         else {
             return;
         };
-        // Salinan milik job: tanpa item link database dan tanpa riwayat undo.
-        let mut snapshot = crate::diagram_links::persistable(state);
-        snapshot.history.clear();
+        // Salinan milik job: lengkap seperti kanvas/SVG (termasuk tabel link).
+        let snapshot = image_snapshot(state);
         let key = format!("diagram-export:{}", path.display());
         let job_path = path.clone();
         let started = self.spawn_then_once(
@@ -186,7 +194,7 @@ impl Tabular {
             return;
         };
         let text = crate::diagram_dbml::to_dbml(
-            &crate::diagram_mermaid::ErModel::from_diagram(state),
+            &crate::diagram_mermaid::ErModel::for_export(state),
             &state.table_comments,
         );
         let job_path = path.clone();
@@ -395,6 +403,26 @@ mod tests {
                 .expect("pdf written")
                 .starts_with(b"%PDF")
         );
+    }
+
+    #[test]
+    fn image_export_keeps_linked_tables() {
+        // Diagram yang hanya berisi tabel link tetap bisa diekspor.
+        let state = DiagramState {
+            nodes: vec![DiagramNode {
+                id: crate::diagram_links::namespaced("lnk_0a0b0c0d", "users"),
+                title: "users".into(),
+                columns: vec!["id".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let snapshot = image_snapshot(&state);
+        assert_eq!(snapshot.nodes.len(), 1);
+        assert!(crate::diagram_links::is_linked_id(&snapshot.nodes[0].id));
+        let dir = TempDir::new("linked");
+        let path = dir.path().join("d.png");
+        export_image_job(&snapshot, DiagramImageFormat::Png, &path).expect("linked-only export");
     }
 
     #[test]

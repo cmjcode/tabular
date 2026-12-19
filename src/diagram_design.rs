@@ -148,8 +148,10 @@ fn model_of(db: &DatabaseType, table: Option<TableDef>) -> SchemaModel {
     m
 }
 
+/// Tabel yang dibuat editor design dan belum ada di database. Node impor
+/// (DBML/DDL/Mermaid) juga `detached`, tetapi tidak boleh ikut dihapus.
 fn is_new(node: &DiagramNode) -> bool {
-    node.detached && node.design.is_some()
+    node.detached && node.design.as_ref().is_some_and(|d| d.created_here)
 }
 
 fn find<'a>(state: &'a DiagramState, id: &str) -> Option<&'a DiagramNode> {
@@ -182,6 +184,7 @@ pub fn new_table(
             nullable: Some(false),
         }],
         foreign_keys: Vec::new(),
+        created_here: true,
     };
     let mut node = DiagramNode {
         id: name.to_string(),
@@ -233,6 +236,7 @@ pub fn begin(node: &mut DiagramNode) -> Result<&mut TableDesign, DesignError> {
         node.design = Some(TableDesign {
             columns: live_columns(node),
             foreign_keys,
+            created_here: false,
         });
     }
     Ok(node.design.as_mut().expect("design was just set"))
@@ -320,6 +324,8 @@ pub fn set_design(
         .iter_mut()
         .find(|n| n.id == table)
         .ok_or_else(|| DesignError::UnknownReference(table.to_string()))?;
+    // Penanda asal tabel ikut design lama; draft editor tidak membawanya.
+    design.created_here = node.design.as_ref().is_some_and(|d| d.created_here);
     if node.detached {
         mirror(node, &design);
     }
@@ -328,7 +334,9 @@ pub fn set_design(
     Ok(())
 }
 
-/// Buang design; tabel baru (detached + design) ikut dihapus beserta relasi virtualnya.
+/// Buang design; tabel yang dibuat editor design ikut dihapus beserta relasi
+/// virtualnya. Tabel lain (termasuk tabel impor yang `detached`) hanya
+/// kehilangan design-nya.
 pub fn discard(state: &mut DiagramState, table: &str) {
     let Some(idx) = state.nodes.iter().position(|n| n.id == table) else {
         return;
@@ -643,6 +651,7 @@ mod tests {
                 ref_table: "orders".into(),
                 ref_column: "id".into(),
             }],
+            created_here: false,
         };
         set_design(&mut s, "invoices", design).expect("set");
         let n = s.nodes.last().expect("node");
@@ -687,6 +696,55 @@ mod tests {
     }
 
     #[test]
+    fn discard_keeps_imported_detached_table() {
+        // Tabel hasil impor DBML/DDL/Mermaid juga `detached`, tetapi bukan
+        // buatan editor design: membuang design tidak boleh menghapusnya.
+        let mut s = shop();
+        let mut imported = live("invoices", &[col("id", "integer", true, false)]);
+        imported.detached = true;
+        s.nodes.push(imported);
+        s.virtual_relations.push(VirtualRelation {
+            child: "invoices".into(),
+            child_column: "id".into(),
+            parent: "orders".into(),
+            parent_column: "id".into(),
+            origin: RelationOrigin::Imported,
+        });
+        let last = s.nodes.len() - 1;
+        let mut d = begin(&mut s.nodes[last]).expect("begin").clone();
+        assert!(!d.created_here);
+        d.columns.push(col("total", "integer", false, true));
+        set_design(&mut s, "invoices", d).expect("set");
+        discard(&mut s, "invoices");
+        let n = s.nodes.iter().find(|n| n.id == "invoices").expect("kept");
+        assert!(n.design.is_none());
+        assert_eq!(s.virtual_relations.len(), 1);
+        // Discard All juga hanya membuang design.
+        let last = s.nodes.len() - 1;
+        begin(&mut s.nodes[last]).expect("begin again");
+        assert_eq!(discard_all(&mut s), 1);
+        assert!(s.nodes.iter().any(|n| n.id == "invoices"));
+        assert_eq!(s.virtual_relations.len(), 1);
+    }
+
+    #[test]
+    fn created_here_survives_editor_save_and_old_files_load() {
+        let mut s = shop();
+        new_table(&mut s, "invoices", egui::Pos2::ZERO, "integer").expect("new");
+        let draft = TableDesign {
+            columns: vec![col("id", "integer", true, false)],
+            foreign_keys: Vec::new(),
+            created_here: false,
+        };
+        set_design(&mut s, "invoices", draft).expect("set");
+        let n = s.nodes.last().expect("node");
+        assert!(n.design.as_ref().is_some_and(|d| d.created_here));
+        // Berkas lama tanpa field tetap terbaca (default false).
+        let old: TableDesign = serde_json::from_str(r#"{"columns":[]}"#).expect("old design json");
+        assert!(!old.created_here);
+    }
+
+    #[test]
     fn discard_keeps_existing_table() {
         let mut s = shop();
         begin(&mut s.nodes[0]).expect("begin");
@@ -725,6 +783,7 @@ mod tests {
         let design = TableDesign {
             columns: vec![col("id", "int", true, false)],
             foreign_keys: Vec::new(),
+            created_here: false,
         };
         assert_eq!(set_design(&mut s, &id, design), Err(DesignError::Linked));
     }

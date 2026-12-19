@@ -1200,6 +1200,11 @@ pub struct TableDesign {
     pub columns: Vec<DiagramColumn>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub foreign_keys: Vec<DesignForeignKey>,
+    /// Tabel dibuat oleh editor design (New Table). Hanya tabel seperti ini
+    /// yang ikut dihapus saat design dibuang; tabel impor (DBML/DDL/Mermaid)
+    /// juga `detached` tetapi bukan milik design. Berkas lama: `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub created_here: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

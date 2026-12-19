@@ -600,9 +600,8 @@ impl super::Tabular {
             .unwrap_or_else(|| "Connection".to_string());
         let db = db_name.unwrap_or_else(|| "default".to_string());
 
-        let model = crate::diagram_mermaid::ErModel::from_diagram(
-            &crate::diagram_links::persistable(state),
-        );
+        // Tanpa tabel link dan tanpa relasi ke tabel link.
+        let model = crate::diagram_mermaid::ErModel::for_export(state);
         let body = crate::diagram_mermaid::schema_note_markdown(
             &format!("Schema: {db} ({conn_name})"),
             &model,

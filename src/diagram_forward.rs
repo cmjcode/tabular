@@ -298,6 +298,7 @@ mod tests {
                 ref_table: other.into(),
                 ref_column: "id".into(),
             }],
+            created_here: false,
         };
         set_design(&mut state, "a_table", design("b_table")).expect("a");
         set_design(&mut state, "b_table", design("a_table")).expect("b");
@@ -397,6 +398,7 @@ mod tests {
                 col("from", "integer", false, true),
             ],
             foreign_keys: Vec::new(),
+            created_here: false,
         };
         set_design(&mut state, "order items", design).expect("set");
         let expect = [

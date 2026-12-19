@@ -582,6 +582,7 @@ mod tests {
                 })
                 .collect(),
             foreign_keys: Vec::new(),
+            created_here: false,
         }
     }
 

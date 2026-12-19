@@ -79,6 +79,8 @@ impl DesignDraft {
                 .filter(|fk| !fk.column.is_empty() && !fk.ref_table.is_empty())
                 .cloned()
                 .collect(),
+            // Diisi `set_design` dari design yang tersimpan.
+            created_here: false,
         }
     }
 }

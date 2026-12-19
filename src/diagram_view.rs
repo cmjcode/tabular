@@ -210,7 +210,7 @@ fn export_mermaid(state: &DiagramState) -> Option<DiagramAction> {
         .add_filter("Mermaid", &["mmd", "mermaid"])
         .add_filter("Markdown", &["md"])
         .save_file()?;
-    let model = crate::diagram_mermaid::ErModel::from_diagram(state);
+    let model = crate::diagram_mermaid::ErModel::for_export(state);
     let is_md = path.extension().and_then(|e| e.to_str()) == Some("md");
     let text = if is_md {
         let stem = path
@@ -4641,7 +4641,7 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                         if ui.button("Copy DBML to clipboard").clicked() {
                             ui.close();
                             let text = crate::diagram_dbml::to_dbml(
-                                &crate::diagram_mermaid::ErModel::from_diagram(state),
+                                &crate::diagram_mermaid::ErModel::for_export(state),
                                 &state.table_comments,
                             );
                             ui.ctx().copy_text(text);
@@ -4651,7 +4651,7 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                         }
                         if ui.button("Copy Mermaid to clipboard").clicked() {
                             ui.close();
-                            let text = crate::diagram_mermaid::ErModel::from_diagram(state)
+                            let text = crate::diagram_mermaid::ErModel::for_export(state)
                                 .to_mermaid(Default::default());
                             ui.ctx().copy_text(text);
                             action = Some(DiagramAction::Info(
