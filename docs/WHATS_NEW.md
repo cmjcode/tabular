@@ -335,6 +335,13 @@
   select lines (click, Shift-click, Cmd-click) and stage, unstage or discard
   just those.
 
+### Git: readable diffs
+
+- Diffs in the Git tab, Git Graph and Merge Review show syntax colours and
+  mark the words that changed inside a line. Both can be turned off in
+  Preferences > Git.
+- Changed images show before and after side by side, or as an onion skin.
+
 ### Git: sign in and see progress
 
 - Fetch, pull, push and clone ask for a password, key passphrase or SSH host

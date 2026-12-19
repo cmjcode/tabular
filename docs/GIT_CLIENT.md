@@ -58,6 +58,16 @@ Git tab and the Git settings are stored in `git_repos.json` in the Tabular data 
 ## Changes
 
 - Click a file to see its diff in the editor area, side by side or unified.
+- Diffs show syntax colours for the file's language and mark the words that changed
+  inside a changed line. Turn either off in **Preferences > Git > Diffs** ("Syntax
+  highlighting in diffs", "Highlight changed words") or with the commands **Git: Toggle
+  Syntax Highlighting in Diffs** and **Git: Toggle Changed-Word Highlighting**. Lines
+  longer than 2,000 bytes (minified files) stay plain.
+- A changed image (PNG, JPEG, GIF, WebP, BMP, ...) shows **Before** and **After** side by
+  side with size and dimensions, or as an **Onion skin** with a slider from old to new.
+  An added or deleted image shows "Added" or "Deleted" on the missing side; images over
+  20 MB show "Image too large to preview". SVG files show as a text diff. Merge Review
+  still shows "Binary file" for images.
 - **+** stages a file, **−** unstages it. Right-click a file or a section header for
   more: stage all, unstage all, discard changes, copy path.
 - Write a message and click **Commit** (or press Ctrl/Cmd+Enter). With nothing staged,
@@ -272,7 +282,8 @@ Preferences > Git.
 
 ## Not included yet
 
-Blame, interactive rebase, syntax highlighting in diffs and inside conflict blocks,
+Blame, interactive rebase, syntax highlighting inside conflict blocks, image diffs in
+Merge Review and the Git Graph detail panel (open the file in a tab to see them),
 resolving the conflicts of a merge request in Merge Review,
 picking lines of an untracked file before it is staged, and editing a hunk by hand before
 staging it.

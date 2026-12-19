@@ -208,6 +208,8 @@ const MENUS: &[(&str, &[Entry])] = &[
             "Git: Cancel Network Operation",
             None,
         ),
+        Item("Git: Toggle Syntax Highlighting in Diffs", "Git: Toggle Syntax Highlighting in Diffs", None),
+        Item("Git: Toggle Changed-Word Highlighting", "Git: Toggle Changed-Word Highlighting", None),
         Separator,
         Item("New HTTP Request", "HTTP: New Request", None),
         Item("Send HTTP Request", "HTTP: Send Request", None),
@@ -505,6 +507,14 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Git: Cancel Network Operation",
         "Stop every running fetch, pull, push or clone",
+    ),
+    (
+        "Git: Toggle Syntax Highlighting in Diffs",
+        "Turn syntax colours in Git, Git Graph and Merge Review diffs on or off",
+    ),
+    (
+        "Git: Toggle Changed-Word Highlighting",
+        "Turn marking of changed words inside changed diff lines on or off",
     ),
     (
         "Git: Commit",
@@ -1179,6 +1189,35 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                 Err(e) => t.toasts.error(e),
             }
         }
+        "Git: Toggle Syntax Highlighting in Diffs" | "Git: Toggle Changed-Word Highlighting" => {
+            let s = &mut t.git.store.settings;
+            let (flag, what) = if key == "Git: Toggle Syntax Highlighting in Diffs" {
+                (&mut s.diff_syntax, "Syntax highlighting in diffs")
+            } else {
+                (&mut s.diff_words, "Changed-word highlighting")
+            };
+            *flag = !*flag;
+            let state = if *flag { "on" } else { "off" };
+            // Tes unit tidak boleh menulis git_repos.json milik pengguna.
+            let saved = if cfg!(test) {
+                Ok(())
+            } else {
+                t.git.save_store()
+            };
+            match saved {
+                Ok(()) => t.toasts.info(format!("{what} {state}")),
+                Err(e) => {
+                    // Simpan gagal: kembalikan nilai lama supaya tidak tampak tersimpan.
+                    let s = &mut t.git.store.settings;
+                    if key == "Git: Toggle Syntax Highlighting in Diffs" {
+                        s.diff_syntax = !s.diff_syntax;
+                    } else {
+                        s.diff_words = !s.diff_words;
+                    }
+                    t.toasts.error(e);
+                }
+            }
+        }
         "Git: Cancel Network Operation" => {
             let n = super::git_jobs::cancel_network_ops(t);
             if n == 0 {
@@ -1595,6 +1634,8 @@ mod tests {
         "Diagram: New Table…",
         "Diagram: Generate DDL from Design…",
         "Diagram: Discard All Designs",
+        "Git: Toggle Syntax Highlighting in Diffs",
+        "Git: Toggle Changed-Word Highlighting",
     ];
 
     #[test]
