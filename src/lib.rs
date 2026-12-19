@@ -35,6 +35,7 @@ pub mod connection_safety;
 pub mod curl_import;
 pub mod data_check_cli;
 pub mod data_checks;
+pub mod data_dictionary;
 pub mod data_table;
 pub mod data_transfer;
 pub mod dba_monitor;
