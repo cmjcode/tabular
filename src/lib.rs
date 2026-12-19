@@ -143,6 +143,7 @@ pub mod migrations;
 pub mod models;
 pub mod modules;
 pub mod obsidian;
+pub mod openapi_examples;
 pub mod openapi_spec;
 pub mod os_notify;
 pub mod outside_mcp;

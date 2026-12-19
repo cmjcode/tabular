@@ -163,6 +163,11 @@ fn merge_request(old: &SavedRequest, fresh: &SavedRequest) -> SavedRequest {
     if old.body_text.is_empty() {
         out.body_text = fresh.body_text.clone();
     }
+    // Contoh respons milik user tidak ditimpa; request tanpa contoh
+    // mengambil contoh dari spec.
+    if old.examples.is_empty() {
+        out.examples = fresh.examples.clone();
+    }
     out
 }
 
@@ -342,6 +347,32 @@ mod tests {
         // request di "Removed from spec" tidak dipindah lagi.
         let again = plan_resync(&ws, &spec(V2));
         assert!(again.is_empty(), "{}", again.summary());
+    }
+
+    #[test]
+    fn resync_keeps_saved_examples_and_fills_empty() {
+        use crate::http_collection::SavedExample;
+        let mut ws = spec(V1);
+        let a_id = by_route(&ws, "/a").id.clone();
+        find_request_mut(&mut ws, &a_id).unwrap().examples = vec![SavedExample {
+            name: "mine".into(),
+            status: 200,
+            ..Default::default()
+        }];
+        let mut fresh = spec(V1);
+        for r in ["/a", "/b"] {
+            let id = by_route(&fresh, r).id.clone();
+            find_request_mut(&mut fresh, &id).unwrap().examples = vec![SavedExample {
+                name: "spec".into(),
+                status: 200,
+                ..Default::default()
+            }];
+        }
+        let plan = plan_resync(&ws, &fresh);
+        apply_resync(&mut ws, plan);
+        assert_eq!(by_route(&ws, "/a").examples[0].name, "mine");
+        assert_eq!(by_route(&ws, "/b").examples[0].name, "spec");
+        assert!(by_route(&ws, "/c").examples.is_empty());
     }
 
     #[test]
