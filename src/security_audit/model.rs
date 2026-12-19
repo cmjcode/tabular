@@ -94,6 +94,8 @@ pub enum Category {
     Secrets,
     Injection,
     Cryptography,
+    /// Dependensi dengan kerentanan yang diketahui (OSV).
+    Dependencies,
 }
 
 impl Category {
@@ -109,6 +111,7 @@ impl Category {
             Category::Secrets => "Secrets",
             Category::Injection => "Injection",
             Category::Cryptography => "Cryptography",
+            Category::Dependencies => "Vulnerable dependencies",
         }
     }
 
