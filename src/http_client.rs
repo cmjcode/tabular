@@ -1788,19 +1788,17 @@ fn render_save_dialog(
     connection_id: Option<i64>,
 ) -> bool {
     if !state.show_save_dialog {
+        state.save_dialog_loaded = false;
         return false;
     }
 
     let mut close = false;
     let mut save = false;
 
-    // Always fetch fresh workspaces from disk so newly created or imported collections are immediately visible
-    let mut workspaces = crate::http_collection::load_workspaces();
-    if workspaces.is_empty() {
-        let default_ws = crate::http_collection::create_workspace(&mut workspaces, "Collection");
-        state.collection_panel.active_workspace_id = Some(default_ws.id);
-    }
-    state.workspaces = workspaces.clone();
+    // Collection dibaca dari disk sekali saat dialog dibuka (collection baru
+    // atau hasil import ikut terlihat), bukan tiap frame: memuat ulang
+    // me-resolve secret dan mengulang peringatan setiap frame.
+    load_save_dialog_workspaces(state, crate::http_collection::load_workspaces);
 
     // Ensure active_workspace_id is set to a valid workspace
     let active_ws_valid = state
@@ -1986,6 +1984,7 @@ fn render_save_dialog(
 
     if close {
         state.show_save_dialog = false;
+        state.save_dialog_loaded = false;
     }
 
     save
@@ -2680,11 +2679,13 @@ fn render_body_panel(
                     );
                     if state.body_type == HttpBodyType::MultiPart {
                         ui.add_space(10.0);
-                        render_multipart_files(ui, &mut state.form_files);
+                        render_multipart_files(ui, &mut state.form_files, &state.upload_sizes);
                     }
                 });
         }
-        HttpBodyType::BinaryFile => render_binary_file(ui, &mut state.body_file),
+        HttpBodyType::BinaryFile => {
+            render_binary_file(ui, &mut state.body_file, &state.upload_sizes)
+        }
         HttpBodyType::GraphQL => {
             crate::window_egui::graphql_ui::render_graphql_body(ui, state, toasts)
         }
@@ -2824,20 +2825,112 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
-/// Nama file dan ukurannya, atau keterangan bila file tidak terbaca.
-fn upload_file_summary(path: &std::path::Path) -> (String, Option<String>) {
+/// Muat collection untuk dialog Save bila belum dimuat sejak dialog dibuka.
+fn load_save_dialog_workspaces(
+    state: &mut HttpClientState,
+    load: impl FnOnce() -> Vec<crate::http_collection::HttpWorkspace>,
+) {
+    if state.save_dialog_loaded {
+        return;
+    }
+    state.save_dialog_loaded = true;
+    let mut workspaces = load();
+    if workspaces.is_empty() {
+        let default_ws = crate::http_collection::create_workspace(&mut workspaces, "Collection");
+        state.collection_panel.active_workspace_id = Some(default_ws.id);
+    }
+    state.workspaces = workspaces;
+}
+
+/// Ukuran file upload per path. `std::fs::metadata` dijalankan sekali per
+/// path di thread latar; render hanya membaca cache. Path yang dipilih ulang
+/// dilupakan dulu supaya ukurannya dibaca lagi.
+#[derive(Clone, Default)]
+pub struct UploadSizes {
+    inner: Arc<Mutex<std::collections::HashMap<std::path::PathBuf, UploadSize>>>,
+}
+
+/// Ukuran satu file upload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadSize {
+    /// Masih dibaca di thread latar.
+    Pending,
+    Bytes(u64),
+    /// File tidak ada atau tidak terbaca.
+    Missing,
+}
+
+impl std::fmt::Debug for UploadSizes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UploadSizes")
+    }
+}
+
+impl UploadSizes {
+    /// Ukuran dari cache; path baru dibaca di thread latar lalu `repaint`
+    /// dipanggil saat hasilnya ada.
+    pub fn get(&self, path: &std::path::Path, repaint: impl Fn() + Send + 'static) -> UploadSize {
+        let Ok(mut map) = self.inner.lock() else {
+            return UploadSize::Missing;
+        };
+        if let Some(size) = map.get(path) {
+            return *size;
+        }
+        map.insert(path.to_path_buf(), UploadSize::Pending);
+        drop(map);
+        let inner = self.inner.clone();
+        let owned = path.to_path_buf();
+        let spawned = std::thread::Builder::new()
+            .name("http-upload-stat".into())
+            .spawn(move || {
+                let size = match std::fs::metadata(&owned) {
+                    Ok(m) if m.is_file() => UploadSize::Bytes(m.len()),
+                    _ => UploadSize::Missing,
+                };
+                if let Ok(mut map) = inner.lock() {
+                    map.insert(owned, size);
+                }
+                repaint();
+            });
+        if let Err(e) = spawned {
+            log::warn!("[HTTP] could not read the upload file size: {e}");
+            if let Ok(mut map) = self.inner.lock() {
+                map.insert(path.to_path_buf(), UploadSize::Missing);
+            }
+            return UploadSize::Missing;
+        }
+        UploadSize::Pending
+    }
+
+    /// Lupakan ukuran path (dipanggil saat file dipilih ulang).
+    pub fn forget(&self, path: &std::path::Path) {
+        if let Ok(mut map) = self.inner.lock() {
+            map.remove(path);
+        }
+    }
+}
+
+/// Nama file dan ukurannya dari cache (tanpa akses disk).
+fn upload_file_summary(
+    sizes: &UploadSizes,
+    ctx: &egui::Context,
+    path: &std::path::Path,
+) -> (String, UploadSize) {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string());
-    match std::fs::metadata(path) {
-        Ok(m) => (name, Some(human_size(m.len()))),
-        Err(_) => (name, None),
-    }
+    let repaint_ctx = ctx.clone();
+    let size = sizes.get(path, move || repaint_ctx.request_repaint());
+    (name, size)
 }
 
 /// Body "Binary": satu file yang dikirim apa adanya.
-fn render_binary_file(ui: &mut egui::Ui, body_file: &mut Option<std::path::PathBuf>) {
+fn render_binary_file(
+    ui: &mut egui::Ui,
+    body_file: &mut Option<std::path::PathBuf>,
+    sizes: &UploadSizes,
+) {
     use crate::window_egui::style;
     let ctx = ui.ctx().clone();
     let Some(path) = body_file.clone() else {
@@ -2853,13 +2946,14 @@ fn render_binary_file(ui: &mut egui::Ui, body_file: &mut Option<std::path::PathB
             if ui.button("Choose File…").clicked()
                 && let Some(p) = pick_upload_file()
             {
+                sizes.forget(&p);
                 *body_file = Some(p);
             }
         });
         return;
     };
     ui.add_space(12.0);
-    let (name, size) = upload_file_summary(&path);
+    let (name, size) = upload_file_summary(sizes, &ctx, &path);
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new(egui_icons::icons::ICON_UPLOAD_FILE.codepoint)
@@ -2867,11 +2961,14 @@ fn render_binary_file(ui: &mut egui::Ui, body_file: &mut Option<std::path::PathB
                 .color(style::nav_text_muted(&ctx)),
         );
         ui.label(egui::RichText::new(&name).strong());
-        match &size {
-            Some(size) => {
-                ui.label(egui::RichText::new(size).color(style::nav_text_muted(&ctx)));
+        match size {
+            UploadSize::Bytes(bytes) => {
+                ui.label(egui::RichText::new(human_size(bytes)).color(style::nav_text_muted(&ctx)));
             }
-            None => {
+            UploadSize::Pending => {
+                ui.label(egui::RichText::new("Reading size…").color(style::nav_text_muted(&ctx)));
+            }
+            UploadSize::Missing => {
                 ui.colored_label(ui.visuals().error_fg_color, "File not found or unreadable");
             }
         }
@@ -2886,6 +2983,7 @@ fn render_binary_file(ui: &mut egui::Ui, body_file: &mut Option<std::path::PathB
         if ui.button("Choose Another File…").clicked()
             && let Some(p) = pick_upload_file()
         {
+            sizes.forget(&p);
             *body_file = Some(p);
         }
         if ui.button("Clear").clicked() {
@@ -2895,7 +2993,11 @@ fn render_binary_file(ui: &mut egui::Ui, body_file: &mut Option<std::path::PathB
 }
 
 /// Bagian file multipart: (nama field, path, aktif).
-fn render_multipart_files(ui: &mut egui::Ui, files: &mut Vec<(String, std::path::PathBuf, bool)>) {
+fn render_multipart_files(
+    ui: &mut egui::Ui,
+    files: &mut Vec<(String, std::path::PathBuf, bool)>,
+    sizes: &UploadSizes,
+) {
     use crate::window_egui::style;
     let ctx = ui.ctx().clone();
     ui.label(
@@ -2916,12 +3018,15 @@ fn render_multipart_files(ui: &mut egui::Ui, files: &mut Vec<(String, std::path:
                 160.0,
                 None,
             );
-            let (name, size) = upload_file_summary(path);
+            let (name, size) = upload_file_summary(sizes, &ctx, path);
             match size {
-                Some(size) => {
-                    ui.label(format!("{name} ({size})"));
+                UploadSize::Bytes(bytes) => {
+                    ui.label(format!("{name} ({})", human_size(bytes)));
                 }
-                None => {
+                UploadSize::Pending => {
+                    ui.label(name);
+                }
+                UploadSize::Missing => {
                     ui.colored_label(ui.visuals().error_fg_color, format!("{name} (not found)"));
                 }
             }
@@ -2931,6 +3036,7 @@ fn render_multipart_files(ui: &mut egui::Ui, files: &mut Vec<(String, std::path:
                 .clicked()
                 && let Some(p) = pick_upload_file()
             {
+                sizes.forget(&p);
                 *path = p;
             }
             if ui
@@ -2953,6 +3059,7 @@ fn render_multipart_files(ui: &mut egui::Ui, files: &mut Vec<(String, std::path:
         .clicked()
         && let Some(p) = pick_upload_file()
     {
+        sizes.forget(&p);
         let field = p
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
@@ -6397,6 +6504,94 @@ pub(crate) fn highlight_code(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_dialog_loads_collections_once_per_opening() {
+        let mut state = HttpClientState::default();
+        let mut loads = 0;
+        let ws = || {
+            vec![crate::http_collection::HttpWorkspace {
+                openapi_source: None,
+                auth: None,
+                id: "ws_1".into(),
+                name: "Collection".into(),
+                requests: Vec::new(),
+                folders: Vec::new(),
+                environments: Vec::new(),
+            }]
+        };
+        // Beberapa frame dengan dialog terbuka: hanya dimuat sekali.
+        for _ in 0..5 {
+            load_save_dialog_workspaces(&mut state, || {
+                loads += 1;
+                ws()
+            });
+        }
+        assert_eq!(loads, 1);
+        assert_eq!(state.workspaces.len(), 1);
+        // Dialog ditutup lalu dibuka lagi: dimuat ulang sekali.
+        state.save_dialog_loaded = false;
+        load_save_dialog_workspaces(&mut state, || {
+            loads += 1;
+            Vec::new()
+        });
+        load_save_dialog_workspaces(&mut state, || {
+            loads += 1;
+            Vec::new()
+        });
+        assert_eq!(loads, 2);
+        // Tanpa collection: satu collection bawaan dibuat (sekali).
+        assert_eq!(state.workspaces.len(), 1);
+        assert_eq!(
+            state.collection_panel.active_workspace_id.as_deref(),
+            Some(state.workspaces[0].id.as_str())
+        );
+    }
+
+    #[test]
+    fn upload_size_is_read_once_off_the_render_thread() {
+        let dir =
+            std::env::temp_dir().join(crate::http_collection::unique_id("tabular-upload-size"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("body.bin");
+        std::fs::write(&file, [0u8; 1234]).unwrap();
+        let sizes = UploadSizes::default();
+        let (tx, rx) = mpsc::channel();
+        // Panggilan pertama tidak menunggu disk: hasilnya Pending.
+        let first_tx = tx.clone();
+        assert_eq!(
+            sizes.get(&file, move || {
+                let _ = first_tx.send(());
+            }),
+            UploadSize::Pending
+        );
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("size read in the background");
+        assert_eq!(sizes.get(&file, || {}), UploadSize::Bytes(1234));
+        // Frame berikutnya memakai cache: file berubah tidak dibaca ulang.
+        std::fs::write(&file, [0u8; 10]).unwrap();
+        assert_eq!(sizes.get(&file, || {}), UploadSize::Bytes(1234));
+        // Dipilih ulang: ukuran dibaca lagi.
+        sizes.forget(&file);
+        let again_tx = tx.clone();
+        assert_eq!(
+            sizes.get(&file, move || {
+                let _ = again_tx.send(());
+            }),
+            UploadSize::Pending
+        );
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(sizes.get(&file, || {}), UploadSize::Bytes(10));
+        // File tidak ada.
+        let missing = dir.join("missing.bin");
+        let miss_tx = tx.clone();
+        sizes.get(&missing, move || {
+            let _ = miss_tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(sizes.get(&missing, || {}), UploadSize::Missing);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn production_connect_needs_confirmation() {
