@@ -194,8 +194,13 @@ impl Conv {
                 req.auth.oauth2_grant = match str_at(a, &["grantType"]).unwrap_or("") {
                     "client_credentials" => OAuth2Grant::ClientCredentials,
                     "password" => OAuth2Grant::Password,
+                    "authorization_code" => OAuth2Grant::AuthorizationCode,
                     _ => OAuth2Grant::Manual,
                 };
+                req.auth.oauth2_auth_url = self.s(a.get("authorizationUrl"));
+                req.auth.oauth2_callback_url = self.s(a.get("redirectUrl"));
+                req.auth.oauth2_disable_pkce =
+                    a.get("usePkce").and_then(|v| v.as_bool()) == Some(false);
                 req.auth.oauth2_token_url = self.s(a.get("accessTokenUrl"));
                 req.auth.oauth2_client_id = self.s(a.get("clientId"));
                 req.auth.oauth2_client_secret = self.s(a.get("clientSecret"));

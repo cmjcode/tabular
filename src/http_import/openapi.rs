@@ -675,10 +675,9 @@ fn scheme_to_auth(s: &Value, flavor: Flavor, warn: &mut Warnings) -> ParentAuth 
                     } else if let Some(f) = flows.and_then(|f| f.get("password")) {
                         (OAuth2Grant::Password, str_at(f, &["tokenUrl"]))
                     } else if let Some(f) = flows.and_then(|f| f.get("authorizationCode")) {
-                        (
-                            manual(warn, "Authorization code flow: get the token manually"),
-                            str_at(f, &["tokenUrl"]),
-                        )
+                        a.auth.oauth2_auth_url =
+                            str_at(f, &["authorizationUrl"]).unwrap_or("").to_string();
+                        (OAuth2Grant::AuthorizationCode, str_at(f, &["tokenUrl"]))
                     } else {
                         (
                             manual(warn, "Implicit OAuth 2.0 flow: get the token manually"),
@@ -689,10 +688,11 @@ fn scheme_to_auth(s: &Value, flavor: Flavor, warn: &mut Warnings) -> ParentAuth 
                 Flavor::Swagger2 => match str_at(s, &["flow"]).unwrap_or("") {
                     "application" => (OAuth2Grant::ClientCredentials, str_at(s, &["tokenUrl"])),
                     "password" => (OAuth2Grant::Password, str_at(s, &["tokenUrl"])),
-                    "accessCode" => (
-                        manual(warn, "Authorization code flow: get the token manually"),
-                        str_at(s, &["tokenUrl"]),
-                    ),
+                    "accessCode" => {
+                        a.auth.oauth2_auth_url =
+                            str_at(s, &["authorizationUrl"]).unwrap_or("").to_string();
+                        (OAuth2Grant::AuthorizationCode, str_at(s, &["tokenUrl"]))
+                    }
                     _ => (
                         manual(warn, "Implicit OAuth 2.0 flow: get the token manually"),
                         None,
@@ -923,7 +923,7 @@ pub(crate) mod tests {
         "key": {"type": "apiKey", "name": "X-Key", "in": "header"},
         "cc": {"type": "oauth2", "flow": "application", "tokenUrl": "https://auth.test/token"},
         "pw": {"type": "oauth2", "flow": "password", "tokenUrl": "https://auth.test/token"},
-        "code": {"type": "oauth2", "flow": "accessCode", "tokenUrl": "https://auth.test/token"}
+        "code": {"type": "oauth2", "flow": "accessCode", "authorizationUrl": "https://auth.test/authorize", "tokenUrl": "https://auth.test/token"}
       },
       "security": [{"basic": []}],
       "definitions": {
@@ -1006,16 +1006,41 @@ pub(crate) mod tests {
             find(ws, HttpMethod::GET, "/pw").auth.oauth2_grant,
             OAuth2Grant::Password
         );
-        assert_eq!(
-            find(ws, HttpMethod::GET, "/code").auth.oauth2_grant,
-            OAuth2Grant::Manual
-        );
-        assert!(r.warnings.iter().any(|w| w.contains("Authorization code")));
+        let code = find(ws, HttpMethod::GET, "/code");
+        assert_eq!(code.auth.oauth2_grant, OAuth2Grant::AuthorizationCode);
+        assert_eq!(code.auth.oauth2_auth_url, "https://auth.test/authorize");
+        assert!(!r.warnings.iter().any(|w| w.contains("Authorization code")));
         // import_any meneruskan Swagger 2 dan OpenAPI 3.
         let any = crate::http_import::import_any(SWAGGER, "legacy.json").expect("any");
         assert_eq!(any.total_requests, 5);
         let any3 = crate::http_import::import_any(PETSTORE, "p.json").expect("any3");
         assert_eq!(any3.total_requests, 6);
+    }
+
+    #[test]
+    fn openapi_authorization_code_maps_to_grant() {
+        use crate::http_auth::OAuth2Grant;
+        let spec = r##"{
+          "openapi": "3.0.3",
+          "info": {"title": "Code", "version": "1"},
+          "security": [{"oauth": ["read"]}],
+          "components": {"securitySchemes": {"oauth": {"type": "oauth2", "flows": {
+            "authorizationCode": {
+              "authorizationUrl": "https://auth.test/authorize",
+              "tokenUrl": "https://auth.test/token",
+              "scopes": {"read": "Read"}
+            }
+          }}}},
+          "paths": {"/me": {"get": {"summary": "Me"}}}
+        }"##;
+        let r = import(spec);
+        let auth = r.workspaces[0].auth.as_ref().expect("collection auth");
+        assert_eq!(auth.auth_type, HttpAuthType::OAuth2);
+        assert_eq!(auth.auth.oauth2_grant, OAuth2Grant::AuthorizationCode);
+        assert_eq!(auth.auth.oauth2_auth_url, "https://auth.test/authorize");
+        assert_eq!(auth.auth.oauth2_token_url, "https://auth.test/token");
+        assert!(!auth.auth.oauth2_disable_pkce);
+        assert!(!r.warnings.iter().any(|w| w.contains("Authorization code")));
     }
 
     /// Jumlah node JSON (untuk tes batas ukuran contoh body).

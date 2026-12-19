@@ -2941,6 +2941,139 @@ fn auth_secret_field(
     ui.add_space(10.0);
 }
 
+/// Batas ukuran file private key yang dibaca lewat "Load from File…".
+const JWT_KEY_MAX_BYTES: u64 = 64 * 1024;
+
+/// Field private key PEM untuk JWT RS*/ES*: tersembunyi secara default,
+/// multiline saat ditampilkan, plus tombol muat dari file.
+fn jwt_private_key_field(ui: &mut egui::Ui, value: &mut String, width: f32) {
+    use crate::window_egui::style;
+    let muted = style::nav_text_muted(ui.ctx());
+    ui.label(
+        egui::RichText::new("Private key (PEM)")
+            .size(12.0)
+            .color(muted),
+    );
+    ui.add_space(4.0);
+    let reveal_id = ui.id().with(("http_auth_jwt_key", "reveal"));
+    let error_id = ui.id().with(("http_auth_jwt_key", "load_error"));
+    let revealed = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(reveal_id))
+        .unwrap_or(false);
+    if revealed {
+        style::render_text_field(
+            ui,
+            egui::TextEdit::multiline(value)
+                .id_salt("http_auth_jwt_key")
+                .desired_rows(6)
+                .code_editor()
+                .hint_text("-----BEGIN PRIVATE KEY-----"),
+            width - 32.0,
+            None,
+        );
+    } else {
+        let summary = if value.trim().is_empty() {
+            "No key (empty = send the token below as-is)".to_string()
+        } else {
+            format!("Key hidden ({} characters)", value.chars().count())
+        };
+        ui.label(egui::RichText::new(summary).color(muted));
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let icon = if revealed {
+            egui_icons::icons::ICON_VISIBILITY_OFF
+        } else {
+            egui_icons::icons::ICON_VISIBILITY
+        };
+        if style::ai_icon_button(ui, icon.codepoint, if revealed { "Hide" } else { "Show" })
+            .clicked()
+        {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(reveal_id, !revealed);
+            });
+        }
+        let load = ui.button(format!(
+            "{} Load from File…",
+            egui_icons::icons::ICON_UPLOAD_FILE.codepoint
+        ));
+        if load.clicked()
+            && let Some(path) = crate::rfd::FileDialog::new()
+                .set_title("Choose a private key (PEM)")
+                .pick_file()
+        {
+            let result = read_small_text_file(&path, JWT_KEY_MAX_BYTES);
+            match result {
+                Ok(text) => {
+                    *value = text;
+                    ui.ctx().data_mut(|d| {
+                        d.remove::<String>(error_id);
+                    });
+                }
+                Err(e) => {
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(error_id, e);
+                    });
+                }
+            }
+        }
+    });
+    if let Some(e) = ui.ctx().data(|d| d.get_temp::<String>(error_id)) {
+        ui.colored_label(ui.visuals().error_fg_color, e);
+    }
+    ui.add_space(10.0);
+}
+
+/// Baca file teks kecil yang dipilih user; menolak file di atas `max` byte.
+fn read_small_text_file(path: &std::path::Path, max: u64) -> Result<String, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| format!("Could not open the file: {e}"))?;
+    let mut buf = Vec::new();
+    file.take(max + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Could not read the file: {e}"))?;
+    if buf.len() as u64 > max {
+        return Err(format!("The file is larger than {} KB", max / 1024));
+    }
+    String::from_utf8(buf).map_err(|_| "The file is not a text (PEM) file".to_string())
+}
+
+/// Validasi tanda tangan JWT untuk ditampilkan di editor. Hasilnya disimpan
+/// per isi field supaya RSA tidak ditandatangani ulang tiap frame.
+fn jwt_check_cached(ui: &egui::Ui, a: &crate::http_auth::HttpAuthExtra) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (
+        a.jwt_algorithm.label(),
+        &a.jwt_secret,
+        a.jwt_secret_base64,
+        &a.jwt_payload,
+        &a.jwt_kid,
+    )
+        .hash(&mut h);
+    let key = h.finish();
+    // Satu entri per editor: (hash isi, hasil); tidak menumpuk saat mengetik.
+    let id = ui.id().with("http_auth_jwt_check");
+    if let Some((k, cached)) = ui.ctx().data(|d| d.get_temp::<(u64, Option<String>)>(id))
+        && k == key
+    {
+        return cached;
+    }
+    let result = crate::http_auth::sign::jwt_sign(
+        a.jwt_algorithm,
+        &a.jwt_secret,
+        a.jwt_secret_base64,
+        &a.jwt_payload,
+        &a.jwt_kid,
+    )
+    .err();
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(id, (key, result.clone()));
+    });
+    result
+}
+
 /// Label kecil + dropdown pilihan enum.
 fn auth_combo<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
@@ -3131,16 +3264,21 @@ pub(crate) fn render_auth_editor(
                 &JwtAlgorithm::ALL,
                 JwtAlgorithm::label,
             );
-            auth_secret_field(
-                ui,
-                "Secret",
-                "http_auth_jwt_secret",
-                &mut a.jwt_secret,
-                "HMAC secret (empty = send the token below as-is)",
-                w,
-            );
-            ui.checkbox(&mut a.jwt_secret_base64, "Secret is Base64 encoded");
-            ui.add_space(10.0);
+            if a.jwt_algorithm.is_asymmetric() {
+                jwt_private_key_field(ui, &mut a.jwt_secret, w);
+            } else {
+                auth_secret_field(
+                    ui,
+                    "Secret",
+                    "http_auth_jwt_secret",
+                    &mut a.jwt_secret,
+                    "HMAC secret (empty = send the token below as-is)",
+                    w,
+                );
+                ui.checkbox(&mut a.jwt_secret_base64, "Secret is Base64 encoded");
+                ui.add_space(10.0);
+            }
+            auth_text_field(ui, "Key ID (kid)", &mut a.jwt_kid, "optional", w);
             ui.label(label("Payload (JSON)"));
             ui.add_space(4.0);
             style::render_text_field(
@@ -3163,12 +3301,7 @@ pub(crate) fn render_auth_editor(
                     "ready-made JWT",
                     w,
                 );
-            } else if let Err(e) = crate::http_auth::sign::jwt_hs(
-                a.jwt_algorithm,
-                &a.jwt_secret,
-                a.jwt_secret_base64,
-                &a.jwt_payload,
-            ) {
+            } else if let Some(e) = jwt_check_cached(ui, a) {
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
         }

@@ -7827,6 +7827,7 @@ dependencies = [
  "reqwest",
  "resvg",
  "rfd",
+ "ring",
  "rmcp",
  "rust_decimal",
  "rust_xlsxwriter",

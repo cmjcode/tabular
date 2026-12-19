@@ -187,6 +187,8 @@ sha1 = "0.11"
 md_5 = { package = "md-5", version = "0.11" }
 percent-encoding = "2.3"
 base64 = "0.23"
+# Tanda tangan JWT RS*/ES*; sudah ada di tree lewat rustls-webpki.
+ring = "0.17"
 rand = { version = "0.10" } # AES-GCM nonce generation
 argon2 = { version = "0.6", features = [
        "zeroize",

@@ -8,7 +8,7 @@
 
 use serde_json::{Value, json};
 
-use crate::http_auth::{HttpAuthExtra, JwtAlgorithm, OAuth1Method, OAuth2Grant};
+use crate::http_auth::{HttpAuthExtra, OAuth1Method, OAuth2Grant};
 use crate::http_collection::{HttpFolder, HttpWorkspace, ParentAuth, SavedRequest};
 use crate::models::structs::{HttpAuthType, HttpBodyType};
 
@@ -241,15 +241,15 @@ fn auth_json(a: &ParentAuth, opts: ExportOptions) -> Option<Value> {
         HttpAuthType::JwtBearer => (
             "jwt",
             vec![
+                ("algorithm", json!(x.jwt_algorithm.label())),
                 (
-                    "algorithm",
-                    json!(match x.jwt_algorithm {
-                        JwtAlgorithm::HS384 => "HS384",
-                        JwtAlgorithm::HS512 => "HS512",
-                        _ => "HS256",
-                    }),
+                    if x.jwt_algorithm.is_asymmetric() {
+                        "privateKey"
+                    } else {
+                        "secret"
+                    },
+                    secret(&x.jwt_secret),
                 ),
-                ("secret", secret(&x.jwt_secret)),
                 ("isSecretBase64Encoded", json!(x.jwt_secret_base64)),
                 ("payload", json!(x.jwt_payload)),
                 ("headerPrefix", json!(x.jwt_prefix)),
@@ -297,9 +297,15 @@ fn auth_json(a: &ParentAuth, opts: ExportOptions) -> Option<Value> {
                     json!(match x.oauth2_grant {
                         OAuth2Grant::ClientCredentials => "client_credentials",
                         OAuth2Grant::Password => "password_credentials",
+                        OAuth2Grant::AuthorizationCode if !x.oauth2_disable_pkce => {
+                            "authorization_code_with_pkce"
+                        }
                         _ => "authorization_code",
                     }),
                 ),
+                ("authUrl", json!(x.oauth2_auth_url)),
+                ("redirect_uri", json!(x.oauth2_callback_url)),
+                ("refreshToken", secret(&x.oauth2_refresh_token)),
             ],
         ),
         HttpAuthType::AwsSignature => (

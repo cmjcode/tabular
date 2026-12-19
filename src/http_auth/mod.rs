@@ -27,17 +27,48 @@ pub enum JwtAlgorithm {
     HS256,
     HS384,
     HS512,
+    RS256,
+    RS384,
+    RS512,
+    ES256,
+    ES384,
 }
 
 impl JwtAlgorithm {
-    pub const ALL: [JwtAlgorithm; 3] = [Self::HS256, Self::HS384, Self::HS512];
+    pub const ALL: [JwtAlgorithm; 8] = [
+        Self::HS256,
+        Self::HS384,
+        Self::HS512,
+        Self::RS256,
+        Self::RS384,
+        Self::RS512,
+        Self::ES256,
+        Self::ES384,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::HS256 => "HS256",
             Self::HS384 => "HS384",
             Self::HS512 => "HS512",
+            Self::RS256 => "RS256",
+            Self::RS384 => "RS384",
+            Self::RS512 => "RS512",
+            Self::ES256 => "ES256",
+            Self::ES384 => "ES384",
         }
+    }
+
+    /// Dari label ("RS256" dst.), untuk import koleksi.
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|a| a.label().eq_ignore_ascii_case(label.trim()))
+    }
+
+    /// true untuk RS*/ES*: kuncinya private key PEM, bukan secret HMAC.
+    pub fn is_asymmetric(self) -> bool {
+        !matches!(self, Self::HS256 | Self::HS384 | Self::HS512)
     }
 }
 
@@ -68,19 +99,30 @@ pub enum OAuth2Grant {
     Manual,
     ClientCredentials,
     Password,
+    /// Login lewat browser dengan callback loopback (PKCE S256 bawaan).
+    AuthorizationCode,
 }
 
 impl OAuth2Grant {
-    pub const ALL: [OAuth2Grant; 3] = [Self::Manual, Self::ClientCredentials, Self::Password];
+    pub const ALL: [OAuth2Grant; 4] = [
+        Self::Manual,
+        Self::ClientCredentials,
+        Self::Password,
+        Self::AuthorizationCode,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Manual => "Access token (manual)",
             Self::ClientCredentials => "Client Credentials",
             Self::Password => "Password Credentials",
+            Self::AuthorizationCode => "Authorization Code (PKCE)",
         }
     }
 }
+
+/// Redirect URI bawaan untuk grant authorization code.
+pub const DEFAULT_CALLBACK_URL: &str = "http://127.0.0.1:8765/callback";
 
 /// Konfigurasi auth di luar Bearer/Basic/API Key.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -93,13 +135,16 @@ pub struct HttpAuthExtra {
 
     // ── JWT Bearer ────────────────────────────────────────────────────────
     pub jwt_algorithm: JwtAlgorithm,
-    /// Secret HMAC. Kosong berarti `bearer_token` dikirim apa adanya.
+    /// Secret HMAC (HS*) atau private key PEM (RS*/ES*). Kosong berarti
+    /// `bearer_token` dikirim apa adanya.
     pub jwt_secret: String,
     pub jwt_secret_base64: bool,
     /// Payload JSON yang ditandatangani.
     pub jwt_payload: String,
     /// Prefix header Authorization; kosong berarti `Bearer`.
     pub jwt_prefix: String,
+    /// Key ID di header JWT; kosong berarti tanpa `kid`.
+    pub jwt_kid: String,
 
     // ── OAuth 1.0 ─────────────────────────────────────────────────────────
     pub oauth1_consumer_key: String,
@@ -122,6 +167,16 @@ pub struct HttpAuthExtra {
     pub oauth2_scope: String,
     /// true = client id/secret dikirim di body, false = header Basic.
     pub oauth2_client_auth_in_body: bool,
+    /// Halaman login provider (grant authorization code).
+    pub oauth2_auth_url: String,
+    /// Redirect URI loopback; kosong berarti [`DEFAULT_CALLBACK_URL`].
+    pub oauth2_callback_url: String,
+    /// false = PKCE S256 aktif (bawaan).
+    pub oauth2_disable_pkce: bool,
+    /// Refresh token dari provider; rahasia.
+    pub oauth2_refresh_token: String,
+    /// Waktu kedaluwarsa access token (unix detik); 0 = tidak diketahui.
+    pub oauth2_expires_at: i64,
 
     // ── AWS Signature v4 ──────────────────────────────────────────────────
     pub aws_access_key: String,
@@ -137,7 +192,7 @@ pub struct HttpAuthExtra {
 
 impl HttpAuthExtra {
     /// Field rahasia beserta nama stabilnya untuk keychain.
-    pub fn secret_fields_mut(&mut self) -> [(&'static str, &mut String); 9] {
+    pub fn secret_fields_mut(&mut self) -> [(&'static str, &mut String); 10] {
         [
             ("internal_token", &mut self.internal_token),
             ("jwt_secret", &mut self.jwt_secret),
@@ -146,13 +201,14 @@ impl HttpAuthExtra {
             ("oauth2_access_token", &mut self.oauth2_access_token),
             ("oauth2_client_secret", &mut self.oauth2_client_secret),
             ("oauth2_password", &mut self.oauth2_password),
+            ("oauth2_refresh_token", &mut self.oauth2_refresh_token),
             ("aws_secret_key", &mut self.aws_secret_key),
             ("aws_session_token", &mut self.aws_session_token),
         ]
     }
 
     /// Nama field rahasia (untuk menghapus secret saat koneksi dihapus).
-    pub const SECRET_FIELD_NAMES: [&'static str; 9] = [
+    pub const SECRET_FIELD_NAMES: [&'static str; 10] = [
         "internal_token",
         "jwt_secret",
         "oauth1_consumer_secret",
@@ -160,6 +216,7 @@ impl HttpAuthExtra {
         "oauth2_access_token",
         "oauth2_client_secret",
         "oauth2_password",
+        "oauth2_refresh_token",
         "aws_secret_key",
         "aws_session_token",
     ];
@@ -172,6 +229,7 @@ impl HttpAuthExtra {
             &mut self.jwt_secret,
             &mut self.jwt_payload,
             &mut self.jwt_prefix,
+            &mut self.jwt_kid,
             &mut self.oauth1_consumer_key,
             &mut self.oauth1_consumer_secret,
             &mut self.oauth1_token,
@@ -185,6 +243,8 @@ impl HttpAuthExtra {
             &mut self.oauth2_username,
             &mut self.oauth2_password,
             &mut self.oauth2_scope,
+            &mut self.oauth2_auth_url,
+            &mut self.oauth2_callback_url,
             &mut self.aws_access_key,
             &mut self.aws_secret_key,
             &mut self.aws_session_token,
@@ -233,11 +293,12 @@ pub fn static_headers(spec: &RequestSpec) -> Result<Vec<(String, String)>, Strin
             let token = if a.jwt_secret.is_empty() {
                 spec.bearer_token.trim().to_string()
             } else {
-                sign::jwt_hs(
+                sign::jwt_sign(
                     a.jwt_algorithm,
                     &a.jwt_secret,
                     a.jwt_secret_base64,
                     &a.jwt_payload,
+                    &a.jwt_kid,
                 )?
             };
             vec![("Authorization".into(), authorization(&a.jwt_prefix, &token))]
@@ -548,10 +609,29 @@ mod tests {
     fn old_json_without_extra_still_parses() {
         let extra: HttpAuthExtra = serde_json::from_str("{}").unwrap();
         assert_eq!(extra, HttpAuthExtra::default());
+        // JSON lama tanpa field grant authorization code: default, PKCE aktif.
+        let old: HttpAuthExtra = serde_json::from_str(
+            r#"{"oauth2_grant":"ClientCredentials","oauth2_token_url":"https://t"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.oauth2_grant, OAuth2Grant::ClientCredentials);
+        assert!(old.oauth2_auth_url.is_empty() && old.oauth2_callback_url.is_empty());
+        assert!(!old.oauth2_disable_pkce);
+        assert!(old.oauth2_refresh_token.is_empty());
+        assert_eq!(old.oauth2_expires_at, 0);
         let mut e = HttpAuthExtra::default();
         assert_eq!(
             e.secret_fields_mut().map(|(n, _)| n),
             HttpAuthExtra::SECRET_FIELD_NAMES
         );
+    }
+
+    #[test]
+    fn refresh_token_is_a_secret_field() {
+        let mut e = HttpAuthExtra::default();
+        let fields = e.secret_fields_mut();
+        assert_eq!(fields.len(), 10);
+        assert!(fields.iter().any(|(n, _)| *n == "oauth2_refresh_token"));
+        assert!(HttpAuthExtra::SECRET_FIELD_NAMES.contains(&"oauth2_refresh_token"));
     }
 }

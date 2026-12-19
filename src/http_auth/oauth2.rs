@@ -50,6 +50,11 @@ pub fn token_form(a: &HttpAuthExtra) -> Result<Vec<(String, String)>, String> {
             ("username".into(), a.oauth2_username.clone()),
             ("password".into(), a.oauth2_password.clone()),
         ],
+        OAuth2Grant::AuthorizationCode => {
+            return Err(
+                "Authorization code needs a browser sign-in: use Get New Access Token".into(),
+            );
+        }
     };
     if !a.oauth2_scope.trim().is_empty() {
         form.push(("scope".into(), a.oauth2_scope.trim().to_string()));
@@ -171,6 +176,8 @@ mod tests {
         assert!(f.contains(&("client_secret".into(), "sec".into())));
         a.oauth2_grant = OAuth2Grant::Manual;
         assert!(token_form(&a).is_err());
+        a.oauth2_grant = OAuth2Grant::AuthorizationCode;
+        assert!(token_form(&a).unwrap_err().contains("Get New Access Token"));
     }
 
     #[test]

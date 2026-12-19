@@ -1,4 +1,4 @@
-//! Tanda tangan auth yang murni dihitung dari isi request: JWT HS*,
+//! Tanda tangan auth yang murni dihitung dari isi request: JWT HS*/RS*/ES*,
 //! OAuth 1.0 (RFC 5849), dan AWS Signature v4.
 
 use super::{HttpAuthExtra, JwtAlgorithm, OAuth1Method};
@@ -78,12 +78,21 @@ fn raw_query_pairs(url: &reqwest::Url) -> Vec<(String, String)> {
 
 // ─── JWT ────────────────────────────────────────────────────────────────────
 
-/// Buat JWT bertanda tangan HMAC dari payload JSON.
-pub fn jwt_hs(
+/// Pesan untuk kunci EC format SEC1 yang tidak bisa dibaca `ring`.
+const SEC1_HINT: &str = "EC PRIVATE KEY (SEC1) keys are not supported. Convert the key to PKCS#8: openssl pkcs8 -topk8 -nocrypt -in key.pem";
+const ENCRYPTED_HINT: &str = "Encrypted private keys are not supported. Decrypt the key first: openssl pkcs8 -topk8 -nocrypt -in key.pem";
+
+/// Tanda tangani payload JSON menjadi JWT.
+///
+/// HS*: `key` adalah secret HMAC (opsional Base64). RS*/ES*: `key` adalah
+/// private key PEM (PKCS#8, atau PKCS#1 untuk RSA); `key_base64` diabaikan.
+/// `kid` yang tidak kosong ikut di header.
+pub fn jwt_sign(
     alg: JwtAlgorithm,
-    secret: &str,
-    secret_base64: bool,
+    key: &str,
+    key_base64: bool,
     payload: &str,
+    kid: &str,
 ) -> Result<String, String> {
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let payload = if payload.trim().is_empty() {
@@ -93,26 +102,150 @@ pub fn jwt_hs(
     };
     let claims: serde_json::Value =
         serde_json::from_str(payload).map_err(|e| format!("JWT payload is not valid JSON: {e}"))?;
-    let key = if secret_base64 {
-        base64::engine::general_purpose::STANDARD
-            .decode(secret.trim())
-            .or_else(|_| b64.decode(secret.trim()))
-            .map_err(|e| format!("JWT secret is not valid Base64: {e}"))?
-    } else {
-        secret.as_bytes().to_vec()
-    };
-    let header = serde_json::json!({ "alg": alg.label(), "typ": "JWT" });
+    let mut header = serde_json::json!({ "alg": alg.label(), "typ": "JWT" });
+    if !kid.trim().is_empty() {
+        header["kid"] = serde_json::Value::String(kid.trim().to_string());
+    }
     let signing_input = format!(
         "{}.{}",
         b64.encode(header.to_string()),
         b64.encode(claims.to_string())
     );
-    let sig = match alg {
-        JwtAlgorithm::HS256 => hmac_sha256(&key, signing_input.as_bytes()),
-        JwtAlgorithm::HS384 => hmac_sha384(&key, signing_input.as_bytes()),
-        JwtAlgorithm::HS512 => hmac_sha512(&key, signing_input.as_bytes()),
+    let sig = if alg.is_asymmetric() {
+        sign_asymmetric(alg, key, signing_input.as_bytes())?
+    } else {
+        jwt_hs(alg, key, key_base64, signing_input.as_bytes())?
     };
     Ok(format!("{signing_input}.{}", b64.encode(sig)))
+}
+
+/// Tanda tangan HMAC atas `signing_input`.
+fn jwt_hs(
+    alg: JwtAlgorithm,
+    secret: &str,
+    secret_base64: bool,
+    signing_input: &[u8],
+) -> Result<Vec<u8>, String> {
+    let key = if secret_base64 {
+        base64::engine::general_purpose::STANDARD
+            .decode(secret.trim())
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(secret.trim()))
+            .map_err(|e| format!("JWT secret is not valid Base64: {e}"))?
+    } else {
+        secret.as_bytes().to_vec()
+    };
+    Ok(match alg {
+        JwtAlgorithm::HS384 => hmac_sha384(&key, signing_input),
+        JwtAlgorithm::HS512 => hmac_sha512(&key, signing_input),
+        _ => hmac_sha256(&key, signing_input),
+    })
+}
+
+/// Ambil blok PEM pertama: (label, DER). Teks di luar penanda diabaikan.
+pub(crate) fn pem_blocks(pem: &str) -> Result<(String, Vec<u8>), String> {
+    const BEGIN: &str = "-----BEGIN ";
+    let Some(start) = pem.find(BEGIN) else {
+        return Err(
+            "The private key is not in PEM format (expected a -----BEGIN PRIVATE KEY----- line)"
+                .into(),
+        );
+    };
+    let rest = &pem[start + BEGIN.len()..];
+    let Some(label_end) = rest.find("-----") else {
+        return Err("The PEM BEGIN line is incomplete".into());
+    };
+    let label = rest[..label_end].trim().to_string();
+    let body_and_end = &rest[label_end + 5..];
+    let end_marker = format!("-----END {label}-----");
+    let Some(body_end) = body_and_end.find(&end_marker) else {
+        return Err(format!("The PEM block has no \"{end_marker}\" line"));
+    };
+    let body = &body_and_end[..body_end];
+    // PKCS#1 terenkripsi (format OpenSSL lama) memakai header Proc-Type.
+    if label.contains("ENCRYPTED") || body.contains("ENCRYPTED") {
+        return Err(ENCRYPTED_HINT.into());
+    }
+    let b64: String = body
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.contains(':'))
+        .collect();
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(b64.as_bytes())
+        .map_err(|e| format!("The PEM block is not valid Base64: {e}"))?;
+    Ok((label, der))
+}
+
+/// Tanda tangan RS*/ES* dengan `ring` dari private key PEM.
+fn sign_asymmetric(alg: JwtAlgorithm, pem: &str, msg: &[u8]) -> Result<Vec<u8>, String> {
+    use ring::signature::{self, EcdsaKeyPair, RsaKeyPair};
+    let (label, der) = pem_blocks(pem)?;
+    let pkcs8 = match label.as_str() {
+        "PRIVATE KEY" => true,
+        "RSA PRIVATE KEY" => false,
+        "EC PRIVATE KEY" => return Err(SEC1_HINT.into()),
+        l if l.contains("PUBLIC KEY") || l == "CERTIFICATE" => {
+            return Err(format!(
+                "This is a {} block; {} needs the private key",
+                l.to_ascii_lowercase(),
+                alg.label()
+            ));
+        }
+        other => {
+            return Err(format!(
+                "Unsupported PEM block \"{other}\"; expected PRIVATE KEY"
+            ));
+        }
+    };
+    let rng = ring::rand::SystemRandom::new();
+    match alg {
+        JwtAlgorithm::RS256 | JwtAlgorithm::RS384 | JwtAlgorithm::RS512 => {
+            let kp = if pkcs8 {
+                RsaKeyPair::from_pkcs8(&der)
+            } else {
+                RsaKeyPair::from_der(&der)
+            }
+            .map_err(|e| {
+                format!(
+                    "{} needs an RSA private key; this key was rejected ({e})",
+                    alg.label()
+                )
+            })?;
+            let padding: &'static dyn signature::RsaEncoding = match alg {
+                JwtAlgorithm::RS384 => &signature::RSA_PKCS1_SHA384,
+                JwtAlgorithm::RS512 => &signature::RSA_PKCS1_SHA512,
+                _ => &signature::RSA_PKCS1_SHA256,
+            };
+            let mut sig = vec![0u8; kp.public().modulus_len()];
+            kp.sign(padding, &rng, msg, &mut sig)
+                .map_err(|_| format!("Signing with {} failed", alg.label()))?;
+            Ok(sig)
+        }
+        JwtAlgorithm::ES256 | JwtAlgorithm::ES384 => {
+            let (ring_alg, curve) = if alg == JwtAlgorithm::ES384 {
+                (&signature::ECDSA_P384_SHA384_FIXED_SIGNING, "P-384")
+            } else {
+                (&signature::ECDSA_P256_SHA256_FIXED_SIGNING, "P-256")
+            };
+            if !pkcs8 {
+                return Err(format!(
+                    "{} needs a {curve} EC private key in PKCS#8 format; this is an RSA key",
+                    alg.label()
+                ));
+            }
+            let kp = EcdsaKeyPair::from_pkcs8(ring_alg, &der, &rng).map_err(|e| {
+                format!(
+                    "{} needs a {curve} EC private key; the key is a different type or curve ({e})",
+                    alg.label()
+                )
+            })?;
+            let sig = kp
+                .sign(&rng, msg)
+                .map_err(|_| format!("Signing with {} failed", alg.label()))?;
+            Ok(sig.as_ref().to_vec())
+        }
+        _ => Err(format!("{} is not an asymmetric algorithm", alg.label())),
+    }
 }
 
 // ─── OAuth 1.0 ──────────────────────────────────────────────────────────────
@@ -326,13 +459,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn jwt_hs256_matches_jwt_io_example() {
+    fn hs256_matches_jwt_io_example() {
         // Contoh standar jwt.io (secret "your-256-bit-secret").
-        let tok = jwt_hs(
+        let tok = jwt_sign(
             JwtAlgorithm::HS256,
             "your-256-bit-secret",
             false,
             r#"{"sub":"1234567890","name":"John Doe","iat":1516239022}"#,
+            "",
         )
         .unwrap();
         let parts: Vec<&str> = tok.split('.').collect();
@@ -342,7 +476,139 @@ mod tests {
         let expected = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(hmac_sha256(b"your-256-bit-secret", input.as_bytes()));
         assert_eq!(parts[2], expected);
-        assert!(jwt_hs(JwtAlgorithm::HS256, "s", false, "{not json").is_err());
+        assert!(jwt_sign(JwtAlgorithm::HS256, "s", false, "{not json", "").is_err());
+    }
+
+    const TEST_RSA_PEM: &str = include_str!("testdata/jwt_test_rsa.pem");
+
+    fn b64d(s: &str) -> Vec<u8> {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(s)
+            .unwrap()
+    }
+
+    fn to_pem(label: &str, der: &[u8]) -> String {
+        let b = base64::engine::general_purpose::STANDARD.encode(der);
+        let lines: Vec<&str> = b
+            .as_bytes()
+            .chunks(64)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect();
+        format!(
+            "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+            lines.join("\n")
+        )
+    }
+
+    fn p256_pkcs8() -> Vec<u8> {
+        let rng = ring::rand::SystemRandom::new();
+        ring::signature::EcdsaKeyPair::generate_pkcs8(
+            &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+            &rng,
+        )
+        .unwrap()
+        .as_ref()
+        .to_vec()
+    }
+
+    #[test]
+    fn es256_signature_verifies() {
+        use ring::signature::KeyPair;
+        let der = p256_pkcs8();
+        let pem = to_pem("PRIVATE KEY", &der);
+        let tok = jwt_sign(JwtAlgorithm::ES256, &pem, false, r#"{"sub":"1"}"#, "").unwrap();
+        let parts: Vec<&str> = tok.split('.').collect();
+        let sig = b64d(parts[2]);
+        assert_eq!(sig.len(), 64);
+        let rng = ring::rand::SystemRandom::new();
+        let kp = ring::signature::EcdsaKeyPair::from_pkcs8(
+            &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+            &der,
+            &rng,
+        )
+        .unwrap();
+        let pk = ring::signature::UnparsedPublicKey::new(
+            &ring::signature::ECDSA_P256_SHA256_FIXED,
+            kp.public_key().as_ref(),
+        );
+        let input = format!("{}.{}", parts[0], parts[1]);
+        pk.verify(input.as_bytes(), &sig).unwrap();
+        let header: serde_json::Value = serde_json::from_slice(&b64d(parts[0])).unwrap();
+        assert_eq!(header["alg"], "ES256");
+    }
+
+    #[test]
+    fn rs256_signature_verifies() {
+        use ring::signature::KeyPair;
+        let tok = jwt_sign(
+            JwtAlgorithm::RS256,
+            TEST_RSA_PEM,
+            false,
+            r#"{"sub":"1"}"#,
+            "",
+        )
+        .unwrap();
+        let parts: Vec<&str> = tok.split('.').collect();
+        let (_, der) = pem_blocks(TEST_RSA_PEM).unwrap();
+        let kp = ring::signature::RsaKeyPair::from_pkcs8(&der).unwrap();
+        let pk = ring::signature::UnparsedPublicKey::new(
+            &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+            kp.public_key().as_ref(),
+        );
+        let input = format!("{}.{}", parts[0], parts[1]);
+        pk.verify(input.as_bytes(), &b64d(parts[2])).unwrap();
+        // RS512 juga jalan dengan kunci yang sama.
+        assert!(jwt_sign(JwtAlgorithm::RS512, TEST_RSA_PEM, false, "{}", "").is_ok());
+    }
+
+    #[test]
+    fn kid_is_in_header() {
+        let tok = jwt_sign(JwtAlgorithm::HS256, "s", false, "{}", " key-1 ").unwrap();
+        let header: serde_json::Value =
+            serde_json::from_slice(&b64d(tok.split('.').next().unwrap())).unwrap();
+        assert_eq!(header["kid"], "key-1");
+        assert_eq!(header["typ"], "JWT");
+        let tok = jwt_sign(JwtAlgorithm::HS256, "s", false, "{}", "").unwrap();
+        let header: serde_json::Value =
+            serde_json::from_slice(&b64d(tok.split('.').next().unwrap())).unwrap();
+        assert!(header.get("kid").is_none());
+    }
+
+    #[test]
+    fn jwt_key_errors_are_actionable() {
+        let sec1 = to_pem("EC PRIVATE KEY", b"whatever");
+        let e = jwt_sign(JwtAlgorithm::ES256, &sec1, false, "{}", "").unwrap_err();
+        assert!(e.contains("openssl pkcs8 -topk8 -nocrypt"), "{e}");
+        let enc = to_pem("ENCRYPTED PRIVATE KEY", b"whatever");
+        let e = jwt_sign(JwtAlgorithm::RS256, &enc, false, "{}", "").unwrap_err();
+        assert!(
+            e.contains("Encrypted private keys are not supported"),
+            "{e}"
+        );
+        let legacy = "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nAAAA\n-----END RSA PRIVATE KEY-----\n";
+        let e = jwt_sign(JwtAlgorithm::RS256, legacy, false, "{}", "").unwrap_err();
+        assert!(
+            e.contains("Encrypted private keys are not supported"),
+            "{e}"
+        );
+        let e = jwt_sign(JwtAlgorithm::RS256, "not a key", false, "{}", "").unwrap_err();
+        assert!(e.contains("PEM"), "{e}");
+        let e = jwt_sign(
+            JwtAlgorithm::RS256,
+            "-----BEGIN PRIVATE KEY-----\n!!!\n-----END PRIVATE KEY-----",
+            false,
+            "{}",
+            "",
+        )
+        .unwrap_err();
+        assert!(e.contains("Base64"), "{e}");
+        let p256 = to_pem("PRIVATE KEY", &p256_pkcs8());
+        let e = jwt_sign(JwtAlgorithm::ES384, &p256, false, "{}", "").unwrap_err();
+        assert!(e.contains("P-384"), "{e}");
+        let e = jwt_sign(JwtAlgorithm::RS256, &p256, false, "{}", "").unwrap_err();
+        assert!(e.contains("RSA private key"), "{e}");
+        let e = jwt_sign(JwtAlgorithm::ES256, TEST_RSA_PEM, false, "{}", "").unwrap_err();
+        assert!(e.contains("P-256"), "{e}");
     }
 
     #[test]

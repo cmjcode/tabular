@@ -2384,12 +2384,14 @@ fn parse_postman_auth_extra(auth_val: Option<&serde_json::Value>) -> Option<Post
         }
         "jwt" => {
             out.auth_type = HttpAuthType::JwtBearer;
-            a.jwt_algorithm = match get("algorithm").as_str() {
-                "HS384" => JwtAlgorithm::HS384,
-                "HS512" => JwtAlgorithm::HS512,
-                _ => JwtAlgorithm::HS256,
+            a.jwt_algorithm =
+                JwtAlgorithm::from_label(&get("algorithm")).unwrap_or(JwtAlgorithm::HS256);
+            // Postman menyimpan kunci RS*/ES* di `privateKey`.
+            a.jwt_secret = if a.jwt_algorithm.is_asymmetric() && !get("privateKey").is_empty() {
+                get("privateKey")
+            } else {
+                get("secret")
             };
-            a.jwt_secret = get("secret");
             a.jwt_secret_base64 = flag("isSecretBase64Encoded");
             a.jwt_payload = get("payload");
             a.jwt_prefix = get("headerPrefix");
@@ -2418,11 +2420,20 @@ fn parse_postman_auth_extra(auth_val: Option<&serde_json::Value>) -> Option<Post
             a.oauth2_username = std::mem::take(&mut out.user);
             a.oauth2_password = std::mem::take(&mut out.pass);
             a.oauth2_client_auth_in_body = get("client_authentication") == "body";
-            a.oauth2_grant = match get("grant_type").as_str() {
+            let grant_type = get("grant_type");
+            a.oauth2_grant = match grant_type.as_str() {
                 "client_credentials" => OAuth2Grant::ClientCredentials,
                 "password_credentials" | "password" => OAuth2Grant::Password,
+                "authorization_code" | "authorization_code_with_pkce" => {
+                    OAuth2Grant::AuthorizationCode
+                }
                 _ => OAuth2Grant::Manual,
             };
+            a.oauth2_auth_url = get("authUrl");
+            a.oauth2_callback_url = get("redirect_uri");
+            a.oauth2_refresh_token = get("refreshToken");
+            // Postman: "authorization_code" tanpa PKCE, "_with_pkce" dengan PKCE.
+            a.oauth2_disable_pkce = grant_type == "authorization_code";
         }
         "awsv4" => {
             out.auth_type = HttpAuthType::AwsSignature;
@@ -2920,6 +2931,37 @@ mod tests {
             ("u", "CORP")
         );
         assert!(parse_postman_auth_extra(Some(&serde_json::json!({"type": "noauth"}))).is_none());
+    }
+
+    #[test]
+    fn postman_authorization_code_imports() {
+        use crate::http_auth::OAuth2Grant;
+        let auth = serde_json::json!({
+            "type": "oauth2",
+            "oauth2": [
+                { "key": "grant_type", "value": "authorization_code_with_pkce" },
+                { "key": "authUrl", "value": "https://auth.test/authorize" },
+                { "key": "accessTokenUrl", "value": "https://auth.test/token" },
+                { "key": "redirect_uri", "value": "http://127.0.0.1:9000/cb" },
+                { "key": "refreshToken", "value": "R1" },
+                { "key": "clientId", "value": "cid" }
+            ]
+        });
+        let e = parse_postman_auth_extra(Some(&auth)).unwrap();
+        assert_eq!(e.auth_type, HttpAuthType::OAuth2);
+        assert_eq!(e.auth.oauth2_grant, OAuth2Grant::AuthorizationCode);
+        assert_eq!(e.auth.oauth2_auth_url, "https://auth.test/authorize");
+        assert_eq!(e.auth.oauth2_token_url, "https://auth.test/token");
+        assert_eq!(e.auth.oauth2_callback_url, "http://127.0.0.1:9000/cb");
+        assert_eq!(e.auth.oauth2_refresh_token, "R1");
+        assert!(!e.auth.oauth2_disable_pkce);
+        let plain = serde_json::json!({
+            "type": "oauth2",
+            "oauth2": [{ "key": "grant_type", "value": "authorization_code" }]
+        });
+        let e = parse_postman_auth_extra(Some(&plain)).unwrap();
+        assert_eq!(e.auth.oauth2_grant, OAuth2Grant::AuthorizationCode);
+        assert!(e.auth.oauth2_disable_pkce);
     }
 
     #[test]
