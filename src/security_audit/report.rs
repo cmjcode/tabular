@@ -1233,6 +1233,7 @@ mod tests {
             changed_since: &|_, _, _| None,
             osv: None,
             history: None,
+            tls: None,
         };
         let run = run_audit(&req, &deps, &mut |_| {}, &AtomicBool::new(false));
         assert!(run.findings.iter().any(|f| f.check.starts_with("CODE-SEC")));

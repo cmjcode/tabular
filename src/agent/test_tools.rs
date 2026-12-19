@@ -856,6 +856,7 @@ impl HeadlessSession {
                 changed_since: &|_, _, _| None,
                 osv: None,
                 history: Some(&history_scan),
+                tls: Some(&crate::security_audit::tls::collect_tls),
             };
             let run = run_audit(&req, &deps, &mut |_| {}, &AtomicBool::new(false));
             store::save_run_in(&dir, &run).map(|()| run)

@@ -88,6 +88,9 @@ pub struct ApiFacts {
     /// method, path, file:line
     pub routes: Vec<(String, String, String)>,
     pub skipped: Vec<Skipped>,
+    /// Fakta TLS per origin HTTPS (diisi tahap API bila probing diizinkan).
+    #[serde(default)]
+    pub tls: Vec<super::tls::TlsFacts>,
 }
 
 /// Request di workspace HTTP milik project.
@@ -476,6 +479,7 @@ pub fn no_redirect_send(spec: RequestSpec) -> HttpClientResponse {
 }
 
 const OWASP8: &str = "OWASP API8:2023 Security Misconfiguration";
+const OWASP_TLS: &str = "OWASP API8:2023 Security Misconfiguration; CWE-295 / CWE-326";
 const OWASP_HEADERS: &str =
     "OWASP API8:2023 Security Misconfiguration; OWASP Secure Headers Project";
 const OWASP2: &str = "OWASP API2:2023 Broken Authentication";
@@ -545,6 +549,27 @@ pub const API_CHECKS: &[CheckInfo] = &[
         Category::Configuration,
         OWASP_HEADERS,
         "Send Referrer-Policy: strict-origin-when-cross-origin (or no-referrer) so URLs with tokens or IDs do not leak to other sites.",
+    ),
+    c(
+        "API-TLS-001",
+        "Server accepts TLS 1.0 or 1.1",
+        Category::Transport,
+        OWASP_TLS,
+        "Turn off TLS 1.0 and 1.1 on the server or load balancer and allow only TLS 1.2 and 1.3.",
+    ),
+    c(
+        "API-TLS-002",
+        "Certificate not trusted, expired or for another host",
+        Category::Transport,
+        OWASP_TLS,
+        "Install a certificate from a trusted authority that covers this host name and is in date, with the full chain.",
+    ),
+    c(
+        "API-TLS-003",
+        "Certificate expires within 30 days",
+        Category::Transport,
+        OWASP_TLS,
+        "Renew the certificate now, and automate renewal (ACME / your provider) so it does not lapse.",
     ),
     c(
         "API-CRS-001",
@@ -687,7 +712,48 @@ fn cookie_missing(line: &str) -> Option<(String, Vec<&'static str>)> {
 
 pub fn check_api(facts: &ApiFacts) -> (Vec<Finding>, Vec<Skipped>) {
     let mut out = Vec::new();
-    let skipped = facts.skipped.clone();
+    let mut skipped = facts.skipped.clone();
+
+    // TLS per origin HTTPS. Fakta yang tidak bisa diuji menjadi lewatan.
+    for t in &facts.tls {
+        let skip = |check: &str, why: &str| Skipped {
+            check: check.into(),
+            target: t.origin.clone(),
+            reason: t.note.clone().unwrap_or_else(|| why.to_string()),
+        };
+        match t.legacy_accepted {
+            Some(true) => out.push(api_finding(
+                "API-TLS-001",
+                Severity::Medium,
+                t.origin.clone(),
+                "the server answered a TLS 1.0 ClientHello with a TLS 1.0/1.1 ServerHello".into(),
+            )),
+            Some(false) => {}
+            None => skipped.push(skip("API-TLS-001", "TLS 1.0/1.1 could not be tested")),
+        }
+        if let Some(err) = &t.cert_error {
+            out.push(api_finding(
+                "API-TLS-002",
+                Severity::High,
+                t.origin.clone(),
+                err.clone(),
+            ));
+        }
+        match t.expires_in_days {
+            Some(d) if (0..30).contains(&d) => out.push(api_finding(
+                "API-TLS-003",
+                Severity::Low,
+                t.origin.clone(),
+                format!("the certificate expires in {d} day(s)"),
+            )),
+            Some(_) => {}
+            None if t.cert_error.is_none() => skipped.push(skip(
+                "API-TLS-003",
+                "the certificate expiry could not be read",
+            )),
+            None => {}
+        }
+    }
 
     // Per origin: kumpulkan respons yang terjawab.
     let mut origins: Vec<String> = Vec::new();
@@ -1288,6 +1354,70 @@ mod tests {
     }
 
     #[test]
+    fn tls_findings_from_facts() {
+        use super::super::tls::TlsFacts;
+        let facts = ApiFacts {
+            tls: vec![
+                TlsFacts {
+                    origin: "https://old.test".into(),
+                    legacy_accepted: Some(true),
+                    expires_in_days: Some(12),
+                    ..Default::default()
+                },
+                TlsFacts {
+                    origin: "https://bad.test".into(),
+                    legacy_accepted: Some(false),
+                    cert_error: Some("the certificate is for another host name".into()),
+                    ..Default::default()
+                },
+                TlsFacts {
+                    origin: "https://ok.test".into(),
+                    legacy_accepted: Some(false),
+                    expires_in_days: Some(200),
+                    ..Default::default()
+                },
+                TlsFacts {
+                    origin: "https://down.test".into(),
+                    note: Some("TLS 1.0/1.1 could not be tested (connect: refused)".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let (f, skipped) = check_api(&facts);
+        let got: Vec<(&str, &str)> = f
+            .iter()
+            .map(|x| (x.check.as_str(), x.target.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("API-TLS-001", "https://old.test"),
+                ("API-TLS-003", "https://old.test"),
+                ("API-TLS-002", "https://bad.test"),
+            ]
+        );
+        assert!(
+            f.iter()
+                .find(|x| x.check == "API-TLS-002")
+                .unwrap()
+                .severity
+                == Severity::High
+        );
+        let s: Vec<(&str, &str)> = skipped
+            .iter()
+            .map(|x| (x.check.as_str(), x.target.as_str()))
+            .collect();
+        assert_eq!(
+            s,
+            [
+                ("API-TLS-001", "https://down.test"),
+                ("API-TLS-003", "https://down.test"),
+            ]
+        );
+    }
+
+    #[test]
     fn plain_http_to_a_remote_host() {
         let reqs = vec![
             req("1", HttpMethod::POST, "http://api.example.com/a"),
@@ -1440,7 +1570,7 @@ mod tests {
         for c in API_CHECKS {
             assert!(seen.insert(c.id), "duplicate {}", c.id);
         }
-        assert_eq!(API_CHECKS.len(), 16);
+        assert_eq!(API_CHECKS.len(), 19);
         let (facts, _) = collect_with(
             &[req("1", HttpMethod::GET, "http://api.example.com/u")],
             &[],

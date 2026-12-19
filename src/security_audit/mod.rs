@@ -18,5 +18,6 @@ pub mod pdf;
 pub mod report;
 pub mod run;
 pub mod store;
+pub mod tls;
 
 pub use model::*;

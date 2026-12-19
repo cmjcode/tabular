@@ -64,6 +64,8 @@ pub struct AuditDeps<'a> {
     pub osv: Option<&'a dyn super::osv::OsvSource>,
     /// Pemindai riwayat git; None = tidak tersedia (dicatat sebagai lewatan).
     pub history: Option<HistoryFn<'a>>,
+    /// Fakta TLS satu origin HTTPS; None = tidak dicek (dicatat sebagai lewatan).
+    pub tls: Option<&'a dyn Fn(&str) -> super::tls::TlsFacts>,
 }
 
 /// (repository, hit HEAD, batal) -> hit riwayat git dan lewatan.
@@ -72,6 +74,56 @@ pub type HistoryFn<'a> = &'a dyn Fn(
     &[CodeHit],
     &AtomicBool,
 ) -> (Vec<super::history::HistoryHit>, Vec<Skipped>);
+
+/// Fakta TLS untuk tiap origin HTTPS; dua koneksi per origin, dihitung dalam
+/// batas `MAX_PROBES` bersama probe API.
+fn tls_stage(
+    facts: &mut ApiFacts,
+    tls: Option<&dyn Fn(&str) -> super::tls::TlsFacts>,
+    cancel: &AtomicBool,
+) {
+    let origins: BTreeSet<String> = facts
+        .requests
+        .iter()
+        .filter_map(|r| r.origin())
+        .filter(|o| o.starts_with("https://"))
+        .collect();
+    if origins.is_empty() {
+        return;
+    }
+    let Some(tls) = tls else {
+        facts.skipped.push(Skipped {
+            check: "API-TLS-001".into(),
+            target: "all origins".into(),
+            reason: "the TLS check is not available here".into(),
+        });
+        return;
+    };
+    let sent: usize = facts
+        .requests
+        .iter()
+        .map(|r| usize::from(r.with_auth.is_some()) + usize::from(r.without_auth.is_some()))
+        .sum();
+    let budget = super::api::MAX_PROBES.saturating_sub(sent) / 2;
+    let total = origins.len();
+    for (i, origin) in origins.into_iter().enumerate() {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        if i >= budget {
+            facts.skipped.push(Skipped {
+                check: "API-TLS-001".into(),
+                target: format!("{} origin(s)", total - i),
+                reason: format!(
+                    "not checked: the limit of {} connections per run was reached",
+                    super::api::MAX_PROBES
+                ),
+            });
+            break;
+        }
+        facts.tls.push(tls(&origin));
+    }
+}
 
 /// Tahap riwayat git untuk satu repository (CODE-SEC-003).
 fn history_stage(
@@ -386,7 +438,9 @@ pub fn run_audit(
                 &AtomicBool::new(true),
             )
         } else {
-            collect(&requests, &req.vars, &routes, deps.send, cancel)
+            let mut facts = collect(&requests, &req.vars, &routes, deps.send, cancel);
+            tls_stage(&mut facts, deps.tls, cancel);
+            facts
         };
         let origins: BTreeSet<String> = facts.requests.iter().filter_map(|r| r.origin()).collect();
         run.targets
@@ -599,6 +653,7 @@ pub fn run_and_save(
         changed_since: &crate::repo_scan::changed_files,
         osv: osv.as_deref(),
         history: Some(&history_scan),
+        tls: Some(&super::tls::collect_tls),
     };
     let run = run_audit(
         req,
@@ -740,6 +795,7 @@ mod tests {
             changed_since: &|_, _, _| None,
             osv: None,
             history: None,
+            tls: None,
         };
         let stages = RefCell::new(Vec::new());
         let run = run_audit(
@@ -857,6 +913,7 @@ mod tests {
             changed_since: changed,
             osv: None,
             history: None,
+            tls: None,
         };
         run_audit(req, &deps, &mut |_| {}, &AtomicBool::new(false))
     }
@@ -973,6 +1030,7 @@ mod tests {
             changed_since: &|_, _, _| None,
             osv: None,
             history: None,
+            tls: None,
         };
         let events = RefCell::new(Vec::new());
         run_audit(
@@ -1408,6 +1466,7 @@ mod tests {
             changed_since: &|_, _, _| None,
             osv: None,
             history: None,
+            tls: None,
         };
         let cancel = AtomicBool::new(false);
         let run = run_audit(
