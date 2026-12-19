@@ -476,6 +476,8 @@ pub fn no_redirect_send(spec: RequestSpec) -> HttpClientResponse {
 }
 
 const OWASP8: &str = "OWASP API8:2023 Security Misconfiguration";
+const OWASP_HEADERS: &str =
+    "OWASP API8:2023 Security Misconfiguration; OWASP Secure Headers Project";
 const OWASP2: &str = "OWASP API2:2023 Broken Authentication";
 
 const fn c(
@@ -522,6 +524,27 @@ pub const API_CHECKS: &[CheckInfo] = &[
         Category::Exposure,
         OWASP8,
         "Remove version numbers from the Server and X-Powered-By headers (nginx: server_tokens off; Express: app.disable('x-powered-by')).",
+    ),
+    c(
+        "API-HDR-004",
+        "HTML responses without Content-Security-Policy",
+        Category::Configuration,
+        OWASP_HEADERS,
+        "Send a Content-Security-Policy on HTML pages, starting with default-src 'self' and listing the other sources the page really uses.",
+    ),
+    c(
+        "API-HDR-005",
+        "HTML responses can be framed by other sites",
+        Category::Configuration,
+        OWASP_HEADERS,
+        "Send Content-Security-Policy: frame-ancestors 'self' (or X-Frame-Options: DENY / SAMEORIGIN) so other sites cannot frame the page for clickjacking.",
+    ),
+    c(
+        "API-HDR-006",
+        "HTML responses without Referrer-Policy",
+        Category::Configuration,
+        OWASP_HEADERS,
+        "Send Referrer-Policy: strict-origin-when-cross-origin (or no-referrer) so URLs with tokens or IDs do not leak to other sites.",
     ),
     c(
         "API-CRS-001",
@@ -737,6 +760,54 @@ pub fn check_api(facts: &ApiFacts) -> (Vec<Finding>, Vec<Skipped>) {
                 origin.clone(),
                 versioned.into_iter().collect::<Vec<_>>().join("; "),
             ));
+        }
+        // Header khusus halaman HTML: hanya respons `text/html` yang dihitung.
+        let html: Vec<&&ResponseFacts> = responses
+            .iter()
+            .filter(|r| {
+                r.header("content-type")
+                    .is_some_and(|v| v.trim().to_ascii_lowercase().starts_with("text/html"))
+            })
+            .collect();
+        if !html.is_empty() {
+            let n = html.len();
+            if html
+                .iter()
+                .all(|r| r.header("content-security-policy").is_none())
+            {
+                out.push(api_finding(
+                    "API-HDR-004",
+                    Severity::Low,
+                    origin.clone(),
+                    format!("no Content-Security-Policy header on {n} HTML response(s)"),
+                ));
+            }
+            let framable = html.iter().all(|r| {
+                let xfo = r
+                    .header("x-frame-options")
+                    .map(|v| v.trim().to_ascii_uppercase());
+                let xfo_ok = matches!(xfo.as_deref(), Some("DENY") | Some("SAMEORIGIN"));
+                let csp_ok = r
+                    .header("content-security-policy")
+                    .is_some_and(|v| v.to_ascii_lowercase().contains("frame-ancestors"));
+                !xfo_ok && !csp_ok
+            });
+            if framable {
+                out.push(api_finding(
+                    "API-HDR-005",
+                    Severity::Low,
+                    origin.clone(),
+                    "no X-Frame-Options (DENY/SAMEORIGIN) and no CSP frame-ancestors on HTML responses".into(),
+                ));
+            }
+            if html.iter().all(|r| r.header("referrer-policy").is_none()) {
+                out.push(api_finding(
+                    "API-HDR-006",
+                    Severity::Info,
+                    origin.clone(),
+                    format!("no Referrer-Policy header on {n} HTML response(s)"),
+                ));
+            }
         }
         let cors_cred = responses.iter().any(|r| {
             let acao = r.header("access-control-allow-origin").unwrap_or("");
@@ -1183,6 +1254,40 @@ mod tests {
     }
 
     #[test]
+    fn html_headers_checked_only_for_html() {
+        let reqs = vec![req("1", HttpMethod::GET, "https://api.test/a")];
+        let html_ids = |f: &[Finding]| -> Vec<String> {
+            ids(f)
+                .into_iter()
+                .filter(|i| ["API-HDR-004", "API-HDR-005", "API-HDR-006"].contains(i))
+                .map(str::to_string)
+                .collect()
+        };
+        let (facts, _) = collect_with(&reqs, &[], |_| resp(200, &[JSON], "{}"));
+        assert!(html_ids(&check_api(&facts).0).is_empty());
+
+        let (facts, _) = collect_with(&reqs, &[], |_| {
+            resp(200, &[("content-type", "text/html; charset=utf-8")], "<p>")
+        });
+        assert_eq!(
+            html_ids(&check_api(&facts).0),
+            ["API-HDR-004", "API-HDR-005", "API-HDR-006"]
+        );
+
+        let (facts, _) = collect_with(&reqs, &[], |_| {
+            resp(
+                200,
+                &[
+                    ("content-type", "text/html"),
+                    ("content-security-policy", "frame-ancestors 'self'"),
+                ],
+                "<p>",
+            )
+        });
+        assert_eq!(html_ids(&check_api(&facts).0), ["API-HDR-006"]);
+    }
+
+    #[test]
     fn plain_http_to_a_remote_host() {
         let reqs = vec![
             req("1", HttpMethod::POST, "http://api.example.com/a"),
@@ -1335,7 +1440,7 @@ mod tests {
         for c in API_CHECKS {
             assert!(seen.insert(c.id), "duplicate {}", c.id);
         }
-        assert_eq!(API_CHECKS.len(), 13);
+        assert_eq!(API_CHECKS.len(), 16);
         let (facts, _) = collect_with(
             &[req("1", HttpMethod::GET, "http://api.example.com/u")],
             &[],
