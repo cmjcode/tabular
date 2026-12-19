@@ -92,7 +92,11 @@ fn pairs(l: &mut Layout, title: &str, rows: &[(String, String)]) {
         .iter()
         .map(|(k, v)| vec![k.clone(), v.clone()])
         .collect();
-    l.table(&[CONTENT_W * 0.35, CONTENT_W * 0.65], &["Name", "Value"], &rows);
+    l.table(
+        &[CONTENT_W * 0.35, CONTENT_W * 0.65],
+        &["Name", "Value"],
+        &rows,
+    );
 }
 
 fn endpoint(l: &mut Layout, ep: &DocEndpoint) {
@@ -275,10 +279,8 @@ mod tests {
         assert!(count_pages(&pdf) >= 2, "{}", count_pages(&pdf));
         let empty = render(&build(&inputs(None, None, None)));
         assert!(count_pages(&empty) >= 2);
-        let text = String::from_utf8_lossy(&render_uncompressed(&build(&inputs(
-            None, None, None,
-        ))))
-        .into_owned();
+        let text = String::from_utf8_lossy(&render_uncompressed(&build(&inputs(None, None, None))))
+            .into_owned();
         assert!(text.contains("This collection has no requests yet."));
     }
 

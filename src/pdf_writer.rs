@@ -306,7 +306,14 @@ impl Layout {
     }
 
     /// Paragraf terbungkus dengan indentasi `indent`.
-    pub(crate) fn paragraph(&mut self, text: &str, font: Font, size: f32, leading: f32, indent: f32) {
+    pub(crate) fn paragraph(
+        &mut self,
+        text: &str,
+        font: Font,
+        size: f32,
+        leading: f32,
+        indent: f32,
+    ) {
         for l in wrap(text, font, size, CONTENT_W - indent) {
             self.ensure(leading);
             let y = self.y - size;
@@ -452,7 +459,6 @@ impl Layout {
         self.gap(10.0);
     }
 }
-
 
 // ─── Penulisan berkas ───────────────────────────────────────────────────────
 
@@ -653,4 +659,3 @@ pub(crate) fn write_document(pages: &[Page], meta: &DocMeta, compress: bool) -> 
     out.extend_from_slice(table.as_bytes());
     out
 }
-

@@ -315,7 +315,9 @@ fn origin_of(url: &str) -> Option<String> {
     let (scheme, rest) = url.trim().split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
     // Userinfo tidak ikut ke daftar server.
-    let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
     if authority.is_empty() || authority.contains("{{") || scheme.contains("{{") {
         return None;
     }

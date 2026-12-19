@@ -152,7 +152,10 @@ pub fn to_markdown(doc: &ApiDoc) -> String {
         out,
         "Generated {} \u{00B7} Environment: {} \u{00B7} {} endpoints\n",
         date_of(&doc.generated_at),
-        doc.environment.as_deref().map(inline).unwrap_or_else(|| "none".into()),
+        doc.environment
+            .as_deref()
+            .map(inline)
+            .unwrap_or_else(|| "none".into()),
         doc.endpoint_count
     );
     if !doc.summary.is_empty() {

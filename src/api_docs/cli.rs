@@ -225,8 +225,7 @@ mod tests {
         let out = dir.join("api.md");
         let args = parse_args(&strings(&["shop", "--out", &out.to_string_lossy()]))
             .unwrap_or_else(|e| panic!("{e}"));
-        let inputs =
-            inputs_for(&args, &projects, &workspaces).unwrap_or_else(|e| panic!("{e}"));
+        let inputs = inputs_for(&args, &projects, &workspaces).unwrap_or_else(|e| panic!("{e}"));
         let n = write(&args, &inputs, None).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(n, 1);
         let text = std::fs::read_to_string(&out).unwrap_or_default();

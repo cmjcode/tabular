@@ -11,12 +11,12 @@ use super::report::{
     H_NOT_CHECKED, H_OVERVIEW, H_SCOPE, H_SUMMARY, NONE, OVERVIEW_COLUMNS, ReportDoc,
     ReportFinding, SEVERITY_SCALE,
 };
-pub(crate) use crate::pdf_writer::{Op, Page};
 use crate::pdf_writer::{
     BOTTOM, CONTENT_W, DocMeta, GREY, INK, Layout, MONO_FILL, Rgb, TOP, WHITE, fit,
     stamp_header_footer, write_document,
 };
 pub use crate::pdf_writer::{Font, MARGIN, PAGE, text_width, to_win_ansi, wrap};
+pub(crate) use crate::pdf_writer::{Op, Page};
 
 const COVER_BAND: Rgb = (0.11, 0.15, 0.24);
 const CLEAN: Rgb = (0.18, 0.55, 0.34);

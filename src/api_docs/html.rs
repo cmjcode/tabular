@@ -179,7 +179,9 @@ fn endpoint(out: &mut String, ep: &DocEndpoint) {
 fn toc(out: &mut String, doc: &ApiDoc) {
     out.push_str("<nav>\n");
     if !doc.flows.is_empty() {
-        out.push_str("<h2>Overview</h2><ul><li><a href=\"#business-flows\">Business flows</a></li></ul>\n");
+        out.push_str(
+            "<h2>Overview</h2><ul><li><a href=\"#business-flows\">Business flows</a></li></ul>\n",
+        );
     }
     for (i, section) in doc
         .sections
@@ -363,7 +365,11 @@ mod tests {
         let nav_end = html.find("</nav>").unwrap_or_default();
         let nav = &html[..nav_end];
         for ep in doc.sections.iter().flat_map(|s| &s.endpoints) {
-            assert!(nav.contains(&format!("href=\"#{}\"", ep.anchor)), "{}", ep.anchor);
+            assert!(
+                nav.contains(&format!("href=\"#{}\"", ep.anchor)),
+                "{}",
+                ep.anchor
+            );
             assert!(html.contains(&format!("id=\"{}\"", ep.anchor)));
         }
         assert!(nav.contains("#2e7d32") && nav.contains("#1565c0"));

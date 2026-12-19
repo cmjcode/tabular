@@ -302,7 +302,11 @@ pub(crate) mod tests {
     /// Workspace dan environment berisi semua jenis rahasia (Review Focus 1).
     pub(crate) fn secret_fixture() -> (HttpWorkspace, ProjectEnv) {
         let mut ws = sample_ws();
-        let mut bearer = req("me", HttpMethod::GET, "{{base_url}}/me?api_key=key-abc123xyz");
+        let mut bearer = req(
+            "me",
+            HttpMethod::GET,
+            "{{base_url}}/me?api_key=key-abc123xyz",
+        );
         bearer.auth_type = HttpAuthType::BearerToken;
         bearer.bearer_token = "tok-9f8e7d6c".into();
         bearer.headers = vec![
@@ -310,7 +314,11 @@ pub(crate) mod tests {
             ("Cookie".into(), "sid=sess-cookie-777".into(), true),
             ("Accept".into(), "application/json".into(), true),
         ];
-        let mut basic = req("login", HttpMethod::POST, "https://admin:hunter2@api.shop.test/login");
+        let mut basic = req(
+            "login",
+            HttpMethod::POST,
+            "https://admin:hunter2@api.shop.test/login",
+        );
         basic.auth_type = HttpAuthType::BasicAuth;
         basic.basic_user = "admin".into();
         basic.basic_pass = "basicpass-42".into();
@@ -381,7 +389,10 @@ pub(crate) mod tests {
         let out = body("user=a&password=s3cr3t&x=1");
         assert_eq!(out, "user=a&password=<redacted>&x=1");
         let out = body("<login><password>s3cr3t</password><name>a</name></login>");
-        assert!(!out.contains("s3cr3t") && out.contains("<name>a</name>"), "{out}");
+        assert!(
+            !out.contains("s3cr3t") && out.contains("<name>a</name>"),
+            "{out}"
+        );
     }
 
     #[test]

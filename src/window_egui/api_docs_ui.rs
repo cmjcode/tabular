@@ -48,9 +48,7 @@ pub fn open(t: &mut Tabular, workspace_id: Option<&str>) {
             .as_ref()
             .and_then(|p| p.http_workspace_id.clone())
             .filter(|id| known(id))
-            .or_else(|| {
-                (t.yaak_workspaces.len() == 1).then(|| t.yaak_workspaces[0].id.clone())
-            }),
+            .or_else(|| (t.yaak_workspaces.len() == 1).then(|| t.yaak_workspaces[0].id.clone())),
     };
     // Collection dari menu konteks: project pemiliknya bila ada.
     let project = match (&ws, workspace_id) {
@@ -118,7 +116,8 @@ fn safe_file_name(s: &str) -> String {
 
 fn preview(t: &mut Tabular) {
     let Some(inputs) = snapshot_inputs(t, &t.api_docs) else {
-        t.toasts.error("Choose a project or an API collection first");
+        t.toasts
+            .error("Choose a project or an API collection first");
         return;
     };
     let key = inputs
@@ -159,7 +158,8 @@ fn preview(t: &mut Tabular) {
 #[cfg(not(target_os = "ios"))]
 fn export(t: &mut Tabular) {
     let Some(inputs) = snapshot_inputs(t, &t.api_docs) else {
-        t.toasts.error("Choose a project or an API collection first");
+        t.toasts
+            .error("Choose a project or an API collection first");
         return;
     };
     let date = chrono::Local::now().format("%Y-%m-%d");
