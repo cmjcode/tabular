@@ -643,6 +643,9 @@ pub struct RedisBrowserPreview {
     pub size_label: String,
     pub length_label: String,
     pub json_text: String,
+    /// Halaman nilai pertama (dan berikutnya lewat "Load more"); `None`
+    /// bila preview belum memuat halaman.
+    pub page: Option<crate::redis_ops::RedisValuePage>,
 }
 
 #[derive(Clone, Debug, Default)]

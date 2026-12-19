@@ -1150,6 +1150,8 @@ pub(crate) fn get_redis_browser_preview_from_cache(
             .remove("length_label")
             .unwrap_or_else(|| "-".to_string()),
         json_text: values.remove("json_text").unwrap_or_default(),
+        // Halaman tidak di-cache; preview segar dimuat di latar.
+        page: None,
     })
 }
 

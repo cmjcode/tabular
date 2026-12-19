@@ -478,6 +478,200 @@ pub enum EditOutcome {
 /// pemanggil belum mengonfirmasi.
 pub const NEEDS_CONFIRMATION: &str = "needs confirmation";
 
+/// Jumlah elemen per halaman preview browser.
+pub const PREVIEW_PAGE: usize = 200;
+
+/// Satu halaman nilai key untuk preview browser (koleksi besar tidak pernah
+/// dimuat utuh).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RedisValuePage {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    /// Kursor halaman berikutnya: kursor SCAN, indeks awal berikutnya, atau
+    /// ID stream terakhir. `None` = tidak ada lagi.
+    pub cursor: Option<String>,
+    /// Jumlah elemen keseluruhan bila diketahui (LLEN, HLEN, XLEN, …).
+    pub total: Option<u64>,
+}
+
+impl RedisValuePage {
+    /// Tambahkan halaman berikutnya ("Load more").
+    pub fn append(&mut self, next: RedisValuePage) {
+        self.rows.extend(next.rows);
+        self.cursor = next.cursor;
+        if next.total.is_some() {
+            self.total = next.total;
+        }
+    }
+}
+
+/// Teks satu nilai Redis untuk sel tabel.
+pub fn value_text(value: &redis::Value) -> String {
+    cell(value)
+}
+
+/// Pasangan dari Map (RESP3) atau array datar `k, v, …` (RESP2).
+pub fn value_pairs(value: &redis::Value) -> Vec<(redis::Value, redis::Value)> {
+    use redis::Value as V;
+    match value {
+        V::Map(pairs) => pairs.clone(),
+        V::Attribute { data, .. } => value_pairs(data),
+        V::Array(items) => items
+            .chunks(2)
+            .filter(|c| c.len() == 2)
+            .map(|c| (c[0].clone(), c[1].clone()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Balasan `HSCAN`/`SSCAN`/`SCAN`: `[cursor, [item, …]]`.
+pub fn parse_scan_reply(value: &redis::Value) -> Result<(String, Vec<redis::Value>), String> {
+    use redis::Value as V;
+    let V::Array(parts) = value else {
+        return Err("Unexpected SCAN reply".to_string());
+    };
+    let (Some(cursor), Some(items)) = (parts.first(), parts.get(1)) else {
+        return Err("Unexpected SCAN reply".to_string());
+    };
+    let items = match items {
+        V::Array(items) | V::Set(items) => items.clone(),
+        V::Map(pairs) => pairs
+            .iter()
+            .flat_map(|(k, v)| [k.clone(), v.clone()])
+            .collect(),
+        _ => return Err("Unexpected SCAN reply".to_string()),
+    };
+    Ok((cell(cursor), items))
+}
+
+/// Balasan `HSCAN` menjadi halaman `Field, Value`.
+pub fn parse_hscan_reply(value: &redis::Value) -> Result<RedisValuePage, String> {
+    let (cursor, items) = parse_scan_reply(value)?;
+    Ok(RedisValuePage {
+        columns: vec!["Field".to_string(), "Value".to_string()],
+        rows: items
+            .chunks(2)
+            .filter(|c| c.len() == 2)
+            .map(|c| vec![cell(&c[0]), cell(&c[1])])
+            .collect(),
+        cursor: (cursor != "0").then_some(cursor),
+        total: None,
+    })
+}
+
+/// Balasan `SSCAN` menjadi halaman `Member`.
+pub fn parse_sscan_reply(value: &redis::Value) -> Result<RedisValuePage, String> {
+    let (cursor, items) = parse_scan_reply(value)?;
+    Ok(RedisValuePage {
+        columns: vec!["Member".to_string()],
+        rows: items.iter().map(|v| vec![cell(v)]).collect(),
+        cursor: (cursor != "0").then_some(cursor),
+        total: None,
+    })
+}
+
+/// Balasan `ZRANGE … WITHSCORES`: datar (RESP2) atau pasangan (RESP3).
+pub fn parse_zrange_reply(value: &redis::Value) -> Vec<(String, String)> {
+    use redis::Value as V;
+    let V::Array(items) = value else {
+        return Vec::new();
+    };
+    let nested = !items.is_empty()
+        && items
+            .iter()
+            .all(|v| matches!(v, V::Array(p) if p.len() == 2));
+    if nested {
+        items
+            .iter()
+            .filter_map(|v| match v {
+                V::Array(p) => Some((cell(&p[0]), cell(&p[1]))),
+                _ => None,
+            })
+            .collect()
+    } else {
+        items
+            .chunks(2)
+            .filter(|c| c.len() == 2)
+            .map(|c| (cell(&c[0]), cell(&c[1])))
+            .collect()
+    }
+}
+
+/// Satu entri stream: ID dan pasangan field/nilai.
+pub type StreamEntry = (String, Vec<(String, String)>);
+
+/// Balasan `XRANGE`: `[[id, [f, v, …]], …]`.
+pub fn parse_xrange_reply(value: &redis::Value) -> Result<Vec<StreamEntry>, String> {
+    use redis::Value as V;
+    let V::Array(entries) = value else {
+        return Err("Unexpected XRANGE reply".to_string());
+    };
+    entries
+        .iter()
+        .map(|entry| match entry {
+            V::Array(parts) if parts.len() == 2 => Ok((
+                cell(&parts[0]),
+                value_pairs(&parts[1])
+                    .iter()
+                    .map(|(f, v)| (cell(f), cell(v)))
+                    .collect(),
+            )),
+            _ => Err("Unexpected XRANGE entry".to_string()),
+        })
+        .collect()
+}
+
+/// Field entri stream sebagai objek JSON ringkas (urutan field dipertahankan).
+pub fn stream_fields_json(fields: &[(String, String)]) -> String {
+    let quote = |s: &str| serde_json::Value::String(s.to_string()).to_string();
+    format!(
+        "{{{}}}",
+        fields
+            .iter()
+            .map(|(f, v)| format!("{}:{}", quote(f), quote(v)))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+
+/// Halaman stream dari balasan `XRANGE … COUNT PREVIEW_PAGE`; kursor = ID
+/// terakhir bila halaman penuh.
+pub fn stream_page(entries: Vec<StreamEntry>) -> RedisValuePage {
+    let cursor = (entries.len() >= PREVIEW_PAGE)
+        .then(|| entries.last().map(|(id, _)| id.clone()))
+        .flatten();
+    RedisValuePage {
+        columns: vec!["ID".to_string(), "Fields".to_string()],
+        rows: entries
+            .iter()
+            .map(|(id, fields)| vec![id.clone(), stream_fields_json(fields)])
+            .collect(),
+        cursor,
+        total: None,
+    }
+}
+
+/// Ringkasan `XINFO STREAM` untuk label panjang di preview.
+pub fn stream_info_label(value: &redis::Value) -> Option<String> {
+    let pairs = value_pairs(value);
+    let get = |name: &str| {
+        pairs
+            .iter()
+            .find(|(k, _)| cell(k).eq_ignore_ascii_case(name))
+            .map(|(_, v)| cell(v))
+    };
+    let length = get("length")?;
+    let mut label = format!("{length} entries");
+    if let Some(groups) = get("groups") {
+        label.push_str(&format!(", {groups} groups"));
+    }
+    if let Some(last) = get("last-generated-id") {
+        label.push_str(&format!(", last ID {last}"));
+    }
+    Some(label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -770,5 +964,98 @@ mod tests {
             .is_destructive()
         );
         assert_eq!(format_score(f64::INFINITY), "+inf");
+    }
+
+    fn bulk(s: &str) -> redis::Value {
+        redis::Value::BulkString(s.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn parse_xrange_reply() {
+        use redis::Value as V;
+        let reply = V::Array(vec![
+            V::Array(vec![
+                bulk("1-0"),
+                V::Array(vec![bulk("a"), bulk("1"), bulk("b"), bulk("x y")]),
+            ]),
+            V::Array(vec![bulk("2-0"), V::Array(vec![bulk("a"), bulk("2")])]),
+        ]);
+        let entries = super::parse_xrange_reply(&reply).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, "1-0");
+        assert_eq!(
+            entries[0].1,
+            vec![
+                ("a".to_string(), "1".to_string()),
+                ("b".to_string(), "x y".to_string())
+            ]
+        );
+        let page = stream_page(entries);
+        assert_eq!(page.columns, s(&["ID", "Fields"]));
+        assert_eq!(page.rows[0][1], r#"{"a":"1","b":"x y"}"#);
+        // Halaman tidak penuh: tidak ada halaman berikutnya.
+        assert_eq!(page.cursor, None);
+        assert!(super::parse_xrange_reply(&V::Int(1)).is_err());
+
+        let full: Vec<StreamEntry> = (0..PREVIEW_PAGE)
+            .map(|i| (format!("{i}-0"), Vec::new()))
+            .collect();
+        assert_eq!(
+            stream_page(full).cursor,
+            Some(format!("{}-0", PREVIEW_PAGE - 1))
+        );
+
+        let info = V::Array(vec![
+            bulk("length"),
+            V::Int(3),
+            bulk("groups"),
+            V::Int(1),
+            bulk("last-generated-id"),
+            bulk("3-0"),
+        ]);
+        assert_eq!(
+            stream_info_label(&info).as_deref(),
+            Some("3 entries, 1 groups, last ID 3-0")
+        );
+    }
+
+    #[test]
+    fn parse_hscan_reply() {
+        use redis::Value as V;
+        let reply = V::Array(vec![
+            bulk("17"),
+            V::Array(vec![bulk("f1"), bulk("v1"), bulk("f2"), bulk("v 2")]),
+        ]);
+        let page = super::parse_hscan_reply(&reply).unwrap();
+        assert_eq!(page.columns, s(&["Field", "Value"]));
+        assert_eq!(page.rows, vec![s(&["f1", "v1"]), s(&["f2", "v 2"])]);
+        assert_eq!(page.cursor.as_deref(), Some("17"));
+        let last = V::Array(vec![bulk("0"), V::Array(vec![bulk("f"), bulk("v")])]);
+        assert_eq!(super::parse_hscan_reply(&last).unwrap().cursor, None);
+        let set = V::Array(vec![bulk("0"), V::Array(vec![bulk("m")])]);
+        assert_eq!(parse_sscan_reply(&set).unwrap().rows, vec![s(&["m"])]);
+        // ZRANGE WITHSCORES RESP2 (datar) dan RESP3 (pasangan).
+        let flat = V::Array(vec![bulk("a"), bulk("1"), bulk("b"), bulk("2.5")]);
+        let nested = V::Array(vec![
+            V::Array(vec![bulk("a"), V::Double(1.0)]),
+            V::Array(vec![bulk("b"), V::Double(2.5)]),
+        ]);
+        assert_eq!(parse_zrange_reply(&flat)[1], ("b".into(), "2.5".into()));
+        assert_eq!(parse_zrange_reply(&nested)[1], ("b".into(), "2.5".into()));
+        let mut page = RedisValuePage {
+            rows: vec![s(&["x"])],
+            cursor: Some("5".into()),
+            total: Some(2),
+            ..Default::default()
+        };
+        page.append(RedisValuePage {
+            rows: vec![s(&["y"])],
+            cursor: None,
+            total: None,
+            ..Default::default()
+        });
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.cursor, None);
+        assert_eq!(page.total, Some(2));
     }
 }

@@ -920,3 +920,80 @@ async fn expire_then_persist() {
     assert_eq!(ttl.rows[0][0], "-1");
     redis_cleanup(&manager, &[key]).await;
 }
+
+/// List besar dimuat per halaman `PREVIEW_PAGE`, dengan kursor indeks.
+#[tokio::test(flavor = "multi_thread")]
+async fn preview_pages_large_collections() {
+    use crate::redis_ops::PREVIEW_PAGE;
+    let Some((manager, prefix)) = redis_fixture("redis_page").await else {
+        return;
+    };
+    let Some((config, keyspace)) = redis_edit_target() else {
+        return;
+    };
+    let key = format!("{prefix}:list");
+    let mut conn = manager.as_ref().clone();
+    let items: Vec<String> = (0..1000).map(|i| format!("item {i}")).collect();
+    let _: i64 = redis::cmd("RPUSH")
+        .arg(&key)
+        .arg(&items)
+        .query_async(&mut conn)
+        .await
+        .expect("RPUSH");
+    let page = crate::driver_redis::redis_key_page_async(&config, &keyspace, &key, "list", None)
+        .await
+        .expect("first page");
+    assert_eq!(page.rows.len(), PREVIEW_PAGE);
+    assert_eq!(page.cursor.as_deref(), Some("200"));
+    assert_eq!(page.total, Some(1000));
+    let next =
+        crate::driver_redis::redis_key_page_async(&config, &keyspace, &key, "list", page.cursor)
+            .await
+            .expect("second page");
+    assert_eq!(
+        next.rows[0],
+        vec!["200".to_string(), "item 200".to_string()]
+    );
+    redis_cleanup(&manager, &[key]).await;
+}
+
+/// Preview stream membaca entri lewat `XRANGE` dan label `XINFO STREAM`.
+#[tokio::test(flavor = "multi_thread")]
+async fn stream_preview_reads_entries() {
+    let Some((manager, prefix)) = redis_fixture("redis_stream").await else {
+        return;
+    };
+    let Some((config, keyspace)) = redis_edit_target() else {
+        return;
+    };
+    let key = format!("{prefix}:s");
+    let add = redis_editor(
+        &manager,
+        &format!("XADD {key} 1-0 a 1\nXADD {key} 2-0 a \"x y\""),
+    )
+    .await;
+    assert!(add.success, "{:?}", add.error);
+    let page = crate::driver_redis::redis_key_page_async(&config, &keyspace, &key, "stream", None)
+        .await
+        .expect("stream page");
+    assert_eq!(page.columns, vec!["ID".to_string(), "Fields".to_string()]);
+    assert_eq!(
+        page.rows[1],
+        vec!["2-0".to_string(), r#"{"a":"x y"}"#.to_string()]
+    );
+    assert_eq!(page.total, Some(2));
+    let preview = crate::driver_redis::redis_browser_preview_async(
+        config.clone(),
+        keyspace.clone(),
+        key.clone(),
+        "stream".to_string(),
+    )
+    .await
+    .expect("preview");
+    assert!(
+        preview.length_label.starts_with("2 entries"),
+        "{}",
+        preview.length_label
+    );
+    redis_cleanup(&manager, &[key]).await;
+}

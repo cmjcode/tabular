@@ -502,13 +502,36 @@ pub(crate) async fn redis_browser_preview_async(
         key_type.to_string()
     };
 
-    let json_text = redis_key_pretty_json_async(
-        connection.clone(),
-        database_name.to_string(),
-        key_name.to_string(),
-        resolved_key_type.clone(),
+    let page = redis_key_page_async(
+        &connection,
+        database_name,
+        key_name,
+        &resolved_key_type,
+        None,
     )
     .await?;
+    // JSON lengkap ("Copy JSON") hanya untuk nilai yang muat dalam satu
+    // halaman; koleksi besar tidak pernah dibaca utuh.
+    let json_text = if page.cursor.is_none() {
+        redis_key_pretty_json_async(
+            connection.clone(),
+            database_name.to_string(),
+            key_name.to_string(),
+            resolved_key_type.clone(),
+        )
+        .await?
+    } else {
+        serde_json::to_string_pretty(&json!({
+            "key": key_name,
+            "type": resolved_key_type,
+            "database": database_name,
+            "message": format!(
+                "Value is larger than {} elements; the table shows it page by page",
+                crate::redis_ops::PREVIEW_PAGE
+            ),
+        }))
+        .map_err(|error| format!("Failed to format Redis key preview as JSON: {}", error))?
+    };
 
     let resolved_key_type_for_length = resolved_key_type.clone();
     let (ttl_label, size_label, length_label) = async {
@@ -552,12 +575,24 @@ pub(crate) async fn redis_browser_preview_async(
             }
             _ => None,
         };
+        // Stream: ringkasan `XINFO STREAM` (jumlah entri, grup, ID terakhir).
+        let stream_label = if resolved_key_type_for_length.eq_ignore_ascii_case("stream") {
+            let argv = ["XINFO", "STREAM", key_name].map(str::to_string);
+            retry_on_moved_value_command(&connection, database_name, &argv)
+                .await
+                .ok()
+                .and_then(|v| crate::redis_ops::stream_info_label(&v))
+        } else {
+            None
+        };
         (
             format_ttl_label(ttl),
             format_size_label(size),
-            length
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "-".to_string()),
+            stream_label.unwrap_or_else(|| {
+                length
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "-".to_string())
+            }),
         )
     }
     .await;
@@ -570,6 +605,7 @@ pub(crate) async fn redis_browser_preview_async(
         size_label,
         length_label,
         json_text,
+        page: Some(page),
     };
 
     Ok(preview)
@@ -693,6 +729,108 @@ pub(crate) fn load_cached_redis_browser_state(
 
 /// Nilai key Redis sebagai JSON rapi. Async dan tanpa `Tabular`, jadi aman
 /// dijalankan di task latar.
+/// Satu halaman nilai key untuk preview browser. `cursor` dari halaman
+/// sebelumnya (`RedisValuePage::cursor`), `None` untuk halaman pertama.
+/// Tidak pernah membaca koleksi utuh (`LRANGE 0 -1`/`HGETALL`).
+pub(crate) async fn redis_key_page_async(
+    connection: &models::structs::ConnectionConfig,
+    database_name: &str,
+    key: &str,
+    key_type: &str,
+    cursor: Option<String>,
+) -> Result<crate::redis_ops::RedisValuePage, String> {
+    use crate::redis_ops::{PREVIEW_PAGE, RedisValuePage};
+    let run = |argv: Vec<String>| async move {
+        retry_on_moved_value_command(connection, database_name, &argv).await
+    };
+    let argv = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let count = |cmd: &'static str| async move {
+        retry_on_moved_i64_command(connection, database_name, key, cmd, &[])
+            .await
+            .ok()
+            .and_then(|n| u64::try_from(n).ok())
+    };
+    let start = cursor
+        .as_deref()
+        .and_then(|c| c.parse::<usize>().ok())
+        .unwrap_or(0);
+    let scan_cursor = cursor.clone().unwrap_or_else(|| "0".to_string());
+    let page_size = PREVIEW_PAGE.to_string();
+    let end = (start + PREVIEW_PAGE - 1).to_string();
+    let start_text = start.to_string();
+    let index_cursor = |len: usize| (len >= PREVIEW_PAGE).then(|| (start + len).to_string());
+
+    match key_type.to_ascii_lowercase().as_str() {
+        "string" => {
+            let value = run(argv(&["GETRANGE", key, "0", "65535"])).await?;
+            Ok(RedisValuePage {
+                columns: vec!["Value".to_string()],
+                rows: vec![vec![crate::redis_ops::value_text(&value)]],
+                cursor: None,
+                total: count("STRLEN").await,
+            })
+        }
+        "list" => {
+            let value = run(argv(&["LRANGE", key, &start_text, &end])).await?;
+            let redis::Value::Array(items) = value else {
+                return Err("Unexpected LRANGE reply".to_string());
+            };
+            Ok(RedisValuePage {
+                columns: vec!["Index".to_string(), "Value".to_string()],
+                rows: items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| vec![(start + i).to_string(), crate::redis_ops::value_text(v)])
+                    .collect(),
+                cursor: index_cursor(items.len()),
+                total: count("LLEN").await,
+            })
+        }
+        "hash" => {
+            let value = run(argv(&["HSCAN", key, &scan_cursor, "COUNT", &page_size])).await?;
+            let mut page = crate::redis_ops::parse_hscan_reply(&value)?;
+            page.total = count("HLEN").await;
+            Ok(page)
+        }
+        "set" => {
+            let value = run(argv(&["SSCAN", key, &scan_cursor, "COUNT", &page_size])).await?;
+            let mut page = crate::redis_ops::parse_sscan_reply(&value)?;
+            page.total = count("SCARD").await;
+            Ok(page)
+        }
+        "zset" | "sorted_set" => {
+            let value = run(argv(&["ZRANGE", key, &start_text, &end, "WITHSCORES"])).await?;
+            let pairs = crate::redis_ops::parse_zrange_reply(&value);
+            Ok(RedisValuePage {
+                columns: vec!["Member".to_string(), "Score".to_string()],
+                cursor: index_cursor(pairs.len()),
+                rows: pairs.into_iter().map(|(m, s)| vec![m, s]).collect(),
+                total: count("ZCARD").await,
+            })
+        }
+        "stream" => {
+            // Halaman berikutnya mulai setelah ID terakhir (eksklusif).
+            let after = cursor
+                .as_deref()
+                .map(|id| format!("({id}"))
+                .unwrap_or_else(|| "-".to_string());
+            let value = run(argv(&["XRANGE", key, &after, "+", "COUNT", &page_size])).await?;
+            let mut page =
+                crate::redis_ops::stream_page(crate::redis_ops::parse_xrange_reply(&value)?);
+            page.total = count("XLEN").await;
+            Ok(page)
+        }
+        other => Ok(RedisValuePage {
+            columns: vec!["Value".to_string()],
+            rows: vec![vec![format!(
+                "Preview is not implemented for Redis type {other}"
+            )]],
+            cursor: None,
+            total: None,
+        }),
+    }
+}
+
 pub(crate) async fn redis_key_pretty_json_async(
     connection: models::structs::ConnectionConfig,
     database_name: String,
@@ -758,9 +896,27 @@ pub(crate) async fn redis_key_pretty_json_async(
                 .collect();
             Value::Array(entries)
         }
-        "stream" => json!({
-            "message": "Stream preview is not implemented yet",
-        }),
+        "stream" => {
+            let argv = ["XRANGE", key_name, "-", "+", "COUNT"]
+                .map(str::to_string)
+                .into_iter()
+                .chain([crate::redis_ops::PREVIEW_PAGE.to_string()])
+                .collect::<Vec<_>>();
+            let reply = retry_on_moved_value_command(&connection, database_name, &argv).await?;
+            let entries = crate::redis_ops::parse_xrange_reply(&reply)?;
+            Value::Array(
+                entries
+                    .into_iter()
+                    .map(|(id, fields)| {
+                        let mut object = Map::new();
+                        for (field, value) in fields {
+                            object.insert(field, parse_string_as_json(value));
+                        }
+                        json!({ "id": id, "fields": Value::Object(object) })
+                    })
+                    .collect(),
+            )
+        }
         other => json!({
             "message": format!("Preview is not implemented for Redis type {}", other),
         }),
