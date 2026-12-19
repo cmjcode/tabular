@@ -12,6 +12,7 @@ mod account_button;
 mod activity_bar;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod agent_access_ui;
+pub mod api_docs_ui;
 mod ai_cli_settings;
 pub mod ai_context_jobs;
 pub mod ai_fix;
@@ -999,6 +1000,8 @@ pub struct Tabular {
     pub mock_servers: std::collections::HashMap<String, crate::mock_server::MockServerHandle>,
     /// Jendela jejak lintas alat (tabel/endpoint).
     pub trail: trail_ui::TrailState,
+    /// Jendela "API Documentation" (Wave 7D).
+    pub api_docs: api_docs_ui::ApiDocsUi,
     /// State integrasi platform: deep link, Handoff, environment koneksi, Touch ID.
     pub platform_ui: platform_ui::PlatformUiState,
     // Visual data filter state for table browsing

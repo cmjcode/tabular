@@ -132,6 +132,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         ),
         Item("Data Health", "Project: Data Health", None),
         Item("Security Audit", "Project: Security Audit", None),
+        Item("API Documentation…", "Project: API Documentation", None),
         Item("Migrations", "Project: Migrations", None),
         Item("Run Test Suite", "Tests: Run Suite", None),
         Item("Test Data Set…", "Tests: Data Set", None),
@@ -308,6 +309,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Project: Security Audit",
         "Check this project's databases, REST API and source code for security and governance problems",
+    ),
+    (
+        "Project: API Documentation",
+        "Generate HTML, Markdown or PDF documentation from the project's API collection",
     ),
     (
         "Project: Migrations",
@@ -1154,6 +1159,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             }
         }
         "Project: Home" => super::project_home_ui::open_for_active_project(t),
+        "Project: API Documentation" => super::api_docs_ui::open(t, None),
         "Tools: Dev Toolbox" => super::dev_toolbox_ui::open(t, None),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         "HTTP: Mock Server" => super::mock_server_ui::open_for_active_project(t),
@@ -1592,6 +1598,23 @@ mod tests {
             .map(|s| s.tool);
         assert_eq!(tool, Some(crate::window_egui::dev_toolbox_ui::Tool::Cron));
         assert!(run_extra_command(&mut t, "Tools: Decode JWT"));
+    }
+
+    #[test]
+    fn api_docs_command_is_handled() {
+        let mut t = Tabular::new();
+        t.projects.loaded = true;
+        t.projects.list.clear();
+        t.projects.ui.active_id = None;
+        t.yaak_workspaces = vec![crate::http_collection::HttpWorkspace {
+            id: "only".into(),
+            name: "Only".into(),
+            ..Default::default()
+        }];
+        assert!(command_keys().any(|k| k == "Project: API Documentation"));
+        assert!(run_extra_command(&mut t, "Project: API Documentation"));
+        assert!(t.api_docs.open);
+        assert_eq!(t.api_docs.workspace_id.as_deref(), Some("only"));
     }
 
     #[test]

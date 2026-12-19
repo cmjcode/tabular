@@ -5940,6 +5940,7 @@ impl App for Tabular {
         crate::window_egui::integration_test_jobs::tick(self, ctx);
         crate::window_egui::data_health_ui::render(self, ctx);
         crate::window_egui::trail_ui::render(self, ctx);
+        crate::window_egui::api_docs_ui::render(self, ctx);
         crate::window_egui::security_audit_ui::poll(self, ctx);
 
         self.render_query_insights(ctx);

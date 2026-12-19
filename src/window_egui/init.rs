@@ -760,6 +760,7 @@ impl super::Tabular {
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             mock_servers: Default::default(),
             trail: Default::default(),
+            api_docs: Default::default(),
             visual_filter: crate::models::structs::VisualFilterState::default(),
             cell_inspector: crate::data_table::CellInspectorState::default(),
             grid_ext: crate::data_table::GridExtState::default(),

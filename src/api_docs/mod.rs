@@ -18,6 +18,59 @@ pub use model::{
     DocServer, DocVar, DocVarValue, MAX_EXAMPLE_BYTES, anchor_for, build,
 };
 
+/// Salinan milik sendiri dari bahan dokumen, aman dibawa ke job latar
+/// belakang (UI) atau dipakai CLI. Environment tidak pernah memuat nilai
+/// rahasia: pemanggil mengosongkannya (lihat [`OwnedDocInputs::scrub_env`]).
+#[derive(Debug, Clone)]
+pub struct OwnedDocInputs {
+    pub project_name: String,
+    pub project_id: Option<String>,
+    pub workspace: Option<crate::http_collection::HttpWorkspace>,
+    pub env: Option<crate::project::ProjectEnv>,
+    pub include_flows: bool,
+    pub include_examples: bool,
+}
+
+impl OwnedDocInputs {
+    /// Kosongkan nilai variabel rahasia dan draft secret di memori (D1).
+    pub fn scrub_env(env: &mut crate::project::ProjectEnv) {
+        for v in &mut env.variables {
+            v.pending_secret = None;
+            if v.secret {
+                v.value.clear();
+            }
+        }
+    }
+
+    /// Susun dokumen dengan set business flow yang sudah dimuat.
+    pub fn build_with(&self, flows: Option<&crate::business_flows::BusinessFlowSet>) -> ApiDoc {
+        let flows = if self.include_flows { flows } else { None };
+        let mut doc = build(&DocInputs {
+            project_name: &self.project_name,
+            workspace: self.workspace.as_ref(),
+            flows,
+            env: self.env.as_ref(),
+            now: chrono::Utc::now(),
+        });
+        if !self.include_examples {
+            for ep in doc.sections.iter_mut().flat_map(|s| s.endpoints.iter_mut()) {
+                ep.examples.clear();
+            }
+        }
+        doc
+    }
+
+    /// Susun dokumen; business flow project dibaca dari disk, jadi hanya
+    /// dipanggil dari job latar belakang atau CLI.
+    pub fn build(&self) -> ApiDoc {
+        let flows = match (&self.project_id, self.include_flows) {
+            (Some(pid), true) => Some(crate::business_flows::load_set(pid)),
+            _ => None,
+        };
+        self.build_with(flows.as_ref())
+    }
+}
+
 /// JSON rapi dari dokumen.
 pub fn to_json(doc: &ApiDoc) -> String {
     serde_json::to_string_pretty(doc).unwrap_or_else(|_| "{}".to_string())
