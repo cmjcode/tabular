@@ -42,6 +42,7 @@ pub enum Action {
     ToggleSplit,
     FocusOtherPane,
     ToggleTerminal,
+    StopQuery,
 }
 
 /// Deskripsi statis sebuah aksi.
@@ -73,6 +74,7 @@ pub const ACTIONS: &[ActionSpec] = &[
     ActionSpec { action: Action::NextProblem, id: "next_problem", label: "Go to next problem", category: "Editor", defaults: &["F8"] },
     ActionSpec { action: Action::PrevProblem, id: "prev_problem", label: "Go to previous problem", category: "Editor", defaults: &["Shift+F8"] },
     ActionSpec { action: Action::QuickFix, id: "quick_fix", label: "Quick fix at cursor", category: "Editor", defaults: &["Cmd+Period"] },
+    ActionSpec { action: Action::StopQuery, id: "stop_query", label: "Stop fetching (keep rows)", category: "Query", defaults: &["Cmd+Shift+Period"] },
     ActionSpec { action: Action::ShowHover, id: "show_hover", label: "Show hover info at cursor", category: "Editor", defaults: &["Cmd+Shift+Space"] },
     ActionSpec { action: Action::ToggleAiPanel, id: "toggle_ai_panel", label: "Toggle AI assistant", category: "Editor", defaults: &["Cmd+Shift+A"] },
     ActionSpec { action: Action::NewTab, id: "new_tab", label: "New query tab", category: "Tabs", defaults: &["Cmd+T"] },

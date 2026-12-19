@@ -47,6 +47,23 @@ impl StopFlag {
     }
 }
 
+/// Tujuan pesan "baris pertama" ([`QueryResultMessage::partial`]) sebuah
+/// job: channel hasil UI. `None` untuk pemanggil headless.
+#[derive(Clone)]
+pub struct EarlyRows {
+    pub sender: std::sync::mpsc::Sender<QueryResultMessage>,
+    pub wake: Option<ResultWakeHook>,
+    pub tab_id: Option<usize>,
+}
+
+impl std::fmt::Debug for EarlyRows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EarlyRows")
+            .field("tab_id", &self.tab_id)
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct QueryExecutionOptions {
     pub connection_id: i64,
@@ -79,6 +96,8 @@ pub struct QueryExecutionOptions {
     pub read_only: bool,
     /// Tombol Stop: pembacaan baris berhenti dan baris yang sudah ada dikirim.
     pub stop: StopFlag,
+    /// Kirim `EARLY_ROWS` baris pertama lebih awal ke UI (lihat [`EarlyRows`]).
+    pub early_rows: Option<EarlyRows>,
 }
 
 /// Dipanggil dari task eksekusi setelah sebuah hasil masuk ke channel, supaya
@@ -149,6 +168,9 @@ pub struct QueryResultMessage {
     pub mongo_find: Option<crate::data_transfer::mongo_source::MongoFindSource>,
     /// Pembacaan dihentikan user (Stop); `rows` berisi baris yang sudah terbaca.
     pub stopped: bool,
+    /// Pesan sementara berisi baris pertama selagi result set masih dibaca;
+    /// pesan akhir job yang sama menggantikannya.
+    pub partial: bool,
 }
 
 #[derive(Debug, Clone)]

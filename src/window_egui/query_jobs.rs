@@ -2,8 +2,13 @@ use crate::{connection, editor, models, sidebar_history};
 
 impl super::Tabular {
     pub fn handle_query_result_message(&mut self, mut message: connection::QueryResultMessage) {
+        if message.partial {
+            self.apply_partial_result(message);
+            return;
+        }
         self.prune_cancelled_jobs();
         self.jobs.handles.remove(&message.job_id);
+        self.jobs.stop_flags.remove(&message.job_id);
 
         // Drop this job from its sequential-batch group (if any); the group
         // entry disappears once every member has reported a result.
@@ -63,7 +68,9 @@ impl super::Tabular {
         // result set, selain itu ditampilkan di tab hasil "Messages" tambahan.
         let extra_messages = take_server_messages_for_display(&mut message, was_paginated);
 
-        if message.truncated {
+        if message.stopped {
+            self.toasts.info(stopped_status(message.rows.len()));
+        } else if message.truncated {
             self.toasts.warning(format!(
                 "Result truncated to the first {} rows. Add a LIMIT or raise “Max rows per result” in Settings → Performance.",
                 message.rows.len()
@@ -660,6 +667,7 @@ impl super::Tabular {
                 Err(e) => (false, None, Some(e.to_string())),
             };
             let message = connection::QueryResultMessage {
+                partial: false,
                 mongo_find: None,
                 stopped: false,
                 job_id,
@@ -961,6 +969,65 @@ impl super::Tabular {
         self.cancel_query_job(job_id, true)
     }
 
+    /// Tombol Stop: hentikan pembacaan baris job dan simpan baris yang sudah
+    /// terbaca (berbeda dengan Cancel yang membuang hasilnya).
+    pub(crate) fn stop_query_job(&mut self, job_id: u64) -> bool {
+        let Some(flag) = self.jobs.stop_flags.get(&job_id).cloned() else {
+            return false;
+        };
+        flag.stop();
+        // Server juga diminta berhenti (tanpa ini PostgreSQL terus mengirim
+        // sisa baris ke koneksi). Error yang datang setelah Stop dikembalikan
+        // eksekutor sebagai hasil terhenti berisi baris yang sudah terbaca.
+        self.cancel_queries_on_server(&[job_id]);
+        true
+    }
+
+    /// Stop untuk semua job tab aktif (menu Query > Stop Fetching).
+    pub(crate) fn stop_active_tab_jobs(&mut self) -> usize {
+        let active_tab = self.query_tabs.get(self.active_tab_index).map(|t| t.id);
+        let ids: Vec<u64> = self
+            .jobs
+            .stop_flags
+            .keys()
+            .copied()
+            .filter(|id| match self.jobs.tab_of.get(id) {
+                Some(tab) => Some(*tab) == active_tab,
+                None => true,
+            })
+            .collect();
+        let stopped = ids
+            .into_iter()
+            .filter(|id| self.stop_query_job(*id))
+            .count();
+        if stopped == 0 {
+            self.toasts.info("No running query to stop in this tab");
+        }
+        stopped
+    }
+
+    /// Pesan sementara berisi baris pertama: tampilkan di grid tab aktif
+    /// tanpa menyelesaikan job; pesan akhir job yang sama menggantikannya.
+    fn apply_partial_result(&mut self, message: connection::QueryResultMessage) {
+        let id = message.job_id;
+        // Job sudah selesai/dibatalkan, job ber-callback, atau halaman server
+        // pagination: pesan sementara tidak dipakai.
+        if !self.jobs.active.contains_key(&id)
+            || self.jobs.callbacks.contains_key(&id)
+            || self.jobs.paginated.contains(&id)
+        {
+            return;
+        }
+        let active_tab = self.query_tabs.get(self.active_tab_index).map(|t| t.id);
+        if message.tab_id.is_some() && message.tab_id != active_tab {
+            return;
+        }
+        let n = message.rows.len();
+        self.current_table_headers = message.headers;
+        crate::data_table::update_pagination_data(self, message.rows);
+        self.current_table_name = format!("Loading… first {n} rows");
+    }
+
     /// Batalkan satu job. `announce` = tampilkan toast dan ubah caption hasil
     /// tab aktif; dimatikan saat job dibatalkan karena tabnya ditutup (tab
     /// aktif bisa saja tab lain).
@@ -1012,6 +1079,7 @@ impl super::Tabular {
             }
         }
 
+        self.jobs.stop_flags.remove(&job_id);
         let had_status = self.jobs.active.remove(&job_id).is_some();
         let was_paginated = self.jobs.paginated.remove(&job_id);
 
@@ -1187,6 +1255,7 @@ pub(crate) fn failed_query_message(
     error: String,
 ) -> connection::QueryResultMessage {
     connection::QueryResultMessage {
+        partial: false,
         mongo_find: None,
         stopped: false,
         job_id,
@@ -1260,5 +1329,72 @@ mod server_message_tests {
         let mut p = msg(&[], true);
         assert!(take_server_messages_for_display(&mut p, true).is_none());
         assert!(p.headers.is_empty());
+    }
+}
+
+/// Status setelah Stop: berapa baris yang disimpan.
+pub(crate) fn stopped_status(rows: usize) -> String {
+    format!("Stopped after {rows} rows (more rows were available)")
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+
+    fn rows(n: usize) -> Vec<Vec<String>> {
+        (0..n).map(|i| vec![i.to_string()]).collect()
+    }
+
+    #[test]
+    fn partial_message_then_final_replaces_rows() {
+        let mut t = super::super::Tabular::new();
+        let tab_id = t.query_tabs[t.active_tab_index].id;
+        t.jobs.active.insert(
+            41,
+            connection::QueryJobStatus {
+                job_id: 41,
+                connection_id: 1,
+                query_preview: "SELECT g".into(),
+                started_at: std::time::Instant::now(),
+                completed: false,
+            },
+        );
+        let mut partial = failed_query_message(41, 1, "SELECT g", String::new());
+        partial.tab_id = Some(tab_id);
+        partial.success = true;
+        partial.error = None;
+        partial.partial = true;
+        partial.truncated = true;
+        partial.headers = vec!["g".into()];
+        partial.rows = rows(500);
+        t.handle_query_result_message(partial.clone());
+        assert_eq!(t.all_table_data.len(), 500, "first rows shown early");
+        assert!(t.jobs.active.contains_key(&41), "job still running");
+
+        let mut last = partial;
+        last.partial = false;
+        last.truncated = false;
+        last.rows = rows(800);
+        t.handle_query_result_message(last);
+        assert_eq!(t.all_table_data.len(), 800);
+        assert!(!t.jobs.active.contains_key(&41));
+    }
+
+    #[test]
+    fn stopped_status_text() {
+        assert_eq!(
+            stopped_status(1234),
+            "Stopped after 1234 rows (more rows were available)"
+        );
+    }
+
+    #[test]
+    fn stop_sets_the_flag_and_keeps_the_job() {
+        let mut t = super::super::Tabular::new();
+        let flag = connection::types::StopFlag::default();
+        t.jobs.stop_flags.insert(5, flag.clone());
+        assert!(t.stop_query_job(5));
+        assert!(flag.is_stopped());
+        assert!(!t.stop_query_job(6), "unknown job");
     }
 }

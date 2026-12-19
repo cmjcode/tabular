@@ -156,6 +156,8 @@ pub struct QueryJobsState {
     /// Tab asal (`QueryTab::id`) tiap job aktif; dipakai untuk membatalkan
     /// query milik tab yang ditutup. Diisi oleh `Tabular::sync_job_tabs`.
     pub tab_of: std::collections::HashMap<u64, usize>,
+    /// `StopFlag` tiap job yang berjalan (tombol Stop: simpan baris yang sudah ada).
+    pub stop_flags: std::collections::HashMap<u64, crate::connection::types::StopFlag>,
     last_id: u64,
 }
 
