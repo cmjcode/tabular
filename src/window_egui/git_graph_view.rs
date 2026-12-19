@@ -1044,6 +1044,7 @@ fn render_detail(
     g: &mut GraphState,
     acts: &mut Vec<Act>,
 ) {
+    let look = git_diff_view::DiffLook::from_settings(&t.git.store.settings);
     let key = g.key.clone();
     let linker = issue_linker(t, &key);
     let avatars = t.git.store.settings.avatars;
@@ -1151,7 +1152,7 @@ fn render_detail(
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), avail.y),
             egui::Layout::top_down(egui::Align::Min),
-            |ui| render_file_diff(ui, tab_id, d, muted, acts),
+            |ui| render_file_diff(ui, tab_id, d, muted, acts, look),
         );
     });
 }
@@ -1197,6 +1198,7 @@ fn render_file_diff(
     d: &mut gj::DetailState,
     muted: egui::Color32,
     acts: &mut Vec<Act>,
+    look: git_diff_view::DiffLook,
 ) {
     let Some(fi) = d.selected_file else {
         ui.add_space(8.0);
@@ -1235,7 +1237,19 @@ fn render_file_diff(
         ui.label(egui::RichText::new("No changes to show.").color(muted));
     } else {
         let limit = (!d.show_all_rows).then_some(git_jobs::MAX_DIFF_ROWS);
-        if git_diff_view::render_diff(ui, ("gg_diff", tab_id), &d.rows, d.side_by_side, limit) {
+        let mut events = Vec::new();
+        let opts = git_diff_view::DiffViewOpts {
+            side_by_side: d.side_by_side,
+            limit,
+            hunk_buttons: &[],
+            selection: None,
+            lang: git_view::diff_lang(&path),
+            syntax: look.syntax,
+            words: look.words,
+            decor: Some(&mut d.decor),
+        };
+        git_diff_view::render_diff_with(ui, ("gg_diff", tab_id), &d.rows, opts, &mut events);
+        if events.contains(&git_diff_view::DiffViewEvent::ShowAll) {
             d.show_all_rows = true;
         }
     }

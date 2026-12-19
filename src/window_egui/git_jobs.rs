@@ -218,6 +218,10 @@ pub struct GitTabState {
     pub partial_block: Option<PartialBlock>,
     /// Editor konflik (hanya untuk [`GitView::Conflict`]).
     pub conflict: Option<ConflictEditor>,
+    /// Cache warna sintaks dan tanda kata untuk diff yang tampil.
+    pub decor: super::git_diff_view::DiffDecor,
+    /// Pengaturan tampilan diff (disalin dari GitSettings tiap frame).
+    pub look: super::git_diff_view::DiffLook,
 }
 
 impl GitTabState {
@@ -253,6 +257,8 @@ impl GitTabState {
             sel_anchor: None,
             partial_block: None,
             conflict: None,
+            decor: Default::default(),
+            look: Default::default(),
         }
     }
 
@@ -266,6 +272,7 @@ impl GitTabState {
     }
 
     pub(crate) fn set_patch(&mut self, patch: &str) {
+        self.decor.clear();
         self.binary = diff::is_binary_patch(patch);
         let files = FilePatch::parse(patch);
         self.rows = if self.binary {

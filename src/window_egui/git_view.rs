@@ -67,6 +67,7 @@ pub fn render_git_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     let Some(mut st) = tab.git_state.take() else {
         return;
     };
+    st.look = git_diff_view::DiffLook::from_settings(&t.git.store.settings);
     // Tombol keyboard (Esc) hanya untuk panel yang sedang fokus.
     let focused = idx == super::split_view::focused_tab_index(t);
     if let GitView::Graph { key, repo } = st.view.clone() {
@@ -107,6 +108,28 @@ pub fn layout_toggle(ui: &mut egui::Ui, st: &mut GitTabState) {
     ui.selectable_value(&mut st.side_by_side, false, "Unified");
 }
 
+/// Bahasa untuk warna sintaks diff dari path file.
+pub(crate) fn diff_lang(path: &str) -> Option<crate::file_viewer::CodeLang> {
+    crate::file_viewer::CodeLang::from_path(std::path::Path::new(path))
+}
+
+/// Path file yang diff-nya sedang tampil di tab ini.
+fn view_path(st: &GitTabState) -> Option<String> {
+    match &st.view {
+        GitView::FileDiff { path, .. } | GitView::Conflict { path, .. } => Some(path.clone()),
+        GitView::RangeDiff { change, .. } => Some(change.path.clone()),
+        GitView::Commit { .. } => st
+            .selected_file
+            .and_then(|i| st.commit_files.get(i))
+            .map(|f| f.path.clone()),
+        GitView::MergeRequest { .. } => st
+            .selected_file
+            .and_then(|i| st.mr_files.get(i))
+            .map(|f| f.filename.clone()),
+        GitView::Graph { .. } => None,
+    }
+}
+
 /// Isi diff dengan status loading/error/biner.
 pub fn diff_body(
     ui: &mut egui::Ui,
@@ -138,7 +161,20 @@ pub fn diff_body(
         return;
     }
     let limit = (!st.show_all_rows).then_some(MAX_DIFF_ROWS);
-    if git_diff_view::render_diff(ui, id, &st.rows, st.side_by_side, limit) {
+    let lang = view_path(st).as_deref().and_then(diff_lang);
+    let mut events = Vec::new();
+    let opts = git_diff_view::DiffViewOpts {
+        side_by_side: st.side_by_side,
+        limit,
+        hunk_buttons: &[],
+        selection: None,
+        lang,
+        syntax: st.look.syntax,
+        words: st.look.words,
+        decor: Some(&mut st.decor),
+    };
+    git_diff_view::render_diff_with(ui, id, &st.rows, opts, &mut events);
+    if events.contains(&DiffViewEvent::ShowAll) {
         st.show_all_rows = true;
     }
 }
@@ -305,10 +341,10 @@ fn file_diff_body(
             limit: (!st.show_all_rows).then_some(MAX_DIFF_ROWS),
             hunk_buttons: buttons,
             selection: partial_ok.then_some(&st.selection),
-            lang: None,
-            syntax: false,
-            words: false,
-            decor: None,
+            lang: diff_lang(path),
+            syntax: st.look.syntax,
+            words: st.look.words,
+            decor: Some(&mut st.decor),
         };
         git_diff_view::render_diff_with(ui, ("git_file_diff", path), &st.rows, opts, &mut events);
     }

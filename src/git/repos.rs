@@ -167,6 +167,12 @@ pub struct GitSettings {
     /// password, passphrase atau host key lewat dialog Tabular (askpass).
     #[serde(default = "yes")]
     pub in_app_credentials: bool,
+    /// Warna sintaks di tampilan diff.
+    #[serde(default = "yes")]
+    pub diff_syntax: bool,
+    /// Tandai kata yang berubah di baris diff.
+    #[serde(default = "yes")]
+    pub diff_words: bool,
     /// Pola URL issue, mis. `https://jira.example.com/browse/$1`; kosong =
     /// tautan otomatis GitHub/GitLab dari remote.
     #[serde(default)]
@@ -233,6 +239,8 @@ impl Default for GitSettings {
             fetch_prune: true,
             fetch_prune_tags: false,
             in_app_credentials: true,
+            diff_syntax: true,
+            diff_words: true,
             issue_url: String::new(),
             issue_regex: String::new(),
             column_widths: default_widths(),
@@ -516,6 +524,22 @@ pub fn default_clone_dir(url: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_default_on() {
+        // Pengaturan lama tanpa kunci baru tetap menyalakan keduanya.
+        let old: GitSettings = serde_json::from_str("{}").expect("json");
+        assert!(old.diff_syntax && old.diff_words);
+        let off = GitSettings {
+            diff_syntax: false,
+            diff_words: false,
+            ..GitSettings::default()
+        };
+        let back: GitSettings =
+            serde_json::from_str(&serde_json::to_string(&off).expect("ser")).expect("de");
+        assert!(!back.diff_syntax && !back.diff_words);
+        assert!(GitSettings::default().diff_syntax && GitSettings::default().diff_words);
+    }
 
     fn tmp(tag: &str) -> PathBuf {
         let d =

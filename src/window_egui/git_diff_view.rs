@@ -40,6 +40,47 @@ pub struct DiffDecor {
     key: u64,
 }
 
+// Cache tidak ikut di-clone: salinan state mulai dengan cache kosong.
+impl Clone for DiffDecor {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for DiffDecor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiffDecor")
+            .field("words", &self.words.len())
+            .field("galleys", &self.jobs.len())
+            .finish()
+    }
+}
+
+/// Pengaturan tampilan diff dari Preferences > Git.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiffLook {
+    pub syntax: bool,
+    pub words: bool,
+}
+
+impl Default for DiffLook {
+    fn default() -> Self {
+        Self {
+            syntax: true,
+            words: true,
+        }
+    }
+}
+
+impl DiffLook {
+    pub fn from_settings(s: &crate::git::repos::GitSettings) -> Self {
+        Self {
+            syntax: s.diff_syntax,
+            words: s.diff_words,
+        }
+    }
+}
+
 impl DiffDecor {
     /// Kosongkan cache (mis. saat patch baru dimuat).
     pub fn clear(&mut self) {

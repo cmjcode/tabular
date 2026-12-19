@@ -271,6 +271,22 @@ pub fn render(t: &mut Tabular, ui: &mut egui::Ui) {
         );
     });
 
+    section(ui, "Diffs", |ui| {
+        let settings = &mut t.git.store.settings;
+        store_changed |= toggle_row(
+            ui,
+            &mut settings.diff_syntax,
+            "Syntax highlighting in diffs",
+            Some("Colour code by language in the Git tab, Git Graph and Merge Review"),
+        );
+        store_changed |= toggle_row(
+            ui,
+            &mut settings.diff_words,
+            "Highlight changed words",
+            Some("Mark the words that changed inside a changed line"),
+        );
+    });
+
     let mut setup_changed = false;
     section(ui, "Repository setup", |ui| {
         hint(

@@ -64,6 +64,8 @@ pub struct DetailState {
     pub collapsed: HashSet<String>,
     /// Mode code review: file yang dibuka ditandai sudah dilihat.
     pub reviewing: bool,
+    /// Cache warna sintaks dan tanda kata diff file terpilih.
+    pub decor: super::git_diff_view::DiffDecor,
     seq: u64,
 }
 
@@ -529,6 +531,7 @@ fn start_detail(
         tree,
         collapsed: HashSet::new(),
         reviewing,
+        decor: Default::default(),
         seq,
     });
     let repo = st.repo.clone();
@@ -1273,6 +1276,7 @@ pub fn apply(t: &mut Tabular, job: GraphJob, _ctx: &egui::Context) {
             match res {
                 Ok(p) => {
                     d.binary = diff::is_binary_patch(&p);
+                    d.decor.clear();
                     d.rows = if d.binary {
                         Vec::new()
                     } else {
