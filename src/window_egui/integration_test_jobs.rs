@@ -77,6 +77,9 @@ pub struct LiveProgress {
     done: usize,
     /// Nomor baris data yang sedang berjalan (run data set).
     iteration: Option<u32>,
+    /// Bucket per detik langkah load yang sedang/baru berjalan, per indeks
+    /// langkah (grafik live).
+    pub load_ticks: HashMap<usize, Vec<crate::http_test_load::SecondBucket>>,
 }
 
 impl LiveProgress {
@@ -92,6 +95,11 @@ impl LiveProgress {
             self.done = 0;
         }
         self.current = Some(i);
+        self.load_ticks.remove(&i);
+    }
+
+    pub fn load_tick(&mut self, index: usize, bucket: crate::http_test_load::SecondBucket) {
+        self.load_ticks.entry(index).or_default().push(bucket);
     }
 
     pub fn step_finished(&mut self, r: StepResult) {
@@ -1402,6 +1410,7 @@ fn poll_runs(t: &mut Tabular) {
                 Ok(TestEvent::StepStarted(i)) => job.live.step_started(&job.suite, i),
                 Ok(TestEvent::StepFinished(r)) => job.live.step_finished(*r),
                 Ok(TestEvent::CleanupStarted) => job.live.cleanup_started(),
+                Ok(TestEvent::LoadTick { index, bucket }) => job.live.load_tick(index, bucket),
                 Ok(TestEvent::Finished(summary)) => {
                     let mut run = TestRun::from_summary(
                         &job.suite,

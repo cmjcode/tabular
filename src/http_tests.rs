@@ -1780,6 +1780,9 @@ pub struct StepResult {
     /// Pelanggaran kontrak membuat langkah gagal (bukan hanya peringatan).
     #[serde(default)]
     pub contract_enforced: bool,
+    /// Ringkasan langkah load (persentil, throughput, error per detik).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<crate::http_test_load::LoadSummary>,
 }
 
 /// Detail eksekusi langkah DB untuk laporan.
@@ -1921,6 +1924,11 @@ pub enum TestEvent {
     StepFinished(Box<StepResult>),
     /// Fase cleanup dimulai (dipakai UI untuk label kemajuan).
     CleanupStarted,
+    /// Satu detik selesai di langkah load `index` (grafik live).
+    LoadTick {
+        index: usize,
+        bucket: crate::http_test_load::SecondBucket,
+    },
     Finished(Box<RunSummary>),
 }
 
@@ -2462,7 +2470,16 @@ fn exec_step(
     vars: &mut HashMap<String, String>,
     io: &RunIo,
     cancel: &AtomicBool,
+    load_emit: Option<&mut dyn FnMut(TestEvent)>,
 ) -> (StepResult, Vec<HashMap<String, String>>) {
+    if step.load.is_some() {
+        // Langkah load hanya berjalan bila run meminta load (emit tersedia).
+        let r = match load_emit {
+            Some(emit) => crate::http_test_load::run_load_step(i, step, vars, io, cancel, emit),
+            None => StepResult::not_run(i, step, false, LOAD_SKIP_NOTE.into()),
+        };
+        return (r, Vec::new());
+    }
     if step.is_db() {
         return (run_db_step(i, step, vars, io.db, cancel), Vec::new());
     }
@@ -2485,6 +2502,9 @@ fn exec_step(
     });
     (r, Vec::new())
 }
+
+/// Catatan langkah load yang dilewati run biasa.
+pub const LOAD_SKIP_NOTE: &str = "Load step: use Run load test";
 
 /// Variabel awal satu run: variabel environment (`base`), ditimpa variabel
 /// suite yang tidak kosong, plus `run_id` unik.
@@ -2603,6 +2623,9 @@ pub struct RunScope {
     pub portable: bool,
     /// Run portabel boleh memakai koneksi tersimpan Tabular untuk langkah DB.
     pub saved_connections: bool,
+    /// Jalankan langkah load. Hanya disetel oleh "Run load test" di GUI dan
+    /// `tabular test run --load`; MCP tidak pernah menyetelnya.
+    pub include_load: bool,
 }
 
 impl RunScope {
@@ -2703,6 +2726,8 @@ pub fn run_suite_with(
             crate::http_test_control::skip_reason(step, &vars, suite, &results)
         {
             StepResult::not_run(i, step, false, reason)
+        } else if step.load.is_some() && !scope.include_load {
+            StepResult::not_run(i, step, false, LOAD_SKIP_NOTE.into())
         } else {
             let missing = missing_vars(step, &vars);
             if !missing.is_empty() {
@@ -2716,8 +2741,19 @@ pub fn run_suite_with(
                 r
             } else {
                 emit(TestEvent::StepStarted(i));
-                let (r, ov) =
-                    exec_step(i, &with_cookie_auth(step, &cookies), &mut vars, io, cancel);
+                let load_emit: Option<&mut dyn FnMut(TestEvent)> = if scope.include_load {
+                    Some(&mut *emit)
+                } else {
+                    None
+                };
+                let (r, ov) = exec_step(
+                    i,
+                    &with_cookie_auth(step, &cookies),
+                    &mut vars,
+                    io,
+                    cancel,
+                    load_emit,
+                );
                 if ov.len() > 1 {
                     overlays.insert(i, ov);
                 }
@@ -2846,13 +2882,13 @@ pub fn run_suite_with(
                 let run_once = |vars: &mut HashMap<String, String>| {
                     if sent.retry.is_some() && sent.kind.is_http() && sent.concurrent().is_none() {
                         // Kebijakan retry langkah; jeda berhenti saat abort.
-                        return exec_step(i, &sent, vars, io, abort).0;
+                        return exec_step(i, &sent, vars, io, abort, None).0;
                     }
-                    let mut r = exec_step(i, &sent, vars, io, &no_retry_cancel).0;
+                    let mut r = exec_step(i, &sent, vars, io, &no_retry_cancel, None).0;
                     // Satu kali coba ulang untuk gangguan jaringan sesaat.
                     if r.error.is_some() && !abort.load(Ordering::SeqCst) {
                         std::thread::sleep(std::time::Duration::from_millis(300));
-                        r = exec_step(i, &sent, vars, io, &no_retry_cancel).0;
+                        r = exec_step(i, &sent, vars, io, &no_retry_cancel, None).0;
                         r.retries = 1;
                     }
                     r
@@ -6583,6 +6619,150 @@ mod tests {
             vec![assertion("row_count", AssertOp::Equals, "0")],
         );
         assert!(step_kind_issues(&ok).is_empty());
+    }
+
+    fn load_get(profile: crate::http_test_load::LoadProfile) -> HttpTestStep {
+        let mut s = step(
+            "load",
+            "",
+            StepPhase::Test,
+            HttpMethod::GET,
+            "http://127.0.0.1:9/items",
+        );
+        s.load = Some(profile);
+        s.assertions = vec![
+            assertion("load:error_rate", AssertOp::LessThan, "1"),
+            assertion("load:requests", AssertOp::GreaterThan, "0"),
+        ];
+        s
+    }
+
+    #[test]
+    fn ordinary_runs_skip_load_steps() {
+        let suite = HttpTestSuite {
+            steps: vec![load_get(Default::default())],
+            ..Default::default()
+        };
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let send = |_: RequestSpec| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            HttpClientResponse {
+                status: 200,
+                ..Default::default()
+            }
+        };
+        let io = RunIo {
+            send_parallel: Some(&send),
+            ..RunIo::http(&send)
+        };
+        let (c, a) = (AtomicBool::new(false), AtomicBool::new(false));
+        let summary = run_suite_with(
+            &suite,
+            &RunScope::default(),
+            initial_vars(&suite),
+            &io,
+            &c,
+            &a,
+            &mut |_| {},
+        );
+        let r = &summary.results[0];
+        assert_eq!(r.outcome(), StepOutcome::Skipped);
+        assert_eq!(r.note.as_deref(), Some(LOAD_SKIP_NOTE));
+        assert!(r.load.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn load_step_runs_with_include_load_and_evaluates_targets() {
+        let suite = HttpTestSuite {
+            steps: vec![load_get(crate::http_test_load::LoadProfile {
+                duration_s: 1,
+                ramp_up_s: 0,
+                vus: 2,
+                target_rps: None,
+            })],
+            ..Default::default()
+        };
+        let send = |_: RequestSpec| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            HttpClientResponse {
+                status: 200,
+                body: "{\"secret\":\"never kept\"}".into(),
+                ..Default::default()
+            }
+        };
+        let io = RunIo {
+            send_parallel: Some(&send),
+            ..RunIo::http(&send)
+        };
+        let scope = RunScope {
+            include_load: true,
+            ..Default::default()
+        };
+        let (c, a) = (AtomicBool::new(false), AtomicBool::new(false));
+        let mut ticks = 0;
+        let summary = run_suite_with(
+            &suite,
+            &scope,
+            initial_vars(&suite),
+            &io,
+            &c,
+            &a,
+            &mut |e| {
+                if let TestEvent::LoadTick { index, .. } = e {
+                    assert_eq!(index, 0);
+                    ticks += 1;
+                }
+            },
+        );
+        let r = &summary.results[0];
+        assert_eq!(r.outcome(), StepOutcome::Passed, "{r:?}");
+        assert!(ticks >= 1);
+        let load = r.load.as_ref().expect("load summary");
+        assert!(load.requests > 0);
+        assert_eq!(r.status, 200);
+        assert!(r.body_preview.is_empty());
+        assert!(r.time_ms >= 1000);
+    }
+
+    #[test]
+    fn load_step_refuses_writes_at_runtime() {
+        let mut post = load_get(crate::http_test_load::LoadProfile {
+            duration_s: 1,
+            ramp_up_s: 0,
+            vus: 2,
+            target_rps: None,
+        });
+        post.request.method = HttpMethod::POST;
+        let suite = HttpTestSuite {
+            steps: vec![post],
+            ..Default::default()
+        };
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let send = |_: RequestSpec| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            HttpClientResponse::default()
+        };
+        let io = RunIo {
+            send_parallel: Some(&send),
+            ..RunIo::http(&send)
+        };
+        let scope = RunScope {
+            include_load: true,
+            ..Default::default()
+        };
+        let (c, a) = (AtomicBool::new(false), AtomicBool::new(false));
+        let summary = run_suite_with(
+            &suite,
+            &scope,
+            initial_vars(&suite),
+            &io,
+            &c,
+            &a,
+            &mut |_| {},
+        );
+        assert_eq!(summary.results[0].outcome(), StepOutcome::Error);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //! - run biasa melewati langkah load; hanya `RunScope::include_load` yang
 //!   menjalankannya (MCP tidak pernah menyetelnya).
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::http_send::RequestSpec;
-use crate::http_tests::{HttpTestStep, HttpTestSuite};
+use crate::http_tests::{HttpTestStep, HttpTestSuite, RunIo, StepResult, TestEvent};
 use crate::models::structs::HttpClientResponse;
 
 /// Batas durasi satu profil (detik).
@@ -550,6 +551,93 @@ pub fn run_load_serial(
     };
     emit_ticks(last, &mut per, &mut next_tick, &p, tick);
     summarize(&samples, &p, stopped_early, elapsed_ms.max(1))
+}
+
+// ─── Langkah load di runner ─────────────────────────────────────────────────
+
+/// Nilai target assertion langkah load: load:requests, load:rps,
+/// load:error_rate, load:p50_ms, load:p95_ms, load:p99_ms, load:max_ms.
+pub fn read_load_target(s: &LoadSummary, target: &str) -> Option<String> {
+    let v = match target.trim() {
+        "load:requests" => s.requests.to_string(),
+        "load:rps" => format!("{:.2}", s.rps),
+        "load:error_rate" => format!("{:.2}", s.error_rate),
+        "load:p50_ms" => s.p50_ms.to_string(),
+        "load:p95_ms" => s.p95_ms.to_string(),
+        "load:p99_ms" => s.p99_ms.to_string(),
+        "load:max_ms" => s.max_ms.to_string(),
+        _ => return None,
+    };
+    Some(v)
+}
+
+/// Jalankan langkah load: kirim request langkah sesuai profil, evaluasi
+/// assertion `load:*`, dan kirim `TestEvent::LoadTick` per detik. Body
+/// respons tidak disimpan; hanya status, latensi dan tanda gagal.
+pub(crate) fn run_load_step(
+    index: usize,
+    step: &HttpTestStep,
+    vars: &HashMap<String, String>,
+    io: &RunIo,
+    cancel: &AtomicBool,
+    emit: &mut dyn FnMut(TestEvent),
+) -> StepResult {
+    let mut result = StepResult::not_run(index, step, false, String::new());
+    result.skipped = false;
+    result.note = None;
+    let Some(profile) = step.load.map(LoadProfile::clamped) else {
+        result.error = Some("Step has no load profile".into());
+        return result;
+    };
+    if step.is_db() || step.mutates() {
+        result.error = Some(format!(
+            "Load profiles run only on GET, HEAD and OPTIONS requests; this step uses {}",
+            step.method_label()
+        ));
+        return result;
+    }
+    let req = crate::http_tests::resolve_request(&step.request, vars);
+    let spec = RequestSpec::from_saved(&req);
+    result.url = crate::http_ai::redact_url(&spec.full_url());
+    let mut tick = |b: &SecondBucket| {
+        emit(TestEvent::LoadTick {
+            index,
+            bucket: b.clone(),
+        })
+    };
+    let summary = match io.send_parallel {
+        Some(par) => run_load(&spec, &profile, par, cancel, &mut tick),
+        // `io.send` tidak `Sync`: tanpa pengirim paralel profil berjalan
+        // berurutan di thread run (satu VU).
+        None => run_load_serial(&spec, &profile, io.send, cancel, &mut tick),
+    };
+    result.assertions = step
+        .assertions
+        .iter()
+        .map(|a| crate::http_tests::evaluate_actual(read_load_target(&summary, &a.target), a, vars))
+        .collect();
+    result.status = summary.most_frequent_status();
+    result.time_ms = summary.elapsed_ms as u128;
+    let transport_failures = summary
+        .status_counts
+        .iter()
+        .find(|(s, _)| *s == 0)
+        .map(|(_, n)| *n)
+        .unwrap_or(0);
+    if summary.requests > 0 && transport_failures == summary.requests {
+        result.error = Some(format!(
+            "All {} load requests failed before a response arrived",
+            summary.requests
+        ));
+    } else if summary.requests == 0 && !cancel.load(Ordering::SeqCst) {
+        result.error = Some("The load step sent no requests".into());
+    }
+    if summary.stopped_early {
+        result.note = Some("Load run stopped early".into());
+    }
+    result.body_preview = String::new();
+    result.load = Some(summary);
+    result
 }
 
 #[cfg(test)]
