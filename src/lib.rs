@@ -31,6 +31,7 @@ pub mod config;
 pub mod connection;
 pub mod connection_env;
 pub mod connection_import;
+pub mod connection_profiles;
 pub mod connection_safety;
 pub mod curl_import;
 pub mod data_check_cli;

@@ -1448,6 +1448,8 @@ mod tests {
             custom_views: Vec::new(),
             replication_master_id: None,
             plugin_options,
+            ssh_profile_id: None,
+            credential_profile_id: None,
         }
     }
 
@@ -1735,6 +1737,8 @@ mod tests {
                 ssl_verify_server: true,
                 custom_views: Vec::new(),
                 replication_master_id: None,
+                ssh_profile_id: None,
+                credential_profile_id: None,
             }];
             zip.start_file("connections/connections.json", opts)
                 .unwrap();
@@ -1940,6 +1944,8 @@ mod tests {
             ssl_verify_server: true,
             custom_views: Vec::new(),
             replication_master_id: None,
+            ssh_profile_id: None,
+            credential_profile_id: None,
         };
         tabular.connections.push(conn.clone());
         tabular.connection_folders.push("Development".to_string());
@@ -2225,6 +2231,8 @@ mod tests {
                 ssl_verify_server: true,
                 custom_views: Vec::new(),
                 replication_master_id: None,
+                ssh_profile_id: None,
+                credential_profile_id: None,
             }];
             let conns_json = serde_json::to_string_pretty(&conns).unwrap();
             zip.start_file("connections/connections.json", file_opts)

@@ -950,6 +950,8 @@ pub(crate) fn load_connections(tabular: &mut window_egui::Tabular) {
                         ssl_verify_server: ssl_verify_server != 0,
                         custom_views: serde_json::from_str(&custom_views_json).unwrap_or_default(),
                         replication_master_id,
+                        ssh_profile_id: None,
+                        credential_profile_id: None,
                     })
                 })
                 .collect();
@@ -1746,6 +1748,7 @@ pub(crate) fn initialize_database_background() -> Option<DatabaseInitResult> {
             let _ = sqlx::query(migration).execute(&pool).await;
         }
         ensure_table_group_schema(&pool).await;
+        crate::connection_profiles::ensure_schema(&pool).await;
 
         let _ = crate::sync::sync_teams_cache::init_teams_cache_tables(&pool).await;
 
@@ -1869,6 +1872,8 @@ pub(crate) fn initialize_database_background() -> Option<DatabaseInitResult> {
                     ssl_verify_server: ssl_verify_server != 0,
                     custom_views: serde_json::from_str(&custom_views_json).unwrap_or_default(),
                     replication_master_id,
+                    ssh_profile_id: None,
+                    credential_profile_id: None,
                 })
             })
             .collect();
@@ -2209,6 +2214,8 @@ fn initialize_database_impl(
                     )
                     .execute(&pool)
                     .await;
+
+                    crate::connection_profiles::ensure_schema(&pool).await;
 
                     // Create standalone folder paths table (folders that exist without connections)
                     let _ = sqlx::query(

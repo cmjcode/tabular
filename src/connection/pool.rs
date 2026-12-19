@@ -1233,6 +1233,8 @@ pub(crate) async fn load_connection_by_id(
         ssl_verify_server: ssl_verify_server != 0,
         custom_views: Vec::new(),
         replication_master_id: None,
+        ssh_profile_id: None,
+        credential_profile_id: None,
     };
     if let Some(cid) = id
         && connection.connection_type.has_stored_options()
@@ -1378,6 +1380,8 @@ pub(crate) async fn create_connection_pool_by_id(
         ssl_verify_server: ssl_verify_server != 0,
         custom_views: Vec::new(),
         replication_master_id: None,
+        ssh_profile_id: None,
+        credential_profile_id: None,
     };
     if connection.connection_type.has_stored_options() {
         connection.plugin_options =

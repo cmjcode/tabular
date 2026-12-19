@@ -2726,6 +2726,13 @@ pub struct ConnectionConfig {
     /// secret disimpan di secret store, bukan di sini saat persist.
     #[serde(default)]
     pub plugin_options: std::collections::BTreeMap<String, String>,
+    /// Profil SSH yang dipakai (`connection_profiles`); nilainya disalin ke
+    /// field `ssh_*` saat koneksi dimuat.
+    #[serde(default)]
+    pub ssh_profile_id: Option<i64>,
+    /// Profil kredensial (username + password) yang dipakai.
+    #[serde(default)]
+    pub credential_profile_id: Option<i64>,
 }
 
 /// Nilai bawaan tidak ditulis, supaya file diagram tanpa flow card tetap
@@ -2768,6 +2775,8 @@ impl Default for ConnectionConfig {
             custom_views: Vec::new(),
             replication_master_id: None,
             plugin_options: std::collections::BTreeMap::new(),
+            ssh_profile_id: None,
+            credential_profile_id: None,
         }
     }
 }

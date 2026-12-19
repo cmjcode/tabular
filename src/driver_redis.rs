@@ -1280,6 +1280,8 @@ pub(crate) async fn load_redis_connection_config(
         ssl_verify_server: row.try_get::<i64, _>("ssl_verify_server").unwrap_or(1) != 0,
         custom_views: Vec::new(),
         replication_master_id: None,
+        ssh_profile_id: None,
+        credential_profile_id: None,
     })
 }
 

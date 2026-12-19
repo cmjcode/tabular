@@ -757,6 +757,8 @@ pub(crate) async fn refresh_connection_background_async(
                 ssl_verify_server: ssl_verify_server != 0,
                 custom_views: Vec::new(),
                 replication_master_id: None,
+                ssh_profile_id: None,
+                credential_profile_id: None,
             };
             if connection.connection_type.has_stored_options() {
                 connection.plugin_options =
