@@ -34,6 +34,7 @@ fn tab_uses_db_context(t: &Tabular) -> bool {
             && tab.dev_toolbox_state.is_none()
             && tab.mock_server_state.is_none()
             && tab.log_viewer_state.is_none()
+            && tab.env_matrix_state.is_none()
             && tab.welcome_state.is_none()
     })
 }

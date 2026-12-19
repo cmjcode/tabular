@@ -2393,6 +2393,8 @@ pub struct QueryTab {
     pub mock_server_state: Option<crate::window_egui::mock_server_ui::MockServerTabState>,
     /// Tab log viewer (tail file / stream; berhenti saat tab ditutup).
     pub log_viewer_state: Option<crate::window_egui::log_viewer_ui::LogViewerTabState>,
+    /// Tab Environments Matrix satu project (nilai secret tidak pernah ke sesi).
+    pub env_matrix_state: Option<crate::window_egui::env_matrix_ui::EnvMatrixTabState>,
     /// Tab Welcome (tidak pernah disimpan ke sesi).
     pub welcome_state: Option<crate::window_egui::welcome_ui::WelcomeTabState>,
 
@@ -3687,6 +3689,7 @@ mod tests {
             dev_toolbox_state: None,
             mock_server_state: None,
             log_viewer_state: None,
+            env_matrix_state: None,
             welcome_state: None,
             tx_mode: false,
             tx_active: false,

@@ -265,6 +265,18 @@ pub fn save_from_setup(t: &mut Tabular, p: Project) -> bool {
     true
 }
 
+/// Terapkan project yang sudah disimpan oleh job latar (secret sudah di
+/// keychain, file project sudah ditulis): perbarui daftar, cache variabel,
+/// sync, dan warna environment koneksi.
+pub fn apply_saved(t: &mut Tabular, p: Project) {
+    t.projects.vars_cache = None;
+    if t.sync_account.is_some() {
+        t.projects.sync_trigger = true;
+    }
+    replace_project(t, p.clone());
+    apply_environment_marks(t, &p);
+}
+
 fn persist(t: &mut Tabular, p: &Project) -> bool {
     t.projects.vars_cache = None;
     match project::save(&app_dir(), p) {

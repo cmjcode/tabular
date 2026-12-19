@@ -129,6 +129,10 @@ pub enum SessionTabKind {
     LogViewer {
         path: String,
     },
+    /// Tab Environments Matrix: hanya project-nya; tidak ada nilai.
+    EnvMatrix {
+        project_id: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -205,6 +209,7 @@ pub(crate) fn is_plain_query_tab(tab: &crate::models::structs::QueryTab) -> bool
         && tab.dev_toolbox_state.is_none()
         && tab.mock_server_state.is_none()
         && tab.log_viewer_state.is_none()
+        && tab.env_matrix_state.is_none()
         && tab.welcome_state.is_none()
         && !tab.is_table_browse_mode
 }
@@ -405,6 +410,11 @@ fn tab_kind(tab: &crate::models::structs::QueryTab) -> Result<Option<SessionTabK
     if let Some(mock) = &tab.mock_server_state {
         return Ok(Some(SessionTabKind::MockServer {
             workspace_id: mock.workspace_id.clone(),
+        }));
+    }
+    if let Some(m) = &tab.env_matrix_state {
+        return Ok(Some(SessionTabKind::EnvMatrix {
+            project_id: m.project_id.clone(),
         }));
     }
     if let Some(logs) = &tab.log_viewer_state {
@@ -1064,6 +1074,10 @@ fn restore_tab(
             t.yaak_workspaces.iter().any(|w| &w.id == workspace_id)
                 && crate::window_egui::mock_server_ui::open_for_workspace(t, workspace_id)
         }
+        SessionTabKind::EnvMatrix { project_id } => {
+            crate::window_egui::env_matrix_ui::open_for_project(t, project_id)
+                && opened_as(t, before, kind)
+        }
         SessionTabKind::LogViewer { path } => {
             // File yang sudah dihapus tidak dibuka ulang (masuk `skipped`).
             let path = std::path::Path::new(path);
@@ -1541,6 +1555,9 @@ mod tests {
             },
             SessionTabKind::LogViewer {
                 path: "/var/log/app.log".into(),
+            },
+            SessionTabKind::EnvMatrix {
+                project_id: "p-1".into(),
             },
         ];
         for kind in kinds {

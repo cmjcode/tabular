@@ -40,6 +40,7 @@ pub(crate) mod diagram_merge_dialog;
 pub mod editor_info_card;
 mod engram_hooks;
 mod engram_settings;
+pub mod env_matrix_ui;
 pub mod file_viewer_jobs;
 pub mod file_viewer_ui;
 mod folder_fetch_jobs;
