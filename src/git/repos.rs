@@ -163,6 +163,10 @@ pub struct GitSettings {
     pub fetch_prune: bool,
     #[serde(default)]
     pub fetch_prune_tags: bool,
+    /// Fetch/pull/push/clone yang dimulai pengguna boleh menanyakan
+    /// password, passphrase atau host key lewat dialog Tabular (askpass).
+    #[serde(default = "yes")]
+    pub in_app_credentials: bool,
     /// Pola URL issue, mis. `https://jira.example.com/browse/$1`; kosong =
     /// tautan otomatis GitHub/GitLab dari remote.
     #[serde(default)]
@@ -228,6 +232,7 @@ impl Default for GitSettings {
             graph_page: default_page(),
             fetch_prune: true,
             fetch_prune_tags: false,
+            in_app_credentials: true,
             issue_url: String::new(),
             issue_regex: String::new(),
             column_widths: default_widths(),

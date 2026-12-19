@@ -261,6 +261,14 @@ pub fn render(t: &mut Tabular, ui: &mut egui::Ui) {
             "Prune tags on fetch",
             Some("Remove local tags that no longer exist on the remote"),
         );
+        store_changed |= toggle_row(
+            ui,
+            &mut settings.in_app_credentials,
+            "Ask for credentials in Tabular",
+            Some(
+                "Fetch, pull, push and clone show a sign-in dialog when git needs a password, a key passphrase or a host-key answer. Off: they fail and you set up credentials in a terminal",
+            ),
+        );
     });
 
     let mut setup_changed = false;

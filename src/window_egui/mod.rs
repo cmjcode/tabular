@@ -40,6 +40,7 @@ mod engram_settings;
 pub mod file_viewer_jobs;
 pub mod file_viewer_ui;
 mod folder_fetch_jobs;
+pub mod git_askpass_dialog;
 pub mod git_avatar;
 pub mod git_conflict_view;
 pub mod git_diff_view;

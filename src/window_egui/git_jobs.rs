@@ -24,7 +24,9 @@ use eframe::egui;
 use super::git_graph_jobs::{self, GraphJob, GraphState};
 use crate::agent::harness::{AgentEvent, CancelHandle};
 use crate::config::ChatTarget;
+use crate::git::askpass::AskRequest;
 use crate::git::branch::BranchInfo;
+use crate::git::cli::{AskAnswer, NetCtx, NetEvent};
 use crate::git::conflict::{self, ConflictContent, Resolution};
 use crate::git::diff::DiffRow;
 use crate::git::graph::GraphRow;
@@ -33,6 +35,7 @@ use crate::git::history_ops::RepoState;
 use crate::git::log::CommitInfo;
 use crate::git::ops::PartialOp;
 use crate::git::patch::{FilePatch, LineSel, PartialBlock, Pick};
+use crate::git::progress::Progress;
 use crate::git::repos::{GitRepoStore, LinkKind, LinkSource, RepoEntry, RepoPrefs};
 use crate::git::review::insights::{InsightsInput, ReviewConnection, ReviewInsights};
 use crate::git::review::{
@@ -408,6 +411,25 @@ impl ReviewRun {
     }
 }
 
+/// Pertanyaan askpass yang sedang ditampilkan. `input` ditimpa nol saat
+/// di-drop; `Debug` sengaja tidak diturunkan.
+pub struct PendingAsk {
+    /// Repository pemilik pertanyaan; `None` = clone.
+    pub key: Option<String>,
+    pub req: AskRequest,
+    pub input: String,
+}
+
+impl Drop for PendingAsk {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.input);
+    }
+}
+
+/// Pesan bila operasi gagal karena pertanyaan masuk dibatalkan atau tidak
+/// dijawab sampai batas waktu.
+pub const SIGN_IN_CANCELLED: &str = "Sign-in was cancelled";
+
 /// State sidebar satu repository.
 pub struct RepoUi {
     pub sub: GitSubMenu,
@@ -451,6 +473,16 @@ pub struct RepoUi {
     /// Setelah konflik ini disimpan: buka konflik berikutnya saat status
     /// baru tiba.
     pub open_next_conflict_after: Option<String>,
+    /// Progres operasi jaringan yang sedang berjalan.
+    pub progress: Option<Progress>,
+    /// Pertanyaan masuk dari git yang menunggu jawaban.
+    pub ask: Option<PendingAsk>,
+    /// Saluran jawaban ke job operasi jaringan yang sedang berjalan.
+    pub answer_tx: Option<mpsc::Sender<AskAnswer>>,
+    /// Operasi yang berjalan adalah operasi jaringan (bisa dibatalkan).
+    pub net_op: bool,
+    /// Pengguna membatalkan pertanyaan masuk pada operasi ini.
+    pub sign_in_cancelled: bool,
 }
 
 impl RepoUi {
@@ -488,6 +520,11 @@ impl RepoUi {
             files_filter: String::new(),
             files_open: std::collections::HashSet::new(),
             open_next_conflict_after: None,
+            progress: None,
+            ask: None,
+            answer_tx: None,
+            net_op: false,
+            sign_in_cancelled: false,
         }
     }
 
@@ -507,6 +544,12 @@ impl RepoUi {
 
 /// Hasil job latar.
 pub enum JobResult {
+    /// Progres atau pertanyaan dari operasi jaringan yang masih berjalan
+    /// (`key` = `None` untuk clone). Tidak dihitung sebagai job selesai.
+    Net {
+        key: Option<String>,
+        event: NetEvent,
+    },
     Status {
         key: String,
         res: Result<(RepoStatus, RepoState), GitError>,
@@ -596,6 +639,10 @@ pub struct GitUiState {
     /// Clone sedang berjalan (bukan milik repository mana pun).
     pub clone_busy: bool,
     pub clone_cancel: Arc<AtomicBool>,
+    pub clone_progress: Option<Progress>,
+    pub clone_ask: Option<PendingAsk>,
+    pub clone_answer_tx: Option<mpsc::Sender<AskAnswer>>,
+    pub clone_sign_in_cancelled: bool,
     /// Section "Other repositories" di luar project aktif terbuka.
     pub show_other_repos: bool,
     // Merge Review "Assigned to me"
@@ -645,6 +692,10 @@ impl GitUiState {
             clone_dialog: None,
             clone_busy: false,
             clone_cancel: Arc::new(AtomicBool::new(false)),
+            clone_progress: None,
+            clone_ask: None,
+            clone_answer_tx: None,
+            clone_sign_in_cancelled: false,
             show_other_repos: false,
             mrs: Vec::new(),
             mr_errors: Vec::new(),
@@ -1294,6 +1345,168 @@ pub fn run_op(
     });
 }
 
+/// Jalankan `op` dengan [`NetCtx`] yang meneruskan progres (dan pertanyaan
+/// askpass bila `exe` ada) ke UI lewat `tx` sebagai [`JobResult::Net`].
+/// Semua event terkirim sebelum fungsi kembali, jadi tiba sebelum hasil job.
+fn with_net_ctx<R>(
+    tx: mpsc::Sender<JobResult>,
+    key: Option<String>,
+    cancel: &AtomicBool,
+    answers: mpsc::Receiver<AskAnswer>,
+    exe: Option<PathBuf>,
+    op: impl FnOnce(&NetCtx) -> R,
+) -> R {
+    let (ev_tx, ev_rx) = mpsc::channel::<NetEvent>();
+    let forward = std::thread::spawn(move || {
+        for event in ev_rx {
+            if tx
+                .send(JobResult::Net {
+                    key: key.clone(),
+                    event,
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let ctx = NetCtx {
+        cancel,
+        events: Some(&ev_tx),
+        answers: exe.as_ref().map(|_| &answers),
+        askpass_exe: exe.as_deref(),
+    };
+    let res = op(&ctx);
+    drop(ctx);
+    drop(ev_tx);
+    let _ = forward.join();
+    res
+}
+
+/// Executable Tabular untuk askpass, hanya bila pengaturan "Ask for
+/// credentials in Tabular" aktif.
+fn askpass_exe(t: &Tabular) -> Option<PathBuf> {
+    if !t.git.store.settings.in_app_credentials {
+        return None;
+    }
+    std::env::current_exe()
+        .map_err(|e| log::warn!("[GIT] cannot resolve the Tabular executable for askpass: {e}"))
+        .ok()
+}
+
+/// Seperti [`run_op`], tetapi untuk operasi jaringan: `op` menerima
+/// [`NetCtx`] dengan progres, dan dengan pertanyaan masuk bila
+/// `in_app_credentials` aktif.
+pub fn run_net_op(
+    t: &mut Tabular,
+    key: &str,
+    label: &str,
+    op: impl FnOnce(&Path, &NetCtx) -> Result<String, GitError> + Send + 'static,
+) {
+    let Some(path) = t.git.path_of(key) else {
+        t.toasts
+            .error("This repository has no local folder on this computer");
+        return;
+    };
+    let exe = askpass_exe(t);
+    let git = &mut t.git;
+    let tx = git.tx.clone();
+    let ui = git.ui_mut(key);
+    if ui.is_busy() {
+        t.toasts
+            .info("Another git operation is still running in this repository");
+        return;
+    }
+    ui.busy = Some(label.to_string());
+    ui.last_error = None;
+    ui.cancel.store(false, Ordering::SeqCst);
+    ui.progress = None;
+    ui.ask = None;
+    ui.net_op = true;
+    ui.sign_in_cancelled = false;
+    let (answer_tx, answer_rx) = mpsc::channel();
+    ui.answer_tx = exe.is_some().then_some(answer_tx);
+    let cancel = ui.cancel.clone();
+    let label = label.to_string();
+    let key = key.to_string();
+    log::info!("[GIT] {label} in {}", path.display());
+    git.spawn(move || {
+        let res = with_net_ctx(tx, Some(key.clone()), &cancel, answer_rx, exe, |ctx| {
+            op(&path, ctx)
+        });
+        JobResult::Op { res, key, label }
+    });
+}
+
+/// Kirim jawaban pertanyaan masuk (`None` = batal) ke operasi `key`
+/// (`None` = clone). Teks jawaban ditimpa nol setelah dipakai.
+pub fn answer_ask(t: &mut Tabular, key: Option<&str>, value: Option<String>) {
+    let cancelled = value.is_none();
+    let mut answer = AskAnswer {
+        id: String::new(),
+        value,
+    };
+    let git = &mut t.git;
+    let (ask, tx) = match key {
+        Some(k) => {
+            let ui = git.ui_mut(k);
+            let ask = ui.ask.take();
+            if cancelled && ask.is_some() {
+                ui.sign_in_cancelled = true;
+            }
+            (ask, ui.answer_tx.clone())
+        }
+        None => {
+            let ask = git.clone_ask.take();
+            if cancelled && ask.is_some() {
+                git.clone_sign_in_cancelled = true;
+            }
+            (ask, git.clone_answer_tx.clone())
+        }
+    };
+    let Some(ask) = ask else {
+        return;
+    };
+    answer.id = ask.req.id.clone();
+    if let Some(tx) = tx {
+        let _ = tx.send(answer);
+    }
+}
+
+/// Terapkan progres/pertanyaan dari operasi jaringan.
+fn apply_net_event(t: &mut Tabular, key: Option<String>, event: NetEvent) {
+    let git = &mut t.git;
+    let (progress, ask, tx) = match &key {
+        Some(k) => {
+            let ui = git.ui_mut(k);
+            (&mut ui.progress, &mut ui.ask, ui.answer_tx.clone())
+        }
+        None => (
+            &mut git.clone_progress,
+            &mut git.clone_ask,
+            git.clone_answer_tx.clone(),
+        ),
+    };
+    match event {
+        NetEvent::Progress(p) => *progress = Some(p),
+        NetEvent::Ask(req) => {
+            // Pertanyaan lama yang belum dijawab dibatalkan supaya kliennya
+            // tidak menunggu sampai batas waktu.
+            if let (Some(old), Some(tx)) = (ask.take(), tx.as_ref()) {
+                let _ = tx.send(AskAnswer {
+                    id: old.req.id.clone(),
+                    value: None,
+                });
+            }
+            *ask = Some(PendingAsk {
+                key: key.clone(),
+                req,
+                input: String::new(),
+            });
+        }
+    }
+}
+
 pub fn cancel_op(t: &mut Tabular, key: &str) {
     if let Some(ui) = t.git.repo_ui.get(key) {
         ui.cancel.store(true, Ordering::SeqCst);
@@ -1490,15 +1703,8 @@ pub fn commit(t: &mut Tabular, key: &str) {
 pub fn fetch(t: &mut Tabular, key: &str) {
     let s = &t.git.store.settings;
     let (prune, prune_tags) = (s.fetch_prune, s.fetch_prune_tags);
-    run_op(t, key, "Fetch", move |p, c| {
-        crate::git::history_ops::fetch(
-            p,
-            None,
-            prune,
-            prune_tags,
-            &crate::git::cli::NetCtx::silent(c),
-        )
-        .map(|_| String::new())
+    run_net_op(t, key, "Fetch", move |p, c| {
+        crate::git::history_ops::fetch(p, None, prune, prune_tags, c).map(|_| String::new())
     });
 }
 
@@ -1514,9 +1720,7 @@ pub fn fetch_all(t: &mut Tabular) {
 
 pub fn pull(t: &mut Tabular, key: &str) {
     let rebase = t.git.store.settings.pull_rebase;
-    run_op(t, key, "Pull", move |p, c| {
-        ops::pull(p, rebase, &crate::git::cli::NetCtx::silent(c))
-    });
+    run_net_op(t, key, "Pull", move |p, c| ops::pull(p, rebase, c));
 }
 
 pub fn push(t: &mut Tabular, key: &str) {
@@ -1528,14 +1732,8 @@ pub fn push(t: &mut Tabular, key: &str) {
         return;
     };
     let has_upstream = st.upstream.is_some();
-    run_op(t, key, "Push", move |p, c| {
-        ops::push(
-            p,
-            &branch,
-            has_upstream,
-            &crate::git::cli::NetCtx::silent(c),
-        )
-        .map(|_| String::new())
+    run_net_op(t, key, "Push", move |p, c| {
+        ops::push(p, &branch, has_upstream, c).map(|_| String::new())
     });
 }
 
@@ -1631,9 +1829,16 @@ pub fn start_clone(t: &mut Tabular, dlg: CloneDialog) {
         return;
     }
     let project = active_project(t).map(|(id, _)| id);
+    let exe = askpass_exe(t);
     let git = &mut t.git;
     git.clone_busy = true;
     git.clone_cancel.store(false, Ordering::SeqCst);
+    git.clone_progress = None;
+    git.clone_ask = None;
+    git.clone_sign_in_cancelled = false;
+    let (answer_tx, answer_rx) = mpsc::channel();
+    git.clone_answer_tx = exe.is_some().then_some(answer_tx);
+    let tx = git.tx.clone();
     let cancel = git.clone_cancel.clone();
     let entry_key = dlg.entry_key.clone();
     log::info!(
@@ -1642,7 +1847,9 @@ pub fn start_clone(t: &mut Tabular, dlg: CloneDialog) {
         dest.display()
     );
     git.spawn(move || JobResult::Cloned {
-        res: ops::clone(&url, &dest, &crate::git::cli::NetCtx::silent(&cancel)),
+        res: with_net_ctx(tx, None, &cancel, answer_rx, exe, |ctx| {
+            ops::clone(&url, &dest, ctx)
+        }),
         entry_key,
         project,
         dest,
@@ -2727,7 +2934,9 @@ pub(crate) fn describe(e: &GitError) -> String {
 pub fn poll(t: &mut Tabular, ctx: &egui::Context) {
     let mut results = Vec::new();
     while let Ok(r) = t.git.rx.try_recv() {
-        t.git.pending = t.git.pending.saturating_sub(1);
+        if !matches!(r, JobResult::Net { .. }) {
+            t.git.pending = t.git.pending.saturating_sub(1);
+        }
         results.push(r);
     }
     for r in results {
@@ -2786,6 +2995,10 @@ pub fn poll(t: &mut Tabular, ctx: &egui::Context) {
 
 fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
     match r {
+        JobResult::Net { key, event } => {
+            apply_net_event(t, key, event);
+            ctx.request_repaint();
+        }
         JobResult::Status { key, res } => {
             let ui = t.git.ui_mut(&key);
             ui.status_loading = false;
@@ -2856,6 +3069,13 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
             }
             let ui = t.git.ui_mut(&key);
             ui.busy = None;
+            // Pertanyaan yang masih terbuka berarti tidak dijawab sampai git berhenti.
+            let sign_in_cancelled = ui.sign_in_cancelled || ui.ask.is_some();
+            ui.progress = None;
+            ui.ask = None;
+            ui.answer_tx = None;
+            ui.net_op = false;
+            ui.sign_in_cancelled = false;
             match res {
                 Ok(note) => {
                     if label == "Commit" {
@@ -2874,6 +3094,10 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                     }
                 }
                 Err(GitError::Cancelled) => t.toasts.info(format!("{label} cancelled")),
+                Err(GitError::Auth { .. }) if sign_in_cancelled => {
+                    ui.last_error = Some(SIGN_IN_CANCELLED.to_string());
+                    t.toasts.warning(format!("{label}: {SIGN_IN_CANCELLED}"));
+                }
                 // Diff berubah sejak ditampilkan: bukan kegagalan git, tab dimuat ulang.
                 Err(e) if describe(&e).contains(ops::STALE_DIFF) => {
                     log::info!("[GIT] {label} refused: stale diff");
@@ -2897,6 +3121,11 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
             res,
         } => {
             t.git.clone_busy = false;
+            let sign_in_cancelled = t.git.clone_sign_in_cancelled || t.git.clone_ask.is_some();
+            t.git.clone_progress = None;
+            t.git.clone_ask = None;
+            t.git.clone_answer_tx = None;
+            t.git.clone_sign_in_cancelled = false;
             match res {
                 Ok(()) => {
                     t.toasts.success(format!("Cloned into {}", dest.display()));
@@ -2921,6 +3150,9 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                     }
                 }
                 Err(GitError::Cancelled) => t.toasts.info("Clone cancelled"),
+                Err(GitError::Auth { .. }) if sign_in_cancelled => {
+                    t.toasts.warning(format!("Clone: {SIGN_IN_CANCELLED}"));
+                }
                 Err(e) => t.toasts.error(format!("Clone failed: {}", describe(&e))),
             }
         }
@@ -3212,6 +3444,93 @@ fn engram_git_note(t: &Tabular, key: &str, label: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ask_req(id: &str) -> AskRequest {
+        AskRequest {
+            id: id.into(),
+            prompt: "Password for 'https://u@h': ".into(),
+            kind: crate::git::askpass::PromptKind::Password,
+        }
+    }
+
+    #[test]
+    fn net_event_updates_repo_progress() {
+        let mut t = Tabular::new();
+        let ctx = egui::Context::default();
+        let p = Progress {
+            phase: "Receiving objects".into(),
+            percent: Some(40),
+            done: Some(4),
+            total: Some(10),
+        };
+        apply(
+            &mut t,
+            JobResult::Net {
+                key: Some("k".into()),
+                event: NetEvent::Progress(p.clone()),
+            },
+            &ctx,
+        );
+        assert_eq!(t.git.ui("k").and_then(|u| u.progress.clone()), Some(p));
+        apply(
+            &mut t,
+            JobResult::Net {
+                key: Some("k".into()),
+                event: NetEvent::Ask(ask_req("1")),
+            },
+            &ctx,
+        );
+        assert_eq!(
+            t.git
+                .ui("k")
+                .and_then(|u| u.ask.as_ref())
+                .map(|a| a.req.id.clone()),
+            Some("1".into())
+        );
+        // Clone (tanpa repository) memakai state clone.
+        apply(
+            &mut t,
+            JobResult::Net {
+                key: None,
+                event: NetEvent::Ask(ask_req("9")),
+            },
+            &ctx,
+        );
+        assert!(t.git.clone_ask.is_some());
+    }
+
+    #[test]
+    fn answer_clears_pending_and_input() {
+        let mut t = Tabular::new();
+        let (tx, rx) = mpsc::channel();
+        {
+            let ui = t.git.ui_mut("k");
+            ui.answer_tx = Some(tx);
+            ui.ask = Some(PendingAsk {
+                key: Some("k".into()),
+                req: ask_req("3"),
+                input: "typed".into(),
+            });
+        }
+        answer_ask(&mut t, Some("k"), Some("typed".into()));
+        assert!(t.git.ui("k").is_some_and(|u| u.ask.is_none()));
+        let got = rx.try_recv().expect("jawaban");
+        assert_eq!(got.id, "3");
+        assert_eq!(got.value.as_deref(), Some("typed"));
+        // Batal: nilai None dan tanda "sign-in dibatalkan".
+        t.git.ui_mut("k").ask = Some(PendingAsk {
+            key: Some("k".into()),
+            req: ask_req("4"),
+            input: String::new(),
+        });
+        answer_ask(&mut t, Some("k"), None);
+        let got = rx.try_recv().expect("batal");
+        assert_eq!((got.id.as_str(), got.value.is_none()), ("4", true));
+        assert!(t.git.ui("k").is_some_and(|u| u.sign_in_cancelled));
+        // Tanpa pertanyaan menunggu: tidak ada yang dikirim.
+        answer_ask(&mut t, Some("k"), Some("x".into()));
+        assert!(rx.try_recv().is_err());
+    }
 
     fn repo(key: &str) -> RepoEntry {
         RepoEntry {

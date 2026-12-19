@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
-use super::git_jobs::{self, GitTabState, GitView, JobResult, run_op};
+use super::git_jobs::{self, GitTabState, GitView, JobResult, run_net_op, run_op};
 use crate::git::diff::{self, DiffRow};
 use crate::git::graph::{self, GraphRow};
 use crate::git::history::{self, CommitDetails, DiffRange, FileStat, GraphQuery};
@@ -971,12 +971,12 @@ pub fn execute(t: &mut Tabular, tab_id: usize, d: GraphDialog) -> bool {
             push,
             remote,
             force,
-        } => run_op(t, &key, "Add tag", move |p, c| {
+        } => run_net_op(t, &key, "Add tag", move |p, c| {
             let name = name.trim();
             let msg = annotated.then_some(message.as_str());
             hops::add_tag(p, name, &at, msg, force)?;
             if push {
-                hops::push_tag(p, &remote, name, &crate::git::cli::NetCtx::silent(c))?;
+                hops::push_tag(p, &remote, name, c)?;
             }
             Ok(String::new())
         }),
@@ -1030,17 +1030,16 @@ pub fn execute(t: &mut Tabular, tab_id: usize, d: GraphDialog) -> bool {
             name,
             force,
             remote,
-        } => run_op(t, &key, "Delete branch", move |p, c| {
+        } => run_net_op(t, &key, "Delete branch", move |p, c| {
             ops::remove_branch(p, &name, force)?;
             if let Some(r) = remote {
-                hops::delete_remote_branch(p, &r, &name, &crate::git::cli::NetCtx::silent(c))?;
+                hops::delete_remote_branch(p, &r, &name, c)?;
             }
             Ok(String::new())
         }),
         GraphDialog::DeleteRemoteBranch { remote, branch } => {
-            run_op(t, &key, "Delete remote branch", move |p, c| {
-                hops::delete_remote_branch(p, &remote, &branch, &crate::git::cli::NetCtx::silent(c))
-                    .map(done)
+            run_net_op(t, &key, "Delete remote branch", move |p, c| {
+                hops::delete_remote_branch(p, &remote, &branch, c).map(done)
             })
         }
         GraphDialog::PushBranch {
@@ -1048,55 +1047,35 @@ pub fn execute(t: &mut Tabular, tab_id: usize, d: GraphDialog) -> bool {
             remote,
             set_upstream,
             force,
-        } => run_op(t, &key, "Push", move |p, c| {
-            hops::push_branch(
-                p,
-                &remote,
-                &branch,
-                set_upstream,
-                force,
-                &crate::git::cli::NetCtx::silent(c),
-            )
-            .map(done)
+        } => run_net_op(t, &key, "Push", move |p, c| {
+            hops::push_branch(p, &remote, &branch, set_upstream, force, c).map(done)
         }),
         GraphDialog::PullInto {
             remote,
             branch,
             opt,
-        } => run_op(t, &key, "Pull", move |p, c| {
-            hops::pull_into_current(
-                p,
-                &remote,
-                &branch,
-                opt,
-                &crate::git::cli::NetCtx::silent(c),
-            )
+        } => run_net_op(t, &key, "Pull", move |p, c| {
+            hops::pull_into_current(p, &remote, &branch, opt, c)
         }),
         GraphDialog::FetchInto {
             remote,
             branch,
             local,
             force,
-        } => run_op(t, &key, "Fetch into local branch", move |p, c| {
-            hops::fetch_into_local(
-                p,
-                &remote,
-                &branch,
-                local.trim(),
-                force,
-                &crate::git::cli::NetCtx::silent(c),
-            )
-            .map(done)
+        } => run_net_op(t, &key, "Fetch into local branch", move |p, c| {
+            hops::fetch_into_local(p, &remote, &branch, local.trim(), force, c).map(done)
         }),
-        GraphDialog::DeleteTag { name, remote } => run_op(t, &key, "Delete tag", move |p, c| {
-            hops::delete_tag(p, &name)?;
-            if let Some(r) = remote {
-                hops::delete_remote_tag(p, &r, &name, &crate::git::cli::NetCtx::silent(c))?;
-            }
-            Ok(String::new())
-        }),
-        GraphDialog::PushTag { name, remote } => run_op(t, &key, "Push tag", move |p, c| {
-            hops::push_tag(p, &remote, &name, &crate::git::cli::NetCtx::silent(c)).map(done)
+        GraphDialog::DeleteTag { name, remote } => {
+            run_net_op(t, &key, "Delete tag", move |p, c| {
+                hops::delete_tag(p, &name)?;
+                if let Some(r) = remote {
+                    hops::delete_remote_tag(p, &r, &name, c)?;
+                }
+                Ok(String::new())
+            })
+        }
+        GraphDialog::PushTag { name, remote } => run_net_op(t, &key, "Push tag", move |p, c| {
+            hops::push_tag(p, &remote, &name, c).map(done)
         }),
         GraphDialog::StashApply {
             selector,
@@ -1183,15 +1162,8 @@ pub fn fetch_remote(t: &mut Tabular, tab_id: usize, remote: Option<String>) {
     let key = st.key.clone();
     let s = &t.git.store.settings;
     let (prune, prune_tags) = (s.fetch_prune, s.fetch_prune_tags);
-    run_op(t, &key, "Fetch", move |p, c| {
-        hops::fetch(
-            p,
-            remote.as_deref(),
-            prune,
-            prune_tags,
-            &crate::git::cli::NetCtx::silent(c),
-        )
-        .map(|_| String::new())
+    run_net_op(t, &key, "Fetch", move |p, c| {
+        hops::fetch(p, remote.as_deref(), prune, prune_tags, c).map(|_| String::new())
     });
 }
 
@@ -1200,8 +1172,8 @@ pub fn prune_remote(t: &mut Tabular, tab_id: usize, remote: String) {
         return;
     };
     let key = st.key.clone();
-    run_op(t, &key, "Prune remote", move |p, c| {
-        hops::remote_prune(p, &remote, &crate::git::cli::NetCtx::silent(c)).map(|_| String::new())
+    run_net_op(t, &key, "Prune remote", move |p, c| {
+        hops::remote_prune(p, &remote, c).map(|_| String::new())
     });
 }
 

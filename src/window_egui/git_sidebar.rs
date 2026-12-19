@@ -48,16 +48,16 @@ pub fn render_git_sidebar(t: &mut Tabular, ui: &mut egui::Ui) {
         .id_salt("git_sidebar_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if t.git.clone_busy {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(egui::RichText::new("Cloning…").size(11.5));
-                    if ui.small_button("Cancel").clicked() {
-                        t.git
-                            .clone_cancel
-                            .store(true, std::sync::atomic::Ordering::SeqCst);
-                    }
-                });
+            if t.git.clone_busy
+                && super::git_askpass_dialog::progress_row(
+                    ui,
+                    "Cloning",
+                    t.git.clone_progress.as_ref(),
+                )
+            {
+                t.git
+                    .clone_cancel
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
             }
             if mine.is_empty() {
                 ui.add_space(6.0);
@@ -634,11 +634,21 @@ fn render_sub_nav(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
 
 /// Operasi berjalan, state merge/rebase, dan error repository.
 fn render_status_lines(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
-    let (busy, state, err) = {
+    let (busy, state, err, net_op, progress) = {
         let u = t.git.ui_mut(key);
-        (u.busy.clone(), u.repo_state, u.status_error.clone())
+        (
+            u.busy.clone(),
+            u.repo_state,
+            u.status_error.clone(),
+            u.net_op,
+            u.progress.clone(),
+        )
     };
-    if let Some(label) = busy {
+    if let (Some(label), true) = (&busy, net_op) {
+        if super::git_askpass_dialog::progress_row(ui, label, progress.as_ref()) {
+            git_jobs::cancel_op(t, key);
+        }
+    } else if let Some(label) = busy {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(egui::RichText::new(format!("{label}…")).size(11.5));
@@ -1458,6 +1468,7 @@ fn mr_row(ui: &mut egui::Ui, m: &MergeRequest) -> egui::Response {
 /// dari loop utama (`app_impl`), apa pun panel yang sedang tampil: konfirmasi
 /// bisa datang dari tab diff, Git Graph, palette atau sidebar.
 pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
+    super::git_askpass_dialog::render(t, ctx);
     if let Some((key, c)) = t.git.confirm.clone() {
         let repo = t
             .git
