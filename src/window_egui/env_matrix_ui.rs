@@ -458,13 +458,13 @@ pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
                     return;
                 }
                 let findings = inner.findings.clone();
-                egui::TopBottomPanel::bottom(egui::Id::new(("env_findings", &st.project_id)))
+                egui::Panel::bottom(egui::Id::new(("env_findings", &st.project_id)))
                     .resizable(true)
-                    .default_height(150.0)
-                    .show_inside(ui, |ui| render_findings(ui, &m, &findings, &mut inner.filter));
+                    .default_size(150.0)
+                    .show(ui, |ui| render_findings(ui, &m, &findings, &mut inner.filter));
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
-                    .show_inside(ui, |ui| {
+                    .show(ui, |ui| {
                         render_grid(
                             ui,
                             &m,

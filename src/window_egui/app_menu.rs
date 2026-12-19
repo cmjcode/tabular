@@ -751,9 +751,6 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "HTTP: Fetch GraphQL Schema",
-        "HTTP: New WebSocket Request",
-        "HTTP: New SSE Request",
-        "HTTP: Disconnect Stream",
         "Run the introspection query for the active GraphQL request (autocomplete and Schema Explorer)",
     ),
     (
@@ -1733,6 +1730,8 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use crate::window_egui::split_view::tests::{Kind, add, fresh};
 
     #[test]
     fn split_commands_are_handled() {

@@ -654,12 +654,12 @@ pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
             .show(ui, |ui| {
                 render_toolbar(ui, &st, &mut v);
                 ui.add_space(tokens::SPACE_XS);
-                egui::TopBottomPanel::bottom(egui::Id::new(("log_status", &st.source)))
+                egui::Panel::bottom(egui::Id::new(("log_status", &st.source)))
                     .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4)))
-                    .show_inside(ui, |ui| render_status(ui, &v));
+                    .show(ui, |ui| render_status(ui, &v));
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
-                    .show_inside(ui, |ui| {
+                    .show(ui, |ui| {
                         if v.row_count() == 0 {
                             render_empty(ui, &v);
                         } else {

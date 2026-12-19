@@ -390,7 +390,9 @@ fn read_zip(
         let Ok(mut entry) = archive.by_index(i) else {
             continue;
         };
-        if !entry.name().ends_with(".json") || entry.size() > 16 * 1024 * 1024 {
+        if !entry.name().map(|n| n.ends_with(".json")).unwrap_or(false)
+            || entry.size() > 16 * 1024 * 1024
+        {
             continue;
         }
         let mut text = String::new();
@@ -776,7 +778,10 @@ mod tests {
         assert!(affects(&g, &pkg(Ecosystem::Npm, "lodash", "4.0.0")));
         assert!(!affects(&g, &pkg(Ecosystem::Npm, "lodash", "4.17.21")));
         // Versi bukan semver tanpa daftar versions: tidak bisa dibandingkan.
-        let ans = match_records(&[pkg(Ecosystem::PyPI, "django", "2.0rc1")], &[r.clone()]);
+        let ans = match_records(
+            &[pkg(Ecosystem::PyPI, "django", "2.0rc1")],
+            std::slice::from_ref(&r),
+        );
         assert!(ans.found.is_empty());
         assert_eq!(ans.unchecked, vec![0]);
         assert_eq!(ans.note.as_deref(), Some(NOT_COMPARABLE));

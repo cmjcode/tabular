@@ -236,7 +236,7 @@ pub(crate) struct Page {
 
 /// Gambar raster 8-bit DeviceRGB (`rgb.len() == width * height * 3`).
 #[derive(Debug, Clone)]
-pub(crate) struct PdfImage {
+pub struct PdfImage {
     pub width: u32,
     pub height: u32,
     pub rgb: Vec<u8>,

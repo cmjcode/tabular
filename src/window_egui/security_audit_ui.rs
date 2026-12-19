@@ -1756,7 +1756,7 @@ fn trend_section(ui: &mut egui::Ui, st: &mut State) {
                         points
                             .iter()
                             .enumerate()
-                            .filter(|(_, p)| filter(*p))
+                            .filter(|(_, p)| filter(p))
                             .map(|(i, p)| [i as f64, p.by_severity[*idx] as f64])
                             .collect()
                     };
@@ -1912,7 +1912,6 @@ fn persist_setup(t: &mut Tabular, st: &mut State, project: &crate::project::Proj
         changed_code_only: st.changed_only,
         osv_online: st.osv_online,
         scan_history: st.scan_history,
-        scheduled: false,
     };
     if st.data.settings.setup.as_ref() == Some(&setup) {
         return;
@@ -2163,6 +2162,7 @@ fn start_run(t: &mut Tabular, st: &mut State, project: &crate::project::Project,
     };
     let req = AuditRequest {
         project: project.clone(),
+        scheduled: false,
         environment,
         vars,
         production,

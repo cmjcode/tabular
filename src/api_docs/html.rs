@@ -90,9 +90,9 @@ fn pairs_table(out: &mut String, title: &str, rows: &[(String, String)]) {
 }
 
 fn endpoint(out: &mut String, ep: &DocEndpoint) {
-    let _ = write!(
+    let _ = writeln!(
         out,
-        "<section class=\"endpoint\" id=\"{}\"><h3>{} <span class=\"path\">{}</span></h3>\n",
+        "<section class=\"endpoint\" id=\"{}\"><h3>{} <span class=\"path\">{}</span></h3>",
         ep.anchor,
         badge(&ep.method),
         esc(&ep.path)

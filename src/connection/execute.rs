@@ -1355,7 +1355,7 @@ async fn execute_mysql_query_job(
                     &options.stop,
                     &mut |rows: &[sqlx::mysql::MySqlRow]| {
                         send_early_rows(
-                            &options,
+                            options,
                             trimmed,
                             row_headers(rows),
                             crate::driver_mysql::convert_mysql_rows_ref(rows),
@@ -2025,7 +2025,7 @@ async fn execute_postgres_query_job(
                     &options.stop,
                     |rows: &[sqlx::postgres::PgRow]| {
                         send_early_rows(
-                            &options,
+                            options,
                             trimmed,
                             row_headers(rows),
                             crate::driver_postgres::convert_postgres_rows_ref(rows),
@@ -2345,7 +2345,7 @@ async fn execute_sqlite_query_job(
                     &options.stop,
                     |rows: &[sqlx::sqlite::SqliteRow]| {
                         send_early_rows(
-                            &options,
+                            options,
                             trimmed,
                             row_headers(rows),
                             crate::driver_sqlite::convert_sqlite_rows_ref(rows),

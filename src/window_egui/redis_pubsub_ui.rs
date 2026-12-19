@@ -316,11 +316,10 @@ fn render(ui: &mut egui::Ui, state: &mut RedisPubSubState, actions: &mut Vec<Act
                 .desired_width(220.0),
         );
         let submit = ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if (ui
+        let clicked = ui
             .add_enabled(connected, egui::Button::new("Subscribe"))
-            .clicked()
-            || (submit && connected && !state.input.trim().is_empty()))
-        {
+            .clicked();
+        if clicked || (submit && connected && !state.input.trim().is_empty()) {
             let commands = subscribe_commands(&state.input);
             if !commands.is_empty() {
                 actions.extend(commands.into_iter().map(Action::Send));

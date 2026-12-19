@@ -264,13 +264,11 @@ impl LogBuffer {
             line.seq = seq;
         }
         // Baris lanjutan di awal isi lama kini bisa mewarisi level halaman baru.
-        let mut inherited = prev;
         for line in self.lines.iter_mut() {
             if line.marker || line.level.is_some() || !is_continuation(&line.text) {
                 break;
             }
-            line.entry_level = inherited;
-            inherited = line.entry_level;
+            line.entry_level = prev;
         }
         for line in built.into_iter().rev() {
             self.lines.push_front(line);

@@ -236,7 +236,7 @@ impl RequestSpec {
         self.body_text = sub(&self.body_text);
         // Substitusi sebelum cek JSON variables (cek ada di `build_request`).
         if let Some(g) = self.graphql.as_mut() {
-            g.map_text(&sub);
+            g.map_text(sub);
         }
         self.form_data = rows(&self.form_data);
         self.params = rows(&self.params);

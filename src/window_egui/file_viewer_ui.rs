@@ -410,6 +410,7 @@ pub fn open_path_at(t: &mut Tabular, path: &Path, line: u32) {
 
 /// Rentang karakter (bukan byte) baris `line` (mulai 1), tanpa newline.
 /// Baris di luar teks → baris terakhir.
+#[allow(clippy::explicit_counter_loop)]
 pub(crate) fn line_char_range(text: &str, line: u32) -> Option<(usize, usize)> {
     if text.is_empty() {
         return None;

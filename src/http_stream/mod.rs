@@ -1017,6 +1017,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[allow(clippy::result_large_err)]
     fn websocket_headers_and_auth_are_sent() {
         let (tx, rx) = std::sync::mpsc::channel::<Vec<(String, String)>>();
         let url = ws_server(move |stream| async move {

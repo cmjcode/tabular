@@ -569,7 +569,6 @@ pub fn run_network(cwd: Option<&Path>, args: &[&str], ctx: &NetCtx) -> Result<Ve
         ..Default::default()
     };
     let res = run_opts(cwd, &full, ctx.cancel, DEFAULT_TIMEOUT, &mut opts).map(|(out, _)| out);
-    drop(opts);
     // Pertanyaan yang belum dijawab dibatalkan; klien askpass keluar.
     if let Some(s) = &session {
         s.cancel_all();
@@ -816,7 +815,6 @@ Please commit your changes or stash them before you merge.\nAborting\n";
             DEFAULT_TIMEOUT,
             &mut opts,
         );
-        drop(opts);
         assert!(count >= 1, "tick {count}");
         drop(tx);
         assert!(rx.iter().count() >= 1);

@@ -219,7 +219,7 @@ pub fn parse_tableplus(json: &Value, groups: Option<&Value>) -> Result<ImportRep
                 continue;
             }
             ParsedDsn {
-                db_type,
+                db_type: db_type.clone(),
                 host,
                 port: Some(text(c, "DatabasePort"))
                     .filter(|p| !p.is_empty())

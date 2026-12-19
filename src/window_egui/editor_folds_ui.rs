@@ -32,8 +32,8 @@ pub(crate) fn collapse_job(job: &mut egui::text::LayoutJob, hidden: &[Range<usiz
     }
     let mut out: Vec<egui::text::LayoutSection> = Vec::with_capacity(job.sections.len() + 4);
     for section in job.sections.drain(..) {
-        let mut cursor = section.byte_range.start;
-        let end = section.byte_range.end;
+        let mut cursor = section.byte_range.start.0;
+        let end = section.byte_range.end.0;
         for h in hidden {
             if h.end <= cursor || h.start >= end {
                 continue;
@@ -42,35 +42,39 @@ pub(crate) fn collapse_job(job: &mut egui::text::LayoutJob, hidden: &[Range<usiz
             let b = h.end.min(end);
             if a > cursor {
                 out.push(egui::text::LayoutSection {
-                    leading_space: if cursor == section.byte_range.start {
+                    leading_space: if cursor == section.byte_range.start.0 {
                         section.leading_space
                     } else {
                         0.0
                     },
-                    byte_range: cursor..a,
+                    byte_range: bi(cursor)..bi(a),
                     format: section.format.clone(),
                 });
             }
             out.push(egui::text::LayoutSection {
                 leading_space: 0.0,
-                byte_range: a..b,
+                byte_range: bi(a)..bi(b),
                 format: collapsed_format(&section.format),
             });
             cursor = b;
         }
         if cursor < end {
             out.push(egui::text::LayoutSection {
-                leading_space: if cursor == section.byte_range.start {
+                leading_space: if cursor == section.byte_range.start.0 {
                     section.leading_space
                 } else {
                     0.0
                 },
-                byte_range: cursor..end,
+                byte_range: bi(cursor)..bi(end),
                 format: section.format,
             });
         }
     }
     job.sections = out;
+}
+
+fn bi(i: usize) -> egui::text::ByteIndex {
+    egui::text::ByteIndex(i)
 }
 
 fn collapsed_format(base: &egui::TextFormat) -> egui::TextFormat {
@@ -311,11 +315,16 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::single_range_in_vec_init)]
     fn collapse_job_splits_sections_at_hidden_ranges() {
         let mut job = egui::text::LayoutJob::default();
         job.append("a\nbb\ncc\nd", 0.0, egui::TextFormat::default());
         collapse_job(&mut job, &[2..8]);
-        let ranges: Vec<_> = job.sections.iter().map(|s| s.byte_range.clone()).collect();
+        let ranges: Vec<_> = job
+            .sections
+            .iter()
+            .map(|s| s.byte_range.start.0..s.byte_range.end.0)
+            .collect();
         assert_eq!(ranges, vec![0..2, 2..8, 8..9]);
         assert_eq!(job.sections[1].format.line_height, Some(0.0));
         assert_eq!(job.sections[0].format.line_height, None);

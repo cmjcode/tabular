@@ -293,7 +293,7 @@ pub fn validate(
         }
         let cols = referable_columns(state, &fk.ref_table, Some((table, design)))
             .ok_or_else(|| DesignError::UnknownReference(fk.ref_table.clone()))?;
-        if !cols.iter().any(|c| *c == fk.ref_column) {
+        if !cols.contains(&fk.ref_column) {
             return Err(DesignError::UnknownReference(format!(
                 "{}.{}",
                 fk.ref_table, fk.ref_column

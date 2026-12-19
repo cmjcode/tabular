@@ -455,10 +455,8 @@ fn parse_lock_wait_rows(headers: &[String], rows: &[Vec<String>]) -> Vec<LockWai
 pub fn merge_lock_wait_attempts(
     results: [Result<Vec<LockWait>, String>; 2],
 ) -> (Vec<LockWait>, Option<String>) {
-    for result in results {
-        if let Ok(waits) = result {
-            return (waits, None);
-        }
+    if let Some(waits) = results.into_iter().flatten().next() {
+        return (waits, None);
     }
     (Vec::new(), Some(MYSQL_BLOCKING_UNAVAILABLE.to_string()))
 }

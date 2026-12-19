@@ -433,7 +433,7 @@ fn rename_entry(t: &mut Tabular, win: u64, from_name: String, to_name: String) {
     }
     // `sftp rename` memakai posix-rename bila server mendukungnya, yang
     // menimpa tanpa bertanya; nama yang sudah ada ditolak di sini.
-    if exists.iter().any(|n| *n == to_name) {
+    if exists.contains(&to_name) {
         t.toasts
             .error(format!("{to_name} already exists in this folder"));
         return;

@@ -60,7 +60,7 @@ fn jdbc_to_dsn(driver_ref: &str, url: &str) -> Result<ParsedDsn, String> {
         body.to_string()
     };
     let mut dsn = parse_dsn(&normalized).map_err(|e| format!("could not read URL: {e}"))?;
-    dsn.db_type = db_type;
+    dsn.db_type = db_type.clone();
     dsn.password.clear();
     if dsn.port.is_empty() && db_type != DatabaseType::SQLite {
         dsn.port = default_port(&db_type).to_string();
@@ -76,7 +76,7 @@ fn child_text(node: roxmltree::Node, name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn parse_doc(xml: &str, what: &str) -> Result<roxmltree::Document<'_>, String> {
+fn parse_doc<'a>(xml: &'a str, what: &str) -> Result<roxmltree::Document<'a>, String> {
     roxmltree::Document::parse(xml).map_err(|e| format!("not a DataGrip {what} file: {e}"))
 }
 

@@ -156,6 +156,7 @@ enum RowAct {
     Move(usize, usize),
 }
 
+#[allow(clippy::needless_range_loop)]
 pub fn render(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut GitTabState) {
     let GitView::Rebase { key, .. } = st.view.clone() else {
         return;

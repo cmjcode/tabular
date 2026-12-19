@@ -3197,7 +3197,14 @@ mod tests {
             }]
         }"#;
         let result = import_postman_json(json).unwrap();
-        let req = result.workspaces[0].all_requests()[0].clone();
+        let ws = &result.workspaces[0];
+        let req = ws
+            .requests
+            .iter()
+            .chain(ws.folders.iter().flat_map(|f| f.all_requests()))
+            .next()
+            .unwrap()
+            .clone();
         assert_eq!(req.body_type, HttpBodyType::GraphQL);
         assert!(req.graphql.query.contains("user(id: $id)"));
         let vars: serde_json::Value = serde_json::from_str(&req.graphql.variables).unwrap();
@@ -3238,6 +3245,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn apply_saved_request_drops_stream() {
         let (_tx, handle) = crate::http_stream::tests::fake_handle();
         let mut state = HttpClientState::default();

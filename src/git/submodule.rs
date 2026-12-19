@@ -1,7 +1,6 @@
 //! Submodule: status, update (operasi jaringan), sync dan deinit.
 
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 
 use super::{GitError, cli};
 
@@ -105,10 +104,11 @@ pub fn update(repo: &Path, init: bool, ctx: &cli::NetCtx) -> Result<(), GitError
 
 /// Seperti [`update`] dengan variabel lingkungan tambahan (tes memakai
 /// `GIT_CONFIG_*` untuk `protocol.file.allow`; env proses tidak diubah).
+#[cfg(test)]
 pub(crate) fn update_with_env(
     repo: &Path,
     init: bool,
-    cancel: &AtomicBool,
+    cancel: &std::sync::atomic::AtomicBool,
     env: &[(&str, &str)],
 ) -> Result<(), GitError> {
     let mut opts = cli::RunOpts {

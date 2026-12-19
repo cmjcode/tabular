@@ -189,7 +189,7 @@ pub fn build(mut sources: Vec<EnvSource>) -> EnvMatrix {
         }
         row.differs = differs(&columns, &row.cells);
     }
-    rows.sort_by(|a, b| a.key.to_ascii_uppercase().cmp(&b.key.to_ascii_uppercase()));
+    rows.sort_by_key(|a| a.key.to_ascii_uppercase());
     EnvMatrix { columns, rows }
 }
 

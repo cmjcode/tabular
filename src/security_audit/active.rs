@@ -806,7 +806,7 @@ fn evaluated(
                 bp == path
                     && match bv {
                         serde_json::Value::String(s) => s == original,
-                        other => other.to_string() == original,
+                        other => other == original,
                     }
             })
     })

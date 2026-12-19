@@ -1376,6 +1376,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn html_anchors_are_unique_for_similar_names() {
         let mut state = DiagramState::default();
         state.nodes = vec![

@@ -1501,7 +1501,6 @@ fn with_net_ctx<R>(
         askpass_exe: exe.as_deref(),
     };
     let res = op(&ctx);
-    drop(ctx);
     drop(ev_tx);
     let _ = forward.join();
     res
