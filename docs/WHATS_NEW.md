@@ -2,6 +2,20 @@
 
 ## 1.18.0
 
+### OAuth 2.0 sign-in, JWT keys and Copy as Code
+
+- **OAuth 2.0 Authorization Code (PKCE)**: sign in with your browser from the
+  Auth tab, Edit Auth… of a folder or collection, or Tools > Get OAuth 2.0
+  Token. Tokens refresh automatically before they expire and once after a 401,
+  and are saved where the auth lives. Refresh tokens stay in the secret store.
+- **JWT RS256/384/512 and ES256/384** with a PEM private key (paste it or Load
+  from File…) and an optional Key ID. Keys in the wrong format get a message
+  that says how to convert them.
+- **Copy as Code for every auth type**: Digest, NTLM, AWS Signature, OAuth 1.0
+  and OAuth 2.0 without a token now export in every language, and file uploads
+  are included. Secrets become `YOUR_...` placeholders unless you tick Include
+  secrets.
+
 ### Response history, compare and preview
 
 - **History tab** in the REST client response: the last 20 responses of each

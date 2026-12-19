@@ -964,6 +964,73 @@ it with a `Cookie: <name>={{token}}` header. Assertions use `equals`, `not_equal
 `not_contains`, `exists`, `not_exists`, `less_than`, `greater_than` or `matches`
 (regular expression).
 
+## Authentication
+
+### OAuth 2.0 sign-in
+
+Pick **OAuth 2.0** with the grant **Authorization Code (PKCE)** in the Auth tab
+of a request, or in **Edit Auth…** of a folder or collection. Fill in the Auth
+URL, Token URL, Client ID, Scope and, for confidential clients, the Client
+Secret. **Get New Access Token** (or Tools > Get OAuth 2.0 Token) opens the
+provider's sign-in page in your browser and waits up to 180 seconds for the
+callback; **Cancel** stops it.
+
+- The callback URL defaults to `http://127.0.0.1:8765/callback`. Register this
+  exact redirect URI with the provider. Only loopback addresses
+  (`127.0.0.1`, `[::1]`, `localhost`) are accepted; port `0` picks a free port.
+- PKCE (S256) is on by default. Turn off **Use PKCE (S256)** only for a
+  provider that rejects it.
+- The `state` value is checked; a callback with another state, or an `error`
+  from the provider, ends the sign-in with the provider's description.
+- Tokens refresh automatically: 30 seconds before the access token expires,
+  and once when the server answers 401. A failed refresh does not send the
+  request and says "Sign in again". **Refresh Now** and **Clear Tokens** are in
+  the editor.
+- New tokens are written to where the auth lives: the request, or the folder or
+  collection it inherits from. Refresh tokens, and access tokens from a
+  browser sign-in, are kept in the secret store; collection files only hold a
+  placeholder.
+- Browser sign-in is not available on iPad; paste an access token instead.
+
+### JWT keys
+
+JWT Bearer signs with HS256/384/512 (a shared secret) or RS256/384/512 and
+ES256/384 (a private key). For RS* and ES*, paste the private key in PEM form
+or use **Load from File…** (up to 64 KB). The optional **Key ID (kid)** is
+added to the JWT header.
+
+- Supported: PKCS#8 (`-----BEGIN PRIVATE KEY-----`) for RSA and EC, and
+  PKCS#1 (`-----BEGIN RSA PRIVATE KEY-----`) for RSA.
+- SEC1 EC keys (`-----BEGIN EC PRIVATE KEY-----`) must be converted:
+  `openssl pkcs8 -topk8 -nocrypt -in key.pem`.
+- Encrypted private keys are not supported; decrypt the key first.
+- ES256 needs a P-256 key and ES384 a P-384 key.
+
+### Copy as Code
+
+**Copy as Code** writes the request for cURL, Python (`requests`), JavaScript
+(`fetch`), Node.js (`axios`), Go, PHP (cURL) and Rust (`reqwest`), for every
+auth type:
+
+| Auth | cURL | Python | PHP | JavaScript, Node.js, Go, Rust |
+|---|---|---|---|---|
+| Digest | `--digest -u` | `HTTPDigestAuth` | `CURLAUTH_DIGEST` | request without auth and a comment naming a library (`digest-fetch`, `github.com/icholy/digest`, `diqwest`) |
+| NTLM | `--ntlm -u 'DOMAIN\user:pass'` | `requests_ntlm.HttpNtlmAuth` | `CURLAUTH_NTLM` | same pattern (`httpntlm`, `github.com/Azure/go-ntlmssp`; Rust: use curl) |
+| AWS Signature v4 | `--aws-sigv4` | signed headers | signed headers | signed headers |
+| OAuth 1.0 | signed `Authorization` header | same | same | same |
+| OAuth 2.0 without a token | `ACCESS_TOKEN=$(curl ... \| jq -r .access_token)` | `os.environ["ACCESS_TOKEN"]` | `getenv('ACCESS_TOKEN')` | `process.env` / `os.Getenv` / `std::env::var` (browser JavaScript: paste the token) |
+
+Signed headers (AWS, OAuth 1.0) are computed when the dialog opens and carry a
+comment with the signing time: AWS signatures expire after 15 minutes, so
+export again for a fresh one.
+
+Secrets (tokens, passwords, keys) are replaced with `YOUR_...` placeholders
+unless you tick **Include secrets**; the code says which one it contains.
+
+File bodies are written in every language: binary bodies and multipart file
+parts read the file from its path. Browser JavaScript cannot read local paths,
+so it keeps a note to pick the file with `<input type=file>`.
+
 ## Client settings, cookies and timing
 
 Every request sent from an HTTP tab, a test suite, the Quick test or the
