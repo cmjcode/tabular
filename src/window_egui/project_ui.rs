@@ -306,6 +306,29 @@ pub fn save_login_vars(
     pass_key: &str,
     password: &str,
 ) -> Result<(), String> {
+    let env_name = t
+        .projects
+        .list
+        .iter()
+        .find(|x| x.id == project_id)
+        .ok_or_else(|| "Project not found".to_string())?
+        .active_environment()
+        .map(|e| e.name.clone())
+        .ok_or_else(|| "The project has no environment".to_string())?;
+    save_login_vars_in(t, project_id, &env_name, user_key, user, pass_key, password)
+}
+
+/// Seperti [`save_login_vars`] untuk environment `env_name` (mis. akun B uji
+/// Active API). Password ke keychain, tidak pernah ke file project.
+pub fn save_login_vars_in(
+    t: &mut Tabular,
+    project_id: &str,
+    env_name: &str,
+    user_key: &str,
+    user: &str,
+    pass_key: &str,
+    password: &str,
+) -> Result<(), String> {
     let mut p = t
         .projects
         .list
@@ -313,10 +336,7 @@ pub fn save_login_vars(
         .find(|x| x.id == project_id)
         .cloned()
         .ok_or_else(|| "Project not found".to_string())?;
-    let env_name = p
-        .active_environment()
-        .map(|e| e.name.clone())
-        .ok_or_else(|| "The project has no environment".to_string())?;
+    let env_name = env_name.to_string();
     let Some(env) = p.environments.iter_mut().find(|e| e.name == env_name) else {
         return Err("The project has no environment".into());
     };

@@ -35,6 +35,9 @@ struct Loaded {
     previous: Option<AuditRun>,
     repos: Vec<RepoTarget>,
     repo_skips: Vec<Skipped>,
+    /// Request project dan suite (untuk target uji Active API).
+    requests: Vec<crate::http_collection::SavedRequest>,
+    suites: Vec<crate::http_tests::HttpTestSuite>,
 }
 
 /// Penanda tab Security Audit; state lengkapnya ada di memori egui per project.
@@ -59,6 +62,9 @@ struct State {
     osv_online: bool,
     /// Pindai riwayat git untuk rahasia yang sudah dihapus.
     scan_history: bool,
+    /// Scope Active API dicentang (hanya bisa bila gerbang lolos).
+    active: bool,
+    active_ui: super::security_audit_active_ui::ActiveUiState,
     run_job: Option<Slot<Result<AuditRun, String>>>,
     /// Kemajuan audit yang sedang berjalan, ditulis thread latar.
     live: Arc<Mutex<Live>>,
@@ -91,6 +97,8 @@ impl Default for State {
             changed_only: true,
             osv_online: false,
             scan_history: true,
+            active: false,
+            active_ui: Default::default(),
             run_job: None,
             live: Arc::new(Mutex::new(Live::default())),
             plan: Vec::new(),
@@ -407,12 +415,16 @@ fn begin_load(t: &Tabular, st: &mut State, project: &crate::project::Project) {
         let mut runs = store::load_runs_in(&dir, &project.id, 2).into_iter();
         let setups = crate::repo_setup::store::RepoSetupStore::default().setups;
         let (repos, repo_skips) = code::project_repos(&project, &workspaces, &setups);
+        let requests = crate::security_audit::api::project_requests(&project, &workspaces);
+        let suites = crate::http_tests::load_project_suites(&project.id);
         Loaded {
             settings,
             latest: runs.next(),
             previous: runs.next(),
             repos,
             repo_skips,
+            requests,
+            suites,
         }
     }));
 }
@@ -478,6 +490,7 @@ enum Action {
     #[cfg_attr(target_os = "ios", allow(dead_code))]
     Export,
     OpenExport,
+    Active(super::security_audit_active_ui::ActiveAction),
 }
 
 /// Status AI: Ok(label backend) atau Err(alasan tidak tersedia).
@@ -878,6 +891,32 @@ fn setup_panel(
                 },
                 has_repos,
             );
+            {
+                let actx = super::security_audit_active_ui::ActiveContext::new(
+                    project,
+                    st.env.clone(),
+                    &st.data.settings,
+                    &st.data.requests,
+                    &st.data.suites,
+                );
+                if actx.gate.is_err() {
+                    st.active = false;
+                }
+                ui.add_enabled(
+                    actx.gate.is_ok(),
+                    egui::Checkbox::new(&mut st.active, "Active API"),
+                );
+                ui.indent("sa_active_section", |ui| {
+                    for a in super::security_audit_active_ui::active_section(
+                        ui,
+                        &mut st.active_ui,
+                        &actx,
+                    ) {
+                        actions.push(Action::Active(a));
+                    }
+                });
+                ui.add_space(style::tokens::SPACE_XS);
+            }
             ui.indent("sa_code_options", |ui| {
                 ui.add_enabled_ui(st.code && has_repos, |ui| {
                     ui.checkbox(&mut st.osv_online, "Check dependencies online (OSV.dev)");
@@ -1658,6 +1697,7 @@ fn apply(t: &mut Tabular, st: &mut State, project: &crate::project::Project, a: 
             }
         }
         Action::Export => export(t, st, project),
+        Action::Active(a) => apply_active(t, st, project, a),
     }
 }
 
@@ -1695,6 +1735,95 @@ fn export(t: &mut Tabular, st: &mut State, project: &crate::project::Project) {
 #[cfg(target_os = "ios")]
 fn export(_t: &mut Tabular, _st: &mut State, _project: &crate::project::Project) {}
 
+/// Aksi bagian Active API: persetujuan, akun B, dan target probe.
+fn apply_active(
+    t: &mut Tabular,
+    st: &mut State,
+    project: &crate::project::Project,
+    a: super::security_audit_active_ui::ActiveAction,
+) {
+    use super::security_audit_active_ui::ActiveAction as A;
+    use crate::security_audit::active;
+    let Some(env) = st.env.clone() else {
+        t.toasts
+            .error("Choose one environment for active tests".to_string());
+        return;
+    };
+    let mut next = st.data.settings.clone();
+    next.project_id = project.id.clone();
+    match a {
+        A::Allow => {
+            let operator = crate::http_tests::operator_and_host().0;
+            if let Err(e) =
+                active::give_consent(&mut next, project, &env, &operator, chrono::Utc::now())
+            {
+                t.toasts.error(e);
+                return;
+            }
+        }
+        A::Revoke => {
+            active::revoke_consent(&mut next, &env);
+            st.active = false;
+        }
+        A::SaveAccountB { user, password } => {
+            match super::project_ui::save_login_vars_in(
+                t,
+                &project.id,
+                &env,
+                active::USER_B_VAR,
+                &user,
+                active::PASSWORD_B_VAR,
+                &password,
+            ) {
+                Ok(()) => {
+                    st.active_ui.user_b.clear();
+                    t.toasts.success(format!("Account B saved for {env}"));
+                }
+                Err(e) => t.toasts.error(format!("Account B was not saved: {e}")),
+            }
+            return;
+        }
+        A::PickLogin(id) => next.active.login_request_id = Some(id),
+        A::AddMassTarget(s, step) => {
+            if !next
+                .active
+                .mass_assignment
+                .contains(&(s.clone(), step.clone()))
+            {
+                next.active.mass_assignment.push((s, step));
+            }
+        }
+        A::RemoveMassTarget(i) => {
+            if i < next.active.mass_assignment.len() {
+                next.active.mass_assignment.remove(i);
+            }
+        }
+        A::PickRateLimit(id) => next.active.rate_limit_request_id = id,
+    }
+    save_settings(t, st, next);
+}
+
+/// Rencana Active API bila dicentang dan gerbang lolos; Err berisi alasan.
+fn active_plan(
+    st: &State,
+    project: &crate::project::Project,
+) -> Option<Result<crate::security_audit::active::ActivePlan, String>> {
+    if !st.active {
+        return None;
+    }
+    let env = st.env.as_deref()?;
+    Some(
+        crate::security_audit::active::allowed(project, env, &st.data.settings, chrono::Utc::now())
+            .and_then(|()| {
+                crate::security_audit::active::build_plan(
+                    &st.data.settings,
+                    &st.data.requests,
+                    &st.data.suites,
+                )
+            }),
+    )
+}
+
 fn start_run(t: &mut Tabular, st: &mut State, project: &crate::project::Project, allow: bool) {
     let (environment, vars, production) =
         match crate::project::environment(Some(project), st.env.as_deref()) {
@@ -1714,6 +1843,17 @@ fn start_run(t: &mut Tabular, st: &mut State, project: &crate::project::Project,
     if st.code && !st.data.repos.is_empty() {
         scopes.push(Scope::Code);
     }
+    let active = match active_plan(st, project) {
+        Some(Ok(plan)) => {
+            scopes.push(Scope::ActiveApi);
+            Some(plan)
+        }
+        Some(Err(e)) => {
+            t.toasts.error(format!("Active API tests: {e}"));
+            return;
+        }
+        None => None,
+    };
     // Backend ditangkap sebelum thread mulai; None bila AI tidak diminta atau tidak siap.
     let backend = if st.data.settings.use_ai {
         ai_availability(t).ok().map(|label| {
@@ -1743,7 +1883,7 @@ fn start_run(t: &mut Tabular, st: &mut State, project: &crate::project::Project,
             crate::security_audit::osv::OsvChoice::Off
         },
         scan_history: st.scan_history,
-        active: None,
+        active,
     };
     st.plan = plan_steps(
         req.scopes.contains(&Scope::Database),
@@ -1754,6 +1894,23 @@ fn start_run(t: &mut Tabular, st: &mut State, project: &crate::project::Project,
     );
     if st.changed_only {
         describe_code_review(&mut st.plan, &req.repos, st.data.latest.as_ref());
+    }
+    if req.active.is_some() {
+        // Tahap Active berjalan setelah API pasif dan sebelum giliran AI.
+        let at = st
+            .plan
+            .iter()
+            .position(|p| matches!(p.stage, Stage::Ai | Stage::CodeAi))
+            .unwrap_or(st.plan.len());
+        st.plan.insert(
+            at,
+            PlanStep {
+                stage: Stage::ActiveApi,
+                item: None,
+                title: "Active API tests".into(),
+                detail: "Two accounts, rate limits, injection probes, mass assignment".into(),
+            },
+        );
     }
     st.started = Some(std::time::Instant::now());
     st.cancel = Arc::new(AtomicBool::new(false));

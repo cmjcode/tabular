@@ -140,6 +140,12 @@ fn env_kind(project: &Project, env_name: &str) -> Result<Environment, String> {
     Ok(kind)
 }
 
+/// Alasan environment ini tidak pernah boleh (Production, tanpa jenis, tidak
+/// ada); None bila jenisnya boleh (persetujuan masih perlu dicek).
+pub fn env_blocked(project: &Project, env_name: &str) -> Option<String> {
+    env_kind(project, env_name).err()
+}
+
 /// Satu-satunya gerbang. Err berisi alasan English.
 pub fn allowed(
     project: &Project,

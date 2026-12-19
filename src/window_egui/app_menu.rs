@@ -146,6 +146,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         ),
         Item("Data Health", "Project: Data Health", None),
         Item("Security Audit", "Project: Security Audit", None),
+        Item("Active API Tests…", "Project: Active API Tests", None),
         Item("API Documentation…", "Project: API Documentation", None),
         Item("Migrations", "Project: Migrations", None),
         Item("Run Test Suite", "Tests: Run Suite", None),
@@ -374,6 +375,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Project: Security Audit",
         "Check this project's databases, REST API and source code for security and governance problems",
+    ),
+    (
+        "Project: Active API Tests",
+        "Allow and run active security tests (two accounts, rate limits, injection) on a non-Production environment",
     ),
     (
         "Project: API Documentation",
@@ -1247,6 +1252,12 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             }
         }
         "Project: Security Audit" => {
+            if let Some(ctx) = t.egui_ctx.clone() {
+                super::security_audit_ui::open_for_active_project(t, &ctx);
+            }
+        }
+        "Project: Active API Tests" => {
+            // Bagian Active API ada di setup tab Security Audit.
             if let Some(ctx) = t.egui_ctx.clone() {
                 super::security_audit_ui::open_for_active_project(t, &ctx);
             }

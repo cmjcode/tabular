@@ -113,6 +113,7 @@ pub mod schema_compare_ui;
 pub mod schema_menus;
 pub mod search;
 pub mod searchable_picker;
+pub mod security_audit_active_ui;
 pub mod security_audit_ui;
 pub mod settings;
 pub(crate) mod settings_index;
