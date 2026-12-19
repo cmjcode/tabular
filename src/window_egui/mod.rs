@@ -101,6 +101,7 @@ pub mod project_ui;
 pub mod query_insight;
 pub mod query_jobs;
 pub mod query_stats_ui;
+mod redis_edit_jobs;
 mod redis_preview_jobs;
 pub mod render_dialogs;
 pub mod repo_setup_jobs;

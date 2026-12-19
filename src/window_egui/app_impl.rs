@@ -2083,10 +2083,23 @@ impl Tabular {
                 rendered_http = true;
             }
 
+            // Kontrol edit Redis browser mengikuti Safety mode koneksi.
+            let redis_read_only = self
+                .query_tabs
+                .get(self.active_tab_index)
+                .and_then(|tab| tab.connection_id)
+                .map(|id| {
+                    self.connection_safety_mode(id)
+                        == crate::connection_safety::SafetyMode::ReadOnly
+                })
+                .unwrap_or(false);
             if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index)
                 && tab.redis_browser_state.is_some()
             {
                 redis_connection_id = tab.connection_id;
+                if let Some(state) = &mut tab.redis_browser_state {
+                    state.read_only = redis_read_only;
+                }
                 if let Some(state) = &mut tab.redis_browser_state {
                     redis_action = crate::redis_browser::render_redis_browser(ui, state);
                 }
@@ -2196,6 +2209,27 @@ impl Tabular {
                                 key_name,
                                 key_type,
                             );
+                        }
+                    }
+                    crate::redis_browser::RedisBrowserAction::Edit(edits) => {
+                        if let Some(tab_id) =
+                            self.query_tabs.get(self.active_tab_index).map(|tab| tab.id)
+                        {
+                            self.start_redis_edit(tab_id, conn_id, edits, false);
+                        }
+                    }
+                    crate::redis_browser::RedisBrowserAction::ConfirmEdit(edits) => {
+                        if let Some(tab_id) =
+                            self.query_tabs.get(self.active_tab_index).map(|tab| tab.id)
+                        {
+                            self.start_redis_edit(tab_id, conn_id, edits, true);
+                        }
+                    }
+                    crate::redis_browser::RedisBrowserAction::LoadMore { key } => {
+                        if let Some(tab_id) =
+                            self.query_tabs.get(self.active_tab_index).map(|tab| tab.id)
+                        {
+                            self.start_redis_load_more(tab_id, conn_id, key);
                         }
                     }
                 }

@@ -667,6 +667,27 @@ pub struct RedisBrowserState {
     pub preview_loading: bool,
     pub last_error: Option<String>,
     pub status_text: String,
+    /// Koneksi dalam Safety mode Read-only: semua kontrol edit nonaktif.
+    pub read_only: bool,
+    /// Perubahan yang menunggu konfirmasi (`style::confirm_dialog`),
+    /// diterapkan berurutan.
+    pub pending_confirm: Option<Vec<crate::redis_ops::RedisEdit>>,
+    /// Isi dialog konfirmasi (alasan dari Safety mode).
+    pub pending_confirm_reason: Option<String>,
+    /// Teks editor nilai string; `Some` selama sedang diedit.
+    pub edit_buffer: Option<String>,
+    /// Baris halaman yang sedang diedit: indeks baris dan nilai sel baru.
+    pub row_edit: Option<(usize, Vec<String>)>,
+    /// Isian baris baru (tombol Add).
+    pub new_row: Vec<String>,
+    /// Isian TTL (detik).
+    pub ttl_input: String,
+    /// Nama baru saat Rename terbuka.
+    pub rename_input: Option<String>,
+    /// Halaman berikutnya ("Load more") sedang dimuat.
+    pub page_loading: bool,
+    /// Perubahan sedang dikirim ke server.
+    pub edit_in_flight: bool,
 }
 
 #[derive(Clone)]

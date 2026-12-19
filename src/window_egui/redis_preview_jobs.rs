@@ -21,9 +21,10 @@ impl Tabular {
             &database_name,
             &key_name,
         ) {
+            // Cache langsung tampil, lalu preview segar (dengan halaman nilai
+            // yang tidak di-cache) tetap diambil di latar.
             mark_selected(self, tab_id, &key_name, false);
             apply_redis_preview(self, tab_id, &key_name, &key_type, Ok(cached));
-            return;
         }
         let Some(connection) = self
             .connections
@@ -173,7 +174,27 @@ pub(crate) fn apply_redis_preview(
     match result {
         Ok(preview) => {
             state.selected_key_type = Some(preview.key_type.clone());
-            state.preview = Some(preview);
+            // Isian edit milik key sebelumnya tidak dibawa ke key lain.
+            let same_key = state
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.key_name == preview.key_name);
+            if !same_key || preview.page.is_some() {
+                state.edit_buffer = None;
+                state.row_edit = None;
+                state.rename_input = None;
+            }
+            if !same_key {
+                state.new_row.clear();
+                state.ttl_input.clear();
+            }
+            // Cache tanpa halaman tidak menimpa preview segar yang sudah ada.
+            let keep_page = same_key
+                && preview.page.is_none()
+                && state.preview.as_ref().is_some_and(|p| p.page.is_some());
+            if !keep_page {
+                state.preview = Some(preview);
+            }
             state.last_error = None;
         }
         Err(error) => {
