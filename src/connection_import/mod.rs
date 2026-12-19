@@ -1,9 +1,12 @@
-//! Impor koneksi dari klien database lain. Saat ini: DBeaver
-//! (`data-sources.json`).
+//! Impor koneksi dari klien database lain: DBeaver (`data-sources.json`),
+//! DataGrip (`dataSources.xml`, [`datagrip`]) dan TablePlus
+//! (`Connections.plist`, [`tableplus`]).
 //!
 //! Password tidak diimpor. DBeaver menyimpannya terenkripsi di file terpisah
 //! (`credentials-config.json`); pengguna mengisi ulang password di Tabular,
 //! sehingga rahasia tidak pernah dibaca dari aplikasi lain.
+
+pub mod datagrip;
 
 use crate::deeplink::{ParsedDsn, parse_dsn};
 use crate::models::enums::DatabaseType;
@@ -26,6 +29,8 @@ pub struct SshTunnel {
     pub host: String,
     pub port: String,
     pub username: String,
+    /// Path private key bila aplikasi sumber memakainya (kosong = tidak ada).
+    pub key_path: String,
 }
 
 /// Hasil membaca file impor.
@@ -64,7 +69,7 @@ fn provider_type(provider: &str, driver: &str) -> Option<DatabaseType> {
     })
 }
 
-fn default_port(db: &DatabaseType) -> &'static str {
+pub(crate) fn default_port(db: &DatabaseType) -> &'static str {
     match db {
         DatabaseType::MySQL => "3306",
         DatabaseType::PostgreSQL => "5432",
@@ -103,10 +108,12 @@ fn ssh_tunnel(config: &Value) -> Option<SshTunnel> {
     let username = Some(text(handler, "user"))
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| text(props, "user"));
+    let key_path = text(props, "keyPath");
     Some(SshTunnel {
         host,
         port,
         username,
+        key_path,
     })
 }
 
@@ -254,7 +261,8 @@ mod tests {
             Some(SshTunnel {
                 host: "bastion.example".into(),
                 port: "2222".into(),
-                username: "deploy".into()
+                username: "deploy".into(),
+                key_path: String::new(),
             })
         );
 
