@@ -17,8 +17,8 @@ pub fn literal(db: &DatabaseType, value: &Lit) -> String {
         Lit::Int(n) => n.to_string(),
         Lit::Num(s) => s.clone(),
         Lit::Bool(b) => match db {
-            DatabaseType::PostgreSQL => if *b { "TRUE" } else { "FALSE" }.into(),
-            _ => if *b { "1" } else { "0" }.into(),
+            DatabaseType::PostgreSQL => (if *b { "TRUE" } else { "FALSE" }).into(),
+            _ => (if *b { "1" } else { "0" }).into(),
         },
         // MsSQL: bentuk ISO 8601 dengan `T` tidak bergantung SET LANGUAGE /
         // DATEFORMAT untuk `datetime`.
