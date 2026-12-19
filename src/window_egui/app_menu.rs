@@ -28,7 +28,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("New Query Tab", "Query: New Tab", Some(Action::NewTab)),
         Item("Open SQL File…", "Query: Open SQL File...", Some(Action::OpenFile)),
         Item("Open File…", "File: Open File...", None),
-        Item("Open Log File…", "File: Open Log File...", None),
+        Item("Open Log File…", "Logs: Open Log File...", None),
         Item("Open Data File…", "Data: Open Data File", None),
         Separator,
         Item("Save", "Query: Save Tab", Some(Action::SaveTab)),
@@ -350,25 +350,6 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
         "Subscribe to Redis channels or patterns and watch messages live",
     ),
     (
-        "Editor: Toggle Fold",
-        "Fold or unfold the region at the cursor",
-    ),
-    (
-        "Editor: Fold All",
-        "Fold every statement, block and comment",
-    ),
-    ("Editor: Unfold All", "Show every folded region again"),
-    ("Editor: Toggle Bookmark", "Bookmark the line at the cursor"),
-    ("Editor: Next Bookmark", "Jump to the next bookmarked line"),
-    (
-        "Editor: Previous Bookmark",
-        "Jump to the previous bookmarked line",
-    ),
-    (
-        "Editor: Go to Bookmark...",
-        "List this tab's bookmarks and jump to one",
-    ),
-    (
         "Database: Schema Compare",
         "Compare two databases (tables, keys, indexes, views, routines, triggers) with forward and rollback scripts",
     ),
@@ -666,11 +647,11 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
         "Fill tables with fake rows that respect types, unique keys and foreign keys, previewed as SQL first",
     ),
     (
-        "File: Open Log File...",
+        "Logs: Open Log File...",
         "Follow a log file: filter by level and text, jump from stack traces to code",
     ),
     (
-        "File: Open as Log",
+        "Logs: Open as Log",
         "Follow the file open in the File Viewer as a log",
     ),
     (
@@ -1162,27 +1143,6 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         }
         "Database: Manage Profiles" => super::profiles_ui::open_window(t),
         "Database: New MongoDB Query" => new_mongo_query(t),
-        "Editor: Toggle Fold" => {
-            crate::editor::run_fold_command(t, crate::editor::FoldCommand::ToggleFold)
-        }
-        "Editor: Fold All" => {
-            crate::editor::run_fold_command(t, crate::editor::FoldCommand::FoldAll)
-        }
-        "Editor: Unfold All" => {
-            crate::editor::run_fold_command(t, crate::editor::FoldCommand::UnfoldAll)
-        }
-        "Editor: Toggle Bookmark" => {
-            crate::editor::run_fold_command(t, crate::editor::FoldCommand::ToggleBookmark)
-        }
-        "Editor: Next Bookmark" => {
-            crate::editor::run_fold_command(t, crate::editor::FoldCommand::NextBookmark)
-        }
-        "Editor: Previous Bookmark" => {
-            crate::editor::run_fold_command(t, crate::editor::FoldCommand::PrevBookmark)
-        }
-        "Editor: Go to Bookmark..." => {
-            crate::editor::run_fold_command(t, crate::editor::FoldCommand::GoToBookmark)
-        }
         "Redis: Pub/Sub Monitor" => {
             let target = t.menu_target().filter(|(conn_id, _)| {
                 t.connections.iter().any(|c| {
@@ -1579,8 +1539,8 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         }
         "Project: API Documentation" => super::api_docs_ui::open(t, None),
         "Tools: Dev Toolbox" => super::dev_toolbox_ui::open(t, None),
-        "File: Open Log File..." => super::log_viewer_ui::open_dialog(t),
-        "File: Open as Log" => super::log_viewer_ui::open_active_file_as_log(t),
+        "Logs: Open Log File..." => super::log_viewer_ui::open_dialog(t),
+        "Logs: Open as Log" => super::log_viewer_ui::open_active_file_as_log(t),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         "HTTP: Mock Server" => super::mock_server_ui::open_for_active_project(t),
         #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -1938,13 +1898,6 @@ mod tests {
 
     const NEW_COMMANDS: &[&str] = &[
         "Git: Create Pull Request…",
-        "Editor: Toggle Fold",
-        "Editor: Fold All",
-        "Editor: Unfold All",
-        "Editor: Toggle Bookmark",
-        "Editor: Next Bookmark",
-        "Editor: Previous Bookmark",
-        "Editor: Go to Bookmark...",
         "Project: Security Audit Schedule",
         "HTTP: Compare Last Two Responses",
         "HTTP: Get OAuth 2.0 Token",
@@ -2003,8 +1956,8 @@ mod tests {
         "Diagram: Export as DBML…",
         "Diagram: Import DBML…",
         "Diagram: Import SQL DDL…",
-        "File: Open Log File...",
-        "File: Open as Log",
+        "Logs: Open Log File...",
+        "Logs: Open as Log",
         "Diagram: Data Dictionary…",
         "Tools: Browse Files over SSH",
         "Diagram: New Table…",

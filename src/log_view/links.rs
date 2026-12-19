@@ -148,6 +148,9 @@ pub fn locations(line: &str) -> Vec<Location> {
                 || before.ends_with(':')
                 || before.ends_with('@')
                 || path.starts_with("//")
+                // "s://host" dari "https://host": huruf drive palsu di tengah kata.
+                || (path.as_bytes().get(1) == Some(&b':')
+                    && before.chars().last().is_some_and(|ch| ch.is_alphanumeric()))
             {
                 continue;
             }

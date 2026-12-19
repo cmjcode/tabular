@@ -395,6 +395,25 @@ pub(crate) const SETTINGS: &[SettingEntry] = &[
     e(PrefTab::Git, "Repository", "Pull with rebase", "merge"),
     e(PrefTab::Git, "Repository", "Prune on fetch", ""),
     e(PrefTab::Git, "Repository", "Prune tags on fetch", ""),
+    e(
+        PrefTab::Git,
+        "Repository",
+        "Ask for credentials in Tabular",
+        "password passphrase sign in askpass",
+    ),
+    e(PrefTab::Git, "Diffs", "", ""),
+    e(
+        PrefTab::Git,
+        "Diffs",
+        "Syntax highlighting in diffs",
+        "colour",
+    ),
+    e(
+        PrefTab::Git,
+        "Diffs",
+        "Highlight changed words",
+        "word diff",
+    ),
     e(PrefTab::Git, "Repository setup", "", ""),
     e(
         PrefTab::Git,

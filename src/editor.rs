@@ -9624,6 +9624,13 @@ pub(crate) fn execute_command(tabular: &mut window_egui::Tabular, command: &str)
                 .toasts
                 .error(format!("Could not create the snippets file: {e}")),
         },
+        "Editor: Toggle Fold" => run_fold_command(tabular, FoldCommand::ToggleFold),
+        "Editor: Fold All" => run_fold_command(tabular, FoldCommand::FoldAll),
+        "Editor: Unfold All" => run_fold_command(tabular, FoldCommand::UnfoldAll),
+        "Editor: Toggle Bookmark" => run_fold_command(tabular, FoldCommand::ToggleBookmark),
+        "Editor: Next Bookmark" => run_fold_command(tabular, FoldCommand::NextBookmark),
+        "Editor: Previous Bookmark" => run_fold_command(tabular, FoldCommand::PrevBookmark),
+        "Editor: Go to Bookmark..." => run_fold_command(tabular, FoldCommand::GoToBookmark),
         "Editor: Go to Definition" => {
             go_to_definition(tabular);
         }

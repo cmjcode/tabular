@@ -152,8 +152,9 @@ pub fn file_history(
     skip: usize,
     limit: usize,
 ) -> Result<Vec<FileRevision>, GitError> {
-    let n = format!("-n{limit}");
-    let skip = format!("--skip={skip}");
+    // `--skip` tidak andal bersama `--follow` (git menyaring sesudah membatasi),
+    // jadi ambil `skip + limit` lalu buang `skip` entri pertama di sini.
+    let n = format!("-n{}", skip.saturating_add(limit));
     let args = [
         "-c",
         "core.quotePath=false",
@@ -163,12 +164,11 @@ pub fn file_history(
         "--name-status",
         "-M",
         n.as_str(),
-        skip.as_str(),
         "--",
         path,
     ];
     match cli::run_text(repo, &args) {
-        Ok(out) => Ok(parse_file_history(&out)),
+        Ok(out) => Ok(parse_file_history(&out).into_iter().skip(skip).collect()),
         Err(GitError::Command { detail, .. })
             if detail.contains("does not have any commits")
                 || detail.contains("bad default revision") =>

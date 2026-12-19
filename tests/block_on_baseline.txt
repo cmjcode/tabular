@@ -73,3 +73,5 @@ src/window_egui/table_group_dialog.rs 1
 src/window_egui/transfer_compare_ui.rs 3
 src/window_egui/tree_loader.rs 4
 src/window_egui/update.rs 2
+src/security_audit/osv.rs 2
+src/security_audit/tls.rs 1

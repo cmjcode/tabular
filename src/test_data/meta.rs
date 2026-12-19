@@ -252,13 +252,15 @@ pub fn parse_columns(db: &DatabaseType, set: &ResultSet, unique: &[String]) -> V
             }
         })
         .collect();
-    // SQLite: satu kolom `INTEGER PRIMARY KEY` adalah alias rowid (otomatis).
+    // SQLite: satu kolom `INTEGER PRIMARY KEY` adalah alias rowid (otomatis,
+    // tidak pernah NULL walau `pragma_table_info` melaporkan notnull = 0).
     if matches!(db, DatabaseType::SQLite) {
         let pks: Vec<usize> = (0..cols.len()).filter(|i| cols[*i].primary_key).collect();
         if let [only] = pks[..]
             && cols[only].data_type.eq_ignore_ascii_case("INTEGER")
         {
             cols[only].auto = true;
+            cols[only].nullable = false;
         }
     }
     cols

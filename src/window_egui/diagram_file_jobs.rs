@@ -400,7 +400,11 @@ mod tests {
     #[test]
     fn export_job_reports_write_failure() {
         let dir = TempDir::new("fail");
-        let path = dir.path().join("missing-dir").join("d.png");
+        // Penulisan atomik membuat folder induk; jadikan induknya file biasa
+        // supaya penulisan benar-benar gagal.
+        let blocker = dir.path().join("not-a-dir");
+        std::fs::write(&blocker, b"x").expect("blocker");
+        let path = blocker.join("d.png");
         assert!(export_image_job(&two_tables(), DiagramImageFormat::Png, &path).is_err());
         assert!(!path.exists());
     }
@@ -431,7 +435,11 @@ mod tests {
     #[test]
     fn dictionary_job_reports_write_failure() {
         let dir = TempDir::new("dict_fail");
-        let path = dir.path().join("missing-dir").join("d.md");
+        // Penulisan atomik membuat folder induk; jadikan induknya file biasa
+        // supaya penulisan benar-benar gagal.
+        let blocker = dir.path().join("not-a-dir");
+        std::fs::write(&blocker, b"x").expect("blocker");
+        let path = blocker.join("d.md");
         let opts = dictionary_options(None, None);
         let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 18).expect("date");
         assert!(data_dictionary_job(&two_tables(), &opts, &path, today).is_err());

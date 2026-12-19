@@ -1099,6 +1099,37 @@ pub fn load_all_quick_open_items(tabular: &mut Tabular) -> Vec<QuickOpenItem> {
             "",
         ),
         (
+            "Editor: Toggle Fold",
+            "Fold or unfold the region at the cursor",
+            "",
+        ),
+        (
+            "Editor: Fold All",
+            "Fold every statement, block and comment",
+            "",
+        ),
+        ("Editor: Unfold All", "Show every folded region again", ""),
+        (
+            "Editor: Toggle Bookmark",
+            "Bookmark the line at the cursor",
+            "",
+        ),
+        (
+            "Editor: Next Bookmark",
+            "Jump to the next bookmarked line",
+            "",
+        ),
+        (
+            "Editor: Previous Bookmark",
+            "Jump to the previous bookmarked line",
+            "",
+        ),
+        (
+            "Editor: Go to Bookmark...",
+            "List this tab's bookmarks and jump to one",
+            "",
+        ),
+        (
             "Editor: Toggle Lint Suggestions",
             "Show or hide style and performance suggestions while typing",
             "",

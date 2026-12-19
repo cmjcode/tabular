@@ -273,11 +273,13 @@ mod tests {
     #[test]
     fn changed_type_on_sqlite_is_manual_comment() {
         let mut state = shop();
-        begin(&mut state.nodes[1]).expect("begin").columns[1].type_name = "bigint".into();
+        // integer -> bigint sama-sama afinitas INTEGER di SQLite (bukan perubahan);
+        // pakai tipe yang benar-benar berbeda.
+        begin(&mut state.nodes[1]).expect("begin").columns[1].type_name = "varchar(20)".into();
         let t = text(&state, &DatabaseType::SQLite);
         assert!(t.contains("-- manual:"), "{t}");
         let pg = text(&state, &DatabaseType::PostgreSQL);
-        assert!(pg.contains("bigint"), "{pg}");
+        assert!(pg.contains("varchar(20)"), "{pg}");
     }
 
     #[test]

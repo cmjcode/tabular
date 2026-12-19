@@ -183,7 +183,8 @@ mod tests {
         let text = String::from_utf8_lossy(&r.bytes);
         assert!(text.contains("/Count 1"));
         assert!(text.contains("/Subtype /Image"));
-        assert!(text.contains("/Im0 Do"));
+        // Content stream dikompresi; cukup pastikan halaman memakai /Im0.
+        assert!(text.contains("/XObject << /Im0 "));
         assert!(
             !text.contains("Page 1 of"),
             "no header or footer on the diagram page"

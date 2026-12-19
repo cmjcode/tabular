@@ -664,7 +664,10 @@ mod tests {
         let (q, pos) = at("fragment F on |");
         assert_eq!(context_at(&s, &q, pos), GqlContext::TypeCondition);
         let (q, pos) = at("fragment F on User { na|");
-        assert_eq!(labels(&complete(&s, &q, pos)), vec!["name", "legacyName"]);
+        // `__typename` juga cocok dengan "na"; field tipe itu tetap di depan.
+        let done = complete(&s, &q, pos);
+        let got = labels(&done);
+        assert_eq!(got[..2], ["name", "legacyName"]);
     }
 
     #[test]

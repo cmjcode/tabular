@@ -155,7 +155,17 @@ pub fn copy_key(
     } else {
         NewValue::Plain(value)
     };
-    add_key(project, to, key, value, store)
+    // Ejaan kunci di environment sumber dipakai bila tujuan belum punya kunci itu.
+    let want = super::normalize_key(key);
+    let source_key = project
+        .env(from)
+        .and_then(|e| {
+            e.variables
+                .iter()
+                .find(|v| super::normalize_key(&v.key) == want)
+        })
+        .map_or_else(|| key.to_string(), |v| v.key.trim().to_string());
+    add_key(project, to, &source_key, value, store)
 }
 
 /// Pindahkan nilai biasa `key` di `env` ke penyimpanan secret.

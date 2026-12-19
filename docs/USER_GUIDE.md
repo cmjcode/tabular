@@ -402,7 +402,7 @@ project's environments (the ones SQL, the REST client and tests use) and every
 
 ## Log viewer
 
-File > Open Log File… (or "File: Open Log File..." in the command palette)
+File > Open Log File… (or "Logs: Open Log File..." in the command palette)
 follows a log file in a tab named "Logs: <file>". The Open as Log button in the
 File Viewer does the same for the file you are looking at.
 

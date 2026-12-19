@@ -264,7 +264,13 @@ mod tests {
         assert!(skipped.is_empty(), "{skipped:?}");
         assert_eq!(hits.len(), 1, "{hits:?}");
         assert_eq!(hits[0].file, "config.js");
-        assert_eq!(hits[0].key, "aws_access_key");
+        // Baris yang sama cocok dengan aturan assignment (`apikey`) dan bentuk token
+        // AWS; yang penting dilaporkan sekali.
+        assert!(
+            ["aws_access_key", "apikey"].contains(&hits[0].key.as_str()),
+            "{}",
+            hits[0].key
+        );
         assert_eq!(hits[0].commit.len(), 12);
         assert!(!hits[0].excerpt.contains(key), "{}", hits[0].excerpt);
         let _ = std::fs::remove_dir_all(&dir);

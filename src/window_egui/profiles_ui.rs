@@ -367,7 +367,7 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
     }
 }
 
-fn section_header(ui: &mut egui::Ui, title: &str, add_label: &str) -> bool {
+fn list_header_with_add(ui: &mut egui::Ui, title: &str, add_label: &str) -> bool {
     let mut add = false;
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(title).size(tokens::TEXT_TITLE).strong());
@@ -396,7 +396,7 @@ fn body(
     );
     ui.add_space(tokens::SPACE_MD);
 
-    if section_header(ui, "SSH profiles", "Add SSH Profile") {
+    if list_header_with_add(ui, "SSH profiles", "Add SSH Profile") {
         st.ssh_draft = Some(SshProfile {
             port: "22".into(),
             ..Default::default()
@@ -512,7 +512,7 @@ fn body(
     }
 
     ui.add_space(tokens::SPACE_XL);
-    if section_header(ui, "Credential profiles", "Add Credential Profile") {
+    if list_header_with_add(ui, "Credential profiles", "Add Credential Profile") {
         st.credential_draft = Some(CredentialProfile::default());
     }
     if st.credentials.is_empty() && st.loaded {
