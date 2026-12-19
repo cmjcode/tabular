@@ -258,3 +258,4 @@ The plan above is already concrete, so it is executed as written, with these rul
 ## Ledger
 - Task 1: complete (commits f1852524..f1852524; build and tests deferred)
 - Task 4: complete (commits d99fa9a5..d99fa9a5; build and tests deferred)
+- Task 5: complete (commits e9158f06..e9158f06; build and tests deferred)

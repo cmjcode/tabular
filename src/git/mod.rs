@@ -20,6 +20,7 @@ pub mod ops;
 pub mod patch;
 pub mod progress;
 pub mod rebase_todo;
+pub mod reflog;
 pub mod refs;
 pub mod repos;
 pub mod review;
