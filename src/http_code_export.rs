@@ -8,7 +8,7 @@
 //! memilih [`SecretMode::Inline`]; selain itu diganti placeholder
 //! `YOUR_...`. Kode selalu menyebut pilihan itu dalam komentar.
 
-use crate::models::structs::{CodeLang, HttpAuthType, HttpBodyType, HttpClientState};
+use crate::models::structs::{CodeLang, HttpAuthType, HttpBodyType, HttpClientState, RequestKind};
 
 /// Cara menulis nilai rahasia di kode hasil ekspor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -23,14 +23,17 @@ pub enum SecretMode {
 /// Generate source code for `state` in the given target `lang`.
 pub fn generate(lang: &CodeLang, state: &HttpClientState, secrets: SecretMode) -> String {
     let export = build_export(state, secrets);
-    let code = match lang {
-        CodeLang::Curl => to_curl(&export),
-        CodeLang::Python => to_python(&export),
-        CodeLang::JavaScript => to_javascript(&export),
-        CodeLang::NodeJs => to_nodejs(&export),
-        CodeLang::Go => to_go(&export),
-        CodeLang::Php => to_php(&export),
-        CodeLang::Rust => to_rust(&export),
+    let code = match (state.kind, lang) {
+        (RequestKind::WebSocket, CodeLang::Curl) => to_websocat(&export),
+        (RequestKind::Sse, CodeLang::Curl) => to_curl_sse(&export),
+        (RequestKind::WebSocket | RequestKind::Sse, _) => stream_pointer(lang, state.kind),
+        (_, CodeLang::Curl) => to_curl(&export),
+        (_, CodeLang::Python) => to_python(&export),
+        (_, CodeLang::JavaScript) => to_javascript(&export),
+        (_, CodeLang::NodeJs) => to_nodejs(&export),
+        (_, CodeLang::Go) => to_go(&export),
+        (_, CodeLang::Php) => to_php(&export),
+        (_, CodeLang::Rust) => to_rust(&export),
     };
     with_notes(lang, &export, code)
 }
@@ -627,6 +630,82 @@ fn rust_string_literal(s: &str) -> String {
 }
 
 // ─── curl ─────────────────────────────────────────────────────────────────
+
+/// Request stream hanya diekspor di tab cURL; bahasa lain mendapat petunjuk.
+fn stream_pointer(lang: &CodeLang, kind: RequestKind) -> String {
+    let what = match kind {
+        RequestKind::WebSocket => "WebSocket requests are exported as a websocat command",
+        _ => "Server-Sent Events requests are exported as a curl -N command",
+    };
+    match lang {
+        CodeLang::Python => format!("# {what}: open the cURL tab.\n"),
+        CodeLang::Php => format!("<?php\n\n// {what}: open the cURL tab.\n"),
+        _ => format!("// {what}: open the cURL tab.\n"),
+    }
+}
+
+/// Header stream: header request tanpa Content-Type body, plus token dari
+/// environment bila ada.
+fn stream_header_flags(export: &ReqExport) -> String {
+    let mut out = String::new();
+    for (k, v) in &export.headers {
+        out.push_str(&format!(" \\\n  -H {}", sh_quoted(&format!("{k}: {v}"))));
+    }
+    if let AuthExport::TokenFromEnv { prefix, .. } = &export.auth {
+        out.push_str(&format!(
+            " \\\n  -H \"Authorization: {prefix} $ACCESS_TOKEN\""
+        ));
+    }
+    out
+}
+
+/// WebSocket sebagai perintah `websocat`.
+fn to_websocat(export: &ReqExport) -> String {
+    let mut out = String::from(
+        "# websocat (https://github.com/vi/websocat) opens the WebSocket; type a message and press Enter to send it.\n",
+    );
+    if matches!(export.auth, AuthExport::TokenFromEnv { .. }) {
+        out.push_str("# export ACCESS_TOKEN=...\n");
+    }
+    out.push_str("websocat");
+    out.push_str(&stream_header_flags(export));
+    if let Some((user, pass)) = &export.basic_auth {
+        out.push_str(&format!(
+            " \\\n  --basic-auth {}",
+            sh_quoted(&format!("{user}:{pass}"))
+        ));
+    }
+    out.push_str(&format!(
+        " \\\n  {}\n",
+        sh_quoted(&crate::http_send::normalize_ws_url(&export.url))
+    ));
+    out
+}
+
+/// SSE sebagai `curl -N` (tanpa buffer) dengan `Accept: text/event-stream`.
+fn to_curl_sse(export: &ReqExport) -> String {
+    let mut out = String::new();
+    if matches!(export.auth, AuthExport::TokenFromEnv { .. }) {
+        out.push_str("# export ACCESS_TOKEN=...\n\n");
+    }
+    out.push_str("curl -N");
+    let has_accept = export
+        .headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("accept"));
+    if !has_accept {
+        out.push_str(" \\\n  -H 'Accept: text/event-stream'");
+    }
+    out.push_str(&stream_header_flags(export));
+    if let Some((user, pass)) = &export.basic_auth {
+        out.push_str(&format!(
+            " \\\n  -u {}",
+            sh_quoted(&format!("{user}:{pass}"))
+        ));
+    }
+    out.push_str(&format!(" \\\n  {}\n", sh_quoted(&export.url)));
+    out
+}
 
 fn to_curl(export: &ReqExport) -> String {
     let mut out = String::new();
@@ -1627,6 +1706,26 @@ mod tests {
                 "{lang:?} leaked a disabled param/value"
             );
         }
+    }
+
+    #[test]
+    fn stream_kinds_export_websocat_and_curl_n() {
+        let mut s = fresh();
+        s.kind = RequestKind::WebSocket;
+        s.url = "https://h.test/socket".into();
+        s.headers = vec![("X-A".into(), "1".into(), true)];
+        let ws = code_for(&CodeLang::Curl, &s);
+        assert!(ws.contains("websocat"), "{ws}");
+        assert!(ws.contains("-H 'X-A: 1'"), "{ws}");
+        assert!(ws.contains("'wss://h.test/socket'"), "{ws}");
+        assert!(code_for(&CodeLang::Python, &s).contains("cURL tab"));
+
+        s.kind = RequestKind::Sse;
+        let sse = code_for(&CodeLang::Curl, &s);
+        assert!(sse.starts_with("curl -N"), "{sse}");
+        assert!(sse.contains("Accept: text/event-stream"), "{sse}");
+        assert!(sse.contains("'https://h.test/socket'"), "{sse}");
+        assert!(code_for(&CodeLang::Go, &s).contains("cURL tab"));
     }
 
     #[test]

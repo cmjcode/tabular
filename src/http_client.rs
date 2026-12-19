@@ -1,7 +1,7 @@
 use crate::data_table::json_tree::ResponseView;
 use crate::models::structs::{
     CodeLang, HttpAuthType, HttpBodyType, HttpClientResponse, HttpClientState, HttpMethod,
-    HttpRequestTab, HttpResponseTab,
+    HttpRequestTab, HttpResponseTab, RequestKind,
 };
 use eframe::egui;
 use std::sync::{Arc, Mutex, mpsc};
@@ -707,7 +707,7 @@ fn render_url_bar(
                 egui::Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("HTTP method");
+            .on_hover_text("HTTP method or request kind");
         if method_resp.hovered() {
             painter.rect_filled(
                 method_rect.shrink(3.0),
@@ -715,12 +715,17 @@ fn render_url_bar(
                 style::nav_raised(&ctx).gamma_multiply(0.6),
             );
         }
+        let method_color = if state.kind.is_stream() {
+            style::tone_color(&ctx, style::Tone::Info)
+        } else {
+            style::http_method_color(&ctx, &state.method)
+        };
         painter.text(
             method_rect.left_center() + egui::vec2(12.0, 0.0),
             egui::Align2::LEFT_CENTER,
-            state.method.label(),
+            state.kind.badge(&state.method),
             egui::FontId::monospace(font_sz),
-            style::http_method_color(&ctx, &state.method),
+            method_color,
         );
         painter.text(
             method_rect.right_center() - egui::vec2(8.0, 0.0),
@@ -743,8 +748,26 @@ fn render_url_bar(
                         .family(egui::FontFamily::Monospace)
                         .size(font_sz)
                         .color(style::http_method_color(ui.ctx(), &method));
-                    if ui.selectable_label(state.method == method, label).clicked() {
+                    let current = state.kind == RequestKind::Http && state.method == method;
+                    if ui.selectable_label(current, label).clicked() {
                         state.method = method;
+                        state.kind = RequestKind::Http;
+                    }
+                }
+                ui.separator();
+                for (kind, name) in [
+                    (RequestKind::WebSocket, "WebSocket"),
+                    (RequestKind::Sse, "Server-Sent Events"),
+                ] {
+                    let label = egui::RichText::new(name)
+                        .size(font_sz)
+                        .color(style::tone_color(ui.ctx(), style::Tone::Info));
+                    if ui.selectable_label(state.kind == kind, label).clicked() {
+                        state.kind = kind;
+                        // SSE selalu GET.
+                        if kind == RequestKind::Sse {
+                            state.method = HttpMethod::GET;
+                        }
                     }
                 }
             });
@@ -894,8 +917,14 @@ fn render_url_bar(
                 .vertical_align(egui::Align::Center)
                 .desired_width(f32::INFINITY)
                 .hint_text(
-                    egui::RichText::new("https://api.example.com/endpoint, /path, or paste cURL")
-                        .color(muted),
+                    egui::RichText::new(match state.kind {
+                        RequestKind::Http => {
+                            "https://api.example.com/endpoint, /path, or paste cURL"
+                        }
+                        RequestKind::WebSocket => "ws://localhost:8080/socket",
+                        RequestKind::Sse => "https://api.example.com/events",
+                    })
+                    .color(muted),
                 ),
         );
 
@@ -1844,6 +1873,7 @@ fn render_save_dialog(
             body_file: state.body_file.clone(),
             form_files: state.form_files.clone(),
             graphql: state.graphql.clone(),
+            kind: state.kind,
             id: new_req_id,
             workspace_id: ws_id.clone(),
             folder_id: None,

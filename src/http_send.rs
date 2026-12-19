@@ -37,6 +37,22 @@ pub struct RequestSpec {
     pub auth: crate::http_auth::HttpAuthExtra,
 }
 
+/// URL WebSocket: http→ws, https→wss; ws/wss dibiarkan. URL tanpa skema
+/// diberi `ws://`.
+pub(crate) fn normalize_ws_url(url: &str) -> String {
+    let t = url.trim();
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        format!("wss://{}", &t["https://".len()..])
+    } else if lower.starts_with("http://") {
+        format!("ws://{}", &t["http://".len()..])
+    } else if !t.is_empty() && !lower.contains("://") {
+        format!("ws://{t}")
+    } else {
+        t.to_string()
+    }
+}
+
 /// Body GraphQL yang dikirim: hanya untuk body GraphQL dengan query terisi
 /// (termasuk request lama yang query-nya masih di `body_text`).
 fn graphql_for(
@@ -874,6 +890,19 @@ mod tests {
     }
 
     const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    #[test]
+    fn normalize_ws_url_maps_schemes() {
+        assert_eq!(normalize_ws_url("http://h:8080/ws"), "ws://h:8080/ws");
+        assert_eq!(normalize_ws_url("HTTPS://h/ws?a=1"), "wss://h/ws?a=1");
+        assert_eq!(normalize_ws_url("ws://h/ws"), "ws://h/ws");
+        assert_eq!(normalize_ws_url("wss://h/ws"), "wss://h/ws");
+        assert_eq!(
+            normalize_ws_url(" localhost:9000/s "),
+            "ws://localhost:9000/s"
+        );
+        assert_eq!(normalize_ws_url(""), "");
+    }
 
     #[test]
     fn invalid_variables_fail_before_sending() {

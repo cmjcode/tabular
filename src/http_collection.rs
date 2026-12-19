@@ -30,6 +30,12 @@ pub struct SavedRequest {
     pub url: String,
     #[serde(default)]
     pub method: HttpMethod,
+    /// HTTP, WebSocket, atau SSE; tidak ditulis untuk HTTP (file lama tetap).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::models::structs::RequestKind::is_http"
+    )]
+    pub kind: crate::models::structs::RequestKind,
     #[serde(default)]
     pub params: Vec<(String, String, bool)>,
     #[serde(default)]
@@ -1158,6 +1164,7 @@ pub fn move_folder(
 pub fn apply_saved_request(saved: &SavedRequest, state: &mut HttpClientState) {
     state.url = saved.url.clone();
     state.method = saved.method.clone();
+    state.kind = saved.kind;
     state.params = saved.params.clone();
     state.headers = saved.headers.clone();
     state.body_type = saved.body_type.clone();
@@ -1230,6 +1237,7 @@ pub fn snapshot_from_state(state: &HttpClientState, name: &str) -> SavedRequest 
 pub fn update_request_from_state(req: &mut SavedRequest, state: &HttpClientState) {
     req.url = state.url.clone();
     req.method = state.method.clone();
+    req.kind = state.kind;
     req.params = state.params.clone();
     req.headers = state.headers.clone();
     req.body_type = state.body_type.clone();
@@ -1568,6 +1576,7 @@ fn parse_yaak_request(row: &sqlite_raw::Stmt, _warnings: &mut Vec<String>) -> Sa
         body_file: None,
         form_files: Vec::new(),
         graphql: Default::default(),
+        kind: Default::default(),
         id,
         workspace_id,
         folder_id,
@@ -1966,6 +1975,7 @@ fn parse_postman_request(
             body_file: None,
             form_files: Vec::new(),
             graphql: Default::default(),
+            kind: Default::default(),
             id,
             workspace_id: workspace_id.to_string(),
             folder_id,
@@ -2047,6 +2057,7 @@ fn parse_postman_request(
         body_file: postman_body_file(req_val.get("body")),
         form_files: postman_form_files(req_val.get("body")),
         graphql: postman_graphql(req_val.get("body")),
+        kind: Default::default(),
         id,
         workspace_id: workspace_id.to_string(),
         folder_id,
@@ -3193,6 +3204,41 @@ mod tests {
         let body: serde_json::Value =
             serde_json::from_str(&req.graphql.to_json_body().unwrap()).unwrap();
         assert_eq!(body["variables"]["id"], 7);
+    }
+
+    #[test]
+    fn old_request_json_is_http_kind() {
+        let req: SavedRequest =
+            serde_json::from_str(r#"{"id":"r","workspace_id":"w","url":"http://h/"}"#).unwrap();
+        assert_eq!(req.kind, crate::models::structs::RequestKind::Http);
+    }
+
+    #[test]
+    fn kind_roundtrips_through_apply_update() {
+        use crate::models::structs::RequestKind;
+        let saved = SavedRequest {
+            id: "r".into(),
+            workspace_id: "w".into(),
+            kind: RequestKind::Sse,
+            url: "https://h/events".into(),
+            ..Default::default()
+        };
+        let mut state = HttpClientState::default();
+        apply_saved_request(&saved, &mut state);
+        assert_eq!(state.kind, RequestKind::Sse);
+        state.kind = RequestKind::WebSocket;
+        let mut back = saved.clone();
+        update_request_from_state(&mut back, &state);
+        assert_eq!(back.kind, RequestKind::WebSocket);
+        let json = serde_json::to_string(&back).unwrap();
+        let again: SavedRequest = serde_json::from_str(&json).unwrap();
+        assert_eq!(again.kind, RequestKind::WebSocket);
+    }
+
+    #[test]
+    fn http_kind_is_not_serialized() {
+        let json = serde_json::to_string(&SavedRequest::default()).unwrap();
+        assert!(!json.contains("\"kind\""));
     }
 
     #[test]

@@ -1302,7 +1302,8 @@ fn render_request_row(
     accent: egui::Color32,
     active_dnd_source: Option<&HttpDndSource>,
 ) -> Option<RequestAction> {
-    let method_color = method_color_for(req.method.label());
+    let badge = req.kind.badge(&req.method);
+    let method_color = method_color_for(badge);
     let mut action = None;
     let display_name = req.display_name();
 
@@ -1314,7 +1315,7 @@ fn render_request_row(
         ui.add_space(4.0);
         // Colored method badge
         ui.label(
-            egui::RichText::new(req.method.label())
+            egui::RichText::new(badge)
                 .color(method_color)
                 .monospace()
                 .small()
@@ -1700,6 +1701,8 @@ fn method_color_for(method: &str) -> egui::Color32 {
         "DELETE" => egui::Color32::from_rgb(249, 62, 62),
         "PATCH" => egui::Color32::from_rgb(80, 227, 194),
         "HEAD" => egui::Color32::from_rgb(144, 150, 160),
+        // WebSocket dan SSE.
+        "WS" | "SSE" => egui::Color32::from_rgb(180, 140, 250),
         _ => egui::Color32::from_rgb(200, 200, 200),
     }
 }

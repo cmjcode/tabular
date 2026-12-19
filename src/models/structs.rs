@@ -32,6 +32,36 @@ impl HttpMethod {
     }
 }
 
+/// Jenis request di tab REST client: HTTP biasa atau stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RequestKind {
+    #[default]
+    Http,
+    WebSocket,
+    Sse,
+}
+
+impl RequestKind {
+    /// Label badge: method untuk HTTP, "WS" atau "SSE" untuk stream.
+    pub fn badge(self, method: &HttpMethod) -> &'static str {
+        match self {
+            RequestKind::Http => method.label(),
+            RequestKind::WebSocket => "WS",
+            RequestKind::Sse => "SSE",
+        }
+    }
+
+    /// WebSocket atau SSE (koneksi panjang, bukan satu respons).
+    pub fn is_stream(self) -> bool {
+        self != RequestKind::Http
+    }
+
+    /// Untuk `skip_serializing_if`: request HTTP tidak menulis field `kind`.
+    pub fn is_http(&self) -> bool {
+        *self == RequestKind::Http
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub enum HttpBodyType {
     // Form Data
@@ -165,6 +195,9 @@ pub struct HttpClientResponse {
 pub struct HttpClientState {
     pub url: String,
     pub method: HttpMethod,
+    /// HTTP, WebSocket, atau SSE.
+    #[serde(default)]
+    pub kind: RequestKind,
 
     // Request config tabs
     pub active_tab: HttpRequestTab,
@@ -443,6 +476,7 @@ impl Default for HttpClientState {
         Self {
             url: String::new(),
             method: HttpMethod::GET,
+            kind: RequestKind::Http,
             active_tab: HttpRequestTab::Body,
             body_type: HttpBodyType::NoBody,
             body_text: String::new(),

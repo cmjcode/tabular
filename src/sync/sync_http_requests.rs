@@ -436,6 +436,10 @@ fn pack_request_details(
     if !req.graphql.is_empty() {
         body_data["graphql"] = serde_json::json!(req.graphql);
     }
+    // Jenis request (WebSocket/SSE); HTTP tidak ditulis supaya blob lama tetap.
+    if !req.kind.is_http() {
+        body_data["kind"] = serde_json::json!(req.kind);
+    }
     let auth_data = serde_json::json!({
         "auth_type": req.auth_type,
         "bearer_token": req.bearer_token,
@@ -480,6 +484,7 @@ fn unpack_remote_request_with(
         body_file: None,
         form_files: Vec::new(),
         graphql: Default::default(),
+        kind: Default::default(),
         id: remote.id.clone(),
         workspace_id: String::new(),
         folder_id: None,
@@ -546,6 +551,12 @@ fn unpack_remote_request_with(
         // `RequestScript::from_sync_value`).
         if let Some(sc) = val.get("script") {
             req.script = crate::http_script::RequestScript::from_sync_value(sc);
+        }
+        if let Some(k) = val.get("kind") {
+            match serde_json::from_value(k.clone()) {
+                Ok(k) => req.kind = k,
+                Err(e) => log::warn!("[SYNC] ignoring unknown request kind: {e}"),
+            }
         }
         if let Some(g) = val.get("graphql") {
             match serde_json::from_value(g.clone()) {
@@ -805,6 +816,48 @@ mod tests {
         assert_eq!(back.script, req.script);
         assert_eq!(back.examples, req.examples);
         assert_eq!(back.body_text, "{}");
+    }
+
+    #[test]
+    fn kind_survives_sync_pack_roundtrip() {
+        let key = SymKey::generate();
+        let req = SavedRequest {
+            id: "r2".into(),
+            name: "Feed".into(),
+            url: "wss://h/feed".into(),
+            kind: crate::models::structs::RequestKind::WebSocket,
+            graphql: crate::graphql::GraphqlBody {
+                query: "{ a }".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (h, b, a) = pack_request_details(&key, &req).unwrap();
+        let remote = RemoteHttpRequest {
+            id: req.id.clone(),
+            user_id: "u".into(),
+            workspace_name: "W".into(),
+            folder_path: String::new(),
+            name: req.name.clone(),
+            method: "GET".into(),
+            url: req.url.clone(),
+            headers_json: Some(h),
+            body_json: Some(b),
+            auth_json: Some(a),
+            client_checksum: None,
+            updated_at: String::new(),
+            access: String::new(),
+            crypto_version: 1,
+        };
+        let back = unpack_remote_request(&key, &remote).unwrap();
+        assert_eq!(back.kind, crate::models::structs::RequestKind::WebSocket);
+        assert_eq!(back.graphql.query, "{ a }");
+
+        // Request HTTP tidak menulis "kind" ke blob body.
+        let plain = SavedRequest::default();
+        let (_, b, _) = pack_request_details(&key, &plain).unwrap();
+        let text = vault_crypto::decrypt_str(&key, &b).unwrap();
+        assert!(!text.contains("\"kind\""));
     }
 
     #[test]
