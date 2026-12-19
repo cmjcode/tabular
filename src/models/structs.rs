@@ -1427,6 +1427,9 @@ pub struct DiagramState {
     /// dibandingkan dengan aturan tipe engine yang benar.
     #[serde(skip)]
     pub engine: Option<crate::models::enums::DatabaseType>,
+    /// Modal editor design tabel yang sedang terbuka.
+    #[serde(skip)]
+    pub design_editor: Option<crate::diagram_design_view::DesignDraft>,
     /// Tabel asal diagram fokus (tab "<tabel> + related"); digambar dengan
     /// glow agar mudah ditemukan di antara tabel yang berelasi.
     #[serde(skip)]
@@ -2073,6 +2076,7 @@ impl Default for DiagramState {
             relations_panel_query: String::new(),
             scoped_to: None,
             engine: None,
+            design_editor: None,
             focus_origin: None,
             group_repo_editor: None,
             group_table_suggestions: None,

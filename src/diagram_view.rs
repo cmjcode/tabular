@@ -4821,6 +4821,7 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
     crate::diagram_notes_view::render_notes_panel(ui, state, rect, now);
     crate::diagram_notes_view::render_note_editor(ui.ctx(), state);
     crate::diagram_relation_editor::render_relation_editor(ui.ctx(), state);
+    crate::diagram_design_view::render_design_editor(ui.ctx(), state);
 
     let key_legend = lod == Lod::Detail && !state.nodes.is_empty();
     if key_legend {

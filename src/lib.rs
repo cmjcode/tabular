@@ -47,6 +47,7 @@ pub mod diagram_commands;
 pub mod diagram_dbml;
 pub mod diagram_ddl_import;
 pub mod diagram_design;
+pub mod diagram_design_view;
 pub mod diagram_endpoints_view;
 pub mod diagram_export;
 pub mod diagram_flow;
