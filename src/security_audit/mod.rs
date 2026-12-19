@@ -11,6 +11,7 @@ pub mod db_checks;
 pub mod db_facts;
 pub mod deps;
 pub mod history;
+pub mod iac;
 pub mod model;
 pub mod osv;
 pub mod pdf;

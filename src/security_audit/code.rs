@@ -654,6 +654,11 @@ pub fn scan_repo(target: &RepoTarget, cancel: &AtomicBool) -> (CodeFacts, Vec<Co
         let rel = rel.to_string_lossy().replace('\\', "/");
         facts.files.push((rel.clone(), text.lines().count() as u32));
         hits.extend(scan_text(&rel, &text));
+        if super::iac::is_dockerfile(&rel) {
+            hits.extend(super::iac::dockerfile_hits(&rel, &text));
+        } else if super::iac::is_compose(&rel) {
+            hits.extend(super::iac::compose_hits(&rel, &text));
+        }
     }
     facts.files.sort();
     if big + unreadable + long_lines > 0 {
@@ -791,6 +796,48 @@ pub const CODE_CHECKS: &[CheckInfo] = &[
         "Verify the JWT signature with a fixed algorithm list and keep expiry checks on.",
     ),
     c(
+        "CODE-IAC-001",
+        "Container runs as root",
+        Category::Configuration,
+        "CIS Docker Benchmark 4.1; OWASP Docker Security Cheat Sheet rule 2",
+        "Create an unprivileged user in the image and switch to it with USER in the final stage.",
+    ),
+    c(
+        "CODE-IAC-002",
+        "Remote script piped to a shell",
+        Category::Configuration,
+        "CIS Docker Benchmark 4.9; OWASP A08:2021 Software and Data Integrity Failures",
+        "Download the file, verify its checksum or signature, then run it; use COPY for local files instead of ADD with a URL.",
+    ),
+    c(
+        "CODE-IAC-003",
+        "Base image not pinned",
+        Category::Configuration,
+        "CIS Docker Benchmark 4.2; OWASP Docker Security Cheat Sheet rule 13",
+        "Pin the base image to a version tag, or better to a digest (image@sha256:...), and update it on purpose.",
+    ),
+    c(
+        "CODE-IAC-004",
+        "Container with host-level privileges",
+        Category::Configuration,
+        "CIS Docker Benchmark 5.4, 5.9, 5.15; OWASP Docker Security Cheat Sheet rule 3",
+        "Remove privileged, host networking and host PID; add only the capabilities the service needs.",
+    ),
+    c(
+        "CODE-IAC-005",
+        "Docker socket mounted into a container",
+        Category::Configuration,
+        "CIS Docker Benchmark 5.31; OWASP Docker Security Cheat Sheet rule 1",
+        "Do not mount /var/run/docker.sock; a container with the socket controls the host. Use a restricted socket proxy if it is really needed.",
+    ),
+    c(
+        "CODE-IAC-006",
+        "Database port published on all interfaces",
+        Category::Configuration,
+        "CIS Docker Benchmark 5.13; OWASP A05:2021 Security Misconfiguration",
+        "Bind the port to 127.0.0.1 (\"127.0.0.1:5432:5432\") or leave it unpublished and reach the database over the compose network.",
+    ),
+    c(
         "CODE-DEP-001",
         "Dependency with a known vulnerability",
         Category::Dependencies,
@@ -819,6 +866,8 @@ fn base_severity(check: &str, raised: bool) -> Severity {
         "CODE-CFG-002" => Severity::Low,
         "CODE-CFG-003" if !raised => Severity::Low,
         "CODE-GOV-001" => Severity::Info,
+        "CODE-IAC-004" | "CODE-IAC-005" => Severity::High,
+        "CODE-IAC-003" | "CODE-IAC-006" => Severity::Low,
         _ => Severity::Medium,
     }
 }
@@ -1474,7 +1523,7 @@ mod tests {
         for c in CODE_CHECKS {
             assert!(seen.insert(c.id), "duplicate {}", c.id);
         }
-        assert_eq!(CODE_CHECKS.len(), 14);
+        assert_eq!(CODE_CHECKS.len(), 20);
         let text = "password = \"s3cret-Pa55w0rd\"\nq = \"SELECT * FROM t WHERE a = \" + b\nrequests.get(u, verify=False)\n";
         let mut f = facts("r");
         f.tracked = Some(vec![".env".into(), "package.json".into()]);
