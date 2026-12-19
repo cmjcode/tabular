@@ -32,7 +32,7 @@ use crate::git::diff::DiffRow;
 use crate::git::graph::GraphRow;
 use crate::git::history::DiffRange;
 use crate::git::history_ops::RepoState;
-use crate::git::log::CommitInfo;
+use crate::git::log::{CommitInfo, FileRevision};
 use crate::git::ops::PartialOp;
 use crate::git::patch::{FilePatch, LineSel, PartialBlock, Pick};
 use crate::git::progress::Progress;
@@ -88,6 +88,12 @@ pub enum GitView {
     Conflict {
         key: String,
         repo: PathBuf,
+        path: String,
+    },
+    /// Riwayat satu file mengikuti rename, dengan diff tiap revisi.
+    FileHistory {
+        repo: PathBuf,
+        /// Path relatif terhadap root repo (pemisah `/`).
         path: String,
     },
     /// Diff satu file pada rentang revisi (dibuka dari Git Graph).
@@ -224,6 +230,13 @@ pub struct GitTabState {
     pub look: super::git_diff_view::DiffLook,
     /// Diff gambar (sisi lama dan baru) bila file-nya gambar.
     pub image: Option<super::git_image_diff::ImageDiff>,
+    /// Riwayat file (tampilan FileHistory), terbaru dulu.
+    pub revisions: Vec<FileRevision>,
+    /// Semua revisi sudah dimuat (tidak ada "Load more").
+    pub revisions_done: bool,
+    pub revisions_loading: bool,
+    pub revisions_error: Option<String>,
+    pub selected_rev: Option<usize>,
 }
 
 impl GitTabState {
@@ -262,6 +275,11 @@ impl GitTabState {
             decor: Default::default(),
             look: Default::default(),
             image: None,
+            revisions: Vec::new(),
+            revisions_done: false,
+            revisions_loading: false,
+            revisions_error: None,
+            selected_rev: None,
         }
     }
 
@@ -618,6 +636,12 @@ pub enum JobResult {
         tab_id: usize,
         res: Result<String, GitError>,
     },
+    /// Satu halaman riwayat file mulai `skip`.
+    FileHistory {
+        tab_id: usize,
+        skip: usize,
+        res: Result<Vec<FileRevision>, GitError>,
+    },
     /// Info commit untuk [`open_commit_by_hash`].
     CommitByHash {
         repo: PathBuf,
@@ -939,7 +963,9 @@ pub(crate) fn command_repo_key(t: &Tabular) -> Result<String, String> {
             GitView::FileDiff { key, .. }
             | GitView::Graph { key, .. }
             | GitView::Conflict { key, .. } => Some(key.clone()),
-            GitView::Commit { repo, .. } | GitView::RangeDiff { repo, .. } => local
+            GitView::Commit { repo, .. }
+            | GitView::RangeDiff { repo, .. }
+            | GitView::FileHistory { repo, .. } => local
                 .iter()
                 .find(|r| r.path.as_ref() == Some(repo))
                 .map(|r| r.key.clone()),
@@ -2318,6 +2344,96 @@ pub fn open_commit(t: &mut Tabular, key: &str, commit: &CommitInfo) {
     open_commit_in(t, repo, commit);
 }
 
+/// Jumlah revisi per halaman riwayat file.
+pub(crate) const HISTORY_PAGE: usize = 100;
+
+/// Buka riwayat `path` (relatif terhadap root `repo`). Tab riwayat untuk
+/// file yang sama dipakai lagi; file lain mendapat tab sendiri.
+pub fn open_file_history(t: &mut Tabular, repo: PathBuf, path: String) {
+    let same = |s: &GitTabState| matches!(&s.view, GitView::FileHistory { repo: r, path: p } if *r == repo && *p == path);
+    if let Some(idx) = find_tab(t, same) {
+        crate::editor::switch_to_tab(t, idx);
+        return;
+    }
+    let title = format!(
+        "{} {} (History)",
+        egui_icons::icons::ICON_HISTORY.codepoint,
+        file_name(&path)
+    );
+    let mut st = GitTabState::new(GitView::FileHistory {
+        repo: repo.clone(),
+        path: path.clone(),
+    });
+    st.loading = false;
+    let tab_id = open_tab(t, None, title, st);
+    if let Some(st) = tab_by_id(t, tab_id) {
+        st.revisions_loading = true;
+    }
+    t.git.spawn(move || JobResult::FileHistory {
+        tab_id,
+        skip: 0,
+        res: gitlog::file_history(&repo, &path, 0, HISTORY_PAGE),
+    });
+}
+
+/// Muat halaman riwayat berikutnya ("Load more").
+pub fn load_more_history(git: &mut GitUiState, tab_id: usize, st: &mut GitTabState) {
+    let GitView::FileHistory { repo, path } = &st.view else {
+        return;
+    };
+    if st.revisions_loading || st.revisions_done {
+        return;
+    }
+    let (repo, path, skip) = (repo.clone(), path.clone(), st.revisions.len());
+    st.revisions_loading = true;
+    git.spawn(move || JobResult::FileHistory {
+        tab_id,
+        skip,
+        res: gitlog::file_history(&repo, &path, skip, HISTORY_PAGE),
+    });
+}
+
+/// Tampilkan diff file pada revisi `index` (terhadap parent pertama),
+/// memakai path file di revisi itu (rename diikuti).
+pub fn load_file_revision(git: &mut GitUiState, tab_id: usize, st: &mut GitTabState, index: usize) {
+    let GitView::FileHistory { repo, .. } = &st.view else {
+        return;
+    };
+    let Some(rev) = st.revisions.get(index).cloned() else {
+        return;
+    };
+    let repo = repo.clone();
+    st.selected_rev = Some(index);
+    st.loading = true;
+    st.error = None;
+    st.rows.clear();
+    st.image = None;
+    let range = DiffRange::Commit {
+        hash: rev.commit.hash.clone(),
+        parent: rev.commit.parents.first().cloned(),
+    };
+    let change = FileChange {
+        path: rev.path.clone(),
+        orig_path: rev.orig_path.clone(),
+        kind: rev.kind,
+    };
+    if diff::is_image_path(&change.path) {
+        let refs = super::git_image_diff::refs_for_range(&range);
+        spawn_image_diff(
+            git,
+            tab_id,
+            repo.clone(),
+            refs,
+            &change.path,
+            change.orig_path.clone(),
+        );
+    }
+    git.spawn(move || JobResult::Patch {
+        tab_id,
+        res: history::range_file_patch(&repo, &range, &change),
+    });
+}
+
 /// Buka commit berdasarkan hash (mis. dari gutter blame). Info commit
 /// dibaca di job latar, lalu tab commit dibuka.
 pub fn open_commit_by_hash(t: &mut Tabular, repo: PathBuf, hash: String) {
@@ -3406,6 +3522,21 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                 Err(e) => st.error = Some(e.to_string()),
             }
         }
+        JobResult::FileHistory { tab_id, skip, res } => {
+            if let Some(st) = tab_by_id(t, tab_id) {
+                st.revisions_loading = false;
+                match res {
+                    // Halaman lama yang datang terlambat diabaikan.
+                    Ok(page) if skip == st.revisions.len() => {
+                        st.revisions_done = page.len() < HISTORY_PAGE;
+                        st.revisions.extend(page);
+                        st.revisions_error = None;
+                    }
+                    Ok(_) => {}
+                    Err(e) => st.revisions_error = Some(describe(&e)),
+                }
+            }
+        }
         JobResult::CommitByHash { repo, res } => match res {
             Ok(Some(c)) => open_commit_in(t, repo, &c),
             Ok(None) => t.toasts.error("Commit not found in this repository"),
@@ -3683,6 +3814,27 @@ mod tests {
             url: None,
             links: Vec::new(),
         }
+    }
+
+    #[test]
+    fn file_history_tab_reused_per_path() {
+        let mut t = Tabular::new();
+        let repo = PathBuf::from("/no/such/repo");
+        let count = |t: &Tabular| {
+            t.query_tabs
+                .iter()
+                .filter(|tab| {
+                    tab.git_state
+                        .as_ref()
+                        .is_some_and(|s| matches!(s.view, GitView::FileHistory { .. }))
+                })
+                .count()
+        };
+        open_file_history(&mut t, repo.clone(), "src/a.rs".into());
+        open_file_history(&mut t, repo.clone(), "src/a.rs".into());
+        assert_eq!(count(&t), 1);
+        open_file_history(&mut t, repo, "src/b.rs".into());
+        assert_eq!(count(&t), 2);
     }
 
     #[test]

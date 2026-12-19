@@ -91,6 +91,7 @@ pub fn render_git_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
                 super::git_review_view::render_mr(t, ui, tab_id, &mut st)
             }
             GitView::RangeDiff { .. } => render_range_diff(ui, &mut st),
+            GitView::FileHistory { .. } => render_file_history(t, ui, tab_id, &mut st),
             GitView::Conflict { .. } => super::git_conflict_view::render(t, ui, tab_id, &mut st),
             GitView::Graph { .. } => {}
         });
@@ -126,6 +127,10 @@ pub(crate) fn view_path(st: &GitTabState) -> Option<String> {
             .selected_file
             .and_then(|i| st.mr_files.get(i))
             .map(|f| f.filename.clone()),
+        GitView::FileHistory { .. } => st
+            .selected_rev
+            .and_then(|i| st.revisions.get(i))
+            .map(|r| r.path.clone()),
         GitView::Graph { .. } => None,
     }
 }
@@ -154,7 +159,9 @@ pub fn diff_body(
             GitView::FileDiff { source, .. } => {
                 super::git_image_diff::refs_for_source(*source).is_some()
             }
-            GitView::RangeDiff { .. } | GitView::Commit { .. } => true,
+            GitView::RangeDiff { .. } | GitView::Commit { .. } | GitView::FileHistory { .. } => {
+                true
+            }
             _ => false,
         };
         if image_job && super::git_image_diff::wants_image(&path, true) {
@@ -442,6 +449,115 @@ fn render_range_diff(ui: &mut egui::Ui, st: &mut GitTabState) {
     });
     ui.separator();
     diff_body(ui, ("git_range_diff", &change.path), st);
+}
+
+/// Tab riwayat file: daftar revisi di kiri, diff revisi terpilih di kanan.
+fn render_file_history(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut GitTabState) {
+    let GitView::FileHistory { repo, path } = st.view.clone() else {
+        return;
+    };
+    if st.selected_rev.is_none() && !st.revisions.is_empty() {
+        git_jobs::load_file_revision(&mut t.git, tab_id, st, 0);
+    }
+    let muted = style::theme_muted_text(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(i::ICON_HISTORY.codepoint).size(16.0));
+        ui.label(egui::RichText::new(&path).strong().size(14.0));
+        ui.label(egui::RichText::new("History").color(muted));
+    });
+    ui.separator();
+
+    let mut clicked = None;
+    let mut more = false;
+    let mut open_commit = None;
+    let avail = ui.available_size();
+    let list_w = 280.0;
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(list_w, avail.y),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_size(egui::vec2(list_w, avail.y));
+                egui::ScrollArea::vertical()
+                    .id_salt(("git_file_history", tab_id))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if let Some(e) = &st.revisions_error {
+                            ui.colored_label(style::theme_danger(ui.ctx()), e);
+                        }
+                        for (idx, r) in st.revisions.iter().enumerate() {
+                            let selected = st.selected_rev == Some(idx);
+                            let mut text = format!(
+                                "{}\n{} · {} · {}",
+                                r.commit.subject,
+                                r.commit.author,
+                                relative_time(r.commit.time),
+                                r.commit.short
+                            );
+                            if let Some(o) = &r.orig_path {
+                                text.push_str(&format!("\nrenamed from {o}"));
+                            }
+                            let resp = ui
+                                .add(egui::Button::selectable(
+                                    selected,
+                                    egui::RichText::new(text).size(12.0),
+                                ))
+                                .on_hover_text(r.commit.hash.as_str());
+                            if resp.clicked() {
+                                clicked = Some(idx);
+                            }
+                        }
+                        if st.revisions_loading {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Loading history…");
+                            });
+                        } else if st.revisions.is_empty() && st.revisions_error.is_none() {
+                            ui.label(
+                                egui::RichText::new("No commits touch this file yet.").color(muted),
+                            );
+                        } else if !st.revisions_done && ui.button("Load more").clicked() {
+                            more = true;
+                        }
+                    });
+            },
+        );
+        ui.separator();
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), avail.y),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                let selected = st
+                    .selected_rev
+                    .and_then(|i| st.revisions.get(i))
+                    .map(|r| r.commit.clone());
+                if let Some(commit) = selected {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(&commit.short).family(egui::FontFamily::Monospace),
+                        );
+                        ui.label(egui::RichText::new(&commit.subject).strong());
+                        if ui.small_button("Open commit").clicked() {
+                            open_commit = Some(commit.clone());
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            layout_toggle(ui, st);
+                        });
+                    });
+                    diff_body(ui, ("git_file_history_diff", tab_id), st);
+                }
+            },
+        );
+    });
+    if let Some(idx) = clicked {
+        git_jobs::load_file_revision(&mut t.git, tab_id, st, idx);
+    }
+    if more {
+        git_jobs::load_more_history(&mut t.git, tab_id, st);
+    }
+    if let Some(c) = open_commit {
+        git_jobs::open_commit_by_hash(t, repo, c.hash);
+    }
 }
 
 fn render_commit(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut GitTabState) {
