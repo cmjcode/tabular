@@ -216,6 +216,8 @@ pub fn portable_copy(
         let r = &mut step.request;
         // Skrip request diabaikan runner suite; jangan ikut ke file.
         r.script = Default::default();
+        // Contoh respons tersimpan berisi body mentah: tidak pernah diekspor.
+        r.examples.clear();
         for (base, field) in [
             ("auth_token", &mut r.bearer_token),
             ("basic_password", &mut r.basic_pass),
@@ -503,6 +505,28 @@ mod tests {
             enabled: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn export_drops_saved_examples() {
+        let mut s = step("List", HttpAuthType::NoAuth, "");
+        s.request.examples = vec![crate::http_collection::SavedExample {
+            id: "ex1".into(),
+            name: "200 OK".into(),
+            status: 200,
+            body: "{\"card\":\"4111-RAW-BODY\"}".into(),
+            ..Default::default()
+        }];
+        let suite = HttpTestSuite {
+            id: "s".into(),
+            name: "Orders".into(),
+            steps: vec![s],
+            ..Default::default()
+        };
+        let (copy, _) = portable_copy(&suite, &[]);
+        assert!(copy.steps[0].request.examples.is_empty());
+        let json = serde_json::to_string(&copy).unwrap();
+        assert!(!json.contains("4111-RAW-BODY"), "{json}");
     }
 
     #[test]
