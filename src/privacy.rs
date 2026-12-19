@@ -134,6 +134,10 @@ pub const USER_INITIATED: &[(&str, &str)] = &[
         "git fetch / pull / push / clone to your remotes, and GitHub or GitLab API calls for Merge Review once you add a token.",
     ),
     (
+        "CI status refresh of the open merge request",
+        "While a Merge Review tab is open and visible with checks still running, its CI status is re-read from GitHub or GitLab every 30 seconds.",
+    ),
+    (
         "External CLI agents",
         "claude / gemini / agy run as separate programs with their own network access.",
     ),

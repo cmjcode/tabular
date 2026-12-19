@@ -226,7 +226,7 @@ Gelombang 2 sampai 6 saling bebas dan bisa dikerjakan paralel di worktree terpis
 3. Interactive rebase visual (reorder, squash, fixup, reword, drop).
 4. Blame di File Viewer dan riwayat satu file (`log --follow`).
 5. Diff word-level dengan syntax highlight (`syntax_code.rs` sudah ada); diff gambar.
-6. PR/MR: buat lewat API, komentar per baris, status CI/pipeline; Bitbucket.
+6. PR/MR: buat lewat API, komentar per baris, status CI/pipeline; Bitbucket. *Sebagian (Wave 4H, `2026-12-18-wave-4h-pr-create-comments-ci.md`): GitHub/GitLab buat PR/MR (draft, "Push and create"), komentar baris dan balasan di diff Merge Review, badge CI (check run + commit status GitHub, pipeline + job GitLab) dengan refresh 30 detik selama tab terlihat; `git/review/{types,github,gitlab,mod}.rs`, `window_egui/git_review_create.rs`; ADR 0035. Bitbucket di Wave 4I; suggestion block, komentar multi-baris, CI di daftar, re-run job belum.*
 7. Stash parsial, browser reflog, manajemen worktree, submodule.
 8. Prompt kredensial dalam aplikasi (askpass) dan progres operasi jaringan.
 

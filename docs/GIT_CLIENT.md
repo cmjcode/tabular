@@ -302,7 +302,8 @@ first-parent only, reflog commits, muted merge commits) and in Preferences > Git
 
 1. Open **Preferences > Git** and paste a token:
    - GitHub: a classic token with the `repo` scope, or a fine-grained token with
-     *Pull requests: read & write*.
+     *Pull requests: read & write*, *Commit statuses: read* and *Checks: read* (the last
+     two show CI status).
    - GitLab: a personal access token with the `api` scope. Change **GitLab URL** for a
      self-hosted instance.
 
@@ -360,6 +361,47 @@ first-parent only, reflog commits, muted merge commits) and in Preferences > Git
 The list refreshes every 5 minutes by default; change it or turn it off in
 Preferences > Git.
 
+### Create a pull request
+
+**Git: Create Pull Request…** (Tools menu or command palette), **Create Pull Request…** in
+a repository's context menu, or **Create Pull Request** on a branch in the Git Graph opens
+a dialog for the current branch:
+
+- The target starts at the repository's default branch on GitHub or GitLab; pick another
+  `origin/*` branch from the list.
+- The title is the latest commit's subject. With more than one commit ahead of the target
+  the description lists them (`- subject`). The description is Markdown, with a preview.
+- **Create as draft** makes a draft pull request on GitHub; on GitLab the title gets the
+  `Draft: ` prefix, which every supported GitLab version understands.
+- A branch without an upstream shows **Push and create**: Tabular pushes it to `origin`
+  (`git push -u`, with the same sign-in prompt and progress as **Push**) and then creates
+  the request. If the branch has local commits that are not pushed, the dialog says how
+  many.
+- **Open in browser instead** opens the provider's "new pull request" page.
+
+When the request is created it opens in a Merge Review tab and the repository's list
+refreshes. A missing token shows the error with an **Open Preferences** button.
+
+### Line comments
+
+In a Merge Review tab, hover a line of the diff and click the comment icon in its gutter.
+Removed lines are commented on the old side, added lines on the new side, unchanged lines
+on both. Lines that already have comments show a comment icon with the count; click it to
+read the thread and reply. Comments are Markdown, with a preview. Comments whose line no
+longer exists in the latest commit are listed under **Outdated comments** below the diff.
+
+If someone pushed to the request after the tab loaded, GitHub refuses the comment. Tabular
+reloads the request and asks you to try again.
+
+### CI status
+
+The Merge Review header shows the checks of the request's latest commit: GitHub check runs
+and commit statuses (up to 300 check runs), or the GitLab head pipeline and its jobs. The
+badge sums them, failures first ("2 failing, 14 passed"). Click it for the list, a
+**Details** link per check and **Refresh**. While checks are still pending or running and
+the tab is visible, the status refreshes every 30 seconds; hidden tabs and closed tabs are
+not refreshed. Re-running jobs is not available; **Details** opens the provider page.
+
 ### What is sent where
 
 - Diffs sent to an AI API provider go through the same secret redaction as the rest of
@@ -371,14 +413,18 @@ Preferences > Git.
   into your clone only happens when *Fetch the request into the local clone* is on
   (Preferences > Git).
 - Git and the GitHub/GitLab API are contacted only for actions you start, listed under
-  Preferences > Privacy > Always initiated by you.
+  Preferences > Privacy > Always initiated by you. The one automatic call is the CI
+  status refresh of an open, visible Merge Review tab while its checks are running.
+- Tokens are read from the OS keychain (Preferences > Git) and never appear in logs,
+  error messages or AI prompts.
 - Author avatars are initials by default. If you choose **Gravatar** in Preferences >
   Git, an MD5 hash of each author's email is sent to gravatar.com; the images are
   cached in the `git_avatars` folder in the Tabular data folder.
 
 ## Not included yet
 
-Blame of an older revision, line history (`git log -L`), the `edit` and `break` steps
+Suggested changes and multi-line comment ranges, CI status in branch and request lists,
+re-running CI jobs, Bitbucket, blame of an older revision, line history (`git log -L`), the `edit` and `break` steps
 and `--rebase-merges` in interactive rebase, syntax
 highlighting inside conflict blocks, image diffs in
 Merge Review and the Git Graph detail panel (open the file in a tab to see them),

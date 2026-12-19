@@ -134,6 +134,12 @@ pub(crate) const SETTINGS: &[SettingEntry] = &[
     e(
         PrefTab::Privacy,
         "Always initiated by you",
+        "CI status refresh of the open merge request",
+        "network",
+    ),
+    e(
+        PrefTab::Privacy,
+        "Always initiated by you",
         "External CLI agents",
         "network",
     ),

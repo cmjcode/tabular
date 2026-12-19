@@ -387,6 +387,15 @@
 - A progress bar shows how far a network operation is, with a cancel button;
   **Git: Cancel Network Operation** stops all of them.
 
+### Git: create pull requests, line comments and CI status
+
+- **Git: Create Pull Request…** creates a GitHub pull request or GitLab merge request
+  from the current branch, with title and description filled from your commits, a
+  draft option and **Push and create** for branches that are not pushed yet.
+- Comment on any line of a Merge Review diff and reply to threads.
+- The Merge Review header shows CI checks or the GitLab pipeline, refreshed while they
+  run.
+
 ### Git: resolve merge conflicts in Tabular
 
 - A conflicted file opens in a conflict editor: accept the current side, the

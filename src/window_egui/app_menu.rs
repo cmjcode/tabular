@@ -199,6 +199,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Git: Push", "Git: Push", None),
         Item("Git: Commit", "Git: Commit", None),
         Item("Git: Open Graph", "Git: Open Graph", None),
+        Item("Git: Create Pull Request…", "Git: Create Pull Request…", None),
         Item("Git: Stage Selected Lines", "Git: Stage Selected Lines", None),
         Item("Git: Unstage Selected Lines", "Git: Unstage Selected Lines", None),
         Item("Git: Discard Selected Lines…", "Git: Discard Selected Lines", None),
@@ -547,6 +548,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Git: Open Graph",
         "Open the Git Graph of the current repository",
+    ),
+    (
+        "Git: Create Pull Request…",
+        "Create a GitHub pull request or GitLab merge request from the current branch",
     ),
     (
         "Git: Stage Selected Lines",
@@ -1343,6 +1348,20 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                     .error("Open a file in the File Viewer or a Git diff first"),
             }
         }
+        "Git: Create Pull Request…" => match super::git_jobs::command_target(t, true) {
+            Ok(repo) => {
+                let branch = t
+                    .git
+                    .ui(&repo)
+                    .and_then(|u| u.status.as_ref())
+                    .and_then(|s| s.branch.clone());
+                match branch {
+                    Some(b) => super::git_review_create::open_create_pr(t, &repo, &b),
+                    None => t.toasts.error("Check out a branch first"),
+                }
+            }
+            Err(e) => t.toasts.error(e),
+        },
         "Git: Cancel Network Operation" => {
             let n = super::git_jobs::cancel_network_ops(t);
             if n == 0 {
@@ -1781,6 +1800,7 @@ mod tests {
     }
 
     const NEW_COMMANDS: &[&str] = &[
+        "Git: Create Pull Request…",
         "HTTP: Compare Last Two Responses",
         "HTTP: Get OAuth 2.0 Token",
         "HTTP: Fetch GraphQL Schema",
