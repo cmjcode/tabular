@@ -375,9 +375,138 @@ pub fn untracked(repo: &Path, path: &str) -> Result<String, GitError> {
     Ok(out)
 }
 
+/// Batas ukuran gambar yang dibaca untuk diff gambar.
+pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Isi satu sisi diff gambar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlobSide {
+    /// File tidak ada di sisi ini (baru ditambah atau dihapus).
+    Missing,
+    /// Lebih besar dari [`MAX_IMAGE_BYTES`]; ukuran dalam byte.
+    TooLarge(u64),
+    Bytes(Vec<u8>),
+}
+
+/// Asal blob: revisi (`HEAD`, hash), index, atau working tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlobRef {
+    Rev(String),
+    Index,
+    WorkingTree,
+}
+
+/// Pesan git untuk objek/path yang tidak ada di revisi atau index.
+fn is_missing_object(e: &GitError) -> bool {
+    let detail = match e {
+        GitError::Command { detail, .. } => detail.to_lowercase(),
+        _ => return false,
+    };
+    [
+        "does not exist",
+        "exists on disk, but not in",
+        "not a valid object name",
+        "invalid object name",
+        "bad revision",
+    ]
+    .iter()
+    .any(|m| detail.contains(m))
+}
+
+/// Baca blob `path` dari `at` untuk diff gambar. Ukuran dicek dulu
+/// (`cat-file -s`) supaya file raksasa tidak dibaca ke memori.
+pub fn blob(repo: &Path, at: &BlobRef, path: &str) -> Result<BlobSide, GitError> {
+    let spec = match at {
+        BlobRef::WorkingTree => {
+            let full = repo.join(path);
+            let meta = match std::fs::metadata(&full) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(BlobSide::Missing);
+                }
+                Err(e) => return Err(e.into()),
+            };
+            if meta.is_dir() {
+                return Ok(BlobSide::Missing);
+            }
+            if meta.len() > MAX_IMAGE_BYTES {
+                return Ok(BlobSide::TooLarge(meta.len()));
+            }
+            return Ok(BlobSide::Bytes(std::fs::read(&full)?));
+        }
+        BlobRef::Rev(r) => format!("{r}:{path}"),
+        BlobRef::Index => format!(":{path}"),
+    };
+    let size = match cli::run(
+        Some(repo),
+        &["cat-file", "-s", &spec],
+        &cli::NEVER,
+        cli::DEFAULT_TIMEOUT,
+    ) {
+        Ok(out) => String::from_utf8_lossy(&out)
+            .trim()
+            .parse::<u64>()
+            .map_err(|e| GitError::Parse(format!("blob size: {e}")))?,
+        Err(e) if is_missing_object(&e) => return Ok(BlobSide::Missing),
+        Err(e) => return Err(e),
+    };
+    if size > MAX_IMAGE_BYTES {
+        return Ok(BlobSide::TooLarge(size));
+    }
+    // `cat-file blob` memberi byte mentah (tanpa textconv atau filter).
+    let bytes = cli::run(
+        Some(repo),
+        &["cat-file", "blob", &spec],
+        &cli::NEVER,
+        cli::DEFAULT_TIMEOUT,
+    )?;
+    Ok(BlobSide::Bytes(bytes))
+}
+
+/// File gambar bitmap (PNG, JPEG, ...) menurut ekstensinya. SVG tidak:
+/// SVG adalah teks dan tampil sebagai diff teks.
+pub fn is_image_path(path: &str) -> bool {
+    crate::file_viewer::classify(Path::new(path), &[]) == crate::file_viewer::FileKind::Image
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_pair_sides() {
+        use crate::git::test_support::{git, temp_repo};
+        let Some(r) = temp_repo("img-blob") else {
+            return;
+        };
+        let pic = r.0.join("pic.png");
+        image::RgbaImage::new(2, 2).save(&pic).expect("png 2x2");
+        git(&r.0, &["add", "-A"]);
+        git(&r.0, &["commit", "-q", "-m", "img"]);
+        image::RgbaImage::new(3, 3).save(&pic).expect("png 3x3");
+
+        let index = blob(&r.0, &BlobRef::Index, "pic.png").expect("index");
+        let work = blob(&r.0, &BlobRef::WorkingTree, "pic.png").expect("worktree");
+        let head = blob(&r.0, &BlobRef::Rev("HEAD".into()), "pic.png").expect("head");
+        assert!(matches!(index, BlobSide::Bytes(_)));
+        assert!(matches!(work, BlobSide::Bytes(_)));
+        assert_ne!(index, work);
+        assert_eq!(head, index);
+
+        for at in [
+            BlobRef::Rev("HEAD".into()),
+            BlobRef::Index,
+            BlobRef::WorkingTree,
+        ] {
+            assert_eq!(
+                blob(&r.0, &at, "nope.png").expect("missing"),
+                BlobSide::Missing
+            );
+        }
+        assert!(is_image_path("a/b.PNG"));
+        assert!(!is_image_path("x.svg"));
+        assert!(!is_image_path("main.rs"));
+    }
 
     const PATCH: &str = "diff --git a/x.rs b/x.rs\nindex 1..2 100644\n--- a/x.rs\n+++ b/x.rs\n@@ -1,4 +1,5 @@\n a\n-b\n-c\n+B\n+C\n+D\n d\n@@ -10,2 +11,1 @@ fn z\n x\n-y\n";
 
