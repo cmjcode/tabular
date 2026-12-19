@@ -217,9 +217,215 @@ pub fn submit_verdict(
     }
 }
 
+/// Buat PR (GitHub) atau MR (GitLab) di repository tujuan.
+pub fn create_request(
+    access: &ProviderAccess,
+    repo: &RemoteRepo,
+    n: &NewRequest,
+) -> Result<MergeRequest, GitError> {
+    let token = access.token(repo.provider)?;
+    match repo.provider {
+        Provider::GitHub => github::create_pr(token, &repo.full_name, n),
+        Provider::GitLab => gitlab::create_mr(token, &access.gitlab_url, &repo.full_name, n),
+    }
+}
+
+pub fn default_branch(access: &ProviderAccess, repo: &RemoteRepo) -> Result<String, GitError> {
+    let token = access.token(repo.provider)?;
+    match repo.provider {
+        Provider::GitHub => github::default_branch(token, &repo.full_name),
+        Provider::GitLab => gitlab::default_branch(token, &access.gitlab_url, &repo.full_name),
+    }
+}
+
+/// Komentar + CI + diff_refs/head. Error CI tidak menggagalkan komentar (CI jadi None dan dicatat).
+pub fn load_extras(access: &ProviderAccess, mr: &MergeRequest) -> Result<MrExtras, GitError> {
+    let token = access.token(mr.provider)?;
+    match mr.provider {
+        Provider::GitHub => {
+            // Head terbaru dari detail PR: komentar baris wajib memakai SHA ini.
+            let head_sha = match github::pr_details(token, mr) {
+                Ok(d) => d.head_sha.or_else(|| mr.head_sha.clone()),
+                Err(e) => {
+                    log::warn!("[GIT] GitHub PR head lookup failed: {e}");
+                    mr.head_sha.clone()
+                }
+            };
+            let comments = github::review_comments(token, mr)?;
+            let ci = match head_sha.as_deref() {
+                Some(sha) => match github::ci_status(token, &mr.repo_full_name, sha) {
+                    Ok(ci) => Some(ci),
+                    Err(e) => {
+                        log::warn!("[GIT] GitHub checks failed: {e}");
+                        None
+                    }
+                },
+                None => None,
+            };
+            Ok(MrExtras {
+                comments,
+                ci,
+                diff_refs: None,
+                head_sha,
+            })
+        }
+        Provider::GitLab => {
+            let base = &access.gitlab_url;
+            let meta = gitlab::mr_meta(token, base, mr)?;
+            let mut current = mr.clone();
+            if meta.head_sha.is_some() {
+                current.head_sha = meta.head_sha.clone();
+            }
+            let comments = gitlab::discussions(token, base, &current)?;
+            let mut ci = meta.ci.clone();
+            if let (Some(pid), Some(status)) = (meta.pipeline_id, ci.as_mut()) {
+                match gitlab::pipeline_jobs(token, base, &gitlab::project_ref_of(mr), pid) {
+                    Ok(jobs) if !jobs.is_empty() => status.checks = jobs,
+                    Ok(_) => {}
+                    Err(e) => log::warn!("[GIT] GitLab pipeline jobs failed: {e}"),
+                }
+            }
+            Ok(MrExtras {
+                comments,
+                ci,
+                diff_refs: meta.diff_refs,
+                head_sha: meta.head_sha,
+            })
+        }
+    }
+}
+
+/// Pesan saat MR GitLab belum punya diff_refs (diff belum dihitung server).
+pub const NO_DIFF_REFS: &str = "This merge request has no diff references yet; reload it";
+
+pub fn add_line_comment(
+    access: &ProviderAccess,
+    mr: &MergeRequest,
+    extras: &MrExtras,
+    a: &LineAnchor,
+    body: &str,
+) -> Result<(), GitError> {
+    // Guard dijalankan sebelum request apa pun.
+    match mr.provider {
+        Provider::GitLab => {
+            let refs = extras
+                .diff_refs
+                .as_ref()
+                .ok_or_else(|| GitError::Parse(NO_DIFF_REFS.to_string()))?;
+            let token = access.token(mr.provider)?;
+            gitlab::post_line_comment(token, &access.gitlab_url, mr, refs, a, body)
+        }
+        Provider::GitHub => {
+            let head = extras
+                .head_sha
+                .as_deref()
+                .or(mr.head_sha.as_deref())
+                .ok_or_else(|| {
+                    GitError::Parse("The pull request head is unknown; reload it".to_string())
+                })?;
+            let token = access.token(mr.provider)?;
+            github::post_line_comment(token, mr, head, a, body)
+        }
+    }
+}
+
+pub fn reply_comment(
+    access: &ProviderAccess,
+    mr: &MergeRequest,
+    c: &ReviewComment,
+    body: &str,
+) -> Result<(), GitError> {
+    let token = access.token(mr.provider)?;
+    match mr.provider {
+        Provider::GitHub => {
+            // Balasan GitHub selalu ke komentar akar utas.
+            let root = c.reply_to.as_deref().unwrap_or(&c.id);
+            github::reply(token, mr, root, body)
+        }
+        Provider::GitLab => {
+            let thread = c
+                .thread_id
+                .as_deref()
+                .ok_or_else(|| GitError::Parse("This comment has no discussion".to_string()))?;
+            gitlab::reply(token, &access.gitlab_url, mr, thread, body)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_mr(provider: Provider) -> MergeRequest {
+        MergeRequest {
+            id: 1,
+            number: 2,
+            title: "T".into(),
+            description: String::new(),
+            author: String::new(),
+            source_branch: "feat".into(),
+            target_branch: "main".into(),
+            state: MrState::Open,
+            url: String::new(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            provider,
+            repo_full_name: "grp/app".into(),
+            labels: Vec::new(),
+            reviewers: Vec::new(),
+            comment_count: 0,
+            additions: 0,
+            deletions: 0,
+            changed_files_count: 0,
+            is_draft: false,
+            gitlab_project_id: Some(5),
+            head_sha: None,
+        }
+    }
+
+    /// Tanpa diff_refs komentar GitLab ditolak sebelum ada request jaringan
+    /// (URL GitLab sengaja tidak bisa di-resolve).
+    #[test]
+    fn gitlab_line_comment_needs_refs() {
+        let access = ProviderAccess {
+            github_token: None,
+            gitlab_token: Some("x".into()),
+            gitlab_url: "https://gitlab.invalid".into(),
+        };
+        let anchor = LineAnchor {
+            path: "a.rs".into(),
+            old_path: None,
+            old_line: None,
+            new_line: Some(1),
+            side: DiffSide::Right,
+        };
+        let res = add_line_comment(
+            &access,
+            &sample_mr(Provider::GitLab),
+            &MrExtras::default(),
+            &anchor,
+            "hi",
+        );
+        match res {
+            Err(GitError::Parse(m)) => assert_eq!(m, NO_DIFF_REFS),
+            other => panic!("unexpected {other:?}"),
+        }
+        // GitHub tanpa head SHA juga ditolak lebih dulu.
+        let access = ProviderAccess {
+            github_token: Some("x".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            add_line_comment(
+                &access,
+                &sample_mr(Provider::GitHub),
+                &MrExtras::default(),
+                &anchor,
+                "hi"
+            ),
+            Err(GitError::Parse(_))
+        ));
+    }
 
     #[test]
     fn verdict_labels() {
