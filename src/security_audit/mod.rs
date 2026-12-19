@@ -9,6 +9,7 @@ pub mod code;
 pub mod code_ai;
 pub mod db_checks;
 pub mod db_facts;
+pub mod deps;
 pub mod model;
 pub mod pdf;
 pub mod report;
