@@ -41,6 +41,8 @@ pub enum DiagramCommand {
     ToggleMinimap,
     /// Ekspor diagram sebagai PNG atau PDF (aplikasi memilih berkas).
     ExportImage(DiagramImageFormat),
+    /// Ekspor diagram sebagai DBML (dbdiagram.io).
+    ExportDbml,
 }
 
 /// Jarak minimum antar tabel saat align memisahkan yang bertumpuk (sama dengan
@@ -154,6 +156,13 @@ pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, view_size: egui::Vec
                 Applied::App(DiagramAction::ExportImage(format))
             }
         }
+        DiagramCommand::ExportDbml => {
+            if state.nodes.is_empty() {
+                Applied::NotApplicable("No tables to export")
+            } else {
+                Applied::App(DiagramAction::ExportDbml)
+            }
+        }
         DiagramCommand::AutoArrange => {
             if state.nodes.is_empty() {
                 Applied::NotApplicable("No tables to arrange")
@@ -252,6 +261,7 @@ pub fn from_palette_key(key: &str) -> Option<DiagramCommand> {
         "Diagram: Minimap" => Some(DiagramCommand::ToggleMinimap),
         "Diagram: Export as PNG…" => Some(DiagramCommand::ExportImage(DiagramImageFormat::Png)),
         "Diagram: Export as PDF…" => Some(DiagramCommand::ExportImage(DiagramImageFormat::Pdf)),
+        "Diagram: Export as DBML…" => Some(DiagramCommand::ExportDbml),
         _ => None,
     }
 }
@@ -708,6 +718,14 @@ mod tests {
         assert_eq!(
             from_palette_key("Diagram: Export as PDF…"),
             Some(DiagramCommand::ExportImage(DiagramImageFormat::Pdf))
+        );
+        assert_eq!(
+            apply(&mut state, DiagramCommand::ExportDbml, size),
+            Applied::App(DiagramAction::ExportDbml)
+        );
+        assert_eq!(
+            from_palette_key("Diagram: Export as DBML…"),
+            Some(DiagramCommand::ExportDbml)
         );
     }
 

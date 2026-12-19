@@ -118,6 +118,8 @@ pub enum DiagramAction {
     },
     /// Ekspor PNG/PDF: aplikasi memilih path lalu render dan tulis di latar.
     ExportImage(DiagramImageFormat),
+    /// Ekspor DBML ke berkas (ditulis di latar).
+    ExportDbml,
     Info(String),
     /// Pemberitahuan netral (toast info, bukan sukses), mis. "Nothing to undo".
     Notice(String),
@@ -4435,6 +4437,21 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                         if ui.button("Mermaid erDiagram (.mmd / .md)…").clicked() {
                             ui.close();
                             action = export_mermaid(state);
+                        }
+                        if ui.button("DBML (.dbml)…").clicked() {
+                            ui.close();
+                            action = Some(DiagramAction::ExportDbml);
+                        }
+                        if ui.button("Copy DBML to clipboard").clicked() {
+                            ui.close();
+                            let text = crate::diagram_dbml::to_dbml(
+                                &crate::diagram_mermaid::ErModel::from_diagram(state),
+                                &state.table_comments,
+                            );
+                            ui.ctx().copy_text(text);
+                            action = Some(DiagramAction::Info(
+                                "DBML copied to clipboard".to_string(),
+                            ));
                         }
                         if ui.button("Copy Mermaid to clipboard").clicked() {
                             ui.close();

@@ -84,6 +84,40 @@ impl Tabular {
             self.toasts.info("This export is already running");
         }
     }
+
+    /// Ekspor DBML: teks dibangun di sini (murah), penulisan berkas di latar.
+    pub(crate) fn start_diagram_dbml_export(&mut self, state: &DiagramState) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("DBML", &["dbml"])
+            .set_file_name(default_name(state, "dbml"))
+            .save_file()
+        else {
+            return;
+        };
+        let text = crate::diagram_dbml::to_dbml(
+            &crate::diagram_mermaid::ErModel::from_diagram(state),
+            &state.table_comments,
+        );
+        let job_path = path.clone();
+        let started = self.spawn_then_once(
+            format!("diagram-export:{}", path.display()),
+            async move {
+                tokio::task::spawn_blocking(move || write_atomic(&job_path, text.as_bytes()))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|e| format!("Could not write the file: {e}")))
+            },
+            move |t, result| match result {
+                Ok(()) => t
+                    .toasts
+                    .success(format!("DBML exported to {}", path.display())),
+                Err(e) => t.toasts.error(format!("DBML export failed: {e}")),
+            },
+        );
+        if !started {
+            self.toasts.info("This export is already running");
+        }
+    }
 }
 
 #[cfg(test)]

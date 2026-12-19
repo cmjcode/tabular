@@ -57,6 +57,7 @@ pub mod diagram_links;
 pub mod diagram_lod;
 pub mod diagram_mermaid;
 pub mod diagram_minimap;
+pub mod diagram_dbml;
 pub mod diagram_export;
 pub mod diagram_notation;
 pub mod diagram_notes;

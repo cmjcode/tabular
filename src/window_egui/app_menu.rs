@@ -174,6 +174,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Separator,
         Item("Export as PNG…", "Diagram: Export as PNG…", None),
         Item("Export as PDF…", "Diagram: Export as PDF…", None),
+        Item("Export as DBML…", "Diagram: Export as DBML…", None),
     ]),
     ("Tools", &[
         Item("Plugins…", "Plugins: Open Plugins Manager", None),
@@ -403,6 +404,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Diagram: Export as PDF…",
         "Save the diagram as a one-page PDF on a light background",
+    ),
+    (
+        "Diagram: Export as DBML…",
+        "Save the tables and relations as DBML for dbdiagram.io",
     ),
     (
         "Tools: Agent Access",
@@ -1526,6 +1531,7 @@ mod tests {
         "Git: Cancel Network Operation",
         "Diagram: Export as PNG…",
         "Diagram: Export as PDF…",
+        "Diagram: Export as DBML…",
     ];
 
     #[test]
