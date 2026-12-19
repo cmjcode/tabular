@@ -302,7 +302,7 @@ fn unresolved_in(spec: &RequestSpec) -> Vec<String> {
 }
 
 /// Rahasia literal di request tersimpan (sebelum variabel diisi).
-fn has_literal_secret(req: &SavedRequest) -> bool {
+pub(crate) fn has_literal_secret(req: &SavedRequest) -> bool {
     let literal = |v: &str| !v.trim().is_empty() && !v.contains("{{");
     let by_auth = match req.auth_type {
         HttpAuthType::BearerToken | HttpAuthType::JwtBearer => literal(&req.bearer_token),

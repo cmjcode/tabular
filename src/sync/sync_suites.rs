@@ -1,0 +1,286 @@
+//! Berbagi suite integration test dan Data Health checks project lewat sync
+//! project (payload terenkripsi, lihat `sync_projects`).
+//!
+//! Keluar: nilai variabel rahasia dikosongkan, suite dengan rahasia literal
+//! di sebuah langkah ditolak (tidak dibagikan sama sekali). Masuk: per id,
+//! yang `updated_at`-nya lebih baru menang, tidak pernah menghapus item
+//! lokal, dan nilai rahasia lokal dipertahankan.
+
+use std::path::Path;
+
+use chrono::{DateTime, Utc};
+
+use crate::http_tests::{self, HttpTestSuite};
+
+/// Suite yang tidak dibagikan, beserta alasannya (untuk peringatan).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub suite: String,
+    pub reason: &'static str,
+}
+
+/// Nama variabel yang nilainya tidak pernah dibagikan.
+fn secret_name(name: &str) -> bool {
+    http_tests::is_sensitive_var(name)
+        || name.eq_ignore_ascii_case(crate::http_test_quick::LOGIN_PASSWORD_VAR)
+}
+
+/// Salinan suite project ini yang aman dikirim ke tim.
+pub fn shareable_suites(
+    suites: &[HttpTestSuite],
+    project_id: &str,
+) -> (Vec<HttpTestSuite>, Vec<Refused>) {
+    let mut shared = Vec::new();
+    let mut refused = Vec::new();
+    for suite in suites
+        .iter()
+        .filter(|s| s.project_id.as_deref() == Some(project_id))
+    {
+        if suite
+            .steps
+            .iter()
+            .any(|step| crate::security_audit::api::has_literal_secret(&step.request))
+        {
+            refused.push(Refused {
+                suite: suite.name.clone(),
+                reason: "a step holds a literal secret",
+            });
+            continue;
+        }
+        if suite.data.as_ref().is_some_and(|d| {
+            d.rows
+                .iter()
+                .any(|row| row.keys().any(|k| secret_name(k)))
+        }) {
+            refused.push(Refused {
+                suite: suite.name.clone(),
+                reason: "the data set has a secret column",
+            });
+            continue;
+        }
+        let mut copy = suite.clone();
+        for (name, value) in &mut copy.variables {
+            if secret_name(name) {
+                value.clear();
+            }
+        }
+        // Path file data set hanya berlaku di mesin ini.
+        if copy.data.as_ref().is_some_and(|d| !d.file.trim().is_empty()) {
+            copy.data = None;
+        }
+        shared.push(copy);
+    }
+    (shared, refused)
+}
+
+/// Remote lebih baru dari lokal. Remote yang lebih dari sehari di depan
+/// `now` (jam teman setim salah) dipotong ke `now`, supaya tidak mengunci
+/// edit lokal selamanya. Remote yang tidak terbaca tidak pernah menang;
+/// lokal yang tidak terbaca (file lama tanpa waktu) selalu kalah.
+pub fn newer(remote: &str, local: &str, now: DateTime<Utc>) -> bool {
+    let Ok(remote) = DateTime::parse_from_rfc3339(remote).map(|d| d.with_timezone(&Utc)) else {
+        return false;
+    };
+    let remote = if remote > now + chrono::Duration::days(1) {
+        now
+    } else {
+        remote
+    };
+    match DateTime::parse_from_rfc3339(local) {
+        Ok(local) => remote > local.with_timezone(&Utc),
+        Err(_) => true,
+    }
+}
+
+/// Terapkan suite hasil pull ke `dir`. Jumlah suite yang ditulis.
+pub fn apply_pulled_suites(
+    dir: &Path,
+    project_id: &str,
+    remote: &[HttpTestSuite],
+    now: DateTime<Utc>,
+) -> Result<usize, String> {
+    if remote.is_empty() {
+        return Ok(0);
+    }
+    let local = http_tests::load_suites_in(dir);
+    let mut written = 0;
+    for r in remote {
+        let existing = local.iter().find(|l| l.id == r.id);
+        let mut copy = r.clone();
+        copy.project_id = Some(project_id.to_string());
+        if let Some(l) = existing {
+            // Id sama milik project lain: jangan disentuh.
+            if l.project_id.as_deref().is_some_and(|p| p != project_id) {
+                continue;
+            }
+            if !newer(&r.updated_at, &l.updated_at, now) {
+                continue;
+            }
+            for (name, value) in &mut copy.variables {
+                if secret_name(name)
+                    && value.is_empty()
+                    && let Some((_, mine)) = l.variables.iter().find(|(n, _)| n == name)
+                {
+                    value.clone_from(mine);
+                }
+            }
+            if copy.data.is_none() {
+                copy.data.clone_from(&l.data);
+            }
+        }
+        http_tests::save_suite_in(dir, &copy)?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http_collection::SavedRequest;
+    use crate::http_tests::HttpTestStep;
+    use crate::models::structs::HttpAuthType;
+
+    pub(crate) struct Tmp(std::path::PathBuf);
+    impl Tmp {
+        pub(crate) fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "tabular_sync_suites_{tag}_{}_{}",
+                std::process::id(),
+                chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        pub(crate) fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn at(s: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    pub(crate) fn suite(id: &str, project: &str, updated_at: &str) -> HttpTestSuite {
+        HttpTestSuite {
+            id: id.into(),
+            name: format!("Suite {id}"),
+            project_id: Some(project.into()),
+            updated_at: updated_at.into(),
+            variables: vec![
+                ("base_url".into(), "https://api.example.test".into()),
+                ("api_token".into(), "abc".into()),
+            ],
+            steps: vec![HttpTestStep {
+                id: "s1".into(),
+                name: "List".into(),
+                request: SavedRequest {
+                    url: "{{base_url}}/items".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn sensitive_values_are_emptied() {
+        let mut s = suite("a", "p", "2026-12-18T00:00:00Z");
+        s.variables.push(("login_password".into(), "hunter22".into()));
+        let (shared, refused) = shareable_suites(&[s], "p");
+        assert!(refused.is_empty());
+        let vars = &shared[0].variables;
+        assert!(vars.contains(&("base_url".into(), "https://api.example.test".into())));
+        assert!(vars.contains(&("api_token".into(), String::new())));
+        assert!(vars.contains(&("login_password".into(), String::new())));
+        let json = serde_json::to_string(&shared).unwrap();
+        assert!(!json.contains("hunter22") && !json.contains("\"abc\""));
+    }
+
+    #[test]
+    fn literal_bearer_refuses_only_that_suite() {
+        let ok = suite("a", "p", "2026-12-18T00:00:00Z");
+        let mut bad = suite("b", "p", "2026-12-18T00:00:00Z");
+        bad.steps[0].request.auth_type = HttpAuthType::BearerToken;
+        bad.steps[0].request.bearer_token = "abc123".into();
+        let (shared, refused) = shareable_suites(&[ok, bad], "p");
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].id, "a");
+        assert_eq!(
+            refused,
+            [Refused {
+                suite: "Suite b".into(),
+                reason: "a step holds a literal secret",
+            }]
+        );
+    }
+
+    #[test]
+    fn other_projects_are_not_shared() {
+        let mine = suite("a", "p", "2026-12-18T00:00:00Z");
+        let theirs = suite("b", "q", "2026-12-18T00:00:00Z");
+        let mut loose = suite("c", "p", "2026-12-18T00:00:00Z");
+        loose.project_id = None;
+        let (shared, _) = shareable_suites(&[mine, theirs, loose], "p");
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].id, "a");
+    }
+
+    #[test]
+    fn data_set_file_path_stays_local() {
+        let mut s = suite("a", "p", "2026-12-18T00:00:00Z");
+        s.data = Some(crate::http_test_data::DataSet {
+            file: "/Users/me/rows.csv".into(),
+            ..Default::default()
+        });
+        let (shared, _) = shareable_suites(&[s], "p");
+        assert!(shared[0].data.is_none());
+    }
+
+    #[test]
+    fn newer_clamps_future_remote() {
+        let now = at("2026-12-18T00:00:00Z");
+        assert!(!newer("2027-01-01T00:00:00Z", "2026-12-18T00:00:01Z", now));
+        assert!(newer("2026-12-18T00:00:02Z", "2026-12-18T00:00:01Z", now));
+        assert!(!newer("2026-12-18T00:00:01Z", "2026-12-18T00:00:01Z", now));
+        assert!(!newer("garbage", "2026-12-18T00:00:01Z", now));
+        assert!(newer("2026-12-17T00:00:00Z", "", now));
+    }
+
+    #[test]
+    fn pull_keeps_local_secret_values_and_never_deletes() {
+        let dir = Tmp::new("pull");
+        let mut s1 = suite("s1", "local-p", "2026-12-17T00:00:00Z");
+        s1.variables[1].1 = "mine".into();
+        let s2 = suite("s2", "local-p", "2026-12-17T00:00:00Z");
+        http_tests::save_suite_in(dir.path(), &s1).unwrap();
+        http_tests::save_suite_in(dir.path(), &s2).unwrap();
+
+        let mut remote = suite("s1", "remote-p", "2026-12-18T00:00:00Z");
+        remote.variables[1].1.clear();
+        remote.steps[0].name = "List changed".into();
+        let now = at("2026-12-18T01:00:00Z");
+        assert_eq!(
+            apply_pulled_suites(dir.path(), "local-p", &[remote.clone()], now).unwrap(),
+            1
+        );
+
+        let all = http_tests::load_suites_in(dir.path());
+        assert_eq!(all.len(), 2);
+        let got = all.iter().find(|s| s.id == "s1").unwrap();
+        assert_eq!(got.steps[0].name, "List changed");
+        assert_eq!(got.project_id.as_deref(), Some("local-p"));
+        assert!(got.variables.contains(&("api_token".into(), "mine".into())));
+        // Pull kedua dengan isi sama tidak menulis apa pun.
+        assert_eq!(
+            apply_pulled_suites(dir.path(), "local-p", &[remote], now).unwrap(),
+            0
+        );
+    }
+}

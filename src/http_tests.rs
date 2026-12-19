@@ -561,8 +561,11 @@ impl HttpTestSuite {
 
 // ─── Penyimpanan ────────────────────────────────────────────────────────────
 
+/// Nama folder suite di bawah direktori data aplikasi.
+pub const SUITES_DIR_NAME: &str = "http_tests";
+
 fn suites_dir() -> std::path::PathBuf {
-    crate::directory::get_app_data_dir().join("http_tests")
+    crate::directory::get_app_data_dir().join(SUITES_DIR_NAME)
 }
 
 pub(crate) fn safe_file_id(id: &str) -> String {
@@ -583,6 +586,12 @@ static SUITES_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 
 pub fn suites_revision() -> u64 {
     SUITES_REV.load(Ordering::SeqCst)
+}
+
+/// Naikkan revisi setelah suite ditulis lewat `save_suite_in` di luar
+/// `save_suite` (mis. hasil pull tim), agar tab yang terbuka memuat ulang.
+pub fn note_suites_written() {
+    SUITES_REV.fetch_add(1, Ordering::SeqCst);
 }
 
 pub fn save_suite(suite: &HttpTestSuite) -> Result<(), String> {

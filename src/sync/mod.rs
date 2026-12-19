@@ -15,6 +15,7 @@ pub mod sync_history;
 pub mod sync_http_requests;
 pub mod sync_projects;
 pub mod sync_queries;
+pub mod sync_suites;
 pub mod sync_teams_cache;
 pub mod ui_collab;
 pub mod ui_login;

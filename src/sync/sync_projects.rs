@@ -25,7 +25,7 @@ use crate::project::{self, Project};
 use crate::project_memory::{self, MemoryEntry};
 
 /// Isi payload terenkripsi.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct SharedProject {
     pub project: Project,
     #[serde(default)]
@@ -34,6 +34,10 @@ pub struct SharedProject {
     /// Tidak ada bila project belum punya alur, jadi payload lama tak berubah.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub business_flows: Option<BusinessFlowSet>,
+    /// Suite integration test project, tanpa nilai variabel rahasia
+    /// (`sync_suites::shareable_suites`). Kosong = tidak ditulis.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub test_suites: Vec<crate::http_tests::HttpTestSuite>,
 }
 
 /// Project hasil pull yang sudah didekripsi, siap di-merge di thread UI.
@@ -62,7 +66,30 @@ pub fn build_shared(app_dir: &std::path::Path, project: &Project) -> SharedProje
             }
             (!set.flows.is_empty()).then_some(set)
         },
+        test_suites: shared_suites(app_dir, project),
     }
+}
+
+/// Suite project yang aman dibagikan; suite yang ditolak dilaporkan ke user.
+fn shared_suites(
+    app_dir: &std::path::Path,
+    project: &Project,
+) -> Vec<crate::http_tests::HttpTestSuite> {
+    let all =
+        crate::http_tests::load_suites_in(&app_dir.join(crate::http_tests::SUITES_DIR_NAME));
+    let (shared, refused) = super::sync_suites::shareable_suites(&all, &project.id);
+    for r in refused {
+        warn!("[SYNC] suite {:?} not shared: {}", r.suite, r.reason);
+        crate::persist_notice::report(
+            &format!("sync_suites:{}:{}", project.id, r.suite),
+            crate::persist_notice::Level::Warning,
+            format!(
+                "Suite \"{}\" was not shared: {}. Move the secret into a variable.",
+                r.suite, r.reason
+            ),
+        );
+    }
+    shared
 }
 
 /// K17: set remote menggantikan set lokal hanya bila lebih baru dan tidak kosong.
@@ -319,6 +346,7 @@ mod tests {
             project: p.shared_copy(),
             memory: vec![],
             business_flows: None,
+            ..Default::default()
         };
         let mut b = a.clone();
         b.project.updated_at += 99;
@@ -441,6 +469,7 @@ mod tests {
             project: p.shared_copy(),
             memory: vec![],
             business_flows: Some(flow_set("p1", 1, 1)),
+            ..Default::default()
         };
         let mut b = a.clone();
         b.business_flows = Some(flow_set("p1", 1, 2));
