@@ -25,7 +25,43 @@ pub(crate) fn is_secret_name(name: &str) -> bool {
         return true;
     }
     // `-` dinormalkan ke `_` supaya `X-Api-Key` cocok dengan pola `API_KEY`.
-    is_secret_key(&lower.replace('-', "_"))
+    let norm = lower.replace('-', "_");
+    // Nama pendek yang lazim membawa kunci, tanda tangan atau sesi tetapi
+    // tidak tertangkap pola `is_secret_key`.
+    if matches!(
+        norm.as_str(),
+        "key"
+            | "sig"
+            | "signature"
+            | "x_amz_signature"
+            | "x_amz_security_token"
+            | "x_goog_signature"
+            | "jwt"
+            | "sid"
+            | "session"
+            | "session_id"
+            | "sessionid"
+    ) {
+        return true;
+    }
+    is_secret_key(&norm)
+}
+
+static JWT_VALUE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*$").ok());
+
+/// Nilai yang tampak rahasia apa pun namanya: JWT (tiga segmen base64url
+/// diawali `eyJ`) atau `Bearer <token>` (juga dalam bentuk ter-encode URL).
+pub(crate) fn looks_like_secret_value(value: &str) -> bool {
+    let v = value.trim().trim_matches('"');
+    let lower = v.to_ascii_lowercase();
+    if lower.starts_with("bearer ")
+        || lower.starts_with("bearer%20")
+        || lower.starts_with("bearer+")
+    {
+        return true;
+    }
+    JWT_VALUE.as_ref().is_some_and(|re| re.is_match(v))
 }
 
 /// Nilai berupa template `{{var}}` saja bukan rahasia; tetap ditampilkan.
@@ -121,6 +157,7 @@ pub fn header_value(name: &str, value: &str) -> String {
     let lower = value.trim().to_ascii_lowercase();
     if is_secret_name(name)
         || is_secret(&name.replace('-', "_"), value)
+        || looks_like_secret_value(value)
         || lower.starts_with("bearer ")
         || lower.starts_with("basic ")
     {
@@ -142,6 +179,9 @@ fn redact_json(v: &mut serde_json::Value) {
             }
         }
         serde_json::Value::Array(items) => items.iter_mut().for_each(redact_json),
+        serde_json::Value::String(s) if looks_like_secret_value(s) => {
+            *s = REDACTED.to_string();
+        }
         serde_json::Value::String(s) => {
             let cleaned = redact_userinfo(s);
             if cleaned != *s {
@@ -178,7 +218,8 @@ pub fn body(text: &str) -> String {
     };
     let out = kv.replace_all(text, |c: &regex::Captures| {
         let (q1, key, sep, value) = (&c[1], &c[2], &c[3], &c[4]);
-        if is_secret_name(key) && !is_template(value.trim_matches('"')) {
+        let bare = value.trim_matches('"');
+        if (is_secret_name(key) || looks_like_secret_value(bare)) && !is_template(bare) {
             let quoted = value.starts_with('"');
             if quoted {
                 format!("{q1}{key}{sep}\"{REDACTED}\"")
@@ -262,7 +303,11 @@ pub fn url(raw: &str, vars: &[(String, String)]) -> String {
     let pairs: Vec<String> = query
         .split('&')
         .map(|pair| match pair.split_once('=') {
-            Some((k, v)) if is_secret_name(k) && !is_template(v) => format!("{k}={REDACTED}"),
+            Some((k, v))
+                if (is_secret_name(k) || looks_like_secret_value(v)) && !is_template(v) =>
+            {
+                format!("{k}={REDACTED}")
+            }
             _ => pair.to_string(),
         })
         .collect();
@@ -409,6 +454,39 @@ pub(crate) mod tests {
         );
         assert_eq!(url("{{ base_url }}/y", &vars), "https://api.test/y");
         assert_eq!(url("{{other}}/y", &vars), "{{other}}/y");
+    }
+
+    #[test]
+    fn short_secret_names_and_token_values_redacted() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
+        let u = url(
+            &format!(
+                "https://s3.test/f?key=K1&sig=S2&signature=S3&X-Amz-Signature=S4\
+                 &jwt=J5&sid=I6&session=E7&page=2&q={jwt}&ref=Bearer%20B8"
+            ),
+            &[],
+        );
+        for leaked in ["K1", "S2", "S3", "S4", "J5", "I6", "E7", "B8", jwt] {
+            assert!(!u.contains(leaked), "{leaked} leaked: {u}");
+        }
+        assert!(u.contains("page=2"), "{u}");
+        assert!(u.contains("key=<redacted>"), "{u}");
+        // Template tetap tampil.
+        assert!(url("https://h/x?sig={{sig}}", &[]).contains("sig={{sig}}"));
+        let out = body(&format!(
+            r#"{{"key":"K1","sid":"I6","session":"E7","jwt":"J5","note":"{jwt}","h":"Bearer B8","name":"a"}}"#
+        ));
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+        for k in ["key", "sid", "session", "jwt", "note", "h"] {
+            assert_eq!(v[k], REDACTED, "{k}: {out}");
+        }
+        assert_eq!(v["name"], "a");
+        let out = body(&format!("sig=S2&id=7&t={jwt}"));
+        assert_eq!(out, "sig=<redacted>&id=7&t=<redacted>");
+        assert_eq!(header_value("X-Session", jwt), REDACTED);
+        assert_eq!(header_value("Session", "abc"), REDACTED);
+        assert!(!looks_like_secret_value("eyJ-not-a-jwt"));
+        assert!(!looks_like_secret_value("plain text"));
     }
 
     #[test]

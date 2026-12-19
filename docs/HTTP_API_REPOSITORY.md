@@ -1654,8 +1654,11 @@ holds about the API.
   "API key in header `X-Api-Key`" or "Inherited from folder 'Shop': Bearer token".
 - Values of the `Authorization`, `Proxy-Authorization`, `Cookie` and
   `Set-Cookie` headers, and of any header or parameter whose name looks secret
-  (`token`, `password`, `secret`, `api_key`, …). They print as `<redacted>`.
-  `Bearer …` and `Basic …` values print as `<redacted>` under any name.
+  (`token`, `password`, `secret`, `api_key`, `key`, `sig`, `signature`,
+  `X-Amz-Signature`, `jwt`, `sid`, `session`, …). They print as `<redacted>`.
+  `Bearer …` and `Basic …` values, and values that look like a JWT
+  (`eyJ….….…`), print as `<redacted>` under any name, also in query
+  parameters and bodies.
 - In JSON bodies and examples, values under a secret-looking key, at any depth.
   Other bodies are scanned for `key=value`, `"key": "value"` and
   `<key>value</key>`. A value that is only a `{{variable}}` stays, because it
