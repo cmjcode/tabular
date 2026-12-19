@@ -7,6 +7,7 @@
 //! sehingga rahasia tidak pernah dibaca dari aplikasi lain.
 
 pub mod datagrip;
+pub mod tableplus;
 
 use crate::deeplink::{ParsedDsn, parse_dsn};
 use crate::models::enums::DatabaseType;

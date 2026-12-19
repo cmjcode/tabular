@@ -143,10 +143,21 @@ fn read_policy(path: &Path) -> Result<ManagedPolicy, String> {
 
 /// Plist terkelola biasanya biner; `plutil` bawaan macOS mengubahnya ke JSON
 /// tanpa perlu crate plist tambahan.
+pub(crate) fn plist_to_json(path: &Path) -> Result<String, String> {
+    plutil_convert(path, "json")
+}
+
+/// Ubah plist (biner atau XML) ke XML plist dengan `plutil`. Dipakai impor
+/// TablePlus: format XML juga menampung `<date>`/`<data>` yang ditolak
+/// konversi JSON.
+pub(crate) fn plist_to_xml(path: &Path) -> Result<String, String> {
+    plutil_convert(path, "xml1")
+}
+
 #[cfg(target_os = "macos")]
-fn plist_to_json(path: &Path) -> Result<String, String> {
+fn plutil_convert(path: &Path, format: &str) -> Result<String, String> {
     let out = std::process::Command::new("/usr/bin/plutil")
-        .args(["-convert", "json", "-o", "-"])
+        .args(["-convert", format, "-o", "-"])
         .arg(path)
         .output()
         .map_err(|e| e.to_string())?;
@@ -157,7 +168,7 @@ fn plist_to_json(path: &Path) -> Result<String, String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn plist_to_json(_path: &Path) -> Result<String, String> {
+fn plutil_convert(_path: &Path, _format: &str) -> Result<String, String> {
     Err("plist policies are only supported on macOS".to_string())
 }
 
