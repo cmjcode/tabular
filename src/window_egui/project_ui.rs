@@ -526,6 +526,15 @@ fn env_pill(ui: &mut egui::Ui, env: &ProjectEnv) -> egui::Response {
     .on_hover_text(format!("Environment: {} (click to switch)", env.name))
 }
 
+/// Pill environment di status bar untuk project pemilik koneksi tab aktif:
+/// klik membuka daftar environment yang sama dengan switcher. Mengembalikan
+/// `(project id, environment)` yang dipilih; pemanggil yang menyimpannya.
+pub(crate) fn status_env_pill(ui: &mut egui::Ui, project: &Project) -> Option<(String, String)> {
+    let mut act = SwitcherAction::default();
+    switcher_env_pill(ui, Some(project), &mut act);
+    act.select_env
+}
+
 /// Aksi yang dipilih user dari switcher project pada satu frame.
 #[derive(Default)]
 struct SwitcherAction {

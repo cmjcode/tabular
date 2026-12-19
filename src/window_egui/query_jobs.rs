@@ -529,6 +529,9 @@ impl super::Tabular {
     /// dijalankan otomatis begitu koneksi terbentuk. Pengganti pemanggilan
     /// `execute_query_with_connection` yang memblokir UI.
     pub fn run_query_for_active_tab(&mut self, connection_id: i64, sql: String) {
+        let Some(sql) = editor::env_or_block(self, connection_id, &sql) else {
+            return;
+        };
         if !self.connection_pool_ready(connection_id) {
             connection::ensure_background_pool_creation(self, connection_id);
             self.pool_wait_in_progress = true;

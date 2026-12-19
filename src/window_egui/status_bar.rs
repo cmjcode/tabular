@@ -47,6 +47,16 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
         (name, tab.and_then(|tab| tab.database_name.clone()))
     };
     let context = status_context_label(conn_name.as_deref(), db.as_deref());
+    // Environment yang dipakai `{{KEY}}` di SQL tab ini (project pemilik koneksi).
+    let env_project = t
+        .query_tabs
+        .get(super::split_view::focused_tab_index(t))
+        .and_then(|tab| tab.connection_id)
+        .and_then(|id| t.connections.iter().find(|c| c.id == Some(id)))
+        .and_then(|c| super::project_ui::project_for_connection(t, c))
+        .filter(|p| p.active_environment().is_some())
+        .cloned();
+    let mut select_env: Option<(String, String)> = None;
     let project = super::project_ui::active(t).map(|p| p.name.clone());
     let running = t.background_tasks.running_count();
     let unread = t.toasts.unread();
@@ -82,6 +92,9 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
                         .clicked()
                 {
                     open_home = true;
+                }
+                if let Some(p) = &env_project {
+                    select_env = super::project_ui::status_env_pill(ui, p);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let bell = if unread > 0 {
@@ -145,6 +158,9 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
     }
     if open_home {
         crate::editor::execute_command(t, "Project: Home");
+    }
+    if let Some((project_id, env)) = select_env {
+        super::project_ui::set_active_env(t, &project_id, &env);
     }
     render_popups(t, root_ui.ctx());
 }

@@ -12,7 +12,7 @@ use super::sql::{
 };
 use super::types::{
     BackendPidGuard, QueryExecutionError, QueryExecutionOptions, QueryJob, QueryJobOutput,
-    QueryPreparationError, QueryResultMessage, StopFlag,
+    QueryPreparationError, QueryResultMessage,
 };
 use futures_util::TryStreamExt;
 
@@ -641,11 +641,9 @@ pub(crate) fn prepare_query_job(
         .cloned()
         .ok_or(QueryPreparationError::ConnectionNotFound)?;
 
-    // `{{KEY}}` diisi dari environment aktif project pemilik koneksi (hanya
-    // variabel non-secret, karena teks query masuk riwayat).
-    let project_vars =
-        crate::window_egui::project_ui::sql_vars_for_connection(tabular, &connection);
-    let query = crate::project::substitute(&query, &project_vars);
+    // `{{KEY}}` sudah diganti pemanggil (`editor::resolve_env_vars`) sebelum
+    // dinilai mode keamanan; mengganti lagi di sini akan mengubah nilai yang
+    // kebetulan berisi `{{`.
 
     let selected_database = tabular
         .query_tabs
@@ -3055,6 +3053,7 @@ async fn execute_mongodb_query_job(
 
 #[cfg(test)]
 mod tests {
+    use super::super::types::StopFlag;
     use super::*;
     use std::sync::Arc;
 

@@ -476,10 +476,21 @@ fn start_local(tabular: &mut Tabular, lang: QueryLanguage, cid: Option<i64>, ctx
     let text = tabular.editor.text.clone();
     let tx = d.tx.clone();
     let ctx = ctx.clone();
+    // Nama variabel environment aktif (tanpa I/O): `{{x}}` yang tak dikenal
+    // ditandai, karena query tidak akan dijalankan.
+    let env_vars = match lang {
+        QueryLanguage::Sql(_) => cid.and_then(|cid| crate::editor::env_var_names(tabular, cid)),
+        _ => None,
+    };
     let spawned = std::thread::Builder::new()
         .name("query-diagnostics".into())
         .spawn(move || {
-            let analysis = qd::analyze(&text, lang, &schema);
+            let mut analysis = qd::analyze(&text, lang, &schema);
+            if let Some(known) = env_vars {
+                analysis
+                    .items
+                    .extend(qd::lint::template_vars(&text, &known));
+            }
             let _ = tx.send(DiagMsg::Local {
                 generation,
                 analysis,

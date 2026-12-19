@@ -10366,10 +10366,155 @@ fn open_parameter_dialog(tabular: &mut window_egui::Tabular, query: String, name
     tabular.extend_query_icon_hold();
 }
 
+/// Hasil substitusi `{{KEY}}` dari environment aktif project pemilik koneksi.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EnvResolved {
+    /// Teks setelah substitusi (variabel tak dikenal dibiarkan apa adanya).
+    pub text: String,
+    /// Nama yang tidak ada di environment aktif.
+    pub unknown: Vec<String>,
+    /// Nama yang diganti nilainya.
+    pub used: Vec<String>,
+    /// Nama variabel secret: tidak pernah tersedia untuk SQL.
+    pub secret: Vec<String>,
+    /// Environment yang dipakai; `None` = koneksi tanpa project/environment.
+    pub environment: Option<String>,
+}
+
+/// Ganti `{{KEY}}` dengan variabel non-secret environment aktif project
+/// pemilik koneksi. Koneksi tanpa project atau environment: teks tidak diubah
+/// dan tidak ada nama yang dianggap tak dikenal.
+pub(crate) fn resolve_env_vars(
+    tabular: &window_egui::Tabular,
+    connection_id: i64,
+    text: &str,
+) -> EnvResolved {
+    let unchanged = || EnvResolved {
+        text: text.to_string(),
+        ..Default::default()
+    };
+    if !text.contains("{{") {
+        return unchanged();
+    }
+    let Some(conn) = tabular
+        .connections
+        .iter()
+        .find(|c| c.id == Some(connection_id))
+    else {
+        return unchanged();
+    };
+    let Some(project) = window_egui::project_ui::project_for_connection(tabular, conn) else {
+        return unchanged();
+    };
+    let Some(env) = project.active_environment() else {
+        return unchanged();
+    };
+    let vars = window_egui::project_ui::sql_vars_for_connection(tabular, conn);
+    let mut out = EnvResolved {
+        text: crate::project::substitute(text, &vars),
+        environment: Some(env.name.clone()),
+        ..Default::default()
+    };
+    for name in crate::http_tests::unresolved_vars(text) {
+        if vars.contains_key(&name) {
+            out.used.push(name);
+        } else if env
+            .variables
+            .iter()
+            .any(|v| v.secret && v.key.trim() == name)
+        {
+            out.secret.push(name);
+        } else {
+            out.unknown.push(name);
+        }
+    }
+    out
+}
+
+/// Pesan penolakan bila ada variabel yang tidak bisa diganti; `None` = boleh
+/// jalan. Mengirim `{{x}}` ke server tidak pernah berguna.
+fn env_block_message(resolved: &EnvResolved) -> Option<String> {
+    let env = resolved
+        .environment
+        .as_deref()
+        .unwrap_or("the active environment");
+    if let Some(name) = resolved.secret.first() {
+        return Some(format!(
+            "Variable {{{{{name}}}}} is a secret in environment {env}; secret variables are not available in SQL"
+        ));
+    }
+    match resolved.unknown.as_slice() {
+        [] => None,
+        [one] => Some(format!(
+            "Unknown variable {{{{{one}}}}} in environment {env}"
+        )),
+        many => Some(format!(
+            "Unknown variables {} in environment {env}",
+            many.iter()
+                .map(|n| format!("{{{{{n}}}}}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// [`resolve_env_vars`] lalu tolak (pesan + toast) bila ada variabel yang
+/// tidak bisa diganti. `Some(teks)` = teks siap dinilai dan dijalankan.
+pub(crate) fn env_or_block(
+    tabular: &mut window_egui::Tabular,
+    connection_id: i64,
+    text: &str,
+) -> Option<String> {
+    let resolved = resolve_env_vars(tabular, connection_id, text);
+    match env_block_message(&resolved) {
+        Some(reason) => {
+            block_query(tabular, reason);
+            None
+        }
+        None => Some(resolved.text),
+    }
+}
+
+/// [`env_or_block`] untuk koneksi tab aktif (tanpa koneksi: teks apa adanya).
+fn env_or_block_active_tab(tabular: &mut window_egui::Tabular, text: &str) -> Option<String> {
+    match tabular
+        .query_tabs
+        .get(tabular.active_tab_index)
+        .and_then(|t| t.connection_id)
+    {
+        Some(cid) => env_or_block(tabular, cid, text),
+        None => Some(text.to_string()),
+    }
+}
+
+/// Nama variabel environment aktif untuk koneksi `connection_id` (lint
+/// variabel tak dikenal); `None` bila koneksi tidak punya environment.
+pub(crate) fn env_var_names(
+    tabular: &window_egui::Tabular,
+    connection_id: i64,
+) -> Option<Vec<String>> {
+    let conn = tabular
+        .connections
+        .iter()
+        .find(|c| c.id == Some(connection_id))?;
+    let project = window_egui::project_ui::project_for_connection(tabular, conn)?;
+    project.active_environment()?;
+    Some(
+        window_egui::project_ui::sql_vars_for_connection(tabular, conn)
+            .into_keys()
+            .collect(),
+    )
+}
+
 /// Jalankan query setelah dinilai mode keamanan koneksi: semua statement (bukan
 /// hanya yang pertama) dinilai dengan aturan yang sama seperti agent MCP.
 pub(crate) fn execute_query_with_safety(tabular: &mut window_egui::Tabular, query: String) {
-    match assess_query_for_active_tab(tabular, &query) {
+    // `{{KEY}}` diganti sebelum dinilai: mode keamanan menilai SQL yang
+    // benar-benar dikirim. Dialog konfirmasi tetap memegang teks asli.
+    let Some(resolved) = env_or_block_active_tab(tabular, &query) else {
+        return;
+    };
+    match assess_query_for_active_tab(tabular, &resolved) {
         crate::connection_safety::Verdict::Allow => {}
         crate::connection_safety::Verdict::Confirm { title, reason } => {
             tabular.show_unsafe_dml_dialog = true;
@@ -10397,6 +10542,13 @@ pub(crate) fn execute_bound_with_safety(
     statements: Vec<crate::query_params::BoundStatement>,
     history: Vec<String>,
 ) {
+    let mut statements = statements;
+    for statement in &mut statements {
+        let Some(resolved) = env_or_block_active_tab(tabular, &statement.sql) else {
+            return;
+        };
+        statement.sql = resolved;
+    }
     let mut confirm: Option<(String, String)> = None;
     for statement in &statements {
         match assess_query_for_active_tab(tabular, &statement.sql) {
@@ -10607,9 +10759,12 @@ pub(crate) fn execute_query_bypass_checks(tabular: &mut window_egui::Tabular, qu
     if query.is_empty() {
         return;
     }
+    let Some(resolved_query) = env_or_block_active_tab(tabular, &query) else {
+        return;
+    };
     // Konfirmasi boleh dilewati di sini, tetapi read-only tidak pernah.
     if let crate::connection_safety::Verdict::Block { reason } =
-        assess_query_for_active_tab(tabular, &query)
+        assess_query_for_active_tab(tabular, &resolved_query)
     {
         block_query(tabular, reason);
         return;
@@ -10695,6 +10850,24 @@ pub(crate) fn execute_query_bypass_checks(tabular: &mut window_egui::Tabular, qu
             statements.push(query.clone());
         }
 
+        // Dipecah dari teks asli lalu diganti per statement: nilai variabel
+        // berisi `;` tidak memecah statement, dan riwayat menyimpan teks
+        // sebelum substitusi (pasangan teks terkirim → teks asli).
+        let mut history_pairs: Vec<(String, String)> = Vec::new();
+        let mut statements: Vec<String> = statements
+            .into_iter()
+            .map(|stmt| {
+                let resolved = resolve_env_vars(tabular, connection_id, &stmt).text;
+                if resolved != stmt {
+                    history_pairs.push((resolved.clone(), stmt));
+                }
+                resolved
+            })
+            .collect();
+        if resolved_query != query {
+            history_pairs.push((resolved_query.clone(), query.clone()));
+        }
+
         // Mode autocommit: BEGIN tanpa COMMIT di-rollback diam-diam saat
         // koneksi kembali ke pool. Beri tahu, jangan biarkan user mengira
         // perubahannya tersimpan.
@@ -10722,6 +10895,7 @@ pub(crate) fn execute_query_bypass_checks(tabular: &mut window_egui::Tabular, qu
             }
         }
 
+        tabular.jobs.history_text.extend(history_pairs);
         tabular.query_execution_in_progress = true;
 
         // If a pool creation is already in progress for this connection, show loading and queue the query
@@ -10732,7 +10906,7 @@ pub(crate) fn execute_query_bypass_checks(tabular: &mut window_egui::Tabular, qu
             );
             tabular.pool_wait_in_progress = true;
             tabular.pool_wait_connection_id = Some(connection_id);
-            tabular.pool_wait_query = query.clone();
+            tabular.pool_wait_query = resolved_query.clone();
             tabular.pool_wait_started_at = Some(std::time::Instant::now());
             // Friendly status message; keep current data intact
             tabular.current_table_name = "Connecting… waiting for pool".to_string();
@@ -10753,7 +10927,7 @@ pub(crate) fn execute_query_bypass_checks(tabular: &mut window_egui::Tabular, qu
             // Set wait state so the UI shows a spinner and we retry later
             tabular.pool_wait_in_progress = true;
             tabular.pool_wait_connection_id = Some(connection_id);
-            tabular.pool_wait_query = query.clone();
+            tabular.pool_wait_query = resolved_query.clone();
             tabular.pool_wait_started_at = Some(std::time::Instant::now());
             tabular.current_table_name = "Connecting… waiting for pool".to_string();
             return;
@@ -11813,6 +11987,149 @@ mod tests {
         // Cursor on second query
         let stmt2 = extract_statement_at_cursor_from_text(sql, 50);
         assert_eq!(stmt2, "SELECT * FROM orders;");
+    }
+
+    mod env_vars {
+        use super::*;
+        use crate::connection_safety::SafetyMode;
+
+        fn app(mode: SafetyMode) -> window_egui::Tabular {
+            let mut t = window_egui::Tabular::new();
+            t.connections.push(models::structs::ConnectionConfig {
+                id: Some(41),
+                name: "env-conn".into(),
+                connection_type: models::enums::DatabaseType::SQLite,
+                ..Default::default()
+            });
+            let mut project = crate::project::Project::new("EnvProj");
+            project.linked_connections = vec!["env-conn".into()];
+            project.environments = vec![crate::project::ProjectEnv {
+                name: "Dev".into(),
+                variables: vec![
+                    crate::project::EnvVar {
+                        key: "t".into(),
+                        value: "orders".into(),
+                        ..Default::default()
+                    },
+                    crate::project::EnvVar {
+                        key: "pw".into(),
+                        secret: true,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }];
+            project.active_env = Some("Dev".into());
+            t.projects.list = vec![project];
+            t.query_tabs.clear();
+            create_new_tab_with_connection_and_database(
+                &mut t,
+                "Q".to_string(),
+                String::new(),
+                Some(41),
+                None,
+            );
+            t.platform_ui.connection_safety.insert(41, mode);
+            t
+        }
+
+        /// Tab manual-commit dengan sesi palsu; perintah ke sesi bisa dibaca.
+        fn with_fake_session(
+            t: &mut window_egui::Tabular,
+        ) -> tokio::sync::mpsc::UnboundedReceiver<crate::connection::session::SessionCommand>
+        {
+            let rt = crate::runtime::shared().expect("runtime");
+            let _guard = rt.enter();
+            let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                .connect_lazy("sqlite::memory:")
+                .expect("lazy pool");
+            t.connection_pools.insert(
+                41,
+                models::enums::DatabasePool::SQLite(std::sync::Arc::new(pool)),
+            );
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let abort = rt.spawn(async {}).abort_handle();
+            let idx = t.active_tab_index;
+            t.query_tabs[idx].tx_mode = true;
+            t.query_tabs[idx].session = Some(crate::connection::session::SessionHandle {
+                connection_id: 41,
+                sender: tx,
+                abort,
+                backend_pid: Default::default(),
+                tx_open: Default::default(),
+            });
+            rx
+        }
+
+        #[test]
+        fn resolve_reports_used_unknown_and_secret() {
+            let t = app(SafetyMode::Standard);
+            let r = resolve_env_vars(&t, 41, "select {{t}}, {{x}}, {{pw}}");
+            assert_eq!(r.text, "select orders, {{x}}, {{pw}}");
+            assert_eq!(r.used, vec!["t".to_string()]);
+            assert_eq!(r.unknown, vec!["x".to_string()]);
+            assert_eq!(r.secret, vec!["pw".to_string()]);
+            assert_eq!(r.environment.as_deref(), Some("Dev"));
+            // Koneksi tanpa project: teks apa adanya, tidak ada yang diblokir.
+            let r = resolve_env_vars(&t, 99, "select '{{x}}'");
+            assert_eq!(r.text, "select '{{x}}'");
+            assert!(r.unknown.is_empty() && r.environment.is_none());
+        }
+
+        #[test]
+        fn assess_runs_on_substituted_text() {
+            let mut t = app(SafetyMode::ConfirmWrites);
+            execute_query_with_safety(&mut t, "DELETE FROM {{t}}".to_string());
+            assert!(t.show_unsafe_dml_dialog);
+            assert!(
+                t.unsafe_dml_reason.contains("orders"),
+                "{}",
+                t.unsafe_dml_reason
+            );
+        }
+
+        #[test]
+        fn unknown_variable_blocks_with_toast() {
+            let mut t = app(SafetyMode::Standard);
+            execute_query_with_safety(&mut t, "select * from {{nope}}".to_string());
+            assert!(t.query_message_is_error);
+            assert!(
+                t.query_message.contains("{{nope}}") && t.query_message.contains("Dev"),
+                "{}",
+                t.query_message
+            );
+            assert!(t.jobs.active.is_empty());
+            let mut t = app(SafetyMode::Standard);
+            execute_query_with_safety(&mut t, "select {{pw}}".to_string());
+            assert!(t.query_message.contains("secret"), "{}", t.query_message);
+        }
+
+        #[test]
+        fn session_path_substitutes_vars() {
+            let mut t = app(SafetyMode::Standard);
+            let mut rx = with_fake_session(&mut t);
+            execute_query_with_safety(&mut t, "select * from {{t}}".to_string());
+            match rx.try_recv() {
+                Ok(crate::connection::session::SessionCommand::Execute { sql, .. }) => {
+                    assert_eq!(sql, "select * from orders")
+                }
+                other => panic!("expected Execute, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn history_keeps_unsubstituted_text() {
+            let mut t = app(SafetyMode::Standard);
+            let _rx = with_fake_session(&mut t);
+            execute_query_with_safety(&mut t, "select * from {{t}}".to_string());
+            assert_eq!(
+                t.jobs
+                    .history_text
+                    .get("select * from orders")
+                    .map(String::as_str),
+                Some("select * from {{t}}")
+            );
+        }
     }
 
     mod bound_params {

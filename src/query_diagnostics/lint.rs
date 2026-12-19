@@ -466,11 +466,46 @@ fn index_advice(
     }
 }
 
+/// `{{nama}}` yang tidak ada di environment aktif (`known`). Variabel
+/// dinamis REST client (`{{$uuid}}`) tidak berlaku di SQL dan ikut ditandai.
+pub fn template_vars(text: &str, known: &[String]) -> Vec<LintMessage> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(start) = text[from..].find("{{").map(|i| from + i) {
+        let Some(end) = text[start + 2..].find("}}").map(|i| start + 2 + i) else {
+            break;
+        };
+        let name = text[start + 2..end].trim();
+        if !name.is_empty() && !known.iter().any(|k| k == name) {
+            out.push(diag(
+                LintSeverity::Error,
+                DiagCode::UnknownVariable,
+                DiagSource::Lint,
+                start..end + 2,
+                format!("Unknown variable `{{{{{name}}}}}` in the active environment"),
+            ));
+        }
+        from = end + 2;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::sync::Arc;
+
+    #[test]
+    fn var_lint_flags_unknown_name() {
+        let text = "select * from {{t}} join {{ x }} on 1=1";
+        let items = template_vars(text, &["t".to_string()]);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].code, Some(DiagCode::UnknownVariable));
+        assert_eq!(&text[items[0].span.clone().unwrap()], "{{ x }}");
+        assert!(items[0].message.contains("{{x}}"), "{}", items[0].message);
+        assert!(template_vars("select 1", &[]).is_empty());
+    }
 
     fn schema() -> SchemaSnapshot {
         let mut columns = HashMap::new();

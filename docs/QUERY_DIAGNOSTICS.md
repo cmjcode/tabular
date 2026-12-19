@@ -393,6 +393,19 @@ SELECT 'name' FROM users
 SELECT "name" FROM users
 ```
 
+### SQL2011
+
+**Unknown variable in the active environment**
+
+The query uses `{{name}}`, but the active project environment has no variable with that name (secret variables are never available to SQL). The query is not run until the variable exists or the text is changed.
+
+```sql
+-- Wrong
+SELECT * FROM {{tabel}}
+-- Right
+SELECT * FROM {{table}}
+```
+
 ### Server codes
 
 ### SQL3001

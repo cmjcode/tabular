@@ -28,6 +28,13 @@ pub const DIAG_DOCS_URL: &str =
     "https://github.com/tabular-id/tabular/blob/main/docs/QUERY_DIAGNOSTICS.md";
 
 const EXPLANATIONS: &[Explanation] = &[
+    Explanation {
+        code: DiagCode::UnknownVariable,
+        id: "SQL2011",
+        title: "Unknown variable in the active environment",
+        explanation: "The query uses {{name}}, but the active project environment has no variable with that name (secret variables are never available to SQL). The query is not run until the variable exists or the text is changed.",
+        example: Some(("SELECT * FROM {{tabel}}", "SELECT * FROM {{table}}")),
+    },
     // ---- Sintaks (SQL1xxx) -------------------------------------------------
     Explanation {
         code: DiagCode::UnterminatedString,
@@ -365,6 +372,7 @@ impl DiagCode {
         DiagCode::UnknownCommand,
         DiagCode::UnsupportedCommand,
         DiagCode::WrongArgCount,
+        DiagCode::UnknownVariable,
     ];
 
     /// `match` lengkap: menambah varian tanpa menambahkannya ke [`Self::ALL`]
@@ -407,6 +415,7 @@ impl DiagCode {
             DiagCode::UnknownCommand => 32,
             DiagCode::UnsupportedCommand => 33,
             DiagCode::WrongArgCount => 34,
+            DiagCode::UnknownVariable => 35,
         }
     }
 

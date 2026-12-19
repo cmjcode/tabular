@@ -98,6 +98,7 @@ pub enum DiagCode {
     DuplicateColumn,
     SetOpColumnCount,
     StringAsIdentifier,
+    UnknownVariable,
     /// Lint gaya/performa (`lint`): `SELECT *`.
     SelectStar,
     DeleteWithoutWhere,
