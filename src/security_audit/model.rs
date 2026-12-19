@@ -425,6 +425,10 @@ pub struct AuditSettings {
     /// Persetujuan dan target uji API aktif (ADR 0053).
     #[serde(default)]
     pub active: super::active::ActiveSetup,
+    /// Jadwal audit harian (aturan sama dengan jadwal Data Health). Hanya
+    /// aturan, tanpa AI; tidak pernah dikirim ke tim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<crate::data_checks::CheckSchedule>,
 }
 
 /// Setup audit yang disimpan per project.
@@ -509,8 +513,37 @@ impl Default for AuditSettings {
             use_ai: true,
             setup: None,
             active: Default::default(),
+            schedule: None,
         }
     }
+}
+
+/// Apakah audit terjadwal jatuh tempo; aturannya sama persis dengan
+/// `data_checks::schedule_due` (satu run per hari, run yang terlewat tidak
+/// diulang per hari).
+pub fn audit_due(
+    settings: &AuditSettings,
+    now: chrono::NaiveDateTime,
+    last_started: Option<chrono::NaiveDateTime>,
+) -> bool {
+    settings
+        .schedule
+        .as_ref()
+        .is_some_and(|s| crate::data_checks::schedule_due(s, now, last_started))
+}
+
+/// Setup untuk run terjadwal: setup terakhir (atau default), dengan
+/// environment dari jadwal bila jadwal menyebutkannya.
+pub fn scheduled_request_setup(settings: &AuditSettings) -> AuditSetup {
+    let mut setup = settings.setup.clone().unwrap_or_default();
+    if let Some(env) = settings
+        .schedule
+        .as_ref()
+        .and_then(|s| s.environment.clone())
+    {
+        setup.environment = Some(env);
+    }
+    setup
 }
 
 impl AuditSettings {
@@ -619,6 +652,67 @@ mod tests {
             .map(|f| f.check.as_str())
             .collect();
         assert_eq!(open, ["DB-ACC-004", "DB-GOV-001"]);
+    }
+
+    fn settings(project_id: &str) -> AuditSettings {
+        AuditSettings {
+            project_id: project_id.into(),
+            ..Default::default()
+        }
+    }
+
+    fn daily(at: &str, environment: Option<&str>) -> crate::data_checks::CheckSchedule {
+        crate::data_checks::CheckSchedule {
+            enabled: true,
+            daily_at: at.into(),
+            environment: environment.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn old_settings_without_schedule_still_load() {
+        let s: AuditSettings = serde_json::from_str(r#"{"project_id":"p"}"#).unwrap();
+        assert!(s.schedule.is_none());
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("schedule"));
+    }
+
+    #[test]
+    fn audit_due_follows_data_check_rule() {
+        let mut s = settings("p");
+        let at = |h, m| {
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 18)
+                .unwrap()
+                .and_hms_opt(h, m, 0)
+                .unwrap()
+        };
+        assert!(!audit_due(&s, at(9, 0), None));
+        s.schedule = Some(daily("06:00", None));
+        assert!(!audit_due(&s, at(5, 59), None));
+        assert!(audit_due(&s, at(9, 0), None));
+        assert!(!audit_due(&s, at(9, 0), Some(at(6, 1))));
+        s.schedule.as_mut().unwrap().enabled = false;
+        assert!(!audit_due(&s, at(9, 0), None));
+    }
+
+    #[test]
+    fn scheduled_setup_uses_schedule_environment() {
+        let mut s = settings("p");
+        assert_eq!(scheduled_request_setup(&s), AuditSetup::default());
+        s.setup = Some(AuditSetup {
+            environment: Some("Staging".into()),
+            api: false,
+            ..Default::default()
+        });
+        s.schedule = Some(daily("06:00", None));
+        assert_eq!(
+            scheduled_request_setup(&s).environment.as_deref(),
+            Some("Staging")
+        );
+        s.schedule = Some(daily("06:00", Some("QA")));
+        let setup = scheduled_request_setup(&s);
+        assert_eq!(setup.environment.as_deref(), Some("QA"));
+        assert!(!setup.api);
     }
 
     #[test]
