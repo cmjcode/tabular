@@ -2563,6 +2563,10 @@ pub struct DbaMonitorState {
     pub status_message: Option<(String, bool)>, // (message, is_error)
     /// Metrik server untuk tab Dashboard.
     pub dashboard: crate::server_metrics::DashboardState,
+    /// Sesi Tabular sendiri (SQL Server `@@SPID`); KILL ditolak untuknya.
+    pub own_pid: Option<i64>,
+    /// Lock milik sesi yang dipilih di Lock Tree: (pid, hasil).
+    pub lock_details: Option<(i64, Result<Vec<crate::dba_monitor::LockDetail>, String>)>,
 }
 
 impl Default for DbaMonitorState {
@@ -2580,6 +2584,8 @@ impl Default for DbaMonitorState {
             confirm_action: None,
             status_message: None,
             dashboard: Default::default(),
+            own_pid: None,
+            lock_details: None,
         }
     }
 }

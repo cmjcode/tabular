@@ -937,9 +937,11 @@ impl Tabular {
                     state.is_loading = false;
                     state.last_refreshed = Some(std::time::Instant::now());
                     match result {
-                        Ok(procs) => {
-                            state.processes = procs;
-                            state.status_message = None;
+                        Ok(snapshot) => {
+                            state.processes = snapshot.processes;
+                            state.own_pid = snapshot.own_pid;
+                            // Info (bukan error), mis. blocking MySQL tidak terbaca.
+                            state.status_message = snapshot.notice.map(|n| (n, false));
                         }
                         Err(err) => {
                             state.status_message = Some((format!("Error: {}", err), true));
@@ -2372,7 +2374,7 @@ impl Tabular {
                                         .await;
                                 let res = match pool_res {
                                     Ok(pool) => {
-                                        crate::dba_monitor::fetch_dba_processes(&pool, &db_type)
+                                        crate::dba_monitor::fetch_dba_snapshot(&pool, &db_type)
                                             .await
                                     }
                                     Err(e) => Err(e),
@@ -2383,7 +2385,25 @@ impl Tabular {
                         }
                     }
                     crate::dba_monitor::DbaAction::CancelQuery(pid) => {
-                        if let Some(query) = crate::dba_monitor::get_cancel_query(&db_type, pid) {
+                        let own_pid = self
+                            .query_tabs
+                            .get(active_tab)
+                            .and_then(|t| t.dba_monitor_state.as_ref())
+                            .and_then(|st| st.own_pid);
+                        // Sesi sistem / sesi sendiri: tolak tanpa mengirim SQL.
+                        if let Err(reason) =
+                            crate::dba_monitor::kill_allowed(&db_type, pid, own_pid)
+                        {
+                            if let Some(st) = self
+                                .query_tabs
+                                .get_mut(active_tab)
+                                .and_then(|t| t.dba_monitor_state.as_mut())
+                            {
+                                st.status_message = Some((reason.to_string(), true));
+                            }
+                        } else if let Some(query) =
+                            crate::dba_monitor::get_cancel_query(&db_type, pid)
+                        {
                             if let Some(rt) = rt_opt {
                                 let sender = self.dba_result_sender.clone();
                                 let ctx = ui.ctx().clone();
@@ -2405,10 +2425,9 @@ impl Tabular {
                                                 e
                                             ),
                                         }
-                                        let res = crate::dba_monitor::fetch_dba_processes(
-                                            &pool, &db_type,
-                                        )
-                                        .await;
+                                        let res =
+                                            crate::dba_monitor::fetch_dba_snapshot(&pool, &db_type)
+                                                .await;
                                         let _ = sender.send((active_tab_id, res));
                                         ctx.request_repaint();
                                     }
@@ -2417,7 +2436,25 @@ impl Tabular {
                         }
                     }
                     crate::dba_monitor::DbaAction::KillProcess(pid) => {
-                        if let Some(query) = crate::dba_monitor::get_kill_query(&db_type, pid) {
+                        let own_pid = self
+                            .query_tabs
+                            .get(active_tab)
+                            .and_then(|t| t.dba_monitor_state.as_ref())
+                            .and_then(|st| st.own_pid);
+                        // Sesi sistem / sesi sendiri: tolak tanpa mengirim SQL.
+                        if let Err(reason) =
+                            crate::dba_monitor::kill_allowed(&db_type, pid, own_pid)
+                        {
+                            if let Some(st) = self
+                                .query_tabs
+                                .get_mut(active_tab)
+                                .and_then(|t| t.dba_monitor_state.as_mut())
+                            {
+                                st.status_message = Some((reason.to_string(), true));
+                            }
+                        } else if let Some(query) =
+                            crate::dba_monitor::get_kill_query(&db_type, pid)
+                        {
                             if let Some(rt) = rt_opt {
                                 let sender = self.dba_result_sender.clone();
                                 let ctx = ui.ctx().clone();
@@ -2439,10 +2476,9 @@ impl Tabular {
                                                 e
                                             ),
                                         }
-                                        let res = crate::dba_monitor::fetch_dba_processes(
-                                            &pool, &db_type,
-                                        )
-                                        .await;
+                                        let res =
+                                            crate::dba_monitor::fetch_dba_snapshot(&pool, &db_type)
+                                                .await;
                                         let _ = sender.send((active_tab_id, res));
                                         ctx.request_repaint();
                                     }

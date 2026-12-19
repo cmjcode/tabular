@@ -145,7 +145,262 @@ pub async fn fetch_dba_processes(
             );
             Ok(parse_processlist_rows(&header_names, &string_rows, db_type))
         }
+        (DatabaseType::MsSQL, DatabasePool::MsSQL(ms_pool)) => {
+            fetch_mssql_snapshot(ms_pool.clone())
+                .await
+                .map(|s| s.processes)
+        }
         _ => Err("Database engine not supported for live process monitor".to_string()),
+    }
+}
+
+/// Hasil satu refresh Process Monitor.
+#[derive(Debug, Clone, Default)]
+pub struct DbaSnapshot {
+    pub processes: Vec<ProcessInfo>,
+    /// Sesi Tabular sendiri (SQL Server `@@SPID`); tidak boleh di-KILL.
+    pub own_pid: Option<i64>,
+    /// Pesan informasi (mis. info blocking tidak tersedia).
+    pub notice: Option<String>,
+}
+
+/// Process list plus info pendukung: sesi sendiri (SQL Server) dan lock
+/// wait MySQL. Kegagalan membaca lock wait tidak pernah menggagalkan
+/// process list.
+pub async fn fetch_dba_snapshot(
+    pool: &DatabasePool,
+    db_type: &DatabaseType,
+) -> Result<DbaSnapshot, String> {
+    match (db_type, pool) {
+        (DatabaseType::MsSQL, DatabasePool::MsSQL(ms_pool)) => {
+            fetch_mssql_snapshot(ms_pool.clone()).await
+        }
+        (DatabaseType::MySQL, DatabasePool::MySQL(_)) => {
+            let mut processes = fetch_dba_processes(pool, db_type).await?;
+            let first = query_string_rows(pool, MYSQL8_LOCK_WAITS_SQL)
+                .await
+                .map(|(h, r)| parse_lock_wait_rows(&h, &r));
+            let second = if first.is_ok() {
+                Err(String::new())
+            } else {
+                query_string_rows(pool, MYSQL57_LOCK_WAITS_SQL)
+                    .await
+                    .map(|(h, r)| parse_lock_wait_rows(&h, &r))
+            };
+            let (waits, notice) = merge_lock_wait_attempts([first, second]);
+            apply_lock_waits(&mut processes, &waits);
+            Ok(DbaSnapshot {
+                processes,
+                own_pid: None,
+                notice,
+            })
+        }
+        _ => Ok(DbaSnapshot {
+            processes: fetch_dba_processes(pool, db_type).await?,
+            own_pid: None,
+            notice: None,
+        }),
+    }
+}
+
+/// Sesi SQL Server plus `@@SPID` (batch yang sama, result set kedua).
+async fn fetch_mssql_snapshot(
+    ms_pool: std::sync::Arc<mssql_driver_pool::Pool>,
+) -> Result<DbaSnapshot, String> {
+    let db_type = DatabaseType::MsSQL;
+    let batch = format!(
+        "{}\nSELECT @@SPID AS own_session;",
+        get_processlist_query(&db_type)
+    );
+    let fut = crate::driver_mssql::execute_query_multi(ms_pool, &batch);
+    let sets = tokio::time::timeout(std::time::Duration::from_secs(5), fut)
+        .await
+        .map_err(|_| "Fetching SQL Server sessions timed out after 5s".to_string())??;
+    let mut sets = sets.into_iter().filter(|(h, _)| !h.is_empty());
+    let (headers, rows) = sets.next().unwrap_or_default();
+    let own_pid = sets
+        .next()
+        .and_then(|(_, rows)| rows.first().and_then(|r| r.first()).cloned())
+        .and_then(|v| v.trim().parse::<i64>().ok());
+    Ok(DbaSnapshot {
+        processes: parse_processlist_rows(&headers, &rows, &db_type),
+        own_pid,
+        notice: None,
+    })
+}
+
+/// Jalankan query baca dan kembalikan header + baris sebagai teks
+/// (PostgreSQL, MySQL, SQL Server). Batas waktu 5 detik.
+pub(crate) async fn query_string_rows(
+    pool: &DatabasePool,
+    sql: &str,
+) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
+    let timeout = std::time::Duration::from_secs(5);
+    let timed_out = || format!("Query timed out after {}s", timeout.as_secs());
+    fn cells<R: Row>(
+        rows: &[R],
+        cell: impl Fn(&R, usize) -> String,
+    ) -> (Vec<String>, Vec<Vec<String>>) {
+        let headers = rows
+            .first()
+            .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
+            .unwrap_or_default();
+        let data = rows
+            .iter()
+            .map(|r| (0..r.columns().len()).map(|i| cell(r, i)).collect())
+            .collect();
+        (headers, data)
+    }
+    match pool {
+        DatabasePool::PostgreSQL(pg) => {
+            let rows = tokio::time::timeout(
+                timeout,
+                sqlx::query(sqlx::AssertSqlSafe(sql.to_string())).fetch_all(&**pg),
+            )
+            .await
+            .map_err(|_| timed_out())?
+            .map_err(|e| e.to_string())?;
+            Ok(cells(&rows, |r, i| {
+                r.try_get::<String, _>(i)
+                    .or_else(|_| r.try_get::<i64, _>(i).map(|v| v.to_string()))
+                    .or_else(|_| r.try_get::<i32, _>(i).map(|v| v.to_string()))
+                    .or_else(|_| r.try_get::<bool, _>(i).map(|v| v.to_string()))
+                    .unwrap_or_default()
+            }))
+        }
+        DatabasePool::MySQL(my) => {
+            let rows = tokio::time::timeout(
+                timeout,
+                sqlx::query(sqlx::AssertSqlSafe(sql.to_string())).fetch_all(&**my),
+            )
+            .await
+            .map_err(|_| timed_out())?
+            .map_err(|e| e.to_string())?;
+            Ok(cells(&rows, |r, i| {
+                r.try_get::<String, _>(i)
+                    .or_else(|_| r.try_get::<i64, _>(i).map(|v| v.to_string()))
+                    .or_else(|_| r.try_get::<u64, _>(i).map(|v| v.to_string()))
+                    .or_else(|_| r.try_get::<i32, _>(i).map(|v| v.to_string()))
+                    .unwrap_or_default()
+            }))
+        }
+        DatabasePool::MsSQL(ms) => {
+            let sets = tokio::time::timeout(
+                timeout,
+                crate::driver_mssql::execute_query_multi(ms.clone(), sql),
+            )
+            .await
+            .map_err(|_| timed_out())??;
+            Ok(sets
+                .into_iter()
+                .rev()
+                .find(|(h, _)| !h.is_empty())
+                .unwrap_or_default())
+        }
+        _ => Err("Not supported for this database".to_string()),
+    }
+}
+
+/// KILL yang diizinkan: sesi sistem SQL Server (`session_id <= 50`) dan sesi
+/// Tabular sendiri ditolak sebelum SQL apa pun dikirim.
+pub fn kill_allowed(
+    db_type: &DatabaseType,
+    pid: i64,
+    own_pid: Option<i64>,
+) -> Result<(), &'static str> {
+    if own_pid == Some(pid) {
+        return Err("This is Tabular's own session");
+    }
+    if *db_type == DatabaseType::MsSQL && pid <= 50 {
+        return Err("System sessions cannot be killed");
+    }
+    Ok(())
+}
+
+/// Lock wait MySQL 8: `performance_schema.data_lock_waits` (InnoDB) plus
+/// metadata lock yang menunggu (`metadata_locks`, kasus DDL tertahan).
+pub(crate) const MYSQL8_LOCK_WAITS_SQL: &str = "\
+SELECT t_req.PROCESSLIST_ID AS waiting_pid, t_blk.PROCESSLIST_ID AS blocking_pid, \
+COALESCE(CONCAT_WS(' ', l.LOCK_TYPE, l.LOCK_MODE, 'on', CONCAT_WS('.', l.OBJECT_SCHEMA, l.OBJECT_NAME)), '') AS detail \
+FROM performance_schema.data_lock_waits w \
+JOIN performance_schema.threads t_req ON t_req.THREAD_ID = w.REQUESTING_THREAD_ID \
+JOIN performance_schema.threads t_blk ON t_blk.THREAD_ID = w.BLOCKING_THREAD_ID \
+LEFT JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID AND l.ENGINE = w.ENGINE \
+WHERE t_req.PROCESSLIST_ID IS NOT NULL AND t_blk.PROCESSLIST_ID IS NOT NULL \
+UNION ALL \
+SELECT t_req.PROCESSLIST_ID, t_blk.PROCESSLIST_ID, \
+COALESCE(CONCAT_WS(' ', 'METADATA', p.LOCK_TYPE, 'on', CONCAT_WS('.', p.OBJECT_SCHEMA, p.OBJECT_NAME)), '') \
+FROM performance_schema.metadata_locks p \
+JOIN performance_schema.metadata_locks g ON g.OBJECT_TYPE = p.OBJECT_TYPE \
+AND g.OBJECT_SCHEMA <=> p.OBJECT_SCHEMA AND g.OBJECT_NAME <=> p.OBJECT_NAME \
+AND g.LOCK_STATUS = 'GRANTED' AND g.OWNER_THREAD_ID <> p.OWNER_THREAD_ID \
+JOIN performance_schema.threads t_req ON t_req.THREAD_ID = p.OWNER_THREAD_ID \
+JOIN performance_schema.threads t_blk ON t_blk.THREAD_ID = g.OWNER_THREAD_ID \
+WHERE p.LOCK_STATUS = 'PENDING' AND t_req.PROCESSLIST_ID IS NOT NULL AND t_blk.PROCESSLIST_ID IS NOT NULL";
+
+/// Lock wait MySQL 5.7: `information_schema.INNODB_LOCK_WAITS`.
+pub(crate) const MYSQL57_LOCK_WAITS_SQL: &str = "\
+SELECT r.trx_mysql_thread_id AS waiting_pid, b.trx_mysql_thread_id AS blocking_pid, \
+COALESCE(CONCAT_WS(' ', l.lock_type, l.lock_mode, 'on', l.lock_table), '') AS detail \
+FROM information_schema.INNODB_LOCK_WAITS w \
+JOIN information_schema.INNODB_TRX r ON r.trx_id = w.requesting_trx_id \
+JOIN information_schema.INNODB_TRX b ON b.trx_id = w.blocking_trx_id \
+LEFT JOIN information_schema.INNODB_LOCKS l ON l.lock_id = w.requested_lock_id";
+
+/// Banner saat info blocking MySQL tidak bisa dibaca.
+pub const MYSQL_BLOCKING_UNAVAILABLE: &str =
+    "Blocking info unavailable: needs PROCESS privilege / performance_schema";
+
+/// Satu lock wait: (pid menunggu, pid pemblokir, detail).
+pub type LockWait = (i64, i64, String);
+
+fn parse_lock_wait_rows(headers: &[String], rows: &[Vec<String>]) -> Vec<LockWait> {
+    let idx = |name: &str| headers.iter().position(|h| h.eq_ignore_ascii_case(name));
+    let (Some(w), Some(b)) = (idx("waiting_pid"), idx("blocking_pid")) else {
+        return Vec::new();
+    };
+    let d = idx("detail");
+    rows.iter()
+        .filter_map(|r| {
+            let waiting = r.get(w)?.trim().parse::<i64>().ok()?;
+            let blocking = r.get(b)?.trim().parse::<i64>().ok()?;
+            let detail = d.and_then(|i| r.get(i)).cloned().unwrap_or_default();
+            (waiting != blocking).then_some((waiting, blocking, detail))
+        })
+        .collect()
+}
+
+/// Pilih hasil lock wait: MySQL 8 lebih dulu, lalu 5.7; keduanya gagal =
+/// daftar kosong plus banner (process list tetap tampil).
+pub fn merge_lock_wait_attempts(
+    results: [Result<Vec<LockWait>, String>; 2],
+) -> (Vec<LockWait>, Option<String>) {
+    for result in results {
+        if let Ok(waits) = result {
+            return (waits, None);
+        }
+    }
+    (Vec::new(), Some(MYSQL_BLOCKING_UNAVAILABLE.to_string()))
+}
+
+/// Gabungkan lock wait ke process list: `blocked_by` = pemblokir pertama,
+/// `wait_event` = detail lock; lalu tandai ulang `is_blocking`.
+pub fn apply_lock_waits(processes: &mut [ProcessInfo], waits: &[LockWait]) {
+    for (waiting, blocking, detail) in waits {
+        if let Some(p) = processes.iter_mut().find(|p| p.pid == *waiting) {
+            if p.blocked_by.is_none() {
+                p.blocked_by = Some(*blocking);
+                if !detail.trim().is_empty() {
+                    p.wait_event = Some(detail.clone());
+                }
+            }
+        }
+    }
+    let blockers: HashSet<i64> = processes.iter().filter_map(|p| p.blocked_by).collect();
+    for p in processes.iter_mut() {
+        if blockers.contains(&p.pid) {
+            p.is_blocking = true;
+        }
     }
 }
 
@@ -172,6 +427,10 @@ pub async fn execute_dba_command(pool: &DatabasePool, query: &str) -> Result<(),
                 .execute(&**sq_pool)
                 .await
                 .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        DatabasePool::MsSQL(ms_pool) => {
+            crate::driver_mssql::execute_query_multi(ms_pool.clone(), &query_owned).await?;
             Ok(())
         }
         _ => Err("Unsupported database pool for DBA command".to_string()),
@@ -241,7 +500,7 @@ ORDER BY TIME DESC;"#
         }
         DatabaseType::MsSQL => {
             r#"SELECT 
-    r.session_id, 
+    s.session_id, 
     COALESCE(s.login_name, '') AS login_name, 
     COALESCE(DB_NAME(r.database_id), '') AS db_name, 
     COALESCE(s.host_name, '') AS host_name, 
@@ -1777,6 +2036,134 @@ fn render_confirm_modal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn mssql_headers() -> Vec<String> {
+        s(&[
+            "session_id",
+            "login_name",
+            "db_name",
+            "host_name",
+            "status",
+            "duration_secs",
+            "wait_event",
+            "query_text",
+            "blocking_session_id",
+        ])
+    }
+
+    #[test]
+    fn mssql_processlist_rows_parse_with_blockers() {
+        let rows = vec![
+            s(&[
+                "58", "app", "shop", "web1", "sleeping", "12.5", "", "UPDATE t", "0",
+            ]),
+            s(&[
+                "61",
+                "app",
+                "shop",
+                "web2",
+                "suspended",
+                "3.0",
+                "LCK_M_X",
+                "SELECT",
+                "58",
+            ]),
+        ];
+        let procs = parse_processlist_rows(&mssql_headers(), &rows, &DatabaseType::MsSQL);
+        assert_eq!(procs.len(), 2);
+        let (trees, orphans) = build_lock_tree(&procs);
+        assert!(orphans.is_empty());
+        assert_eq!(trees.len(), 1);
+        assert_eq!(trees[0].info.pid, 58);
+        assert_eq!(trees[0].children[0].info.pid, 61);
+    }
+
+    #[test]
+    fn mssql_self_block_is_ignored() {
+        let rows = vec![s(&[
+            "70", "app", "shop", "web", "running", "1", "CXPACKET", "SELECT", "70",
+        ])];
+        let procs = parse_processlist_rows(&mssql_headers(), &rows, &DatabaseType::MsSQL);
+        assert_eq!(procs[0].blocked_by, None);
+        assert!(!procs[0].is_blocking);
+        let (trees, orphans) = build_lock_tree(&procs);
+        assert!(trees.is_empty() && orphans.is_empty());
+    }
+
+    #[test]
+    fn mssql_kill_refuses_system_and_own_session() {
+        let ms = DatabaseType::MsSQL;
+        assert_eq!(
+            kill_allowed(&ms, 12, Some(77)),
+            Err("System sessions cannot be killed")
+        );
+        assert_eq!(
+            kill_allowed(&ms, 77, Some(77)),
+            Err("This is Tabular's own session")
+        );
+        assert_eq!(kill_allowed(&ms, 61, Some(77)), Ok(()));
+        // Engine lain tidak punya batas sesi sistem.
+        assert_eq!(kill_allowed(&DatabaseType::PostgreSQL, 12, None), Ok(()));
+    }
+
+    fn mysql_proc(pid: i64) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            user: "app".into(),
+            db: "shop".into(),
+            host: "h".into(),
+            state: "".into(),
+            duration_secs: 0.0,
+            wait_event: None,
+            query: String::new(),
+            is_blocking: false,
+            blocked_by: None,
+        }
+    }
+
+    #[test]
+    fn apply_lock_waits_sets_blocked_by_and_detail() {
+        let mut procs = vec![mysql_proc(10), mysql_proc(11), mysql_proc(12)];
+        let waits = vec![
+            (11, 10, "RECORD X on shop.orders".to_string()),
+            (11, 12, "RECORD X on shop.orders".to_string()),
+            (12, 10, String::new()),
+        ];
+        apply_lock_waits(&mut procs, &waits);
+        assert_eq!(procs[1].blocked_by, Some(10));
+        assert_eq!(
+            procs[1].wait_event.as_deref(),
+            Some("RECORD X on shop.orders")
+        );
+        assert_eq!(procs[2].blocked_by, Some(10));
+        assert_eq!(procs[2].wait_event, None);
+        assert!(procs[0].is_blocking);
+        assert!(!procs[1].is_blocking);
+        let rows = vec![s(&["5", "5", "self"]), s(&["6", "5", "x"])];
+        let parsed = parse_lock_wait_rows(&s(&["waiting_pid", "blocking_pid", "detail"]), &rows);
+        assert_eq!(parsed, vec![(6, 5, "x".to_string())]);
+    }
+
+    #[test]
+    fn mysql_lock_waits_falls_back_and_never_fails_processlist() {
+        let w = vec![(2, 1, "d".to_string())];
+        assert_eq!(
+            merge_lock_wait_attempts([Ok(w.clone()), Err(String::new())]),
+            (w.clone(), None)
+        );
+        assert_eq!(
+            merge_lock_wait_attempts([Err("no table".into()), Ok(w.clone())]),
+            (w, None)
+        );
+        let (waits, banner) =
+            merge_lock_wait_attempts([Err("denied".into()), Err("denied".into())]);
+        assert!(waits.is_empty());
+        assert_eq!(banner.as_deref(), Some(MYSQL_BLOCKING_UNAVAILABLE));
+    }
 
     #[test]
     fn test_get_queries_postgres() {

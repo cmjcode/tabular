@@ -224,7 +224,7 @@ impl super::Tabular {
         let (query_result_sender, query_result_receiver) =
             mpsc::channel::<connection::QueryResultMessage>();
         let (dba_result_sender, dba_result_receiver) =
-            mpsc::channel::<(usize, Result<Vec<models::structs::ProcessInfo>, String>)>();
+            mpsc::channel::<(usize, Result<crate::dba_monitor::DbaSnapshot, String>)>();
         let (user_manager_result_sender, user_manager_result_receiver) =
             mpsc::channel::<(usize, crate::user_manager::UserManagerResult)>();
         let (server_metrics_sender, server_metrics_receiver) =

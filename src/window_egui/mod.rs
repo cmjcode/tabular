@@ -322,8 +322,8 @@ pub struct Tabular {
     pub egui_ctx: Option<egui::Context>,
     pub query_result_sender: Sender<connection::QueryResultMessage>,
     pub query_result_receiver: Receiver<connection::QueryResultMessage>,
-    pub dba_result_sender: Sender<(usize, Result<Vec<models::structs::ProcessInfo>, String>)>,
-    pub dba_result_receiver: Receiver<(usize, Result<Vec<models::structs::ProcessInfo>, String>)>,
+    pub dba_result_sender: Sender<(usize, Result<crate::dba_monitor::DbaSnapshot, String>)>,
+    pub dba_result_receiver: Receiver<(usize, Result<crate::dba_monitor::DbaSnapshot, String>)>,
     pub user_manager_result_sender: Sender<(usize, crate::user_manager::UserManagerResult)>,
     pub user_manager_result_receiver: Receiver<(usize, crate::user_manager::UserManagerResult)>,
     /// Hasil metrik server untuk dashboard DBA monitor (kunci: indeks tab).
