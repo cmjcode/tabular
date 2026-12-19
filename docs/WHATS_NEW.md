@@ -303,6 +303,13 @@
   endpoints and business processes, with a picture of the diagram in HTML and
   PDF. It opens in Tabular when it is saved.
 
+### Design tables in the diagram
+
+- Sketch new tables and change existing ones on the diagram canvas (**New
+  Table…**, **Edit Design…**). **Diagram > Generate DDL from Design…** opens
+  the SQL to apply the designs and a rollback script in SQL tabs; nothing runs
+  until you run it.
+
 ### A workspace that remembers where you were
 
 - Tabular reopens every kind of tab on startup: queries, HTTP requests, Redis

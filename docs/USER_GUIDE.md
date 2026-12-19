@@ -76,6 +76,20 @@ user or password. The PDF uses the standard PDF fonts, which cover Latin text
 only: other characters print as `?` and the summary says so; use HTML or
 Markdown for such schemas. The file opens in Tabular when it is saved.
 
+**Designing tables.** Right-click the canvas and choose **New Table…**, or use
+the toolbar **Design** menu, to sketch a table: name, columns (type, nullable,
+primary key) and foreign keys to other tables. **Edit Design…** on a table's
+context menu changes an existing table the same way. A design is kept beside
+the live columns, so reloading the schema never overwrites it; the table header
+shows **New** or **Design** with the number of added, changed and removed
+columns. **Generate DDL…** (Design menu or Diagram > Generate DDL from
+Design…) opens two SQL tabs on the diagram's connection: the script that
+applies the designs and a rollback script. Nothing is run until you run the
+script yourself, and the header lists any column the script drops. Once the
+database matches a design, the design is cleared on the next schema reload.
+**Discard Design…** drops one design, **Discard All Designs** drops them all
+(both can be undone). Tables from linked databases cannot be designed.
+
 ## Running SQL queries
 
 **Stop and Cancel.** The first 500 rows of a long result show while the rest is
