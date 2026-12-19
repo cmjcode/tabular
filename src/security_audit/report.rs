@@ -868,6 +868,24 @@ pub fn to_json(doc: &ReportDoc) -> String {
 }
 
 /// Isi berkas menurut ekstensi path: .pdf, .md, .json, selain itu HTML.
+/// Satu pintu untuk semua format: `.sarif` → SARIF, selain itu
+/// `render_for_path(build(..))`.
+pub fn render_report_file(
+    path: &str,
+    run: &AuditRun,
+    settings: &AuditSettings,
+    previous: Option<&AuditRun>,
+) -> Vec<u8> {
+    let is_sarif = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("sarif"));
+    if is_sarif {
+        return super::sarif::to_sarif(run, settings).into_bytes();
+    }
+    render_for_path(path, &build(run, settings, previous))
+}
+
 pub fn render_for_path(path: &str, doc: &ReportDoc) -> Vec<u8> {
     let ext = std::path::Path::new(path)
         .extension()

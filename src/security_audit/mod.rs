@@ -17,6 +17,7 @@ pub mod osv;
 pub mod pdf;
 pub mod report;
 pub mod run;
+pub mod sarif;
 pub mod store;
 pub mod tls;
 

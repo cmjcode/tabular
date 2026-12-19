@@ -20,7 +20,7 @@ OPTIONS:
   --fail-on <severity>         exit 1 when an open finding is at or above this
                                severity: info, low, medium, high, critical (default: high)
   --report <file>              write a report; format from the extension
-                               (.pdf, .md, .json, otherwise HTML); repeatable
+                               (.pdf, .md, .json, .sarif, otherwise HTML); repeatable
   --osv                        check dependencies against OSV.dev (sends only package
                                names, versions and ecosystems; answers are cached 7 days)
   --osv-db <path>              check dependencies against a local OSV database: a folder
@@ -224,8 +224,8 @@ pub fn run(rest: &[String]) -> Result<(), String> {
     }
     println!("AI review is available in the app (Project > Security Audit)");
     for path in &args.reports {
-        std::fs::write(path, report::render_for_path(path, &doc))
-            .map_err(|e| format!("cannot write report {path}: {e}"))?;
+        let bytes = report::render_report_file(path, &run, &settings, previous.as_ref());
+        std::fs::write(path, bytes).map_err(|e| format!("cannot write report {path}: {e}"))?;
         println!("Report written to {path}");
     }
     exit_result(&run, &settings, args.fail_on)

@@ -1649,6 +1649,7 @@ fn export(t: &mut Tabular, st: &mut State, project: &crate::project::Project) {
         .add_filter("Markdown", &["md"])
         .add_filter("HTML", &["html"])
         .add_filter("JSON", &["json"])
+        .add_filter("SARIF", &["sarif"])
         .save_file()
     else {
         return;
@@ -1657,8 +1658,8 @@ fn export(t: &mut Tabular, st: &mut State, project: &crate::project::Project) {
     let settings = st.data.settings.clone();
     let previous = st.data.previous.clone();
     st.export_job = Some(spawn(move || {
-        let doc = report::build(&run, &settings, previous.as_ref());
-        let bytes = report::render_for_path(&path.to_string_lossy(), &doc);
+        let bytes =
+            report::render_report_file(&path.to_string_lossy(), &run, &settings, previous.as_ref());
         std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
         Ok(path)
     }));
