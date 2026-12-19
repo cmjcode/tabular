@@ -607,15 +607,23 @@ tabular test export "Orders" --out tests/api/orders.suite.json
 The export:
 
 - applies the collection's auth to steps set to *Inherit from Parent*;
-- replaces every literal secret (bearer tokens, Basic passwords, API keys,
-  Digest/OAuth/AWS secrets, literal `Authorization`, `Cookie` and other secret
-  headers) with a `{{variable}}`: `auth_token`, `basic_password`, `api_key`,
-  `header_authorization`, … with `_2`, `_3` when two steps use different
-  values. Suite variables with secret-looking names are emptied;
-- writes the rows of a data set file into the suite (inline rows are kept as
-  they are, so do not keep real credentials in them);
-- copies the OpenAPI contract next to the output file and points the suite at
-  it by file name;
+- replaces every literal secret with a `{{variable}}`: bearer tokens, Basic
+  passwords, API keys, Digest/OAuth/AWS/JWT fields (`auth_token`,
+  `basic_password`, `api_key`, `aws_access_key`, `jwt_payload`, …), secret
+  headers, query parameters, form rows and top-level JSON body keys
+  (`header_authorization`, `param_access_token`, `form_password`,
+  `query_api_key`, `body_secret`), and `user:password@` in URLs
+  (`url_userinfo`). Two steps with different values get `_2`, `_3`;
+- empties suite variables whose names look secret (`token`, `secret`,
+  `pass`, `pwd`, `auth`, `jwt`, `bearer`, `key`, `credential`, `signature`, …)
+  and prints the names of the other variables it kept as written, so you can
+  check them;
+- drops request scripts (the suite runner ignores them);
+- copies the data set file and the OpenAPI contract next to the output file
+  and points the suite at them by file name (so you can keep the data file
+  out of git). It never overwrites a different file that is already there;
+  inline data rows stay in the suite, and the export says how many and warns
+  about secret-looking columns;
 - drops the project link, the Quick test setup and the validation state.
 
 It prints the variables (and upload files) CI has to provide. Run the file
@@ -633,6 +641,14 @@ tabular test run --file tests/api/orders.suite.json --env-file .env.ci --junit j
 | `--with-saved-connections` | Let database steps use this machine's saved Tabular connections. |
 | `--group`, `--report`, `--junit` | As for a saved suite. |
 
+Variables are taken in this order, first wins: `--var`, then the env files
+(a later file wins), then the values in the suite file. Env files are read
+strictly: one `NAME=value` per line, `#` comments, an optional `export`
+prefix, single or double quotes, Windows line endings. Nothing is expanded:
+`$HOME` stays the text `$HOME`. An invalid line stops the run with
+"line N of <file> is not valid NAME=value"; the line's content is never
+printed.
+
 A portable run reads only the suite file, the env files, the data set and the
 contract named in the suite (relative paths are resolved from the suite file's
 folder). It does not read or create the Tabular data directory, uses the
@@ -640,7 +656,13 @@ default HTTP client settings (no proxy or client certificate from Tabular's
 settings; the standard `HTTPS_PROXY` variable still works), saves no run
 history and never prints variable values, only how many were read. Steps that
 still inherit collection auth, and database steps without
-`--with-saved-connections`, stop the run before anything is sent. `--env`,
+`--with-saved-connections`, stop the run before anything is sent. With
+`--with-saved-connections` the suite file chooses the connection and the
+`SELECT`, and the steps run as the terminal client `tabular-cli`, so its
+Agent Access settings (Blocked, allowlist, access level) apply as for
+`tabular query`. When the run stops before the first step, `--junit` and
+`--report` are still written; the JUnit file has one `preflight` test case
+with the error. `--env`,
 `--allow-production` and `--no-db-check` are refused with `--file`: a suite
 file has no project and no environment kind, so point it at a non-Production
 server yourself.
@@ -669,24 +691,33 @@ Project > OpenAPI Contract…). In the suite file:
   `$ref`s (`#/components/...`, `#/definitions/...`) are followed; references
   to other files are not.
 - Each response is matched to an operation by method and path. Path templates
-  (`/orders/{id}`), server base paths (`servers[].url`, `basePath`) and
-  literal segments that win over templates are understood.
+  (`/orders/{id}`), server base paths (`servers[].url` with its variables,
+  `basePath`) and literal segments that win over templates are understood;
+  equal matches go to the operation declared first. When the document has no
+  server path, an unknown gateway prefix (`/gw/orders/1` for `/orders/{id}`)
+  is skipped and named in the result, but only for templates with at least
+  one fixed segment: `/` and `/{tenant}` never match everything.
 - Three results are added to the step: `contract:operation` (the operation is
   in the document), `contract:status` (the status is documented: exact, then
   `2XX`, then `default`) and `contract:body` (the body matches the documented
   schema for its media type; JSON schemas use the dialect of the document).
-  Failures name the JSON path and the problem, never the values.
+  Failures name the JSON path and the problem, never the values. Required
+  properties marked `writeOnly` are not expected in responses. A response
+  `$ref` that cannot be followed fails `contract:status`.
 - With `enforce` on, a failed contract result fails the step. With it off the
   results are reported as warnings and the step outcome is unchanged.
 - The YAML reader is small: block maps and lists, simple flow `[a, b]` and
   `{k: v}`, block scalars, anchors and aliases. It reads every scalar as text
   and types only the values of known schema keywords (`minimum`, `maxLength`,
-  `nullable`, `enum`, …). A document that uses tags, complex keys or
+  `nullable`, `enum`, …); `enum`, `const` and `default` under `type: string`
+  stay strings. The collection importer reads documents the same way. A document that uses tags, complex keys or
   multi-line plain scalars may need to be converted to JSON first.
 
 After a run, Results show **Contract coverage**: how many documented
 operations exist, which were exercised, which were not, and calls that went to
-operations that are not in the contract (shown as warnings). The same section
+operations that are not in the contract (shown as warnings). A failed
+contract check is listed under "What to fix" as an API problem: fix the API
+or update the OpenAPI document. The same section
 is in the HTML, Markdown and JSON reports from the app, `tabular test run` and
 the MCP `run_test_suite` tool.
 
