@@ -815,9 +815,9 @@ fn change_section(
                         ui.close();
                     }
                     if source != DiffSource::Conflict && ui.button("Stash this file…").clicked() {
-                        actions.push(RowAction::Stash(
-                            super::git_extras_ui::StashPreset::Files(vec![f.path.clone()]),
-                        ));
+                        actions.push(RowAction::Stash(super::git_extras_ui::StashPreset::Files(
+                            vec![f.path.clone()],
+                        )));
                         ui.close();
                     }
                     if ui.button("Copy path").clicked() {
@@ -835,9 +835,7 @@ fn change_section(
                 ui.close();
             }
             if ui.button("Stash staged changes…").clicked() {
-                actions.push(RowAction::Stash(
-                    super::git_extras_ui::StashPreset::Staged,
-                ));
+                actions.push(RowAction::Stash(super::git_extras_ui::StashPreset::Staged));
                 ui.close();
             }
         }

@@ -223,9 +223,10 @@ pub fn apply(t: &mut Tabular, key: &str, update: ExtrasUpdate) {
         ExtrasUpdate::OpenCommit(res) => match res {
             Ok(Some(c)) => git_jobs::open_commit(t, key, &c),
             Ok(None) => t.toasts.error("That commit no longer exists"),
-            Err(e) => t
-                .toasts
-                .error(format!("Could not open the commit: {}", git_jobs::describe(&e))),
+            Err(e) => t.toasts.error(format!(
+                "Could not open the commit: {}",
+                git_jobs::describe(&e)
+            )),
         },
     }
 }
@@ -327,7 +328,9 @@ pub fn run_stash_dialog(t: &mut Tabular, key: &str, d: StashDialog) {
                 return;
             }
             let u = d.include_untracked;
-            op(t, key, "Stash", move |r| stash::push_paths(r, &msg, &paths, u));
+            op(t, key, "Stash", move |r| {
+                stash::push_paths(r, &msg, &paths, u)
+            });
         }
     }
 }
@@ -381,7 +384,11 @@ pub fn render_stashes(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
                 ui.label(egui::RichText::new(i::ICON_INVENTORY_2.codepoint).color(muted(ui)));
                 let text = format!("{}  ·  {}", s.message, git_view::relative_time(s.time));
                 let r = ui
-                    .add(egui::Label::new(text).truncate().sense(egui::Sense::click()))
+                    .add(
+                        egui::Label::new(text)
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                    )
                     .on_hover_text(format!("{}\n{}", s.selector, s.message));
                 if r.clicked() {
                     act = Some(StashAct::Open(s.clone()));
@@ -487,7 +494,9 @@ pub fn history_mode_bar(t: &mut Tabular, ui: &mut egui::Ui, key: &str) -> bool {
             HistoryMode::Reflog,
             format!("{} Reflog", i::ICON_HISTORY.codepoint),
         )
-        .on_hover_text("Where HEAD has been: recover commits after a reset, rebase or deleted branch");
+        .on_hover_text(
+            "Where HEAD has been: recover commits after a reset, rebase or deleted branch",
+        );
     });
     extras(t, key).history_mode = mode;
     if mode == HistoryMode::Commits {
@@ -674,7 +683,9 @@ pub fn add_worktree_dialog(t: &mut Tabular, key: &str) {
         return;
     };
     extras(t, key).worktree_dialog = Some(WorktreeDialog {
-        path: default_worktree_path(&repo, "").to_string_lossy().into_owned(),
+        path: default_worktree_path(&repo, "")
+            .to_string_lossy()
+            .into_owned(),
         mode: WorktreeMode::NewBranch,
         branch: String::new(),
         start: "HEAD".to_string(),
@@ -810,7 +821,9 @@ pub fn render_branch_extras(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
                         });
                     }
                     if worktrees.iter().any(|x| x.prunable.is_some())
-                        && ui.add_enabled(!busy, egui::Button::new("Prune stale worktrees")).clicked()
+                        && ui
+                            .add_enabled(!busy, egui::Button::new("Prune stale worktrees"))
+                            .clicked()
                     {
                         act = Some(BranchesAct::Prune);
                         ui.close();
@@ -997,34 +1010,44 @@ fn render_stash_dialog(t: &mut Tabular, ctx: &egui::Context, key: &str) {
     };
     let any = d.paths.iter().any(|(_, on)| *on);
     let can_ok = d.mode != StashMode::Files || any;
-    let (ok, cancel) = modal(ctx, "git_stash_dialog", "Stash changes", "Stash", can_ok, |ui| {
-        ui.label("Message (optional)");
-        style::render_text_field(
-            ui,
-            egui::TextEdit::singleline(&mut d.message).hint_text("WIP"),
-            f32::INFINITY,
-            None,
-        );
-        ui.add_space(style::tokens::SPACE_SM);
-        ui.radio_value(&mut d.mode, StashMode::All, "All changes");
-        ui.radio_value(&mut d.mode, StashMode::Staged, "Only staged changes");
-        ui.radio_value(&mut d.mode, StashMode::Files, "Selected files");
-        if d.mode == StashMode::Staged {
-            hint(ui, "Needs git 2.35 or newer. Unstaged changes stay in the working tree.");
-        }
-        if d.mode == StashMode::Files {
-            egui::ScrollArea::vertical()
-                .max_height(220.0)
-                .show(ui, |ui| {
-                    for (p, on) in d.paths.iter_mut() {
-                        ui.checkbox(on, p.as_str());
-                    }
-                });
-        }
-        if d.mode != StashMode::Staged {
-            ui.checkbox(&mut d.include_untracked, "Include untracked files");
-        }
-    });
+    let (ok, cancel) = modal(
+        ctx,
+        "git_stash_dialog",
+        "Stash changes",
+        "Stash",
+        can_ok,
+        |ui| {
+            ui.label("Message (optional)");
+            style::render_text_field(
+                ui,
+                egui::TextEdit::singleline(&mut d.message).hint_text("WIP"),
+                f32::INFINITY,
+                None,
+            );
+            ui.add_space(style::tokens::SPACE_SM);
+            ui.radio_value(&mut d.mode, StashMode::All, "All changes");
+            ui.radio_value(&mut d.mode, StashMode::Staged, "Only staged changes");
+            ui.radio_value(&mut d.mode, StashMode::Files, "Selected files");
+            if d.mode == StashMode::Staged {
+                hint(
+                    ui,
+                    "Needs git 2.35 or newer. Unstaged changes stay in the working tree.",
+                );
+            }
+            if d.mode == StashMode::Files {
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        for (p, on) in d.paths.iter_mut() {
+                            ui.checkbox(on, p.as_str());
+                        }
+                    });
+            }
+            if d.mode != StashMode::Staged {
+                ui.checkbox(&mut d.include_untracked, "Include untracked files");
+            }
+        },
+    );
     if ok {
         extras(t, key).stash_dialog = None;
         run_stash_dialog(t, key, d);
@@ -1045,19 +1068,29 @@ fn render_branch_dialog(t: &mut Tabular, ctx: &egui::Context, key: &str) {
     };
     // Validasi ringan di render; `check-ref-format` dijalankan sekali saat OK.
     let can_ok = !name.trim().is_empty() && !name.starts_with('-');
-    let (ok, cancel) = modal(ctx, "git_extras_branch_dialog", title, "Create Branch", can_ok, |ui| {
-        ui.label("Branch name");
-        let r = style::render_text_field(
-            ui,
-            egui::TextEdit::singleline(&mut name).hint_text("recovered-work"),
-            f32::INFINITY,
-            Some(i::ICON_SOURCE_BRANCH_PLUS.codepoint),
-        );
-        r.request_focus();
-        if let BranchFrom::Stash(_) = &from {
-            hint(ui, "The stash is applied on the new branch and then dropped.");
-        }
-    });
+    let (ok, cancel) = modal(
+        ctx,
+        "git_extras_branch_dialog",
+        title,
+        "Create Branch",
+        can_ok,
+        |ui| {
+            ui.label("Branch name");
+            let r = style::render_text_field(
+                ui,
+                egui::TextEdit::singleline(&mut name).hint_text("recovered-work"),
+                f32::INFINITY,
+                Some(i::ICON_SOURCE_BRANCH_PLUS.codepoint),
+            );
+            r.request_focus();
+            if let BranchFrom::Stash(_) = &from {
+                hint(
+                    ui,
+                    "The stash is applied on the new branch and then dropped.",
+                );
+            }
+        },
+    );
     if cancel {
         extras(t, key).branch_dialog = None;
         return;
@@ -1071,13 +1104,17 @@ fn render_branch_dialog(t: &mut Tabular, ctx: &egui::Context, key: &str) {
     match from {
         BranchFrom::Commit(hash) => op(t, key, "Create branch", move |r| {
             if !ops::is_valid_branch_name(r, &name) {
-                return Err(GitError::Parse(format!("\"{name}\" is not a valid branch name")));
+                return Err(GitError::Parse(format!(
+                    "\"{name}\" is not a valid branch name"
+                )));
             }
             history_ops::create_branch_at(r, &name, &hash, false, false)
         }),
         BranchFrom::Stash(sel) => op(t, key, "Create branch from stash", move |r| {
             if !ops::is_valid_branch_name(r, &name) {
-                return Err(GitError::Parse(format!("\"{name}\" is not a valid branch name")));
+                return Err(GitError::Parse(format!(
+                    "\"{name}\" is not a valid branch name"
+                )));
             }
             stash::branch(r, &name, &sel)
         }),
@@ -1138,73 +1175,84 @@ fn render_worktree_dialog(t: &mut Tabular, ctx: &egui::Context, key: &str) {
         && (!needs_branch || !d.branch.trim().is_empty())
         && (d.mode == WorktreeMode::ExistingBranch || !d.start.trim().is_empty());
     let before_branch = d.branch.clone();
-    let (ok, cancel) = modal(ctx, "git_worktree_dialog", "Add worktree", "Add Worktree", can_ok, |ui| {
-        ui.radio_value(&mut d.mode, WorktreeMode::NewBranch, "New branch");
-        ui.radio_value(&mut d.mode, WorktreeMode::ExistingBranch, "Existing branch");
-        ui.radio_value(&mut d.mode, WorktreeMode::Detached, "Detached at a commit");
-        ui.add_space(style::tokens::SPACE_SM);
-        match d.mode {
-            WorktreeMode::NewBranch => {
-                ui.label("Branch name");
-                style::render_text_field(
-                    ui,
-                    egui::TextEdit::singleline(&mut d.branch).hint_text("feature/x"),
-                    f32::INFINITY,
-                    None,
-                );
-                ui.label("Start from");
-                style::render_text_field(
-                    ui,
-                    egui::TextEdit::singleline(&mut d.start).hint_text("HEAD"),
-                    f32::INFINITY,
-                    None,
-                );
+    let (ok, cancel) = modal(
+        ctx,
+        "git_worktree_dialog",
+        "Add worktree",
+        "Add Worktree",
+        can_ok,
+        |ui| {
+            ui.radio_value(&mut d.mode, WorktreeMode::NewBranch, "New branch");
+            ui.radio_value(&mut d.mode, WorktreeMode::ExistingBranch, "Existing branch");
+            ui.radio_value(&mut d.mode, WorktreeMode::Detached, "Detached at a commit");
+            ui.add_space(style::tokens::SPACE_SM);
+            match d.mode {
+                WorktreeMode::NewBranch => {
+                    ui.label("Branch name");
+                    style::render_text_field(
+                        ui,
+                        egui::TextEdit::singleline(&mut d.branch).hint_text("feature/x"),
+                        f32::INFINITY,
+                        None,
+                    );
+                    ui.label("Start from");
+                    style::render_text_field(
+                        ui,
+                        egui::TextEdit::singleline(&mut d.start).hint_text("HEAD"),
+                        f32::INFINITY,
+                        None,
+                    );
+                }
+                WorktreeMode::ExistingBranch => {
+                    ui.label("Branch");
+                    egui::ComboBox::from_id_salt("git_worktree_branch")
+                        .selected_text(if d.branch.is_empty() {
+                            "Choose a branch"
+                        } else {
+                            d.branch.as_str()
+                        })
+                        .width(300.0)
+                        .show_ui(ui, |ui| {
+                            for b in &branches {
+                                ui.selectable_value(&mut d.branch, b.clone(), b);
+                            }
+                        });
+                    hint(
+                        ui,
+                        "A branch can be checked out in only one worktree at a time.",
+                    );
+                }
+                WorktreeMode::Detached => {
+                    ui.label("Commit");
+                    style::render_text_field(
+                        ui,
+                        egui::TextEdit::singleline(&mut d.start).hint_text("HEAD or a commit hash"),
+                        f32::INFINITY,
+                        None,
+                    );
+                }
             }
-            WorktreeMode::ExistingBranch => {
-                ui.label("Branch");
-                egui::ComboBox::from_id_salt("git_worktree_branch")
-                    .selected_text(if d.branch.is_empty() {
-                        "Choose a branch"
-                    } else {
-                        d.branch.as_str()
-                    })
-                    .width(300.0)
-                    .show_ui(ui, |ui| {
-                        for b in &branches {
-                            ui.selectable_value(&mut d.branch, b.clone(), b);
-                        }
-                    });
-                hint(ui, "A branch can be checked out in only one worktree at a time.");
-            }
-            WorktreeMode::Detached => {
-                ui.label("Commit");
-                style::render_text_field(
-                    ui,
-                    egui::TextEdit::singleline(&mut d.start).hint_text("HEAD or a commit hash"),
-                    f32::INFINITY,
-                    None,
-                );
-            }
-        }
-        ui.add_space(style::tokens::SPACE_SM);
-        ui.label("Folder");
-        ui.horizontal(|ui| {
-            let w = (ui.available_width() - 80.0).max(120.0);
-            let r = style::render_text_field(ui, egui::TextEdit::singleline(&mut d.path), w, None);
-            if r.changed() {
-                d.path_edited = true;
-            }
-            if ui.button("Browse…").clicked()
-                && let Some(dir) = crate::rfd::FileDialog::new()
-                    .set_title("Worktree folder")
-                    .pick_folder()
-            {
-                d.path = dir.to_string_lossy().into_owned();
-                d.path_edited = true;
-            }
-        });
-        hint(ui, "The folder must not exist yet, or be empty.");
-    });
+            ui.add_space(style::tokens::SPACE_SM);
+            ui.label("Folder");
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 80.0).max(120.0);
+                let r =
+                    style::render_text_field(ui, egui::TextEdit::singleline(&mut d.path), w, None);
+                if r.changed() {
+                    d.path_edited = true;
+                }
+                if ui.button("Browse…").clicked()
+                    && let Some(dir) = crate::rfd::FileDialog::new()
+                        .set_title("Worktree folder")
+                        .pick_folder()
+                {
+                    d.path = dir.to_string_lossy().into_owned();
+                    d.path_edited = true;
+                }
+            });
+            hint(ui, "The folder must not exist yet, or be empty.");
+        },
+    );
     // Path ikut nama branch selama user belum mengubahnya sendiri.
     if !d.path_edited && d.branch != before_branch {
         d.path = default_worktree_path(&repo, &d.branch)
@@ -1233,18 +1281,16 @@ fn render_worktree_dialog(t: &mut Tabular, ctx: &egui::Context, key: &str) {
         },
     };
     let path = PathBuf::from(d.path.trim());
-    op(t, key, "Add worktree", move |r| worktree::add(r, &path, &target));
+    op(t, key, "Add worktree", move |r| {
+        worktree::add(r, &path, &target)
+    });
 }
 
 fn render_confirm(t: &mut Tabular, ctx: &egui::Context, key: &str) {
     let Some(c) = extras(t, key).confirm.clone() else {
         return;
     };
-    let repo = t
-        .git
-        .entry(key)
-        .map(|e| e.name.clone())
-        .unwrap_or_default();
+    let repo = t.git.entry(key).map(|e| e.name.clone()).unwrap_or_default();
     let branch = t
         .git
         .ui(key)
@@ -1319,14 +1365,12 @@ fn run_confirmed(t: &mut Tabular, key: &str, c: ExtrasConfirm) {
             op(t, key, "Drop stash", move |r| stash::drop(r, &selector))
         }
         ExtrasConfirm::ClearStashes(_) => op(t, key, "Drop all stashes", stash::clear),
-        ExtrasConfirm::RemoveWorktree { path, force } => {
-            op(t, key, "Remove worktree", move |r| worktree::remove(r, &path, force))
-        }
-        ExtrasConfirm::DeinitSubmodule { path } => {
-            op(t, key, "Deinitialize submodule", move |r| {
-                submodule::deinit(r, &path, false)
-            })
-        }
+        ExtrasConfirm::RemoveWorktree { path, force } => op(t, key, "Remove worktree", move |r| {
+            worktree::remove(r, &path, force)
+        }),
+        ExtrasConfirm::DeinitSubmodule { path } => op(t, key, "Deinitialize submodule", move |r| {
+            submodule::deinit(r, &path, false)
+        }),
         ExtrasConfirm::ReflogReset { hash, mode } => {
             op(t, key, "Reset", move |r| history_ops::reset(r, &hash, mode))
         }
@@ -1434,9 +1478,18 @@ mod tests {
     #[test]
     fn default_worktree_path_cases() {
         let repo = Path::new("/src/app");
-        assert_eq!(default_worktree_path(repo, "feat/x"), PathBuf::from("/src/app-feat-x"));
-        assert_eq!(default_worktree_path(repo, "main"), PathBuf::from("/src/app-main"));
-        assert_eq!(default_worktree_path(repo, ""), PathBuf::from("/src/app-worktree"));
+        assert_eq!(
+            default_worktree_path(repo, "feat/x"),
+            PathBuf::from("/src/app-feat-x")
+        );
+        assert_eq!(
+            default_worktree_path(repo, "main"),
+            PathBuf::from("/src/app-main")
+        );
+        assert_eq!(
+            default_worktree_path(repo, ""),
+            PathBuf::from("/src/app-worktree")
+        );
     }
 
     #[test]

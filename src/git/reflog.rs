@@ -98,7 +98,10 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\u{1f}HEAD@{1}\u{1f}commit: second\u{1f}
         git(r, &["reset", "-q", "--hard", "HEAD~1"]);
         let e = list(r, "HEAD", PAGE).unwrap();
         assert!(e[0].action.starts_with("reset: moving to"), "{:?}", e[0]);
-        assert!(e.iter().any(|x| x.hash == lost), "lost commit is in the reflog");
+        assert!(
+            e.iter().any(|x| x.hash == lost),
+            "lost commit is in the reflog"
+        );
         assert!(list(r, "-x", 1).is_err());
     }
 }

@@ -193,7 +193,10 @@ garbage line\n";
         git(&sup.0, &["commit", "-q", "-m", "add lib"]);
         let dest = sup.0.with_file_name(format!(
             "{}-clone",
-            sup.0.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+            sup.0
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default()
         ));
         let dest_s = dest.to_string_lossy().into_owned();
         let sup_s = sup.0.to_string_lossy().into_owned();

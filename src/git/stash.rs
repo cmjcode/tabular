@@ -98,7 +98,9 @@ pub fn push_paths(
     include_untracked: bool,
 ) -> Result<(), GitError> {
     if paths.is_empty() {
-        return Err(GitError::Parse("Choose at least one file to stash".to_string()));
+        return Err(GitError::Parse(
+            "Choose at least one file to stash".to_string(),
+        ));
     }
     let mut args = vec!["stash", "push"];
     if include_untracked {
@@ -128,10 +130,7 @@ pub fn push_staged(repo: &Path, message: &str) -> Result<(), GitError> {
 }
 
 /// File tracked yang berubah di stash, dibanding commit dasarnya.
-pub fn files(
-    repo: &Path,
-    s: &StashInfo,
-) -> Result<Vec<crate::git::history::FileStat>, GitError> {
+pub fn files(repo: &Path, s: &StashInfo) -> Result<Vec<crate::git::history::FileStat>, GitError> {
     crate::git::history::range_files(
         repo,
         &crate::git::history::DiffRange::Commit {
