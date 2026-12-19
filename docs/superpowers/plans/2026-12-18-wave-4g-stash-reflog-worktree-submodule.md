@@ -259,3 +259,7 @@ The plan above is already concrete, so it is executed as written, with these rul
 - Task 1: complete (commits f1852524..f1852524; build and tests deferred)
 - Task 4: complete (commits d99fa9a5..d99fa9a5; build and tests deferred)
 - Task 5: complete (commits e9158f06..e9158f06; build and tests deferred)
+- Task 2: complete (commits 6227b54c..6227b54c; build and tests deferred; stash UI shares the R1 module commit with Tasks 3 and 6)
+- Task 3: complete (commits 3f636d2a..6227b54c; build and tests deferred)
+- Task 6: complete (commits 6227b54c..6227b54c; build and tests deferred)
+- Task 7: complete (commits 958cbbe4..958cbbe4; build and tests deferred)
