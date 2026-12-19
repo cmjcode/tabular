@@ -127,6 +127,8 @@ pub enum DiagramAction {
     ExportImage(DiagramImageFormat),
     /// Ekspor DBML ke berkas (ditulis di latar).
     ExportDbml,
+    /// Ekspor data dictionary (Markdown/HTML/PDF) di latar.
+    ExportDataDictionary,
     /// Impor tabel dan relasi dari berkas (dibaca dan di-parse di latar).
     ImportFile(DiagramImportFormat),
     Info(String),
@@ -4462,6 +4464,19 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                         if ui.button("DBML (.dbml)…").clicked() {
                             ui.close();
                             action = Some(DiagramAction::ExportDbml);
+                        }
+                        if ui
+                            .button(format!(
+                                "{} Data dictionary (.md / .html / .pdf)…",
+                                egui_icons::icons::ICON_DESCRIPTION.codepoint
+                            ))
+                            .on_hover_text(
+                                "Tables, columns, relations, notes and business processes as a document",
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            action = Some(DiagramAction::ExportDataDictionary);
                         }
                         if ui.button("Copy DBML to clipboard").clicked() {
                             ui.close();

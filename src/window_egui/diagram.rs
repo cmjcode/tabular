@@ -293,6 +293,9 @@ impl super::Tabular {
             DiagramAction::Save => self.save_diagram_with_defaults(conn_id, db_name, state),
             DiagramAction::ExportImage(format) => self.start_diagram_image_export(state, format),
             DiagramAction::ExportDbml => self.start_diagram_dbml_export(state),
+            DiagramAction::ExportDataDictionary => {
+                self.start_data_dictionary_export(state, conn_id, db_name)
+            }
             DiagramAction::ImportFile(format) => {
                 self.start_diagram_import(format, tab_idx, conn_id)
             }

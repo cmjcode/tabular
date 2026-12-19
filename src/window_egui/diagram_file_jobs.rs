@@ -8,6 +8,60 @@ use super::Tabular;
 use crate::diagram_view::{DiagramImageFormat, DiagramImportFormat, write_atomic};
 use crate::models::structs::DiagramState;
 
+/// Opsi data dictionary dari koneksi tab: hanya nama koneksi dan nama
+/// database, tidak pernah host, user, password atau field lain.
+pub(crate) fn dictionary_options(
+    conn: Option<&crate::models::structs::ConnectionConfig>,
+    database: Option<String>,
+) -> crate::data_dictionary::DictionaryOptions {
+    crate::data_dictionary::DictionaryOptions {
+        connection_name: conn
+            .map(|c| c.name.trim().to_string())
+            .filter(|n| !n.is_empty()),
+        database: database.filter(|d| !d.trim().is_empty()),
+    }
+}
+
+/// Bangun, render (format dari ekstensi) dan tulis data dictionary. Gambar
+/// diagram ikut di HTML dan PDF; gagal render gambar tidak menggagalkan dokumen.
+pub(crate) fn data_dictionary_job(
+    state: &DiagramState,
+    opts: &crate::data_dictionary::DictionaryOptions,
+    path: &Path,
+    today: chrono::NaiveDate,
+) -> Result<(), String> {
+    let doc = crate::data_dictionary::build(state, opts, today);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let mut svg = crate::diagram_svg::SvgOptions::from_state(state);
+    let (png, rgb) = match ext.as_str() {
+        "md" | "markdown" => (None, None),
+        "pdf" => {
+            svg.theme = crate::diagram_svg::SvgTheme::Light;
+            (
+                None,
+                crate::diagram_export::diagram_rgb(state, &svg, 1.5).ok(),
+            )
+        }
+        _ => (
+            crate::diagram_export::diagram_png(state, &svg, 1.0)
+                .ok()
+                .map(|r| r.bytes),
+            None,
+        ),
+    };
+    let bytes = crate::data_dictionary::render_for_path(
+        &path.to_string_lossy(),
+        &doc,
+        png.as_deref(),
+        rgb.as_ref(),
+    );
+    write_atomic(path, &bytes).map_err(|e| format!("Could not write the file: {e}"))
+}
+
 /// Batas ukuran berkas impor (20 MB).
 pub(crate) const MAX_IMPORT_BYTES: u64 = 20 * 1024 * 1024;
 
@@ -156,6 +210,64 @@ impl Tabular {
         }
     }
 
+    /// Data dictionary: pilih berkas di sini, bangun dan tulis di latar, lalu
+    /// buka hasilnya di File Viewer.
+    pub(crate) fn start_data_dictionary_export(
+        &mut self,
+        state: &DiagramState,
+        conn_id: Option<i64>,
+        db_name: Option<String>,
+    ) {
+        let cid = conn_id.or_else(|| state.nodes.iter().find_map(|n| n.connection_id));
+        let conn = cid.and_then(|cid| self.connections.iter().find(|c| c.id == Some(cid)));
+        let database = db_name
+            .or_else(|| state.nodes.iter().find_map(|n| n.database_name.clone()))
+            .or_else(|| conn.map(|c| c.database.clone()));
+        let opts = dictionary_options(conn, database.clone());
+        let stem = database
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .unwrap_or("schema");
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("PDF document", &["pdf"])
+            .add_filter("HTML page", &["html", "htm"])
+            .add_filter("Markdown", &["md", "markdown"])
+            .set_file_name(format!("{stem} data dictionary.pdf"))
+            .save_file()
+        else {
+            return;
+        };
+        // Salinan milik job (tetap membawa `scoped_to` untuk label subset).
+        let mut snapshot = crate::diagram_links::persistable(state);
+        snapshot.history.clear();
+        let today = chrono::Local::now().date_naive();
+        let job_path = path.clone();
+        let started = self.spawn_then_once(
+            format!("data-dictionary:{}", path.display()),
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    data_dictionary_job(&snapshot, &opts, &job_path, today)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("Export stopped: {e}")))
+            },
+            move |t, result| match result {
+                Ok(()) => {
+                    t.toasts
+                        .success(format!("Data dictionary saved to {}", path.display()));
+                    super::file_viewer_ui::open_path(t, &path);
+                }
+                Err(e) => t
+                    .toasts
+                    .error(format!("Data dictionary export failed: {e}")),
+            },
+        );
+        if !started {
+            self.toasts.info("This export is already running");
+        }
+    }
+
     /// Impor DBML / SQL DDL: baca dan parse di latar, gabungkan ke tab `tab_id`.
     pub(crate) fn start_diagram_import(
         &mut self,
@@ -291,6 +403,60 @@ mod tests {
         let path = dir.path().join("missing-dir").join("d.png");
         assert!(export_image_job(&two_tables(), DiagramImageFormat::Png, &path).is_err());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn dictionary_job_writes_markdown() {
+        let dir = TempDir::new("dict");
+        let path = dir.path().join("d.md");
+        let opts = dictionary_options(None, Some("shop".into()));
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 18).expect("date");
+        data_dictionary_job(&two_tables(), &opts, &path, today).expect("job");
+        let text = std::fs::read_to_string(&path).expect("written");
+        assert!(text.starts_with("# Data dictionary: shop"), "{text}");
+        let html = dir.path().join("d.html");
+        data_dictionary_job(&two_tables(), &opts, &html, today).expect("html");
+        assert!(
+            std::fs::read_to_string(&html)
+                .expect("html written")
+                .contains("data:image/png;base64,")
+        );
+        let pdf = dir.path().join("d.pdf");
+        data_dictionary_job(&two_tables(), &opts, &pdf, today).expect("pdf");
+        let bytes = std::fs::read(&pdf).expect("pdf written");
+        assert!(bytes.starts_with(b"%PDF"));
+        assert!(String::from_utf8_lossy(&bytes).contains("/Subtype /Image"));
+    }
+
+    #[test]
+    fn dictionary_job_reports_write_failure() {
+        let dir = TempDir::new("dict_fail");
+        let path = dir.path().join("missing-dir").join("d.md");
+        let opts = dictionary_options(None, None);
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 18).expect("date");
+        assert!(data_dictionary_job(&two_tables(), &opts, &path, today).is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn dictionary_options_never_include_secrets() {
+        let conn = crate::models::structs::ConnectionConfig {
+            name: "Shop DB".into(),
+            host: "db.internal.example".into(),
+            username: "admin_user".into(),
+            password: "s3cr3t-pass".into(),
+            database: "shop".into(),
+            ..Default::default()
+        };
+        let opts = dictionary_options(Some(&conn), Some(conn.database.clone()));
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 18).expect("date");
+        let doc = crate::data_dictionary::build(&two_tables(), &opts, today);
+        let json = crate::data_dictionary::to_json(&doc);
+        assert!(json.contains("Shop DB"));
+        for secret in ["db.internal.example", "admin_user", "s3cr3t-pass"] {
+            assert!(!json.contains(secret), "{secret} leaked");
+            assert!(!serde_json::to_string(&opts).expect("json").contains(secret));
+        }
     }
 
     #[test]

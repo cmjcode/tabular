@@ -43,6 +43,8 @@ pub enum DiagramCommand {
     ExportImage(DiagramImageFormat),
     /// Ekspor diagram sebagai DBML (dbdiagram.io).
     ExportDbml,
+    /// Ekspor data dictionary (aplikasi memilih berkas dan format).
+    ExportDataDictionary,
     /// Impor tabel dan relasi dari DBML atau SQL DDL (aplikasi memilih berkas).
     ImportFile(DiagramImportFormat),
 }
@@ -165,6 +167,13 @@ pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, view_size: egui::Vec
                 Applied::App(DiagramAction::ExportDbml)
             }
         }
+        DiagramCommand::ExportDataDictionary => {
+            if state.nodes.is_empty() {
+                Applied::NotApplicable("No tables to export")
+            } else {
+                Applied::App(DiagramAction::ExportDataDictionary)
+            }
+        }
         DiagramCommand::ImportFile(format) => Applied::App(DiagramAction::ImportFile(format)),
         DiagramCommand::AutoArrange => {
             if state.nodes.is_empty() {
@@ -265,6 +274,7 @@ pub fn from_palette_key(key: &str) -> Option<DiagramCommand> {
         "Diagram: Export as PNG…" => Some(DiagramCommand::ExportImage(DiagramImageFormat::Png)),
         "Diagram: Export as PDF…" => Some(DiagramCommand::ExportImage(DiagramImageFormat::Pdf)),
         "Diagram: Export as DBML…" => Some(DiagramCommand::ExportDbml),
+        "Diagram: Data Dictionary…" => Some(DiagramCommand::ExportDataDictionary),
         "Diagram: Import DBML…" => Some(DiagramCommand::ImportFile(DiagramImportFormat::Dbml)),
         "Diagram: Import SQL DDL…" => Some(DiagramCommand::ImportFile(DiagramImportFormat::Ddl)),
         _ => None,
@@ -731,6 +741,14 @@ mod tests {
         assert_eq!(
             from_palette_key("Diagram: Export as DBML…"),
             Some(DiagramCommand::ExportDbml)
+        );
+        assert_eq!(
+            apply(&mut state, DiagramCommand::ExportDataDictionary, size),
+            Applied::App(DiagramAction::ExportDataDictionary)
+        );
+        assert_eq!(
+            from_palette_key("Diagram: Data Dictionary…"),
+            Some(DiagramCommand::ExportDataDictionary)
         );
     }
 

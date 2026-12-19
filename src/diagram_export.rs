@@ -82,6 +82,20 @@ fn over_white(pixels: &[u8]) -> Vec<u8> {
     rgb
 }
 
+/// Raster diagram di atas putih sebagai gambar PDF (mis. untuk data dictionary).
+pub fn diagram_rgb(
+    state: &DiagramState,
+    opts: &SvgOptions,
+    scale: f32,
+) -> Result<PdfImage, ExportError> {
+    let (image, _, _, _) = rasterize(state, opts, scale)?;
+    Ok(PdfImage {
+        width: image.width,
+        height: image.height,
+        rgb: over_white(&image.pixels),
+    })
+}
+
 /// Satu halaman seukuran diagram (1 pt per unit diagram), raster `scale` di atas putih.
 pub fn diagram_pdf(
     state: &DiagramState,

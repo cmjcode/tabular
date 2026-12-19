@@ -125,6 +125,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Table Trail…", "Project: Table Trail", None),
         Separator,
         Item("Database Diagram", "Project: Database Diagram", None),
+        Item("Data Dictionary…", "Diagram: Data Dictionary…", None),
         Item("Integration Tests", "Project: Integration Tests", None),
         Item(
             "Quick Test from Repository (AI)",
@@ -176,6 +177,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Export as PNG…", "Diagram: Export as PNG…", None),
         Item("Export as PDF…", "Diagram: Export as PDF…", None),
         Item("Export as DBML…", "Diagram: Export as DBML…", None),
+        Item("Data Dictionary…", "Diagram: Data Dictionary…", None),
         Item("Import DBML…", "Diagram: Import DBML…", None),
         Item("Import SQL DDL…", "Diagram: Import SQL DDL…", None),
     ]),
@@ -411,6 +413,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Diagram: Export as DBML…",
         "Save the tables and relations as DBML for dbdiagram.io",
+    ),
+    (
+        "Diagram: Data Dictionary…",
+        "Save a schema document of the open diagram (tables, columns, relations, notes, business processes) as PDF, HTML or Markdown",
     ),
     (
         "Diagram: Import DBML…",
@@ -1557,6 +1563,7 @@ mod tests {
         "Diagram: Import SQL DDL…",
         "File: Open Log File...",
         "File: Open as Log",
+        "Diagram: Data Dictionary…",
     ];
 
     #[test]
