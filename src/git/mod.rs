@@ -5,11 +5,10 @@
 //! polos (path repository, token, URL) sehingga bisa diuji dan dipanggil dari
 //! thread latar. UI ada di `window_egui::git_*`.
 
+pub mod askpass;
 pub mod branch;
 pub mod cli;
-pub mod askpass;
 pub mod conflict;
-pub mod progress;
 pub mod diff;
 pub mod files;
 pub mod graph;
@@ -18,6 +17,7 @@ pub mod history_ops;
 pub mod log;
 pub mod ops;
 pub mod patch;
+pub mod progress;
 pub mod refs;
 pub mod repos;
 pub mod review;
