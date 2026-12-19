@@ -760,6 +760,11 @@ impl super::Tabular {
         let from_cache = cached.as_ref().is_some_and(|s| !s.nodes.is_empty());
         let mut state = cached.unwrap_or_default();
         self.materialize_links(&mut state, None);
+        state.engine = self
+            .connections
+            .iter()
+            .find(|c| c.id == Some(conn_id))
+            .map(|c| c.connection_type.clone());
         state.schema_syncing = true;
         state.db_status = models::structs::DiagramDbStatus::Checking;
 
@@ -1136,6 +1141,65 @@ impl super::Tabular {
 
     fn links_to(link: &models::structs::LinkedDatabase, conn_id: i64, db_name: &str) -> bool {
         link.connection_id == Some(conn_id) && link.database_name == db_name
+    }
+
+    /// Generate DDL dari design tabel di diagram lalu buka di dua tab SQL
+    /// (skrip maju + rollback) pada koneksi diagram. Tidak menjalankan apa pun.
+    fn open_design_ddl(
+        &mut self,
+        conn_id: Option<i64>,
+        db_name: Option<String>,
+        state: &models::structs::DiagramState,
+    ) {
+        let cid = conn_id.or_else(|| state.nodes.iter().find_map(|n| n.connection_id));
+        let db = db_name.or_else(|| state.nodes.iter().find_map(|n| n.database_name.clone()));
+        let engine = cid.and_then(|id| {
+            self.connections
+                .iter()
+                .find(|c| c.id == Some(id))
+                .map(|c| c.connection_type.clone())
+        });
+        let engine = match engine {
+            Some(
+                e @ (models::enums::DatabaseType::PostgreSQL
+                | models::enums::DatabaseType::MySQL
+                | models::enums::DatabaseType::SQLite
+                | models::enums::DatabaseType::MsSQL),
+            ) => e,
+            _ => {
+                self.toasts.error("DDL generation needs a SQL connection");
+                return;
+            }
+        };
+        let scripts = crate::diagram_forward::design_scripts(state, &engine);
+        if scripts.is_empty() {
+            self.toasts.info("No table designs to generate");
+            return;
+        }
+        let db = db.unwrap_or_default();
+        let label = if db.is_empty() {
+            "diagram"
+        } else {
+            db.as_str()
+        };
+        let up = crate::diagram_forward::script_text(&scripts, &engine, label);
+        let down = crate::diagram_forward::rollback_text(&scripts, &engine, label);
+        let db_opt = (!db.is_empty()).then(|| db.clone());
+        crate::editor::create_new_tab_with_connection_and_database(
+            self,
+            format!("{label} design rollback.sql"),
+            down,
+            cid,
+            db_opt.clone(),
+        );
+        // Tab skrip maju dibuat terakhir supaya menjadi tab aktif.
+        crate::editor::create_new_tab_with_connection_and_database(
+            self,
+            format!("{label} design.sql"),
+            up,
+            cid,
+            db_opt,
+        );
     }
 
     /// Terapkan skema live (conn, db) ke tab diagram database tersebut dan
@@ -2031,6 +2095,90 @@ fn link_dialog_fetch_key(conn_id: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tabular dengan satu koneksi `kind` (id 1) dan state diagram berisi satu
+    /// tabel baru hasil design.
+    fn designed_app(
+        kind: models::enums::DatabaseType,
+    ) -> (crate::window_egui::Tabular, models::structs::DiagramState) {
+        let mut t = crate::window_egui::Tabular::new();
+        t.toasts.clear_history();
+        t.connections.push(models::structs::ConnectionConfig {
+            id: Some(1),
+            connection_type: kind,
+            ..Default::default()
+        });
+        let mut state = models::structs::DiagramState::default();
+        crate::diagram_design::new_table(
+            &mut state,
+            "invoices",
+            eframe::egui::pos2(0.0, 0.0),
+            "integer",
+        )
+        .expect("new table");
+        (t, state)
+    }
+
+    #[test]
+    fn generate_ddl_opens_sql_tab_on_diagram_connection() {
+        let (mut t, state) = designed_app(models::enums::DatabaseType::PostgreSQL);
+        let before = t.query_tabs.len();
+        t.handle_diagram_action(
+            crate::diagram_view::DiagramAction::GenerateDdl,
+            Some(1),
+            Some("shop".into()),
+            &state,
+            0,
+        );
+        assert_eq!(t.query_tabs.len(), before + 2);
+        let tab = &t.query_tabs[t.active_tab_index];
+        assert_eq!(tab.connection_id, Some(1));
+        assert_eq!(tab.database_name.as_deref(), Some("shop"));
+        assert!(tab.content.contains("CREATE TABLE"), "{}", tab.content);
+        assert!(
+            t.query_tabs
+                .iter()
+                .any(|q| q.title.contains("design rollback.sql"))
+        );
+    }
+
+    #[test]
+    fn generate_ddl_refused_in_subset_tab() {
+        let (mut t, mut state) = designed_app(models::enums::DatabaseType::PostgreSQL);
+        state.scoped_to = Some("invoices".into());
+        let before = t.query_tabs.len();
+        t.handle_diagram_action(
+            crate::diagram_view::DiagramAction::GenerateDdl,
+            Some(1),
+            Some("shop".into()),
+            &state,
+            0,
+        );
+        assert_eq!(t.query_tabs.len(), before);
+    }
+
+    #[test]
+    fn generate_ddl_on_redis_shows_error() {
+        let (mut t, state) = designed_app(models::enums::DatabaseType::Redis);
+        let before = t.query_tabs.len();
+        t.handle_diagram_action(
+            crate::diagram_view::DiagramAction::GenerateDdl,
+            Some(1),
+            Some("0".into()),
+            &state,
+            0,
+        );
+        assert_eq!(t.query_tabs.len(), before);
+        let rec = t
+            .toasts
+            .history()
+            .find(|r| r.message == "DDL generation needs a SQL connection")
+            .expect("toast recorded");
+        assert_eq!(
+            rec.kind,
+            crate::window_egui::notifications::ToastKind::Error
+        );
+    }
 
     fn state_with_undo_step() -> models::structs::DiagramState {
         let mut state = models::structs::DiagramState::default();
