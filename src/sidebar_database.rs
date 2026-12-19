@@ -3457,6 +3457,8 @@ pub(crate) fn reset_corrupted_sqlite_db(tabular: &mut window_egui::Tabular) -> b
             preserved_connections
                 .iter()
                 .map(|conn| {
+                    // Secret milik profil tidak boleh disalin ke secret koneksi.
+                    let conn = &crate::connection_profiles::without_profile_secrets(conn);
                     let (pw, key, ssh_pw) = match conn.id {
                         Some(id) => (
                             crate::secrets::store_or_keep(
@@ -3495,8 +3497,9 @@ pub(crate) fn reset_corrupted_sqlite_db(tabular: &mut window_egui::Tabular) -> b
                         id, name, host, port, username, password, database_name, connection_type,
                         folder, ssh_enabled, ssh_host, ssh_port, ssh_username, ssh_auth_method,
                         ssh_private_key, ssh_password, ssh_accept_unknown_host_keys, custom_views, replication_master_id,
-                        ssh_jump_host, ssl_enabled, ssl_ca_cert, ssl_client_cert, ssl_client_key, ssl_key_passphrase, ssl_verify_server
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ssh_jump_host, ssl_enabled, ssl_ca_cert, ssl_client_cert, ssl_client_key, ssl_key_passphrase, ssl_verify_server,
+                        ssh_profile_id, credential_profile_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     "#
                 )
                 .bind(conn.id)
@@ -3525,6 +3528,8 @@ pub(crate) fn reset_corrupted_sqlite_db(tabular: &mut window_egui::Tabular) -> b
                 .bind(&conn.ssl_client_key)
                 .bind(&conn.ssl_key_passphrase)
                 .bind(if conn.ssl_verify_server { 1 } else { 0 })
+                .bind(conn.ssh_profile_id)
+                .bind(conn.credential_profile_id)
                 .execute(pool.as_ref())
                 .await;
                 match res {
