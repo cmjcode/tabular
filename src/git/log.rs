@@ -22,7 +22,7 @@ pub struct CommitInfo {
 /// Ukuran satu halaman riwayat.
 pub const PAGE_SIZE: usize = 200;
 
-const FORMAT: &str = "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%at%x1f%P%x1f%D%x1f%s%x1e";
+pub(crate) const FORMAT: &str = "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%at%x1f%P%x1f%D%x1f%s%x1e";
 
 /// Satu halaman riwayat `rev` (default HEAD). Repository tanpa commit
 /// menghasilkan daftar kosong.

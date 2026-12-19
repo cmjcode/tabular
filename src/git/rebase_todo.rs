@@ -2,6 +2,9 @@
 //! validasi, render file todo git, dan menjalankannya tanpa editor.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use super::{GitError, cli, log};
 
 /// Aksi satu commit dalam rencana rebase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +149,92 @@ impl RebasePlan {
     }
 }
 
+/// Kutip `s` untuk `sh`: `'…'`, dengan `'` menjadi `'\''`.
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Baris `exec` yang meng-amend pesan HEAD dari file. Pesan tidak pernah
+/// lewat shell; hanya path file yang dikutip.
+fn amend_exec(path: &Path) -> String {
+    format!(
+        "exec git commit --amend --allow-empty --no-verify -F {}",
+        sh_quote(&path.to_string_lossy())
+    )
+}
+
+/// Commit setelah `base` sampai HEAD, tertua dulu. HasMerges bila ada merge.
+pub fn load_plan(repo: &Path, base: &str) -> Result<RebasePlan, GitError> {
+    let range = format!("{base}..HEAD");
+    let merges = cli::run_text(repo, &["rev-list", "--merges", "--count", &range, "--"])?;
+    if merges.trim().parse::<u64>().unwrap_or(0) > 0 {
+        return Err(GitError::Parse(PlanError::HasMerges.to_string()));
+    }
+    let out = cli::run_text(repo, &["log", "--reverse", log::FORMAT, &range, "--"])?;
+    let commits = log::parse(&out);
+    if commits.is_empty() {
+        return Err(GitError::Parse(PlanError::Empty.to_string()));
+    }
+    let mut items = Vec::with_capacity(commits.len());
+    for c in commits {
+        let message = log::message(repo, &c.hash)?;
+        items.push(TodoItem {
+            hash: c.hash,
+            short: c.short,
+            subject: c.subject,
+            message,
+            action: TodoAction::Pick,
+            new_message: None,
+        });
+    }
+    Ok(RebasePlan {
+        base: base.to_string(),
+        items,
+        squash_messages: BTreeMap::new(),
+    })
+}
+
+/// `base` adalah leluhur HEAD (`merge-base --is-ancestor`).
+pub fn is_ancestor_of_head(repo: &Path, base: &str) -> Result<bool, GitError> {
+    let (_, code) = cli::run_with_codes(
+        Some(repo),
+        &["merge-base", "--is-ancestor", base, "HEAD"],
+        &cli::NEVER,
+        cli::DEFAULT_TIMEOUT,
+        &[0, 1],
+    )?;
+    Ok(code == 0)
+}
+
+/// Isi todo dan file pesan yang harus ditulis (path relatif terhadap
+/// `msg_dir`). Baris `exec` memakai path lengkap di `msg_dir`.
+pub fn render_todo(plan: &RebasePlan, msg_dir: &Path) -> (String, Vec<(PathBuf, String)>) {
+    let ends = plan.group_ends();
+    let mut lines = Vec::new();
+    let mut files = Vec::new();
+    for (i, it) in plan.items.iter().enumerate() {
+        // Subjek hanya keterangan; git membaca hash-nya saja.
+        let subject = it.subject.replace(['\n', '\r'], " ");
+        lines.push(format!("{} {} {subject}", it.action.keyword(), it.hash));
+        if it.action == TodoAction::Reword {
+            let rel = PathBuf::from(format!("msg-{i}.txt"));
+            lines.push(amend_exec(&msg_dir.join(&rel)));
+            files.push((rel, it.reword_message().to_string()));
+        }
+        if ends.contains(&i)
+            && let Some(msg) = plan.squash_messages.get(&i)
+            && !msg.trim().is_empty()
+        {
+            let rel = PathBuf::from(format!("msg-sq-{i}.txt"));
+            lines.push(amend_exec(&msg_dir.join(&rel)));
+            files.push((rel, msg.clone()));
+        }
+    }
+    let mut todo = lines.join("\n");
+    todo.push('\n');
+    (todo, files)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,6 +286,77 @@ mod tests {
         assert!(
             !plan(vec![item("A", Pick), item("B", Drop)]).is_unchanged(&["A".into(), "B".into()])
         );
+    }
+
+    #[test]
+    fn sh_quote_cases() {
+        assert_eq!(sh_quote("a b"), "'a b'");
+        assert_eq!(sh_quote("it's"), "'it'\\''s'");
+    }
+
+    #[test]
+    fn todo_for_reword_and_squash() {
+        use TodoAction::*;
+        let mut b = item("B", Reword);
+        b.new_message = Some("New B".into());
+        let mut p = plan(vec![item("A", Pick), b, item("C", Pick), item("D", Squash)]);
+        p.squash_messages.insert(3, "C+D".into());
+        let dir = Path::new("/tmp/x");
+        let (todo, files) = render_todo(&p, dir);
+        let lines: Vec<&str> = todo.lines().collect();
+        assert_eq!(lines.len(), 6);
+        assert_eq!(lines[0], "pick A a");
+        assert_eq!(lines[1], "pick B b");
+        assert!(lines[2].starts_with("exec git commit --amend --allow-empty --no-verify -F '"));
+        assert!(lines[2].ends_with("msg-1.txt'"));
+        assert_eq!(lines[3], "pick C c");
+        assert_eq!(lines[4], "squash D d");
+        assert!(lines[5].ends_with("msg-sq-3.txt'"));
+        assert_eq!(
+            files,
+            vec![
+                (PathBuf::from("msg-1.txt"), "New B".to_string()),
+                (PathBuf::from("msg-sq-3.txt"), "C+D".to_string()),
+            ]
+        );
+        let (todo, _) = render_todo(&plan(vec![item("A", Drop)]), dir);
+        assert_eq!(todo, "drop A a\n");
+    }
+
+    #[test]
+    fn load_plan_refuses_merges() {
+        use crate::git::test_support::{commit_file, git, temp_repo};
+        let Some(r) = temp_repo("rb-merge") else {
+            return;
+        };
+        let base = commit_file(&r.0, "a.txt", "a\n", "base");
+        git(&r.0, &["checkout", "-q", "-b", "side"]);
+        commit_file(&r.0, "s.txt", "s\n", "side");
+        git(&r.0, &["checkout", "-q", "-"]);
+        commit_file(&r.0, "m.txt", "m\n", "main");
+        git(&r.0, &["merge", "-q", "--no-ff", "side", "-m", "merge"]);
+        let e = load_plan(&r.0, &base).expect_err("merges");
+        assert!(
+            e.to_string().contains(&PlanError::HasMerges.to_string()),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn load_plan_oldest_first() {
+        use crate::git::test_support::{commit_file, temp_repo};
+        let Some(r) = temp_repo("rb-order") else {
+            return;
+        };
+        let base = commit_file(&r.0, "a.txt", "a\n", "base");
+        for n in ["one", "two", "three"] {
+            commit_file(&r.0, &format!("{n}.txt"), n, n);
+        }
+        let p = load_plan(&r.0, &base).expect("plan");
+        let subjects: Vec<&str> = p.items.iter().map(|i| i.subject.as_str()).collect();
+        assert_eq!(subjects, ["one", "two", "three"]);
+        assert!(is_ancestor_of_head(&r.0, &base).expect("ancestor"));
+        assert_eq!(p.items[0].message, "one");
     }
 
     #[test]
