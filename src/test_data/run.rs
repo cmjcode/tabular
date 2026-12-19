@@ -249,8 +249,8 @@ pub fn generate(
                 sources.push(Source::Fk(f, pos));
                 continue;
             }
-            let gen = opts.gen_for(db, &schema.name, col);
-            if gen.omitted() {
+            let generator = opts.gen_for(db, &schema.name, col);
+            if generator.omitted() {
                 continue;
             }
             if col.auto {
@@ -259,7 +259,7 @@ pub fn generate(
             columns.push(col.name.clone());
             let start = samples.start_for(&schema.name, &col.name);
             sources.push(Source::Value(
-                gen,
+                generator,
                 col.unique || col.primary_key,
                 col.max_len,
                 start,
@@ -330,8 +330,8 @@ pub fn generate(
                 let row: Vec<Lit> = sources
                     .iter()
                     .map(|s| match s {
-                        Source::Value(gen, unique, max_len, start) => {
-                            gen.value(
+                        Source::Value(generator, unique, max_len, start) => {
+                            generator.value(
                                 &mut rng,
                                 &Ctx {
                                     row: r,
@@ -461,10 +461,10 @@ pub fn generate(
 }
 
 /// Statement lengkap dalam urutan eksekusi.
-pub fn statements(gen: &Generated) -> Vec<String> {
-    let db = &gen.db;
+pub fn statements(generator: &Generated) -> Vec<String> {
+    let db = &generator.db;
     let mut out = Vec::new();
-    for t in &gen.tables {
+    for t in &generator.tables {
         if t.rows.is_empty() {
             continue;
         }
@@ -477,9 +477,9 @@ pub fn statements(gen: &Generated) -> Vec<String> {
             out.push(sql::mssql_identity_insert(&t.table, false));
         }
     }
-    out.extend(gen.updates.iter().cloned());
+    out.extend(generator.updates.iter().cloned());
     if matches!(db, DatabaseType::PostgreSQL) {
-        for t in &gen.tables {
+        for t in &generator.tables {
             for c in &t.explicit_identity {
                 out.push(sql::pg_sync_sequence(&t.table, c));
             }
@@ -651,8 +651,8 @@ mod tests {
     #[tokio::test]
     async fn run_inserts_and_rolls_back_on_cancel() {
         let ep = sqlite_endpoint(SHOP).await;
-        let gen = prepared(&ep, 7, 1200).await;
-        let stmts = statements(&gen);
+        let generator = prepared(&ep, 7, 1200).await;
+        let stmts = statements(&generator);
         // teams: 1 insert; people: 3 batch (500) + UPDATE manager_id.
         assert!(stmts.len() > 4);
 
@@ -759,8 +759,8 @@ mod tests {
         )
         .expect("plan");
         let opts = GenOptions { seed: 3, ..Default::default() };
-        let gen = generate(&DatabaseType::SQLite, &plan, &tables, &Samples::default(), &opts).expect("gen");
-        let ab = gen.tables.iter().find(|t| t.table == "ab").expect("ab");
+        let generator = generate(&DatabaseType::SQLite, &plan, &tables, &Samples::default(), &opts).expect("gen");
+        let ab = generator.tables.iter().find(|t| t.table == "ab").expect("ab");
         let keys: HashSet<String> = ab.rows.iter().map(|r| format!("{r:?}")).collect();
         assert_eq!(keys.len(), 9);
         let plan = build_plan(
@@ -779,8 +779,8 @@ mod tests {
             (DatabaseType::MsSQL, "SET IDENTITY_INSERT [t] ON", "SET IDENTITY_INSERT [t] OFF"),
             (DatabaseType::PostgreSQL, "INSERT INTO \"t\"", "SELECT setval("),
         ] {
-            let gen = generate(&db, &plan, &tables, &Samples::default(), &GenOptions::default()).expect("gen");
-            let s = statements(&gen);
+            let generator = generate(&db, &plan, &tables, &Samples::default(), &GenOptions::default()).expect("gen");
+            let s = statements(&generator);
             assert!(s[0].starts_with(first), "{db:?}: {}", s[0]);
             assert!(s.last().expect("last").starts_with(last), "{db:?}");
         }
