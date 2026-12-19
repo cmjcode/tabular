@@ -1162,6 +1162,60 @@ or staging environment of the same API instead: switch the environment, click
 Fetch Schema, and switch back. Loading a schema from an SDL file
 (`schema.graphql`) is not supported yet.
 
+## WebSocket and Server-Sent Events
+
+A request tab can also hold a WebSocket or a Server-Sent Events (SSE) stream.
+Pick **WebSocket** or **Server-Sent Events** at the bottom of the method menu
+in the URL bar, or use Tools > New WebSocket Request / New Server-Sent Events
+Request. The method shows as WS or SSE, and the request is saved in the
+collection, synced and restored with the session like any other request. The
+live connection and its messages are not restored.
+
+**Connect** (or Cmd+Enter) opens the connection with the request's URL, query
+parameters, headers, auth, environment and cookies. **Disconnect** closes it;
+closing the tab, switching the kind or opening another request in the tab also
+closes it. Connecting to a Production environment asks first, once per
+connection.
+
+### WebSocket
+
+`http://` and `https://` URLs are changed to `ws://` and `wss://`. Write a
+message in the **Message** tab (Text or JSON, `{{variables}}` allowed) and
+click **Send**, or press Cmd+Enter while typing. The panel on the right lists
+every sent and received message with its time and size; binary messages show
+a hex preview. Tools > Disconnect Stream closes the connection of the active
+tab.
+
+### Server-Sent Events
+
+The stream is opened with a GET and `Accept: text/event-stream`. Each event
+shows its type, id and data. The request timeout from HTTP Client settings does
+not apply to an open stream; only the connect timeout does. After the stream
+closes, **Reconnect** opens it again and sends the last event id as
+`Last-Event-ID`.
+
+### The message log
+
+Click a row to see the whole message (JSON is formatted) and copy it. Filter
+the log by text, event type or id, clear it, or turn Auto-scroll off. The log
+keeps the newest 2,000 messages per tab and says how many older ones were
+dropped; each message keeps at most 1 MB of text. The log lives in memory only:
+it is never saved, synced or sent to the AI.
+
+### Limits
+
+- Proxy settings and client certificates do not apply to WebSocket
+  connections. "Verify TLS" per host does.
+- Auth that needs a handshake or a signed request (Digest, NTLM, AWS
+  Signature, OAuth 1.0, and OAuth 2.0 without an access token) is not
+  supported for WebSocket and SSE; the connection is refused before it opens.
+  Use a bearer token, an API key header or a custom header instead.
+- Binary messages cannot be sent from the composer yet, and sub-protocols such
+  as Socket.IO, STOMP or graphql-ws are not built in.
+- gRPC is planned separately.
+- Copy as Code exports a `websocat` command (WebSocket) or `curl -N` (SSE) on
+  the cURL tab.
+
 ## Client settings, cookies and timing
 
 Every request sent from an HTTP tab, a test suite, the Quick test or the

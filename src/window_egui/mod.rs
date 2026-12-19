@@ -71,6 +71,7 @@ pub(crate) mod http_history_jobs;
 pub(crate) mod http_import_ui;
 pub(crate) mod http_oauth_jobs;
 pub(crate) mod http_preview_ui;
+pub(crate) mod http_stream_ui;
 pub(crate) mod http_rules_ui;
 pub mod init;
 pub mod integration_test_extras;

@@ -1165,6 +1165,8 @@ pub fn apply_saved_request(saved: &SavedRequest, state: &mut HttpClientState) {
     state.url = saved.url.clone();
     state.method = saved.method.clone();
     state.kind = saved.kind;
+    // Request lain dibuka di tab ini: koneksi stream lama ditutup (drop).
+    state.stream = Default::default();
     state.params = saved.params.clone();
     state.headers = saved.headers.clone();
     state.body_type = saved.body_type.clone();
@@ -3233,6 +3235,18 @@ mod tests {
         let json = serde_json::to_string(&back).unwrap();
         let again: SavedRequest = serde_json::from_str(&json).unwrap();
         assert_eq!(again.kind, RequestKind::WebSocket);
+    }
+
+    #[test]
+    fn apply_saved_request_drops_stream() {
+        let (_tx, handle) = crate::http_stream::tests::fake_handle();
+        let mut state = HttpClientState::default();
+        state.kind = crate::models::structs::RequestKind::WebSocket;
+        state.stream.handle = Some(handle);
+        state.stream.status = crate::http_stream::StreamStatus::Open;
+        apply_saved_request(&SavedRequest::default(), &mut state);
+        assert!(state.stream.handle.is_none());
+        assert_eq!(state.kind, crate::models::structs::RequestKind::Http);
     }
 
     #[test]

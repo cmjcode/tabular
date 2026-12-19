@@ -215,6 +215,9 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Git: Toggle Changed-Word Highlighting", "Git: Toggle Changed-Word Highlighting", None),
         Separator,
         Item("New HTTP Request", "HTTP: New Request", None),
+        Item("New WebSocket Request", "HTTP: New WebSocket Request", None),
+        Item("New Server-Sent Events Request", "HTTP: New SSE Request", None),
+        Item("Disconnect Stream", "HTTP: Disconnect Stream", None),
         Item("Send HTTP Request", "HTTP: Send Request", None),
         Item("Mock Server", "HTTP: Mock Server", None),
         Item("HTTP Client Settings…", "HTTP: Client Settings", None),
@@ -601,6 +604,18 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     ("View: Actual Size", "Reset the interface scale to 100%"),
     ("HTTP: New Request", "Open a new HTTP request tab"),
     (
+        "HTTP: New WebSocket Request",
+        "Open a new WebSocket request tab with a message log",
+    ),
+    (
+        "HTTP: New SSE Request",
+        "Open a new Server-Sent Events request tab with an event log",
+    ),
+    (
+        "HTTP: Disconnect Stream",
+        "Close the WebSocket or SSE connection of the active tab",
+    ),
+    (
         "HTTP: Send Request",
         "Send the request in the active HTTP tab",
     ),
@@ -638,6 +653,9 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "HTTP: Fetch GraphQL Schema",
+        "HTTP: New WebSocket Request",
+        "HTTP: New SSE Request",
+        "HTTP: Disconnect Stream",
         "Run the introspection query for the active GraphQL request (autocomplete and Schema Explorer)",
     ),
     (
@@ -1328,6 +1346,13 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "HTTP: New Request" => {
             crate::editor::create_new_http_tab(t, "New Request".to_string(), None);
         }
+        "HTTP: New WebSocket Request" => {
+            super::http_stream_ui::new_stream_tab(t, crate::models::structs::RequestKind::WebSocket)
+        }
+        "HTTP: New SSE Request" => {
+            super::http_stream_ui::new_stream_tab(t, crate::models::structs::RequestKind::Sse)
+        }
+        "HTTP: Disconnect Stream" => super::http_stream_ui::disconnect_command(t),
         "HTTP: Send Request" => {
             let idx = super::split_view::focused_tab_index(t);
             let net = t.http_net.clone();
@@ -1614,6 +1639,31 @@ mod tests {
                 .unwrap()
                 .oauth_action,
             Some(crate::http_client::AuthEditorAction::GetToken)
+        );
+    }
+
+    #[test]
+    fn new_stream_commands_open_tabs_with_kind() {
+        use crate::models::structs::{HttpRequestTab, RequestKind};
+        let mut t = fresh();
+        assert!(run_extra_command(&mut t, "HTTP: New WebSocket Request"));
+        let state = t.query_tabs[t.active_tab_index]
+            .http_client_state
+            .as_ref()
+            .unwrap();
+        assert_eq!(state.kind, RequestKind::WebSocket);
+        assert_eq!(state.active_tab, HttpRequestTab::Message);
+        assert!(run_extra_command(&mut t, "HTTP: New SSE Request"));
+        let state = t.query_tabs[t.active_tab_index]
+            .http_client_state
+            .as_ref()
+            .unwrap();
+        assert_eq!(state.kind, RequestKind::Sse);
+        assert!(run_extra_command(&mut t, "HTTP: Disconnect Stream"));
+        assert!(
+            t.toasts
+                .messages()
+                .contains(&"No open WebSocket or SSE connection in this tab")
         );
     }
 

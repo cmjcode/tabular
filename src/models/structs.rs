@@ -100,6 +100,8 @@ pub enum HttpAuthType {
 pub enum HttpRequestTab {
     #[default]
     Body,
+    /// Composer pesan WebSocket.
+    Message,
     Params,
     Headers,
     Auth,
@@ -219,6 +221,10 @@ pub struct HttpClientState {
     /// State editor GraphQL (skema, explorer, popup). Tidak disimpan.
     #[serde(skip)]
     pub graphql_ui: crate::graphql::GraphqlUiState,
+    /// Koneksi WebSocket/SSE dan log pesannya. Tidak disimpan; clone tanpa
+    /// koneksi.
+    #[serde(skip)]
+    pub stream: crate::http_stream::StreamUiState,
     /// Lingkup pewarisan auth: (workspace_id, folder_id) tempat request ini
     /// berada. Diisi saat request dibuka dari collection atau langkah suite;
     /// tetap ada walau `saved_*` dikosongkan (tab langkah suite).
@@ -485,6 +491,7 @@ impl Default for HttpClientState {
             form_files: Vec::new(),
             graphql: Default::default(),
             graphql_ui: Default::default(),
+            stream: Default::default(),
             inherit_scope: None,
             live_parent_auth: None,
             params: vec![("".to_string(), "".to_string(), true)],

@@ -139,6 +139,9 @@ pub fn render_http_client(
         }
     }
 
+    // Koneksi WebSocket/SSE: ambil event baru, putus bila jenis berubah.
+    crate::window_egui::http_stream_ui::poll(state, net, ui.ctx());
+
     // Poll background thread for a completed response
     if state.is_loading {
         let received: Option<HttpClientResponse> = state
@@ -170,9 +173,17 @@ pub fn render_http_client(
         && !state.show_code_dialog
         && !state.pending_prod_confirm
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter))
-        && can_send(state)
     {
-        trigger_send(state, net);
+        // Di composer WebSocket yang terbuka: kirim pesan; selain itu kirim
+        // request atau buka koneksi.
+        if state.kind == RequestKind::WebSocket
+            && state.stream.composer_focused
+            && state.stream.status == crate::http_stream::StreamStatus::Open
+        {
+            crate::window_egui::http_stream_ui::send_composer(state, toasts);
+        } else if can_send(state) {
+            trigger_send(state, net);
+        }
     }
 
     // Tab langkah integration test: variabel suite/run ikut dipakai saat kirim.
@@ -200,7 +211,7 @@ pub fn render_http_client(
                 render_ai_bar(ui, state, ai);
             }
             ui.add_space(10.0);
-            render_split_panels(ui, state, toasts, ai);
+            render_split_panels(ui, state, toasts, ai, net);
         });
 
     // Render the save dialog (outside the Frame so it can float as a Window)
@@ -286,7 +297,7 @@ pub(crate) fn can_send(state: &HttpClientState) -> bool {
 }
 
 /// Label modifier shortcut sesuai platform (`⌘` ada di font Proportional).
-fn mod_key() -> &'static str {
+pub(crate) fn mod_key() -> &'static str {
     if cfg!(target_os = "macos") {
         "⌘"
     } else {
@@ -562,6 +573,7 @@ fn render_split_panels(
     state: &mut HttpClientState,
     toasts: &mut Toasts,
     ai: &AiBackend,
+    net: &crate::http_send::HttpNet,
 ) {
     let ctx = ui.ctx().clone();
     let area = ui.available_rect_before_wrap();
@@ -649,7 +661,11 @@ fn render_split_panels(
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     resp_ui.shrink_clip_rect(second);
-    render_response_panel(&mut resp_ui, state, toasts, ai);
+    if state.kind.is_stream() {
+        crate::window_egui::http_stream_ui::render_stream_panel(&mut resp_ui, state, net, toasts);
+    } else {
+        render_response_panel(&mut resp_ui, state, toasts, ai);
+    }
 
     ui.allocate_rect(area, egui::Sense::hover());
 }
@@ -968,7 +984,16 @@ fn render_url_bar(
         }
 
         // ── SEND / CANCEL ──
-        if state.is_loading {
+        if state.kind.is_stream() {
+            crate::window_egui::http_stream_ui::render_connect_button(
+                ui,
+                state,
+                net,
+                egui::vec2(btn_w, bar_h),
+                font_sz,
+                mod_key(),
+            );
+        } else if state.is_loading {
             let cancel_btn = egui::Button::new(
                 egui::RichText::new(format!(
                     "{}  Cancel",
@@ -1692,20 +1717,34 @@ fn render_prod_confirm_dialog(
         .unwrap_or_else(|| "Production".to_string());
     let body = format!(
         "{} {}\n\nEnvironment: {}",
-        state.method.label(),
+        state.kind.badge(&state.method),
         resolved_url,
         env_desc
     );
-    match crate::window_egui::style::confirm_dialog(
-        ui.ctx(),
-        "http_prod_write_confirm",
-        "Send write request to Production?",
-        &body,
-        "Send to Production",
-    ) {
+    let stream = state.kind.is_stream();
+    let (id, title, confirm) = if stream {
+        (
+            "http_prod_stream_confirm",
+            "Connect to Production?",
+            "Connect to Production",
+        )
+    } else {
+        (
+            "http_prod_write_confirm",
+            "Send write request to Production?",
+            "Send to Production",
+        )
+    };
+    match crate::window_egui::style::confirm_dialog(ui.ctx(), id, title, &body, confirm) {
         crate::window_egui::style::ConfirmChoice::Confirmed => {
             state.pending_prod_confirm = false;
-            execute_request(state, net);
+            if stream {
+                // Berlaku selama koneksi ini; pesan berikutnya tidak bertanya lagi.
+                state.stream.prod_confirmed = true;
+                crate::window_egui::http_stream_ui::connect(state, net, false);
+            } else {
+                execute_request(state, net);
+            }
         }
         crate::window_egui::style::ConfirmChoice::Cancelled => {
             state.pending_prod_confirm = false;
@@ -1720,6 +1759,18 @@ pub(crate) fn trigger_send(state: &mut HttpClientState, net: &crate::http_send::
         .resolved_env
         .as_ref()
         .is_some_and(|r| r.is_production());
+    if state.kind.is_stream() {
+        // Koneksi yang sudah terbuka diputus lewat tombol Disconnect.
+        if state.stream.is_live() {
+            return;
+        }
+        if is_prod && !state.stream.prod_confirmed {
+            state.pending_prod_confirm = true;
+        } else {
+            crate::window_egui::http_stream_ui::connect(state, net, false);
+        }
+        return;
+    }
     if is_prod && crate::http_env::is_write_method(&state.method) {
         state.pending_prod_confirm = true;
     } else {
@@ -2348,42 +2399,65 @@ fn render_request_panel(
 ) {
     use crate::http_client_widgets::{self as w, TabItem};
 
-    let items = [
-        TabItem {
-            label: "Body",
-            badge: None,
-            dot: state.body_type != HttpBodyType::NoBody,
-        },
-        TabItem {
-            label: "Params",
-            badge: Some(w::active_count(&state.params)),
-            dot: false,
-        },
-        TabItem {
-            label: "Headers",
-            badge: Some(w::active_count(&state.headers)),
-            dot: false,
-        },
-        TabItem {
-            label: "Auth",
-            badge: None,
-            dot: !matches!(
-                state.auth_type,
-                HttpAuthType::NoAuth | HttpAuthType::InheritParent
-            ),
-        },
-        TabItem {
+    // Tab per jenis request: WebSocket punya Message (bukan Body), SSE tanpa
+    // body; Scripts hanya untuk HTTP.
+    let mut items: Vec<TabItem<'_>> = Vec::new();
+    let mut kinds: Vec<HttpRequestTab> = Vec::new();
+    match state.kind {
+        RequestKind::Http => {
+            items.push(TabItem {
+                label: "Body",
+                badge: None,
+                dot: state.body_type != HttpBodyType::NoBody,
+            });
+            kinds.push(HttpRequestTab::Body);
+        }
+        RequestKind::WebSocket => {
+            items.push(TabItem {
+                label: "Message",
+                badge: None,
+                dot: !state.stream.composer.trim().is_empty(),
+            });
+            kinds.push(HttpRequestTab::Message);
+        }
+        RequestKind::Sse => {}
+    }
+    items.push(TabItem {
+        label: "Params",
+        badge: Some(w::active_count(&state.params)),
+        dot: false,
+    });
+    kinds.push(HttpRequestTab::Params);
+    items.push(TabItem {
+        label: "Headers",
+        badge: Some(w::active_count(&state.headers)),
+        dot: false,
+    });
+    kinds.push(HttpRequestTab::Headers);
+    items.push(TabItem {
+        label: "Auth",
+        badge: None,
+        dot: !matches!(
+            state.auth_type,
+            HttpAuthType::NoAuth | HttpAuthType::InheritParent
+        ),
+    });
+    kinds.push(HttpRequestTab::Auth);
+    if state.kind == RequestKind::Http {
+        items.push(TabItem {
             label: "Scripts",
             badge: None,
             dot: !state.script.is_empty(),
-        },
-    ];
-    let active = match state.active_tab {
-        HttpRequestTab::Body => 0,
-        HttpRequestTab::Params => 1,
-        HttpRequestTab::Headers => 2,
-        HttpRequestTab::Auth => 3,
-        HttpRequestTab::Scripts => 4,
+        });
+        kinds.push(HttpRequestTab::Scripts);
+    }
+    // Tab aktif yang tidak ada untuk jenis ini: pakai tab pertama.
+    let active = match kinds.iter().position(|k| *k == state.active_tab) {
+        Some(i) => i,
+        None => {
+            state.active_tab = kinds[0].clone();
+            0
+        }
     };
 
     let vertical = state.layout_vertical;
@@ -2407,14 +2481,8 @@ fn render_request_panel(
     if toggle_layout {
         state.layout_vertical = !state.layout_vertical;
     }
-    if let Some(i) = clicked {
-        state.active_tab = match i {
-            0 => HttpRequestTab::Body,
-            1 => HttpRequestTab::Params,
-            2 => HttpRequestTab::Headers,
-            3 => HttpRequestTab::Auth,
-            _ => HttpRequestTab::Scripts,
-        };
+    if let Some(k) = clicked.and_then(|i| kinds.get(i)) {
+        state.active_tab = k.clone();
     }
 
     ui.add_space(8.0);
@@ -2423,6 +2491,10 @@ fn render_request_panel(
     // dibungkus ScrollArea luar supaya tidak muncul dua scrollbar.
     if matches!(state.active_tab, HttpRequestTab::Body) {
         render_body_panel(ui, state, toasts);
+        return;
+    }
+    if matches!(state.active_tab, HttpRequestTab::Message) {
+        crate::window_egui::http_stream_ui::render_message_tab(ui, state, toasts);
         return;
     }
 
@@ -2454,7 +2526,7 @@ fn render_request_panel(
             ),
             HttpRequestTab::Auth => render_auth_panel(ui, state),
             HttpRequestTab::Scripts => render_scripts_panel(ui, state),
-            HttpRequestTab::Body => {}
+            HttpRequestTab::Body | HttpRequestTab::Message => {}
         });
 }
 
@@ -6325,6 +6397,28 @@ pub(crate) fn highlight_code(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_connect_needs_confirmation() {
+        let mut state = HttpClientState {
+            url: "wss://api.test/socket".into(),
+            kind: RequestKind::WebSocket,
+            ..Default::default()
+        };
+        state.resolved_env = Some(crate::http_env::ResolvedApiEnv {
+            env: crate::http_env::ApiHostEnv {
+                id: "p".into(),
+                name: "Production".into(),
+                host: "https://api.test".into(),
+                kind: Some("production".into()),
+            },
+            scope: crate::http_env::EnvScopeKind::Global,
+            scope_label: "Global".into(),
+        });
+        trigger_send(&mut state, &crate::http_send::HttpNet::default());
+        assert!(state.pending_prod_confirm);
+        assert!(state.stream.handle.is_none());
+    }
     use crate::http_client_widgets::Syntax;
 
     #[test]

@@ -588,6 +588,12 @@ pub struct StreamUiState {
     pub prod_confirmed: bool,
     /// Indeks baris log yang dibuka.
     pub expanded: Option<usize>,
+    /// Teks baris yang dibuka (JSON dirapikan sekali saat diklik).
+    pub detail_text: String,
+    /// Proxy aktif di pengaturan klien (tidak berlaku untuk WebSocket).
+    pub proxy_enabled: bool,
+    /// Composer pesan WebSocket fokus pada frame terakhir (Cmd+Enter kirim).
+    pub composer_focused: bool,
 }
 
 impl Default for StreamUiState {
@@ -605,6 +611,9 @@ impl Default for StreamUiState {
             last_event_id: None,
             prod_confirmed: false,
             expanded: None,
+            detail_text: String::new(),
+            proxy_enabled: false,
+            composer_focused: false,
         }
     }
 }
@@ -630,6 +639,9 @@ impl Clone for StreamUiState {
             last_event_id: self.last_event_id.clone(),
             prod_confirmed: false,
             expanded: self.expanded,
+            detail_text: self.detail_text.clone(),
+            proxy_enabled: self.proxy_enabled,
+            composer_focused: false,
         }
     }
 }
@@ -673,6 +685,9 @@ impl StreamUiState {
             self.log.pop_front();
             self.dropped += 1;
             self.expanded = self.expanded.and_then(|i| i.checked_sub(1));
+            if self.expanded.is_none() {
+                self.detail_text.clear();
+            }
         }
         self.log.push_back(ev);
     }
@@ -681,6 +696,7 @@ impl StreamUiState {
         self.log.clear();
         self.dropped = 0;
         self.expanded = None;
+        self.detail_text.clear();
     }
 }
 
@@ -708,6 +724,7 @@ pub fn drain(state: &mut StreamUiState) -> usize {
     if gone {
         state.handle = None;
         state.handle_kind = None;
+        state.prod_confirmed = false;
         if state.is_status_live() {
             state.status = StreamStatus::Closed("Disconnected".into());
         }

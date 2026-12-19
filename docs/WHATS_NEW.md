@@ -32,6 +32,18 @@
   are included. Secrets become `YOUR_...` placeholders unless you tick Include
   secrets.
 
+### WebSocket and Server-Sent Events requests
+
+- **WebSocket** and **Server-Sent Events** are new request kinds in the method
+  menu (also Tools > New WebSocket Request / New Server-Sent Events Request).
+  They use the request's headers, auth, environment and cookies, and are saved
+  and synced like other requests.
+- A **live message log** shows sent and received messages or events with time,
+  size, event type and id; filter it, expand a message, copy it. It keeps the
+  newest 2,000 messages and is never saved.
+- Send WebSocket messages from the **Message** tab. Reconnect an SSE stream
+  with `Last-Event-ID`. Connecting to Production asks first.
+
 ### GraphQL editor
 
 - **Query and variables editors** for GraphQL requests, with an operation name

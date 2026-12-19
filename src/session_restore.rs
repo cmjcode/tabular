@@ -280,6 +280,8 @@ pub(crate) fn redact_http_state(
     out.response_size_bytes = None;
     out.response_error = None;
     out.is_loading = false;
+    // Koneksi dan log stream tidak ikut sesi.
+    out.stream = Default::default();
     (out, had_secrets)
 }
 
