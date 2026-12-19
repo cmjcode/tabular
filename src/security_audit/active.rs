@@ -69,13 +69,29 @@ const fn c(
 }
 
 /// Registry cek scope Active API.
-pub const ACTIVE_CHECKS: &[CheckInfo] = &[c(
-    "API-ACT-001",
-    "Another user can read this object",
-    Category::Access,
-    "OWASP API1:2023 Broken Object Level Authorization; CWE-639",
-    "Check in the handler that the object belongs to the signed-in user (or that the user may read it), and return 403 or 404 otherwise.",
-)];
+pub const ACTIVE_CHECKS: &[CheckInfo] = &[
+    c(
+        "API-ACT-001",
+        "Another user can read this object",
+        Category::Access,
+        "OWASP API1:2023 Broken Object Level Authorization; CWE-639",
+        "Check in the handler that the object belongs to the signed-in user (or that the user may read it), and return 403 or 404 otherwise.",
+    ),
+    c(
+        "API-ACT-002",
+        "Login has no rate limit",
+        Category::Authentication,
+        "OWASP API4:2023 Unrestricted Resource Consumption; OWASP ASVS V2.2.1",
+        "Limit failed sign-ins per account and per client (answer 429 with Retry-After), and add a delay or CAPTCHA after repeated failures.",
+    ),
+    c(
+        "API-ACT-003",
+        "API has no rate limit",
+        Category::Configuration,
+        "OWASP API4:2023 Unrestricted Resource Consumption",
+        "Limit requests per client or token at the gateway or in the API, and answer 429 with Retry-After or RateLimit headers.",
+    ),
+];
 
 fn info(id: &str) -> &'static CheckInfo {
     ACTIVE_CHECKS
@@ -578,6 +594,131 @@ pub fn probe_bola(
     (facts, skipped)
 }
 
+/// Jumlah request per burst rate limit.
+pub const RATE_BURST: usize = 30;
+/// Thread pengirim per burst (30 request dalam ≤ 3 detik).
+const BURST_WORKERS: usize = 10;
+
+fn has_limit_headers(resp: &HttpClientResponse) -> bool {
+    resp.headers.iter().any(|(k, _)| {
+        let k = k.to_ascii_lowercase();
+        k == "retry-after" || k.starts_with("ratelimit") || k.starts_with("x-ratelimit")
+    })
+}
+
+/// Kirim `spec` `RATE_BURST` kali secara serentak; body dibuang.
+fn burst(
+    spec: &RequestSpec,
+    send_parallel: &(dyn Fn(RequestSpec) -> HttpClientResponse + Sync),
+    cancel: &AtomicBool,
+) -> (usize, usize, bool, u64) {
+    let start = Instant::now();
+    let per = RATE_BURST.div_ceil(BURST_WORKERS);
+    let results: Vec<(usize, usize, bool)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..BURST_WORKERS)
+            .map(|w| {
+                scope.spawn(move || {
+                    let mut out = (0usize, 0usize, false);
+                    for i in 0..per {
+                        if w * per + i >= RATE_BURST || cancel.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let r = send_parallel(spec.clone());
+                        out.0 += 1;
+                        if r.status == 429 {
+                            out.1 += 1;
+                        }
+                        out.2 |= has_limit_headers(&r);
+                    }
+                    out
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or((0, 0, false)))
+            .collect()
+    });
+    let sent = results.iter().map(|r| r.0).sum();
+    let s429 = results.iter().map(|r| r.1).sum();
+    let headers = results.iter().any(|r| r.2);
+    (sent, s429, headers, start.elapsed().as_millis() as u64)
+}
+
+/// Burst login dengan akun yang tidak ada (`tabular-ratelimit-<run>@invalid.example`)
+/// dan burst satu request GET dengan sesi A. Masing-masing 30 request.
+pub fn probe_rate_limit(
+    login: Option<&HttpTestStep>,
+    read: Option<&SavedRequest>,
+    a: Option<&Session>,
+    env_vars: &HashMap<String, String>,
+    send_parallel: &(dyn Fn(RequestSpec) -> HttpClientResponse + Sync),
+    cancel: &AtomicBool,
+    run_id: &str,
+) -> (Vec<RateLimitFact>, Vec<Skipped>) {
+    let mut facts = Vec::new();
+    let mut skipped = Vec::new();
+    match login {
+        Some(step) => {
+            let mut vars = env_vars.clone();
+            let id: String = run_id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect();
+            // Akun yang tidak mungkin ada: tidak ada akun nyata yang terkunci.
+            vars.insert(
+                LOGIN_USER_VAR.into(),
+                format!("tabular-ratelimit-{id}@invalid.example"),
+            );
+            vars.insert(
+                LOGIN_PASSWORD_VAR.into(),
+                crate::http_tests::generate_test_password(),
+            );
+            let req = crate::http_tests::resolve_request(&step.request, &vars);
+            let spec = RequestSpec::from_saved(&req);
+            let (sent, s429, headers, ms) = burst(&spec, send_parallel, cancel);
+            facts.push(RateLimitFact {
+                target: target_of(&step.request),
+                kind: RateLimitKind::Login,
+                sent,
+                status_429: s429,
+                limit_headers: headers,
+                elapsed_ms: ms,
+            });
+        }
+        None => skipped.push(skip(
+            "API-ACT-002",
+            "login",
+            "no sign-in request was chosen".into(),
+        )),
+    }
+    match (read, a) {
+        (Some(r), Some(a)) => {
+            let spec = a.apply(RequestSpec::from_saved(r).with_vars(env_vars));
+            let (sent, s429, headers, ms) = burst(&spec, send_parallel, cancel);
+            facts.push(RateLimitFact {
+                target: target_of(r),
+                kind: RateLimitKind::Read,
+                sent,
+                status_429: s429,
+                limit_headers: headers,
+                elapsed_ms: ms,
+            });
+        }
+        (None, _) => skipped.push(skip(
+            "API-ACT-003",
+            "read endpoint",
+            "no GET request answered account A".into(),
+        )),
+        (Some(_), None) => skipped.push(skip(
+            "API-ACT-003",
+            "read endpoint",
+            "account A could not sign in".into(),
+        )),
+    }
+    (facts, skipped)
+}
+
 /// Aturan atas fakta Active API.
 pub fn check_active(facts: &ActiveFacts) -> (Vec<Finding>, Vec<Skipped>) {
     let mut out = Vec::new();
@@ -594,6 +735,24 @@ pub fn check_active(facts: &ActiveFacts) -> (Vec<Finding>, Vec<Skipped>) {
                 ),
             ));
         }
+    }
+    for f in &facts.rate_limit {
+        if f.sent == 0 || f.status_429 > 0 || f.limit_headers {
+            continue;
+        }
+        let (id, severity) = match f.kind {
+            RateLimitKind::Login => ("API-ACT-002", Severity::Medium),
+            RateLimitKind::Read => ("API-ACT-003", Severity::Low),
+        };
+        out.push(finding(
+            id,
+            severity,
+            f.target.clone(),
+            format!(
+                "{} requests in {} ms: no HTTP 429 and no Retry-After or RateLimit header",
+                f.sent, f.elapsed_ms
+            ),
+        ));
     }
     // Aturan probe berikutnya.
     (out, skipped)
@@ -915,6 +1074,82 @@ mod tests {
             assert!(!text.contains("alice@example.com"));
             assert!(!text.contains("tok-a-0123456789"));
         }
+    }
+
+    fn read_request() -> SavedRequest {
+        SavedRequest {
+            id: "r1".into(),
+            method: HttpMethod::GET,
+            url: "https://api.test/orders".into(),
+            ..Default::default()
+        }
+    }
+
+    fn rate_rules(
+        answer: impl Fn(&RequestSpec) -> HttpClientResponse + Sync,
+    ) -> (Vec<RateLimitFact>, Vec<Finding>) {
+        let a = session("A", "tok-a-0123456789");
+        let send = |spec: RequestSpec| answer(&spec);
+        let (facts, _) = probe_rate_limit(
+            Some(&login_step()),
+            Some(&read_request()),
+            Some(&a),
+            &env_vars(),
+            &send,
+            &AtomicBool::new(false),
+            "r1",
+        );
+        let (f, _) = check_active(&ActiveFacts {
+            rate_limit: facts.clone(),
+            ..Default::default()
+        });
+        (facts, f)
+    }
+
+    #[test]
+    fn no_429_and_no_headers_is_a_finding() {
+        let (facts, f) = rate_rules(|_| ok("{}"));
+        assert_eq!(facts.len(), 2);
+        assert!(facts.iter().all(|x| x.sent == RATE_BURST));
+        let ids: Vec<&str> = f.iter().map(|x| x.check.as_str()).collect();
+        assert_eq!(ids, ["API-ACT-002", "API-ACT-003"]);
+        let (_, f) = rate_rules(|_| HttpClientResponse {
+            status: 429,
+            ..Default::default()
+        });
+        assert!(f.is_empty());
+    }
+
+    #[test]
+    fn retry_after_header_counts_as_limit() {
+        let (_, f) = rate_rules(|_| HttpClientResponse {
+            status: 200,
+            headers: vec![("Retry-After".into(), "1".into())],
+            ..Default::default()
+        });
+        assert!(f.is_empty());
+        let (_, f) = rate_rules(|_| HttpClientResponse {
+            status: 200,
+            headers: vec![("X-RateLimit-Remaining".into(), "3".into())],
+            ..Default::default()
+        });
+        assert!(f.is_empty());
+    }
+
+    #[test]
+    fn login_burst_never_uses_real_user() {
+        let (_, _) = rate_rules(|spec| {
+            if spec.url.ends_with("/login") {
+                assert!(
+                    spec.body_text.contains("@invalid.example\""),
+                    "{}",
+                    spec.body_text
+                );
+                assert!(!spec.body_text.contains("alice"));
+                assert!(!spec.body_text.contains("pw-alice-1"));
+            }
+            ok("{}")
+        });
     }
 
     #[test]
