@@ -25,6 +25,7 @@ pub mod stash;
 pub mod status;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub mod word_diff;
 
 /// Error domain git client.
 #[derive(Debug, thiserror::Error)]
