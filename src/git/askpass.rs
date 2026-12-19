@@ -47,14 +47,19 @@ pub struct AskRequest {
 }
 
 /// Jenis prompt dari teksnya (git, git-credential, ssh).
+///
+/// Hanya `Username` yang ditampilkan tanpa masker, jadi jenis itu dipilih
+/// dari awalan prompt saja (`Username for '...': `). Kata "username" di
+/// tengah prompt (mis. URL `https://username@host` pada prompt password)
+/// tidak boleh membuka masker; yang tidak pasti jatuh ke jenis bermasker.
 pub fn classify(prompt: &str) -> PromptKind {
-    let p = prompt.to_ascii_lowercase();
+    let p = prompt.trim().to_ascii_lowercase();
     if p.contains("continue connecting") {
         PromptKind::HostKey
+    } else if p.starts_with("username") {
+        PromptKind::Username
     } else if p.contains("passphrase") {
         PromptKind::Passphrase
-    } else if p.contains("username") {
-        PromptKind::Username
     } else if p.contains("password") {
         PromptKind::Password
     } else {
@@ -302,6 +307,30 @@ Are you sure you want to continue connecting (yes/no/[fingerprint])? "
             PromptKind::HostKey
         );
         assert_eq!(classify("Something else? "), PromptKind::Other);
+    }
+
+    #[test]
+    fn username_inside_a_password_prompt_stays_masked() {
+        assert_eq!(
+            classify("Password for 'https://username@github.com': "),
+            PromptKind::Password
+        );
+        assert_eq!(
+            classify("Password for 'https://my-username@host': "),
+            PromptKind::Password
+        );
+        assert_eq!(
+            classify("Enter passphrase for key '/home/username/.ssh/id_rsa': "),
+            PromptKind::Passphrase
+        );
+        assert_eq!(classify("git@host's password: "), PromptKind::Password);
+        assert_eq!(
+            classify("  username for 'https://h': "),
+            PromptKind::Username
+        );
+        // Tidak dikenal → bermasker (bukan Username).
+        assert_eq!(classify("Token (username ok): "), PromptKind::Other);
+        assert_eq!(classify(""), PromptKind::Other);
     }
 
     #[test]

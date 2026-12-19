@@ -299,6 +299,7 @@ fn body(ui: &mut egui::Ui, d: &mut GraphDialog, remotes: &[String], current: &st
             selector,
             pop,
             index,
+            ..
         } => {
             ui.label(if *pop {
                 format!("Apply {selector} and remove it from the stash list?")
@@ -310,10 +311,10 @@ fn body(ui: &mut egui::Ui, d: &mut GraphDialog, remotes: &[String], current: &st
                 "Reinstate the index (restore staged changes as staged)",
             );
         }
-        GraphDialog::StashDrop { selector } => {
+        GraphDialog::StashDrop { selector, .. } => {
             ui.label(format!("Drop {selector}? Its changes will be lost."));
         }
-        GraphDialog::StashBranch { selector, name } => {
+        GraphDialog::StashBranch { selector, name, .. } => {
             ui.label(format!(
                 "Create a branch from {selector}, check it out, and apply the stash:"
             ));

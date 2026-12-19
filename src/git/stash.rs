@@ -145,8 +145,42 @@ pub fn clear(repo: &Path) -> Result<(), GitError> {
     cli::run_text(repo, &["stash", "clear"]).map(|_| ())
 }
 
-pub fn apply(repo: &Path, selector: &str, reinstate_index: bool) -> Result<(), GitError> {
+/// Pesan bila posisi `stash@{n}` sudah menunjuk stash lain (atau hilang)
+/// sejak daftar dimuat.
+pub const STASH_CHANGED: &str = "The stash list changed. Reload and try again.";
+
+/// Pastikan `selector` masih menunjuk stash dengan hash `expected_hash`.
+/// Posisi `stash@{n}` bergeser setiap ada stash baru, jadi tanpa cek ini
+/// Drop/Pop bisa mengenai stash yang salah.
+fn check_stash(repo: &Path, selector: &str, expected_hash: &str) -> Result<(), GitError> {
     check_selector(selector)?;
+    // `--verify --quiet` keluar 1 (atau 128 di git lama) bila stash tidak ada.
+    let (out, code) = cli::run_with_codes(
+        Some(repo),
+        &["rev-parse", "--verify", "--quiet", selector],
+        &cli::NEVER,
+        cli::DEFAULT_TIMEOUT,
+        &[0, 1, 128],
+    )?;
+    let got = String::from_utf8_lossy(&out);
+    if code == 0 && !expected_hash.is_empty() && got.trim() == expected_hash {
+        Ok(())
+    } else {
+        Err(GitError::Command {
+            action: "stash".to_string(),
+            detail: STASH_CHANGED.to_string(),
+        })
+    }
+}
+
+/// `expected_hash` = [`StashInfo::hash`] dari daftar yang dilihat user.
+pub fn apply(
+    repo: &Path,
+    selector: &str,
+    expected_hash: &str,
+    reinstate_index: bool,
+) -> Result<(), GitError> {
+    check_stash(repo, selector, expected_hash)?;
     let mut args = vec!["stash", "apply"];
     if reinstate_index {
         args.push("--index");
@@ -155,8 +189,13 @@ pub fn apply(repo: &Path, selector: &str, reinstate_index: bool) -> Result<(), G
     cli::run_text(repo, &args).map(|_| ())
 }
 
-pub fn pop(repo: &Path, selector: &str, reinstate_index: bool) -> Result<(), GitError> {
-    check_selector(selector)?;
+pub fn pop(
+    repo: &Path,
+    selector: &str,
+    expected_hash: &str,
+    reinstate_index: bool,
+) -> Result<(), GitError> {
+    check_stash(repo, selector, expected_hash)?;
     let mut args = vec!["stash", "pop"];
     if reinstate_index {
         args.push("--index");
@@ -166,14 +205,19 @@ pub fn pop(repo: &Path, selector: &str, reinstate_index: bool) -> Result<(), Git
 }
 
 /// Buang stash (tidak bisa dibatalkan dari UI).
-pub fn drop(repo: &Path, selector: &str) -> Result<(), GitError> {
-    check_selector(selector)?;
+pub fn drop(repo: &Path, selector: &str, expected_hash: &str) -> Result<(), GitError> {
+    check_stash(repo, selector, expected_hash)?;
     cli::run_text(repo, &["stash", "drop", selector]).map(|_| ())
 }
 
 /// Buat branch baru dari stash lalu hapus stash-nya.
-pub fn branch(repo: &Path, name: &str, selector: &str) -> Result<(), GitError> {
-    check_selector(selector)?;
+pub fn branch(
+    repo: &Path,
+    name: &str,
+    selector: &str,
+    expected_hash: &str,
+) -> Result<(), GitError> {
+    check_stash(repo, selector, expected_hash)?;
     cli::run_text(repo, &["stash", "branch", name, selector]).map(|_| ())
 }
 
@@ -262,6 +306,43 @@ mod tests {
             detail: "No local changes to save".into(),
         });
         assert!(other.to_string().contains("No local changes"));
+    }
+
+    #[test]
+    fn stale_selector_is_refused() {
+        let Some(repo) = temp_repo("stash-stale") else {
+            return;
+        };
+        let r = &repo.0;
+        commit_file(r, "a.txt", "a\n", "a");
+        std::fs::write(r.join("a.txt"), "first\n").unwrap();
+        push(r, "first", false).unwrap();
+        let seen = list(r).unwrap();
+        assert_eq!(seen.len(), 1);
+        // Stash baru menggeser "first" ke stash@{1}.
+        std::fs::write(r.join("a.txt"), "second\n").unwrap();
+        push(r, "second", false).unwrap();
+        for res in [
+            drop(r, &seen[0].selector, &seen[0].hash),
+            pop(r, &seen[0].selector, &seen[0].hash, false),
+            apply(r, &seen[0].selector, &seen[0].hash, false),
+        ] {
+            match res {
+                Err(GitError::Command { detail, .. }) => assert_eq!(detail, STASH_CHANGED),
+                o => panic!("{o:?}"),
+            }
+        }
+        let now = list(r).unwrap();
+        assert_eq!(now.len(), 2);
+        assert!(now[0].message.contains("second"));
+        // Stash yang hilang juga ditolak.
+        assert!(drop(r, "stash@{9}", &seen[0].hash).is_err());
+        assert!(drop(r, &now[0].selector, "").is_err());
+        // Hash yang cocok tetap jalan.
+        drop(r, &now[1].selector, &now[1].hash).unwrap();
+        let left = list(r).unwrap();
+        assert_eq!(left.len(), 1);
+        assert!(left[0].message.contains("second"));
     }
 
     #[test]

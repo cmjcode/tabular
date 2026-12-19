@@ -400,6 +400,8 @@ mod tests {
             base: "base".into(),
             items,
             squash_messages: BTreeMap::new(),
+            head: String::new(),
+            branch: String::new(),
         };
         let set = pushed.iter().map(|s| s.to_string()).collect();
         RebaseEditor::new(plan, &set, "main".into())

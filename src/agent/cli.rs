@@ -77,11 +77,43 @@ fn askpass_from_env(
     Some((addr, token))
 }
 
+/// Subcommand dan flag yang dikenali [`try_run_from_args`]. Harus sama dengan
+/// cabang `match` di sana.
+const SUBCOMMANDS: &[&str] = &[
+    "mcp",
+    "open",
+    "connections",
+    "test",
+    "check",
+    "migrate",
+    "audit",
+    "mock",
+    "docs",
+    "query",
+    "schema",
+    "export",
+    "--help",
+    "-h",
+    "help",
+    "--version",
+    "-V",
+];
+
+/// Pemanggilan askpass dari git/ssh: tepat satu argumen (prompt) yang bukan
+/// subcommand atau URL `tabular:`. Env askpass ikut turun ke hook git
+/// (mis. `tabular test run` di pre-push), jadi env saja tidak cukup.
+fn is_askpass_invocation(args: &[String]) -> bool {
+    let [prompt] = args else {
+        return false;
+    };
+    let p = prompt.trim();
+    !SUBCOMMANDS.contains(&p) && !p.to_ascii_lowercase().starts_with("tabular:")
+}
+
 /// Mode askpass: git menjalankan `tabular "<prompt>"` dengan env sesi.
 /// Jawaban dicetak ke stdout (dibaca git), tidak pernah ke log atau stderr.
-fn run_askpass(addr: &str, token: &str) -> Result<(), String> {
-    let prompt = std::env::args().nth(1).unwrap_or_default();
-    match crate::git::askpass::run_client(addr, token, &prompt, crate::git::askpass::CLIENT_TIMEOUT)
+fn run_askpass(addr: &str, token: &str, prompt: &str) -> Result<(), String> {
+    match crate::git::askpass::run_client(addr, token, prompt, crate::git::askpass::CLIENT_TIMEOUT)
     {
         Ok(answer) => {
             println!("{answer}");
@@ -93,14 +125,17 @@ fn run_askpass(addr: &str, token: &str) -> Result<(), String> {
 
 /// Jalankan mode CLI bila argumen pertama dikenali. `None` berarti lanjut ke GUI.
 pub fn try_run_from_args() -> Option<Result<(), String>> {
-    // Diperiksa sebelum argumen: git memberi prompt sebagai argv[1].
-    if let Some((addr, token)) = askpass_from_env(
-        std::env::var_os(crate::git::askpass::ENV_ADDR),
-        std::env::var_os(crate::git::askpass::ENV_TOKEN),
-    ) {
-        return Some(run_askpass(&addr, &token));
-    }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Git memberi prompt sebagai argv[1]; subcommand biasa (mis. dari hook
+    // yang mewarisi env askpass) tetap berjalan normal.
+    if is_askpass_invocation(&args)
+        && let Some((addr, token)) = askpass_from_env(
+            std::env::var_os(crate::git::askpass::ENV_ADDR),
+            std::env::var_os(crate::git::askpass::ENV_TOKEN),
+        )
+    {
+        return Some(run_askpass(&addr, &token, &args[0]));
+    }
     match args.first().map(String::as_str) {
         Some("mcp") => Some(run_mcp(&args[1..])),
         Some("open") => run_open(args.get(1).map(String::as_str)),
@@ -393,5 +428,30 @@ mod askpass_env_tests {
             askpass_from_env(os("127.0.0.1:5"), os("tok")),
             Some(("127.0.0.1:5".to_string(), "tok".to_string()))
         );
+    }
+
+    #[test]
+    fn askpass_only_for_a_single_prompt_argument() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(is_askpass_invocation(&v(&[
+            "Username for 'https://github.com': "
+        ])));
+        assert!(is_askpass_invocation(&v(&[
+            "Password for 'https://u@github.com': "
+        ])));
+        assert!(is_askpass_invocation(&v(&[
+            "Enter passphrase for key '/home/u/.ssh/id_ed25519': "
+        ])));
+        // Hook git yang menjalankan Tabular mewarisi env askpass.
+        assert!(!is_askpass_invocation(&v(&["test", "run", "smoke"])));
+        assert!(!is_askpass_invocation(&v(&["test"])));
+        assert!(!is_askpass_invocation(&v(&["connections"])));
+        assert!(!is_askpass_invocation(&v(&["--version"])));
+        assert!(!is_askpass_invocation(&v(&["tabular://open?x=1"])));
+        assert!(!is_askpass_invocation(&v(&[])));
+        assert!(!is_askpass_invocation(&v(&["a", "b"])));
+        for sub in SUBCOMMANDS {
+            assert!(!is_askpass_invocation(&v(&[sub])), "{sub}");
+        }
     }
 }

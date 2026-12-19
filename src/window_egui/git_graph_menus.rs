@@ -352,9 +352,11 @@ pub(super) fn stash_menu(ui: &mut egui::Ui, it: &GraphItem, acts: &mut Vec<Act>)
         return;
     };
     let sel = s.selector.clone();
+    let hash = s.hash.clone();
     item(ui, "Apply Stash…", acts, || {
         Act::Dialog(GraphDialog::StashApply {
             selector: sel.clone(),
+            hash: hash.clone(),
             pop: false,
             index: false,
         })
@@ -362,6 +364,7 @@ pub(super) fn stash_menu(ui: &mut egui::Ui, it: &GraphItem, acts: &mut Vec<Act>)
     item(ui, "Pop Stash…", acts, || {
         Act::Dialog(GraphDialog::StashApply {
             selector: sel.clone(),
+            hash: hash.clone(),
             pop: true,
             index: false,
         })
@@ -369,11 +372,13 @@ pub(super) fn stash_menu(ui: &mut egui::Ui, it: &GraphItem, acts: &mut Vec<Act>)
     item(ui, "Drop Stash…", acts, || {
         Act::Dialog(GraphDialog::StashDrop {
             selector: sel.clone(),
+            hash: hash.clone(),
         })
     });
     item(ui, "Create Branch from Stash…", acts, || {
         Act::Dialog(GraphDialog::StashBranch {
             selector: sel.clone(),
+            hash: hash.clone(),
             name: String::new(),
         })
     });

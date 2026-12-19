@@ -86,18 +86,30 @@ pub struct WorktreeDialog {
 pub enum BranchFrom {
     /// Branch baru di commit ini (entri reflog).
     Commit(String),
-    /// `git stash branch <name> <selector>`.
-    Stash(String),
+    /// `git stash branch <name> <selector>`; (selector, hash stash).
+    Stash(String, String),
 }
 
 /// Konfirmasi aksi tambahan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExtrasConfirm {
-    DropStash { selector: String, message: String },
+    DropStash {
+        selector: String,
+        hash: String,
+        message: String,
+    },
     ClearStashes(usize),
-    RemoveWorktree { path: PathBuf, force: bool },
-    DeinitSubmodule { path: String },
-    ReflogReset { hash: String, mode: ResetMode },
+    RemoveWorktree {
+        path: PathBuf,
+        force: bool,
+    },
+    DeinitSubmodule {
+        path: String,
+    },
+    ReflogReset {
+        hash: String,
+        mode: ResetMode,
+    },
 }
 
 /// State tambahan sidebar per repository.
@@ -355,9 +367,10 @@ pub fn open_stash(t: &mut Tabular, key: &str, s: &StashInfo) {
 
 enum StashAct {
     Open(StashInfo),
-    Apply(String, bool),
-    Pop(String),
-    Branch(String),
+    /// (selector, hash, restore index).
+    Apply(String, String, bool),
+    Pop(String, String),
+    Branch(String, String),
     Drop(StashInfo),
     Clear(usize),
     New,
@@ -400,19 +413,19 @@ pub fn render_stashes(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
                     }
                     ui.add_enabled_ui(!busy, |ui| {
                         if ui.button("Apply").clicked() {
-                            act = Some(StashAct::Apply(s.selector.clone(), false));
+                            act = Some(StashAct::Apply(s.selector.clone(), s.hash.clone(), false));
                             ui.close();
                         }
                         if ui.button("Apply and restore index").clicked() {
-                            act = Some(StashAct::Apply(s.selector.clone(), true));
+                            act = Some(StashAct::Apply(s.selector.clone(), s.hash.clone(), true));
                             ui.close();
                         }
                         if ui.button("Pop").clicked() {
-                            act = Some(StashAct::Pop(s.selector.clone()));
+                            act = Some(StashAct::Pop(s.selector.clone(), s.hash.clone()));
                             ui.close();
                         }
                         if ui.button("Create branch…").clicked() {
-                            act = Some(StashAct::Branch(s.selector.clone()));
+                            act = Some(StashAct::Branch(s.selector.clone(), s.hash.clone()));
                             ui.close();
                         }
                         ui.separator();
@@ -437,16 +450,19 @@ pub fn render_stashes(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
     });
     match act {
         Some(StashAct::Open(s)) => open_stash(t, key, &s),
-        Some(StashAct::Apply(sel, index)) => {
-            op(t, key, "Apply stash", move |r| stash::apply(r, &sel, index))
-        }
-        Some(StashAct::Pop(sel)) => op(t, key, "Pop stash", move |r| stash::pop(r, &sel, false)),
-        Some(StashAct::Branch(sel)) => {
-            extras(t, key).branch_dialog = Some((BranchFrom::Stash(sel), String::new()))
+        Some(StashAct::Apply(sel, hash, index)) => op(t, key, "Apply stash", move |r| {
+            stash::apply(r, &sel, &hash, index)
+        }),
+        Some(StashAct::Pop(sel, hash)) => op(t, key, "Pop stash", move |r| {
+            stash::pop(r, &sel, &hash, false)
+        }),
+        Some(StashAct::Branch(sel, hash)) => {
+            extras(t, key).branch_dialog = Some((BranchFrom::Stash(sel, hash), String::new()))
         }
         Some(StashAct::Drop(s)) => {
             extras(t, key).confirm = Some(ExtrasConfirm::DropStash {
                 selector: s.selector,
+                hash: s.hash,
                 message: s.message,
             })
         }
@@ -1064,7 +1080,7 @@ fn render_branch_dialog(t: &mut Tabular, ctx: &egui::Context, key: &str) {
     };
     let title = match &from {
         BranchFrom::Commit(_) => "Create branch here",
-        BranchFrom::Stash(_) => "Create branch from stash",
+        BranchFrom::Stash(..) => "Create branch from stash",
     };
     // Validasi ringan di render; `check-ref-format` dijalankan sekali saat OK.
     let can_ok = !name.trim().is_empty() && !name.starts_with('-');
@@ -1083,7 +1099,7 @@ fn render_branch_dialog(t: &mut Tabular, ctx: &egui::Context, key: &str) {
                 Some(i::ICON_SOURCE_BRANCH_PLUS.codepoint),
             );
             r.request_focus();
-            if let BranchFrom::Stash(_) = &from {
+            if let BranchFrom::Stash(..) = &from {
                 hint(
                     ui,
                     "The stash is applied on the new branch and then dropped.",
@@ -1110,13 +1126,13 @@ fn render_branch_dialog(t: &mut Tabular, ctx: &egui::Context, key: &str) {
             }
             history_ops::create_branch_at(r, &name, &hash, false, false)
         }),
-        BranchFrom::Stash(sel) => op(t, key, "Create branch from stash", move |r| {
+        BranchFrom::Stash(sel, hash) => op(t, key, "Create branch from stash", move |r| {
             if !ops::is_valid_branch_name(r, &name) {
                 return Err(GitError::Parse(format!(
                     "\"{name}\" is not a valid branch name"
                 )));
             }
-            stash::branch(r, &name, &sel)
+            stash::branch(r, &name, &sel, &hash)
         }),
     }
 }
@@ -1361,9 +1377,9 @@ fn render_confirm(t: &mut Tabular, ctx: &egui::Context, key: &str) {
 
 fn run_confirmed(t: &mut Tabular, key: &str, c: ExtrasConfirm) {
     match c {
-        ExtrasConfirm::DropStash { selector, .. } => {
-            op(t, key, "Drop stash", move |r| stash::drop(r, &selector))
-        }
+        ExtrasConfirm::DropStash { selector, hash, .. } => op(t, key, "Drop stash", move |r| {
+            stash::drop(r, &selector, &hash)
+        }),
         ExtrasConfirm::ClearStashes(_) => op(t, key, "Drop all stashes", stash::clear),
         ExtrasConfirm::RemoveWorktree { path, force } => op(t, key, "Remove worktree", move |r| {
             worktree::remove(r, &path, force)
