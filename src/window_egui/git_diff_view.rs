@@ -19,6 +19,7 @@ use super::style;
 use crate::file_viewer::CodeLang;
 use crate::git::diff::{DiffRow, RowKind};
 use crate::git::patch::LineSel;
+use crate::git::review::DiffSide;
 use crate::git::word_diff::{WordSpans, word_spans};
 
 const FONT_SIZE: f32 = 12.5;
@@ -345,6 +346,19 @@ pub struct DiffViewOpts<'a> {
     pub words: bool,
     /// Cache dekorasi; None = tanpa sintaks dan tanda kata.
     pub decor: Option<&'a mut DiffDecor>,
+    /// Penanda komentar per baris (indeks baris side-by-side + sisi).
+    pub marks: &'a [RowMark],
+    /// Gutter menampilkan tombol "tambah komentar" saat hover.
+    pub commentable: bool,
+}
+
+/// Jumlah komentar pada satu baris diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowMark {
+    /// Indeks di `rows` (tampilan side-by-side).
+    pub row: usize,
+    pub side: DiffSide,
+    pub count: usize,
 }
 
 /// Interaksi pengguna dengan diff, dikumpulkan selama satu frame.
@@ -359,6 +373,11 @@ pub enum DiffViewEvent {
         sel: LineSel,
         shift: bool,
         toggle: bool,
+    },
+    /// Klik gutter baris (tambah komentar / buka utas).
+    Gutter {
+        row: usize,
+        side: DiffSide,
     },
 }
 
@@ -448,6 +467,68 @@ fn unified_partners(lines: &[Line<'_>]) -> Vec<Option<usize>> {
     out
 }
 
+/// Untuk tiap baris unified: indeks baris side-by-side asalnya dan sisinya
+/// (`None` untuk header hunk). Urutannya sama persis dengan [`unified_lines`].
+fn unified_row_refs(rows: &[DiffRow]) -> Vec<(usize, Option<DiffSide>)> {
+    let mut out = Vec::with_capacity(rows.len() + rows.len() / 4);
+    let mut i = 0;
+    while i < rows.len() {
+        match rows[i].kind {
+            RowKind::Hunk => {
+                out.push((i, None));
+                i += 1;
+            }
+            RowKind::Context => {
+                out.push((i, Some(DiffSide::Right)));
+                i += 1;
+            }
+            RowKind::Change => {
+                let start = i;
+                while i < rows.len() && rows[i].kind == RowKind::Change {
+                    i += 1;
+                }
+                out.extend(
+                    (start..i)
+                        .filter(|&k| rows[k].left.is_some())
+                        .map(|k| (k, Some(DiffSide::Left))),
+                );
+                out.extend(
+                    (start..i)
+                        .filter(|&k| rows[k].right.is_some())
+                        .map(|k| (k, Some(DiffSide::Right))),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Sel side-by-side yang bisa dikomentari pada satu baris.
+fn comment_cells(
+    row: &DiffRow,
+    index: usize,
+    rect: egui::Rect,
+) -> Vec<(egui::Rect, usize, DiffSide)> {
+    let mid = rect.center().x;
+    let l = egui::Rect::from_min_max(rect.min, egui::pos2(mid - 0.5, rect.max.y));
+    let r = egui::Rect::from_min_max(egui::pos2(mid + 0.5, rect.min.y), rect.max);
+    match row.kind {
+        RowKind::Hunk => Vec::new(),
+        // Baris konteks: satu anchor (kedua nomor), di sisi kanan.
+        RowKind::Context => vec![(rect, index, DiffSide::Right)],
+        RowKind::Change => {
+            let mut v = Vec::new();
+            if row.left.is_some() {
+                v.push((l, index, DiffSide::Left));
+            }
+            if row.right.is_some() {
+                v.push((r, index, DiffSide::Right));
+            }
+            v
+        }
+    }
+}
+
 /// Baris yang bisa dipilih (+/- saja) dalam urutan tampilan.
 pub fn selectable_order(rows: &[DiffRow], side_by_side: bool) -> Vec<LineSel> {
     if side_by_side {
@@ -517,6 +598,8 @@ pub fn render_diff(
         syntax: false,
         words: false,
         decor: None,
+        marks: &[],
+        commentable: false,
     };
     render_diff_with(ui, id_salt, rows, opts, &mut events);
     events.contains(&DiffViewEvent::ShowAll)
@@ -551,6 +634,8 @@ pub fn render_diff_with(
         syntax,
         words,
         decor,
+        marks,
+        commentable,
     } = opts;
     let pal = palette(ui.ctx());
     let dark = ui.visuals().dark_mode;
@@ -588,6 +673,12 @@ pub fn render_diff_with(
         unified_partners(&lines)
     } else {
         Vec::new()
+    };
+    let comments_on = commentable || !marks.is_empty();
+    let line_refs = if side_by_side || !comments_on {
+        Vec::new()
+    } else {
+        unified_row_refs(rows)
     };
     // Indeks hunk untuk tiap baris header side-by-side.
     let header_hunk: Vec<usize> = if side_by_side {
@@ -656,7 +747,7 @@ pub fn render_diff_with(
                 let mut hunk_row: Option<usize> = None;
                 let (rect, resp) = ui.allocate_exact_size(
                     egui::vec2(full_w, row_h),
-                    if selection.is_some() {
+                    if selection.is_some() || comments_on {
                         egui::Sense::click()
                     } else {
                         egui::Sense::hover()
@@ -761,6 +852,55 @@ pub fn render_diff_with(
                                 shift: m.shift,
                                 toggle: m.command,
                             });
+                        }
+                    }
+                }
+                if comments_on {
+                    // Sel yang bisa dikomentari pada baris tampilan ini.
+                    let ccells: Vec<(egui::Rect, usize, DiffSide)> = if side_by_side {
+                        comment_cells(&rows[i], i, rect)
+                    } else {
+                        match line_refs.get(i) {
+                            Some((row, Some(side))) => vec![(rect, *row, *side)],
+                            _ => Vec::new(),
+                        }
+                    };
+                    let hover = resp.hover_pos();
+                    for (cell, row, side) in ccells {
+                        let gutter = egui::Rect::from_min_size(
+                            cell.min,
+                            egui::vec2(gutter_w.min(cell.width()), cell.height()),
+                        );
+                        let count = opts
+                            .marks
+                            .iter()
+                            .find(|m| m.row == row && m.side == side)
+                            .map_or(0, |m| m.count);
+                        let hovered = hover.is_some_and(|p| cell.contains(p));
+                        let icon_font = egui::FontId::proportional(FONT_SIZE);
+                        if count > 0 {
+                            painter.rect_filled(gutter, 0.0, info.gamma_multiply(0.22));
+                            painter.text(
+                                egui::pos2(gutter.left() + 2.0, gutter.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                format!("{}{count}", egui_icons::icons::ICON_COMMENT.codepoint),
+                                icon_font,
+                                info,
+                            );
+                        } else if hovered && commentable {
+                            painter.text(
+                                egui::pos2(gutter.left() + 2.0, gutter.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                egui_icons::icons::ICON_ADD_COMMENT.codepoint,
+                                icon_font,
+                                info,
+                            );
+                        }
+                        if hover.is_some_and(|p| gutter.contains(p)) && (count > 0 || commentable) {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            if resp.clicked() {
+                                events.push(DiffViewEvent::Gutter { row, side });
+                            }
                         }
                     }
                 }
@@ -978,6 +1118,31 @@ mod tests {
         assert_eq!(p[idx("b")], Some(idx("B")));
         assert_eq!(p[idx("C")], Some(idx("c")));
         assert_eq!(p[idx("D")], None);
+    }
+
+    #[test]
+    fn unified_row_refs_match_unified_lines() {
+        let rows = parse_patch(PATCH);
+        let refs = unified_row_refs(&rows);
+        assert_eq!(refs.len(), unified_lines(&rows).len());
+        for (line, (row, side)) in unified_lines(&rows).iter().zip(&refs) {
+            let r = &rows[*row];
+            match line {
+                Line::Hunk(..) => assert!(side.is_none()),
+                Line::Removed(n, _, _) => {
+                    assert_eq!(*side, Some(DiffSide::Left));
+                    assert_eq!(*n, r.left_num);
+                }
+                Line::Added(n, _, _) => {
+                    assert_eq!(*side, Some(DiffSide::Right));
+                    assert_eq!(*n, r.right_num);
+                }
+                Line::Context(_, n, _) => {
+                    assert_eq!(*side, Some(DiffSide::Right));
+                    assert_eq!(*n, r.right_num);
+                }
+            }
+        }
     }
 
     #[test]

@@ -201,6 +201,8 @@ pub fn diff_body(
         syntax: st.look.syntax,
         words: st.look.words,
         decor: Some(&mut st.decor),
+        marks: &[],
+        commentable: false,
     };
     git_diff_view::render_diff_with(ui, id, &st.rows, opts, &mut events);
     if events.contains(&DiffViewEvent::ShowAll) {
@@ -376,6 +378,8 @@ fn file_diff_body(
             syntax: st.look.syntax,
             words: st.look.words,
             decor: Some(&mut st.decor),
+            marks: &[],
+            commentable: false,
         };
         git_diff_view::render_diff_with(ui, ("git_file_diff", path), &st.rows, opts, &mut events);
     }
@@ -402,6 +406,8 @@ fn file_diff_body(
                 };
                 acts.push(PartialAct::Run(op, Pick::Hunk(hunk)));
             }
+            // Diff lokal tidak bisa dikomentari.
+            DiffViewEvent::Gutter { .. } => {}
         }
     }
     for act in acts {

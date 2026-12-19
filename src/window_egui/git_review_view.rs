@@ -5,10 +5,13 @@
 use eframe::egui;
 use egui_icons::icons as i;
 
+use super::git_diff_view::{DiffViewEvent, DiffViewOpts, RowMark};
 use super::git_jobs::{self, GitTabState, GitView, MrConfirm};
 use super::git_view;
+use crate::git::diff::DiffRow;
 use crate::git::review::{
-    CiState, CiStatus, MergeMethod, MergeRequest, MrState, Provider, Recommendation,
+    CiState, CiStatus, DiffSide, MergeMethod, MergeRequest, MrState, Provider, Recommendation,
+    ReviewComment,
 };
 use crate::window_egui::{PrefTab, Tabular, style};
 
@@ -195,7 +198,7 @@ pub fn render_mr(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut Git
                         git_view::layout_toggle(ui, st);
                     });
                 });
-                git_view::diff_body(ui, ("git_mr_diff", tab_id), st);
+                render_mr_diff(t, ui, tab_id, st);
             },
         );
         if st.show_ai {
@@ -213,6 +216,303 @@ pub fn render_mr(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut Git
     ui.separator();
     render_actions(t, ui, tab_id, st, &mr);
     render_confirm(t, ui.ctx(), tab_id, st, &mr);
+}
+
+/// Kelompokkan komentar file ke baris tampilan (side-by-side row index).
+/// Komentar outdated tidak diberi penanda (barisnya sudah bergeser).
+pub(crate) fn marks_for(rows: &[DiffRow], comments: &[ReviewComment], path: &str) -> Vec<RowMark> {
+    let mut marks: Vec<RowMark> = Vec::new();
+    for c in comments.iter().filter(|c| c.path == path && !c.outdated) {
+        let hit = match (c.new_line, c.old_line) {
+            (Some(n), _) => rows
+                .iter()
+                .position(|r| {
+                    r.kind != crate::git::diff::RowKind::Hunk
+                        && r.right_num == Some(n)
+                        && r.right.is_some()
+                })
+                .map(|i| (i, DiffSide::Right)),
+            (None, Some(o)) => rows
+                .iter()
+                .position(|r| {
+                    r.kind != crate::git::diff::RowKind::Hunk
+                        && r.left_num == Some(o)
+                        && r.left.is_some()
+                })
+                .map(|i| (i, DiffSide::Left)),
+            (None, None) => None,
+        };
+        let Some((row, side)) = hit else {
+            continue;
+        };
+        match marks.iter_mut().find(|m| m.row == row && m.side == side) {
+            Some(m) => m.count += 1,
+            None => marks.push(RowMark {
+                row,
+                side,
+                count: 1,
+            }),
+        }
+    }
+    marks
+}
+
+/// Komentar utas di anchor: semua komentar file pada baris yang sama.
+fn thread_at<'a>(
+    comments: &'a [ReviewComment],
+    path: &str,
+    anchor: &crate::git::review::LineAnchor,
+) -> Vec<&'a ReviewComment> {
+    comments
+        .iter()
+        .filter(|c| c.path == path && !c.outdated)
+        .filter(|c| match anchor.side {
+            DiffSide::Right => c.new_line.is_some() && c.new_line == anchor.new_line,
+            DiffSide::Left => c.new_line.is_none() && c.old_line == anchor.old_line,
+        })
+        .collect()
+}
+
+/// Diff file MR dengan penanda komentar dan gutter "tambah komentar".
+fn render_mr_diff(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut GitTabState) {
+    let Some(file) = st.selected_file.and_then(|i| st.mr_files.get(i)).cloned() else {
+        git_view::diff_body(ui, ("git_mr_diff", tab_id), st);
+        return;
+    };
+    if st.binary || st.rows.is_empty() || st.loading {
+        git_view::diff_body(ui, ("git_mr_diff", tab_id), st);
+        return;
+    }
+    let comments: Vec<ReviewComment> = st
+        .extras
+        .as_ref()
+        .map(|x| x.comments.clone())
+        .unwrap_or_default();
+    let marks = marks_for(&st.rows, &comments, &file.filename);
+    // Ruang bawah untuk panel komentar dan daftar komentar file.
+    let file_comments: Vec<&ReviewComment> = comments
+        .iter()
+        .filter(|c| c.path == file.filename)
+        .collect();
+    let panel_h = if st.comment_anchor.is_some() {
+        200.0
+    } else if file_comments.is_empty() {
+        0.0
+    } else {
+        28.0
+    };
+    let diff_h = (ui.available_height() - panel_h).max(120.0);
+    let mut events = Vec::new();
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), diff_h),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_max_height(diff_h);
+            let opts = DiffViewOpts {
+                side_by_side: st.side_by_side,
+                limit: (!st.show_all_rows).then_some(git_jobs::MAX_DIFF_ROWS),
+                hunk_buttons: &[],
+                selection: None,
+                lang: git_view::diff_lang(&file.filename),
+                syntax: st.look.syntax,
+                words: st.look.words,
+                decor: Some(&mut st.decor),
+                marks: &marks,
+                // GitHub dan GitLab menerima komentar baris juga pada MR tertutup.
+                commentable: true,
+            };
+            super::git_diff_view::render_diff_with(
+                ui,
+                ("git_mr_diff", tab_id),
+                &st.rows,
+                opts,
+                &mut events,
+            );
+        },
+    );
+    for ev in events {
+        match ev {
+            DiffViewEvent::ShowAll => st.show_all_rows = true,
+            DiffViewEvent::Gutter { row, side } => {
+                if let Some(r) = st.rows.get(row) {
+                    let a = crate::git::review::comment_anchor(
+                        r,
+                        side,
+                        &file.filename,
+                        file.old_filename.as_deref(),
+                    );
+                    if a != st.comment_anchor {
+                        st.line_comment.clear();
+                        st.line_comment_preview = false;
+                    }
+                    st.comment_anchor = a;
+                }
+            }
+            DiffViewEvent::LineClick { .. } | DiffViewEvent::HunkButton { .. } => {}
+        }
+    }
+    // Anchor milik file lain (pengguna ganti file) tidak ditampilkan.
+    if st
+        .comment_anchor
+        .as_ref()
+        .is_some_and(|a| a.path != file.filename)
+    {
+        st.comment_anchor = None;
+    }
+    if st.comment_anchor.is_some() {
+        render_line_comment_panel(t, ui, tab_id, st, &comments, &file.filename);
+    } else if !file_comments.is_empty() {
+        let outdated: Vec<&ReviewComment> = file_comments
+            .iter()
+            .copied()
+            .filter(|c| c.outdated)
+            .collect();
+        let current = file_comments.len() - outdated.len();
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} {current} comment(s) on this file. Click a marked line to read the thread.",
+                    i::ICON_COMMENT.codepoint
+                ))
+                .size(style::tokens::TEXT_CAPTION)
+                .color(style::theme_muted_text(ui.ctx())),
+            );
+            if !outdated.is_empty() {
+                ui.menu_button(format!("Outdated comments ({})", outdated.len()), |ui| {
+                    ui.set_max_width(420.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt(("git_mr_outdated", tab_id))
+                        .max_height(300.0)
+                        .show(ui, |ui| {
+                            for c in outdated {
+                                render_comment(t, ui, c);
+                                ui.separator();
+                            }
+                        });
+                });
+            }
+        });
+    }
+}
+
+/// Satu komentar: penulis, waktu relatif, isi Markdown.
+fn render_comment(t: &mut Tabular, ui: &mut egui::Ui, c: &ReviewComment) {
+    let muted = style::theme_muted_text(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(&c.author).strong());
+        let when = git_view::relative_iso(&c.created_at);
+        if !when.is_empty() {
+            ui.label(egui::RichText::new(when).color(muted));
+        }
+        if let Some(line) = c.new_line.or(c.old_line) {
+            ui.label(egui::RichText::new(format!("line {line}")).color(muted));
+        }
+    });
+    egui_commonmark::CommonMarkViewer::new().show(ui, &mut t.git.md_cache, &c.body);
+}
+
+/// Panel komentar untuk anchor aktif: utas yang ada + kotak balas/baru.
+fn render_line_comment_panel(
+    t: &mut Tabular,
+    ui: &mut egui::Ui,
+    tab_id: usize,
+    st: &mut GitTabState,
+    comments: &[ReviewComment],
+    path: &str,
+) {
+    let Some(anchor) = st.comment_anchor.clone() else {
+        return;
+    };
+    let thread = thread_at(comments, path, &anchor);
+    let line = match anchor.side {
+        DiffSide::Left => anchor.old_line,
+        DiffSide::Right => anchor.new_line,
+    };
+    let muted = style::theme_muted_text(ui.ctx());
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(format!(
+                "{} {path}:{}",
+                i::ICON_COMMENT.codepoint,
+                line.map(|l| l.to_string()).unwrap_or_default()
+            ))
+            .family(egui::FontFamily::Monospace)
+            .size(style::tokens::TEXT_SMALL),
+        );
+        if anchor.side == DiffSide::Left {
+            ui.label(egui::RichText::new("(old line)").color(muted));
+        }
+        if let Some(b) = &st.busy {
+            ui.spinner();
+            ui.label(b);
+        }
+    });
+    if !thread.is_empty() {
+        egui::ScrollArea::vertical()
+            .id_salt(("git_mr_thread", tab_id))
+            .max_height(90.0)
+            .show(ui, |ui| {
+                for c in &thread {
+                    render_comment(t, ui, c);
+                }
+            });
+    }
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut st.line_comment_preview, false, "Write");
+        ui.selectable_value(&mut st.line_comment_preview, true, "Preview");
+    });
+    let h = 44.0;
+    if st.line_comment_preview {
+        egui::ScrollArea::vertical()
+            .id_salt(("git_mr_line_preview", tab_id))
+            .max_height(h)
+            .show(ui, |ui| {
+                ui.set_min_height(h);
+                egui_commonmark::CommonMarkViewer::new().show(
+                    ui,
+                    &mut t.git.md_cache,
+                    &st.line_comment,
+                );
+            });
+    } else {
+        ui.add_sized(
+            [ui.available_width(), h],
+            egui::TextEdit::multiline(&mut st.line_comment).hint_text(if thread.is_empty() {
+                "Comment on this line (Markdown)"
+            } else {
+                "Reply to this thread (Markdown)"
+            }),
+        );
+    }
+    // Balasan ke komentar pertama utas (akar).
+    let reply_to = thread.first().map(|c| (*c).clone());
+    ui.horizontal(|ui| {
+        let can_send = st.busy.is_none() && !st.line_comment.trim().is_empty();
+        let label = if reply_to.is_some() {
+            "Reply"
+        } else {
+            "Comment"
+        };
+        if ui
+            .add_enabled(
+                can_send,
+                style::btn_primary_ctx(
+                    ui.ctx(),
+                    format!("{} {label}", i::ICON_ADD_COMMENT.codepoint),
+                ),
+            )
+            .clicked()
+        {
+            let body = st.line_comment.trim().to_string();
+            git_jobs::post_line_comment(t, tab_id, st, body, reply_to.clone());
+        }
+        if ui.add(style::btn_secondary("Cancel")).clicked() {
+            st.comment_anchor = None;
+            st.line_comment.clear();
+            st.line_comment_preview = false;
+        }
+    });
 }
 
 /// Pilihan backend review MR; menulis `settings.review_target` dan menyimpan
@@ -732,5 +1032,49 @@ fn render_confirm(
             st.confirm = None;
             git_jobs::mr_action(t, tab_id, st, action);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn comment(path: &str, old: Option<u32>, new: Option<u32>) -> ReviewComment {
+        ReviewComment {
+            id: "1".into(),
+            thread_id: None,
+            path: path.into(),
+            old_line: old,
+            new_line: new,
+            author: "ann".into(),
+            body: "x".into(),
+            created_at: String::new(),
+            reply_to: None,
+            outdated: false,
+        }
+    }
+
+    #[test]
+    fn marks_for_maps_new_and_old_lines() {
+        let patch = "@@ -8,4 +1,4 @@\n a\n b\n-c\n+C\n d\n";
+        let rows = crate::git::diff::parse_patch(patch);
+        let comments = vec![
+            comment("x.rs", None, Some(3)),
+            comment("x.rs", Some(10), None),
+            comment("other.rs", None, Some(3)),
+        ];
+        let marks = marks_for(&rows, &comments, "x.rs");
+        assert_eq!(marks.len(), 2);
+        let new = marks
+            .iter()
+            .find(|m| m.side == DiffSide::Right)
+            .expect("right");
+        assert_eq!(rows[new.row].right_num, Some(3));
+        assert_eq!(new.count, 1);
+        let old = marks
+            .iter()
+            .find(|m| m.side == DiffSide::Left)
+            .expect("left");
+        assert_eq!(rows[old.row].left_num, Some(10));
     }
 }
