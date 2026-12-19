@@ -338,7 +338,7 @@ pub(crate) async fn fetch_sqlite_columns(
                         name: row.try_get("name").unwrap_or_default(),
                         type_name: row.try_get("type").unwrap_or_default(),
                         is_pk: pk > 0,
-                        nullable: notnull == 0 && pk == 0,
+                        nullable: Some(notnull == 0 && pk == 0),
                     });
             }
         }

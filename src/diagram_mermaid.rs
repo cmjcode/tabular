@@ -109,7 +109,7 @@ impl ErModel {
                                 .virtual_relations
                                 .iter()
                                 .any(|v| v.child == node.id && v.child_column == *name),
-                        nullable: meta.map(|m| m.nullable),
+                        nullable: meta.and_then(|m| m.nullable),
                     }
                 })
                 .collect();
@@ -778,7 +778,7 @@ pub fn merge_into_state(state: &mut DiagramState, model: &ErModel) -> MergeStats
                 name: c.name.clone(),
                 type_name: c.type_name.clone(),
                 is_pk: c.is_pk,
-                nullable: c.nullable.unwrap_or(true),
+                nullable: c.nullable,
             })
             .collect();
 
@@ -787,6 +787,9 @@ pub fn merge_into_state(state: &mut DiagramState, model: &ErModel) -> MergeStats
                 if !columns.is_empty() {
                     node.columns = columns;
                     node.column_meta = meta;
+                    // Kolom yang hilang dari model tidak lagi tersembunyi.
+                    let cols = &node.columns;
+                    node.hidden_columns.retain(|c| cols.contains(c));
                 }
                 if !group_ids.is_empty() {
                     for gid in &group_ids {
@@ -1343,6 +1346,32 @@ mod tests {
         assert_eq!(again.updated_tables, 2);
         assert_eq!(again.added_relations, 0);
         assert_eq!(state.virtual_relations.len(), 1);
+    }
+
+    /// Mermaid tidak membawa info nullable: relasi impor digambar wajib
+    /// (tepat satu), bukan opsional di semua relasi.
+    #[test]
+    fn imported_relation_is_exactly_one() {
+        let text = "erDiagram\n    customers {\n        int id PK\n    }\n    orders {\n        int id PK\n        int customer_id FK\n    }\n    customers ||--o{ orders : \"customer_id -> id\"\n";
+        let parsed = parse_mermaid_er(text).unwrap();
+        let mut state = DiagramState::default();
+        merge_into_state(&mut state, &parsed.model);
+        let orders = state.nodes.iter().find(|n| n.id == "orders").unwrap();
+        let customers = state.nodes.iter().find(|n| n.id == "customers").unwrap();
+        let (_, parent_end) =
+            crate::diagram_notation::cardinality(orders, "customer_id", customers, "id");
+        assert_eq!(parent_end, crate::diagram_notation::End::ExactlyOne);
+    }
+
+    #[test]
+    fn merge_prunes_vanished_hidden_columns() {
+        let mut state = DiagramState::default();
+        merge_into_state(&mut state, &sample());
+        let orders = state.nodes.iter_mut().find(|n| n.id == "orders").unwrap();
+        orders.hidden_columns = vec!["gone".into(), "total".into()];
+        merge_into_state(&mut state, &sample());
+        let orders = state.nodes.iter().find(|n| n.id == "orders").unwrap();
+        assert_eq!(orders.hidden_columns, ["total"]);
     }
 
     #[test]

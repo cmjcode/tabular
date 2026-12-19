@@ -49,7 +49,7 @@ pub fn cardinality(
     } else {
         End::ZeroOrMany
     };
-    let parent_end = if meta.nullable {
+    let parent_end = if meta.nullable == Some(true) {
         End::ZeroOrOne
     } else {
         End::ExactlyOne
@@ -131,7 +131,7 @@ mod tests {
             name: name.into(),
             type_name: "int".into(),
             is_pk,
-            nullable,
+            nullable: Some(nullable),
         }
     }
 

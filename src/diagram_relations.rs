@@ -1727,7 +1727,7 @@ mod tests {
                     name: n.to_string(),
                     type_name: t.to_string(),
                     is_pk: *pk,
-                    nullable: true,
+                    nullable: Some(true),
                 })
                 .collect(),
             detached: false,

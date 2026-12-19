@@ -1183,9 +1183,15 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
         action = rail.action.take();
     }
     // Perintah dari menu bar / command palette (lihat `diagram_commands`).
+    // Perubahan tampilan kolom: overlap diselesaikan setelah ukuran baru dihitung.
+    let mut column_view_changed = false;
     if !state.pending_commands.is_empty() {
         let view_size = ui.available_rect_before_wrap().size();
         for cmd in std::mem::take(&mut state.pending_commands) {
+            column_view_changed |= matches!(
+                cmd,
+                crate::diagram_commands::DiagramCommand::ColumnView { .. }
+            );
             if let Some(a) = crate::diagram_commands::apply_to_action(state, cmd, view_size) {
                 action = Some(a);
             }
@@ -1401,7 +1407,7 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
     let space_held = !typing && !flow_space && ui.input(|i| i.key_down(egui::Key::Space));
 
     // Pointer benar-benar di atas kanvas (bukan di jendela/popup yang menutupinya).
-    let pointer_over_canvas = ui.rect_contains_pointer(rect);
+    let pointer_over_canvas = ui.rect_contains_pointer(rect) && !pointer_in_minimap;
     // Scroll di atas kartu note menggulung isinya, bukan zoom diagram.
     let mut note_card_rects = crate::diagram_notes_view::last_card_rects(ui);
     // Begitu juga kartu endpoint yang daftarnya bisa di-scroll.
@@ -3302,7 +3308,16 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
         && let Some(node) = state.nodes.iter_mut().find(|n| n.id == id)
     {
         apply_column_view_change(node, change);
+        // Ukuran baru sekarang juga: tanpa ini baseline undo memakai ukuran
+        // lama dan frame berikutnya mencatat langkah hantu (ukuran saja).
+        node.size = node_layout_size(node, name_advance, small_advance);
         state.save_requested = true;
+        column_view_changed = true;
+    }
+    // Tabel yang membesar (Show All, kolom ditampilkan lagi) tidak boleh
+    // menimpa tetangganya bila pencegahan tumpang tindih aktif.
+    if column_view_changed && state.prevent_overlap {
+        resolve_all_overlaps(&mut state.nodes, 20.0, None);
     }
     if let Some(table) = relations_request {
         state.relations_panel = Some(table);
@@ -3344,6 +3359,7 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
     // We check `response` from the beginning of the function (passed down? no it was `ui.interact(rect...)`)
     // We need to check if the main rect was clicked, and ensure no edge/node was clicked.
     if !is_hand_mode
+        && !pointer_in_minimap
         && ui.input(|i| i.pointer.primary_clicked())
         && !node_clicked
         && !edge_was_clicked
@@ -5540,7 +5556,23 @@ fn draw_minimap(ui: &mut egui::Ui, state: &mut DiagramState, canvas: egui::Rect,
             egui::Sense::click_and_drag(),
         )
         .on_hover_text("Click or drag to move the view (M hides the minimap)");
-    if (response.clicked() || response.dragged())
+    // Geometri dibekukan selama drag: viewport ikut membentuk geometri, jadi
+    // tanpa ini pan berubah terus walau pointer diam.
+    let gesture = ui.id().with("diagram_minimap_gesture");
+    let primary = egui::PointerButton::Primary;
+    let geom = if response.dragged_by(primary) {
+        match ui.data(|d| d.get_temp::<crate::diagram_minimap::MinimapGeom>(gesture)) {
+            Some(frozen) if !response.drag_started_by(primary) => frozen,
+            _ => {
+                ui.data_mut(|d| d.insert_temp(gesture, geom));
+                geom
+            }
+        }
+    } else {
+        ui.data_mut(|d| d.remove::<crate::diagram_minimap::MinimapGeom>(gesture));
+        geom
+    };
+    if (response.clicked_by(primary) || response.dragged_by(primary))
         && let Some(p) = response.interact_pointer_pos()
     {
         state.pan = crate::diagram_minimap::pan_for(geom.to_world(p), canvas.size(), state.zoom);
@@ -5592,6 +5624,13 @@ enum ColumnViewChange {
     Unhide(String),
 }
 
+/// Ukuran node (koordinat diagram), rumus yang sama dengan loop node di
+/// `render_diagram_frame`: header + baris tampil x 16 + padding 8.
+fn node_layout_size(node: &DiagramNode, name_adv: f32, small_adv: f32) -> egui::Vec2 {
+    let height = node_header_height(node) + node.visible_row_count() as f32 * 16.0 + 8.0;
+    egui::vec2(node_content_width(node, name_adv, small_adv), height)
+}
+
 /// Terapkan perubahan tampilan kolom ke satu tabel.
 fn apply_column_view_change(node: &mut DiagramNode, change: ColumnViewChange) {
     match change {
@@ -5601,9 +5640,10 @@ fn apply_column_view_change(node: &mut DiagramNode, change: ColumnViewChange) {
         }
         ColumnViewChange::KeysOnly(on) => node.keys_only = on,
         ColumnViewChange::Hide(c) => {
-            if !node.hidden_columns.contains(&c) {
-                node.hidden_columns.push(c);
-            }
+            // Terurut dan unik: urutan klik tidak membuat konflik sinkron palsu.
+            node.hidden_columns.push(c);
+            node.hidden_columns.sort();
+            node.hidden_columns.dedup();
         }
         ColumnViewChange::Unhide(c) => node.hidden_columns.retain(|h| *h != c),
     }
@@ -8930,7 +8970,7 @@ mod tests {
                     name: c.to_string(),
                     type_name: t.to_string(),
                     is_pk: false,
-                    nullable: true,
+                    nullable: Some(true),
                 })
                 .collect(),
             ..Default::default()
@@ -10779,19 +10819,132 @@ mod tests {
         assert_eq!(state.selected_nodes, sel_ids(&["a"]));
         let canvas = egui::Rect::from_min_max(d.origin, egui::pos2(1600.0, 1000.0));
         let area = minimap_area(&state, canvas).expect("minimap shown");
+        let click = area.center() - egui::vec2(60.0, 40.0);
+        // Relasi FK l.r_id -> r.id yang garisnya lewat tepat di bawah titik klik.
+        let w = ((click - d.origin - state.pan) / state.zoom).to_pos2();
+        let probe = DiagramNode {
+            columns: vec!["r_id".into()],
+            ..Default::default()
+        };
+        let row_y = node_header_height(&probe) + 4.0 + 8.0;
+        state.nodes.push(DiagramNode {
+            id: "l".into(),
+            title: "l".into(),
+            pos: egui::pos2(w.x - 320.0, w.y - row_y),
+            columns: vec!["r_id".into()],
+            foreign_keys: vec![crate::models::structs::ForeignKey {
+                constraint_name: "fk_l_r".into(),
+                table_name: "l".into(),
+                column_name: "r_id".into(),
+                referenced_table_name: "r".into(),
+                referenced_column_name: "id".into(),
+            }],
+            ..Default::default()
+        });
+        state.nodes.push(DiagramNode {
+            id: "r".into(),
+            title: "r".into(),
+            pos: egui::pos2(w.x + 160.0, w.y - row_y),
+            columns: vec!["id".into()],
+            ..Default::default()
+        });
+        state.virtual_relations.push(VirtualRelation {
+            child: "b".into(),
+            child_column: "id".into(),
+            parent: "c".into(),
+            parent_column: "id".into(),
+            origin: RelationOrigin::Manual,
+        });
+        d.frame(&mut state, vec![], egui::Modifiers::NONE);
+        state.selected_column = Some(("a".into(), "id".into()));
+        state.selected_virtual = Some(0);
+        state.selected_edge = None;
         let positions: Vec<egui::Pos2> = state.nodes.iter().map(|n| n.pos).collect();
         let pan = state.pan;
-        // Pojok kiri atas minimap = pojok kiri atas konten: pan pasti berubah.
-        d.click(
-            &mut state,
-            area.center() - egui::vec2(60.0, 40.0),
-            egui::Modifiers::NONE,
-        );
+        d.click(&mut state, click, egui::Modifiers::NONE);
         assert_ne!(state.pan, pan, "click inside the minimap pans");
         assert_eq!(state.selected_nodes, sel_ids(&["a"]), "selection kept");
+        assert_eq!(
+            state.selected_column,
+            Some(("a".to_string(), "id".to_string())),
+            "column selection kept"
+        );
+        assert_eq!(state.selected_virtual, Some(0), "virtual selection kept");
+        assert_eq!(
+            state.selected_edge, None,
+            "edge under the minimap not selected"
+        );
         let after: Vec<egui::Pos2> = state.nodes.iter().map(|n| n.pos).collect();
         assert_eq!(after, positions, "no table moved");
         assert!(state.marquee.is_none());
+    }
+
+    /// Drag di minimap dengan pointer diam: viewport berhenti setelah frame
+    /// pertama (geometri dibekukan selama gestur, tidak lari sendiri).
+    #[test]
+    fn minimap_drag_with_still_pointer_stops_panning() {
+        let mut state = selection_fixture();
+        let mut d = SelDriver::new(&mut state);
+        let canvas = egui::Rect::from_min_max(d.origin, egui::pos2(1600.0, 1000.0));
+        let area = minimap_area(&state, canvas).expect("minimap shown");
+        let m = egui::Modifiers::NONE;
+        let p = area.center() - egui::vec2(60.0, 40.0);
+        d.frame(&mut state, vec![egui::Event::PointerMoved(p)], m);
+        d.frame(&mut state, vec![SelDriver::button(p, true, m)], m);
+        let q = p + egui::vec2(12.0, 6.0);
+        d.frame(&mut state, vec![egui::Event::PointerMoved(q)], m);
+        let mut pans = Vec::new();
+        for _ in 0..6 {
+            d.frame(&mut state, vec![], m);
+            pans.push(state.pan);
+        }
+        d.frame(&mut state, vec![SelDriver::button(q, false, m)], m);
+        assert!(
+            pans.windows(2).all(|w| w[0] == w[1]),
+            "pan kept moving: {pans:?}"
+        );
+    }
+
+    /// Ubah tampilan kolom (klik footer = Show All), lalu Cmd+Z sekali:
+    /// kolom kembali tersembunyi (tidak ada langkah undo hantu ukuran saja).
+    #[test]
+    fn first_undo_after_column_view_change_restores_it() {
+        let mut state = selection_fixture();
+        // Dua kolom tersembunyi: Show All menambah tinggi tabel satu baris.
+        state.nodes[0].columns = vec!["id".into(), "extra".into(), "note".into()];
+        state.nodes[0].hidden_columns = vec!["extra".into(), "note".into()];
+        let mut d = SelDriver::new(&mut state);
+        d.frame(&mut state, vec![], egui::Modifiers::NONE);
+        let n = &state.nodes[0];
+        let footer = egui::pos2(
+            n.pos.x + 30.0,
+            n.pos.y + node_header_height(n) + 4.0 + 16.0 + 8.0,
+        );
+        let footer = d.screen(&state, footer);
+        d.click(&mut state, footer, egui::Modifiers::NONE);
+        assert!(state.nodes[0].hidden_columns.is_empty(), "footer shows all");
+        d.frame(&mut state, vec![], egui::Modifiers::NONE);
+        d.frame(&mut state, vec![], egui::Modifiers::NONE);
+        d.frame(
+            &mut state,
+            vec![cmd_key(egui::Key::Z, egui::Modifiers::COMMAND)],
+            egui::Modifiers::NONE,
+        );
+        d.frame(&mut state, vec![], egui::Modifiers::NONE);
+        assert_eq!(
+            state.nodes[0].hidden_columns,
+            ["extra", "note"],
+            "one undo brings it back"
+        );
+    }
+
+    #[test]
+    fn hidden_columns_stay_sorted_and_unique() {
+        let mut n = anchor_node();
+        apply_column_view_change(&mut n, ColumnViewChange::Hide("c".into()));
+        apply_column_view_change(&mut n, ColumnViewChange::Hide("a".into()));
+        apply_column_view_change(&mut n, ColumnViewChange::Hide("c".into()));
+        assert_eq!(n.hidden_columns, ["a", "c"]);
     }
 
     #[test]
@@ -10867,7 +11020,7 @@ mod tests {
             name: n.into(),
             type_name: "int".into(),
             is_pk: pk,
-            nullable,
+            nullable: Some(nullable),
         };
         state.nodes[0].columns = vec!["id".into(), "b_id".into()];
         state.nodes[0].column_meta = vec![meta("id", true, false), meta("b_id", false, true)];

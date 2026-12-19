@@ -18,6 +18,8 @@ pub struct MinimapGeom {
     pub area: egui::Rect,
     /// Titik layar per satuan dunia.
     pub scale: f32,
+    /// Batas tabel saja (tanpa viewport); `to_world` dijepit ke sini.
+    pub tables: egui::Rect,
 }
 
 impl MinimapGeom {
@@ -37,6 +39,7 @@ impl MinimapGeom {
             content: world,
             area,
             scale,
+            tables: content,
         })
     }
 
@@ -47,7 +50,8 @@ impl MinimapGeom {
 
     /// Titik layar di minimap -> titik dunia.
     pub fn to_world(&self, mini: egui::Pos2) -> egui::Pos2 {
-        self.content.center() + (mini - self.area.center()) / self.scale
+        let w = self.content.center() + (mini - self.area.center()) / self.scale;
+        w.clamp(self.tables.min, self.tables.max)
     }
 }
 
@@ -95,6 +99,16 @@ mod tests {
             ((a.y + b.y) / 2.0 - area().center().y).abs() < 0.01,
             "centred vertically"
         );
+    }
+
+    #[test]
+    fn to_world_clamps_to_content() {
+        let content = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0));
+        let view =
+            egui::Rect::from_min_max(egui::pos2(-1000.0, -1000.0), egui::pos2(1000.0, 1000.0));
+        let g = MinimapGeom::new(content, view, area()).expect("geom");
+        assert_eq!(g.to_world(area().left_top()), egui::pos2(0.0, 0.0));
+        assert_eq!(g.to_world(area().right_bottom()), egui::pos2(100.0, 100.0));
     }
 
     #[test]

@@ -312,7 +312,7 @@ pub(crate) async fn fetch_postgres_columns(
             .push(models::structs::DiagramColumn {
                 name: row.try_get("column_name").unwrap_or_default(),
                 type_name: row.try_get("type_name").unwrap_or_default(),
-                nullable: row.try_get("nullable").unwrap_or(true),
+                nullable: Some(row.try_get("nullable").unwrap_or(true)),
                 is_pk: row.try_get("is_pk").unwrap_or(false),
             });
     }

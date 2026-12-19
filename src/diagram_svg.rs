@@ -826,7 +826,7 @@ mod tests {
                 name: c.to_string(),
                 type_name: t.to_string(),
                 is_pk: *pk,
-                nullable: !*pk,
+                nullable: Some(!*pk),
             })
             .collect();
         let foreign_keys: Vec<ForeignKey> = cols

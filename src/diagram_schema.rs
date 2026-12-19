@@ -641,7 +641,7 @@ mod tests {
             name: n.into(),
             type_name: "int".into(),
             is_pk: n == "id",
-            nullable: false,
+            nullable: Some(false),
         };
         let mut columns = HashMap::new();
         columns.insert("orders".to_string(), vec![col("id"), col("note")]);

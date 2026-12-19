@@ -144,8 +144,9 @@
 - **Crow's Foot Notation** (Diagram menu, the Relations button or the canvas
   right-click menu) draws relation ends as cardinality symbols: a crow's foot
   on the many side, a bar for one and a circle for optional. The cardinality
-  comes from the column metadata (a unique child column means one to one, a
-  nullable foreign key means optional). SVG export uses the same symbols, and
+  comes from the column metadata: a foreign key that is also the table's only
+  primary key column means one to one, and a nullable foreign key means
+  optional. Imported diagrams without nullability draw the relation as required. SVG export uses the same symbols, and
   hovering a relation names it, for example "many to one (optional)".
 - Hide columns per table: right-click a column and choose **Hide Column**, or
   right-click a table for **Show Keys Only** (primary and foreign keys only),

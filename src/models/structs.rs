@@ -894,7 +894,9 @@ impl DiagramNode {
     /// mode `keys_only` dan kolomnya bukan PK maupun FK.
     pub fn is_column_hidden(&self, name: &str) -> bool {
         self.hidden_columns.iter().any(|c| c == name)
+            // Tanpa metadata kolom PK tidak diketahui: keys_only tidak berefek.
             || (self.keys_only
+                && !self.column_meta.is_empty()
                 && !self.column_info(name).is_some_and(|c| c.is_pk)
                 && !self.is_fk_column(name))
     }
@@ -993,8 +995,10 @@ pub struct DiagramColumn {
     pub type_name: String,
     #[serde(default)]
     pub is_pk: bool,
-    #[serde(default = "default_true")]
-    pub nullable: bool,
+    /// `None` = tidak diketahui (impor Mermaid, file lama tanpa field ini);
+    /// relasi lalu digambar wajib (tepat satu), bukan opsional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nullable: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -3245,7 +3249,7 @@ mod tests {
             name: n.into(),
             type_name: "int".into(),
             is_pk: pk,
-            nullable: !pk,
+            nullable: Some(!pk),
         };
         DiagramNode {
             id: "orders".into(),
@@ -3286,6 +3290,15 @@ mod tests {
         n.hidden_columns = vec!["id".into(), "user_id".into()];
         assert!(n.visible_columns().is_empty());
         assert_eq!(n.hidden_count(), 4);
+    }
+
+    #[test]
+    fn keys_only_without_column_meta_hides_nothing() {
+        let mut n = visibility_node();
+        n.column_meta.clear();
+        n.keys_only = true;
+        assert_eq!(n.hidden_count(), 0);
+        assert_eq!(n.visible_columns().len(), 4);
     }
 
     #[test]

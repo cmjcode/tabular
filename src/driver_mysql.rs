@@ -1036,7 +1036,7 @@ pub(crate) async fn fetch_mysql_columns(
                 .push(models::structs::DiagramColumn {
                     name: column_name,
                     type_name: decode(&row, 2),
-                    nullable: decode(&row, 3).eq_ignore_ascii_case("YES"),
+                    nullable: Some(decode(&row, 3).eq_ignore_ascii_case("YES")),
                     is_pk: decode(&row, 4).eq_ignore_ascii_case("PRI"),
                 });
         }
