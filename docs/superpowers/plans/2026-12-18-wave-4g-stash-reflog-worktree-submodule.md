@@ -242,3 +242,17 @@
 - **Git LFS** (listed in the §2.3 gap table, not in §3.4). It needs `git-lfs` installed and its own lock/track UI. Left for a later wave.
 - **Stash of selected lines** (hunk-level stash). It combines Wave 4a selection with `stash push --patch`, which is interactive only. It would need a temp index. Not worth it yet.
 - **Untracked files in stash previews** (`stash show --include-untracked`, git ≥ 2.32). The preview lists tracked files and says so.
+
+## Rulings (lane agent, 2026-12-19)
+
+The plan above is already concrete, so it is executed as written, with these rulings. Build and tests are deferred to the end of the roadmap (owner rule), so tasks are committed without `cargo check`/`cargo test`.
+
+- R1 **Own module for the new UI.** The 4D/4E/4F lane edits `git_jobs.rs`, `git_sidebar.rs` and `git_view.rs` in parallel. The new state (stashes, stash dialog, reflog, worktrees, submodules, their dialogs and confirms) lives in `RepoExtras` in `GitUiState::extras` (keyed by repo key), and loads through one new `JobResult::Extras { key, update }`. Rendering, dialogs and jobs live in the new file `src/window_egui/git_extras_ui.rs`. The shared files only get call sites: `refresh_all` → `git_extras_ui::refresh`; one `apply` arm; the row and section menus in `change_section`; the end of `render_changes`; the start of `render_history`; the end of `render_branches`; `render_dialogs`; and a submodule banner in `render_file_diff`. `SidebarConfirm` is not extended. The extras confirm renders from `render_dialogs` through `git_extras_ui::render_dialogs`.
+- R2 **Destructive confirms use `style::confirm_dialog`** (red button, "This cannot be undone."). This covers stash drop, stash clear ("Drop all stashes…", added on coordinator request), worktree remove and force remove, submodule deinit ("Deinitialize…", added on coordinator request) and reflog reset `--hard`. Mixed and soft reflog resets use the neutral `git_confirm_spec(.., false)`.
+- R3 **Submodule update is a network operation:** `submodule::update(repo, init, &NetCtx)` through `run_net_op` (4C has landed). `update_with_env` is the test-only path that passes `protocol.file.allow` as `GIT_CONFIG_*`.
+- R4 **`open_stash`** builds a `CommitInfo` (hash, base as the only parent, message as subject) and reuses `git_jobs::open_commit`, so the stash shows like a commit against its base. Untracked files in the stash are not listed (deferred, as in the plan).
+- R5 **Reflog "Open commit"** builds a `CommitInfo` from the reflog entry (`log::page(repo, Some(hash), 0, 1)` in a job) and calls `open_commit`.
+- R6 **Worktree folders:** `add` refuses an existing non-empty path and removes only a folder it created itself. The default path is the sibling `<repo>-<branch>`.
+- R7 **Tests never touch this repository:** every git test uses `test_support::temp_repo`, and no test runs `git stash` outside a temp repo.
+
+## Ledger
