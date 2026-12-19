@@ -93,6 +93,7 @@ pub fn render_git_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
             GitView::RangeDiff { .. } => render_range_diff(ui, &mut st),
             GitView::FileHistory { .. } => render_file_history(t, ui, tab_id, &mut st),
             GitView::Conflict { .. } => super::git_conflict_view::render(t, ui, tab_id, &mut st),
+            GitView::Rebase { .. } => super::git_rebase_view::render(t, ui, tab_id, &mut st),
             GitView::Graph { .. } => {}
         });
     // Tab bisa saja berganti selama render (mis. job membuka tab lain).
@@ -131,7 +132,7 @@ pub(crate) fn view_path(st: &GitTabState) -> Option<String> {
             .selected_rev
             .and_then(|i| st.revisions.get(i))
             .map(|r| r.path.clone()),
-        GitView::Graph { .. } => None,
+        GitView::Graph { .. } | GitView::Rebase { .. } => None,
     }
 }
 

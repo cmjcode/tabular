@@ -96,6 +96,12 @@ pub enum GitView {
         /// Path relatif terhadap root repo (pemisah `/`).
         path: String,
     },
+    /// Rebase interaktif branch aktif di atas `base` (hash atau `@{upstream}`).
+    Rebase {
+        key: String,
+        repo: PathBuf,
+        base: String,
+    },
     /// Diff satu file pada rentang revisi (dibuka dari Git Graph).
     RangeDiff {
         repo: PathBuf,
@@ -237,6 +243,8 @@ pub struct GitTabState {
     pub revisions_loading: bool,
     pub revisions_error: Option<String>,
     pub selected_rev: Option<usize>,
+    /// Editor rencana rebase (hanya untuk [`GitView::Rebase`]).
+    pub rebase: Option<super::git_rebase_view::RebaseEditor>,
 }
 
 impl GitTabState {
@@ -280,6 +288,7 @@ impl GitTabState {
             revisions_loading: false,
             revisions_error: None,
             selected_rev: None,
+            rebase: None,
         }
     }
 
@@ -642,6 +651,11 @@ pub enum JobResult {
         skip: usize,
         res: Result<Vec<FileRevision>, GitError>,
     },
+    /// Rencana rebase interaktif untuk tab `tab_id`.
+    RebasePlan {
+        tab_id: usize,
+        res: Result<Box<super::git_rebase_view::RebaseEditor>, String>,
+    },
     /// Repo dan path untuk [`open_file_history_for_file`].
     FileHistoryTarget {
         res: Result<(PathBuf, String), String>,
@@ -717,6 +731,8 @@ pub struct GitUiState {
     was_focused: bool,
     /// Tab konflik yang penutupannya sudah dikonfirmasi.
     pub confirmed_close_conflict: Option<usize>,
+    /// Tab yang minta ditutup dari render (ditutup di [`poll`]).
+    pub close_tabs: Vec<usize>,
 }
 
 impl Default for GitUiState {
@@ -763,6 +779,7 @@ impl GitUiState {
             pending: 0,
             was_focused: true,
             confirmed_close_conflict: None,
+            close_tabs: Vec::new(),
         }
     }
 
@@ -966,7 +983,8 @@ pub(crate) fn command_repo_key(t: &Tabular) -> Result<String, String> {
         let key = match view {
             GitView::FileDiff { key, .. }
             | GitView::Graph { key, .. }
-            | GitView::Conflict { key, .. } => Some(key.clone()),
+            | GitView::Conflict { key, .. }
+            | GitView::Rebase { key, .. } => Some(key.clone()),
             GitView::Commit { repo, .. }
             | GitView::RangeDiff { repo, .. }
             | GitView::FileHistory { repo, .. } => local
@@ -2391,6 +2409,94 @@ pub fn open_file_history(t: &mut Tabular, repo: PathBuf, path: String) {
     });
 }
 
+/// Buka tab rebase interaktif untuk repository `key` di atas `base`
+/// (hash commit atau `@{upstream}`). Rentang dimuat di job latar.
+pub fn open_rebase(t: &mut Tabular, key: &str, base: String) {
+    let Some(repo) = t.git.path_of(key) else {
+        t.toasts
+            .error("This repository has no local folder on this computer");
+        return;
+    };
+    let same = |s: &GitTabState| matches!(&s.view, GitView::Rebase { key: k, .. } if k == key);
+    let reuse = find_tab(t, same);
+    let name = repo
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let title = format!(
+        "{} Rebase {name}",
+        egui_icons::icons::ICON_DRAG_INDICATOR.codepoint
+    );
+    let view = GitView::Rebase {
+        key: key.to_string(),
+        repo: repo.clone(),
+        base: base.clone(),
+    };
+    let tab_id = open_tab(t, reuse, title, GitTabState::new(view));
+    t.git.spawn(move || JobResult::RebasePlan {
+        tab_id,
+        res: load_rebase_editor(&repo, &base).map(Box::new),
+    });
+}
+
+/// Job latar [`open_rebase`]: resolve base, cek leluhur, muat rencana dan
+/// tanda commit yang sudah di-push.
+fn load_rebase_editor(
+    repo: &Path,
+    base: &str,
+) -> Result<super::git_rebase_view::RebaseEditor, String> {
+    use crate::git::{cli, rebase_todo};
+    let branch = cli::run_text(repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .map_err(|e| describe(&e))?
+        .trim()
+        .to_string();
+    if branch == "HEAD" || branch.is_empty() {
+        return Err("Interactive rebase needs a checked-out branch.".to_string());
+    }
+    let spec = format!("{base}^{{commit}}");
+    let hash = cli::run_text(repo, &["rev-parse", "--verify", "--quiet", &spec])
+        .map_err(|_| format!("Cannot find the base commit {base}."))?
+        .trim()
+        .to_string();
+    if !rebase_todo::is_ancestor_of_head(repo, &hash).map_err(|e| describe(&e))? {
+        return Err(format!(
+            "The base commit is not an ancestor of {branch}; choose a commit on this branch."
+        ));
+    }
+    let plan = rebase_todo::load_plan(repo, &hash).map_err(|e| describe(&e))?;
+    // Commit yang sudah ada di upstream; tanpa upstream semuanya belum di-push.
+    let pushed: std::collections::HashSet<String> =
+        cli::run_text(repo, &["rev-list", &format!("{hash}..@{{upstream}}"), "--"])
+            .map(|out| out.lines().map(str::to_string).collect())
+            .unwrap_or_default();
+    Ok(super::git_rebase_view::RebaseEditor::new(
+        plan, &pushed, branch,
+    ))
+}
+
+/// Jalankan rencana rebase di repository `key` sebagai operasi latar.
+pub fn start_rebase(t: &mut Tabular, key: &str, plan: crate::git::rebase_todo::RebasePlan) {
+    use crate::git::rebase_todo::{self, RebaseOutcome};
+    run_op(
+        t,
+        key,
+        super::git_rebase_view::REBASE_LABEL,
+        move |p, _| match rebase_todo::run(p, &plan)? {
+            RebaseOutcome::Done { note } => Ok(note),
+            RebaseOutcome::Stopped { reason } => {
+                let conflict =
+                    crate::git::cli::run_text(p, &["diff", "--name-only", "--diff-filter=U"])
+                        .ok()
+                        .and_then(|o| o.lines().find(|l| !l.is_empty()).map(str::to_string));
+                Ok(super::git_rebase_view::encode_stopped(
+                    &reason,
+                    conflict.as_deref(),
+                ))
+            }
+        },
+    );
+}
+
 /// Riwayat file di disk: root repo dan path relatif dicari di job latar,
 /// lalu tab riwayat dibuka.
 pub fn open_file_history_for_file(t: &mut Tabular, file: PathBuf) {
@@ -3191,6 +3297,11 @@ pub fn poll(t: &mut Tabular, ctx: &egui::Context) {
     for r in results {
         apply(t, r, ctx);
     }
+    for tab_id in std::mem::take(&mut t.git.close_tabs) {
+        if let Some(idx) = t.query_tabs.iter().position(|q| q.id == tab_id) {
+            crate::editor::close_tab(t, idx);
+        }
+    }
     poll_reviews(&mut t.git);
     t.git.avatars.poll(ctx);
 
@@ -3325,7 +3436,32 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
             ui.answer_tx = None;
             ui.net_op = false;
             ui.sign_in_cancelled = false;
+            let mut close_rebase = false;
+            let mut rebase_conflict: Option<String> = None;
             match res {
+                Ok(note) if label == super::git_rebase_view::REBASE_LABEL => {
+                    match super::git_rebase_view::decode_stopped(&note) {
+                        Some((reason, conflict)) => {
+                            let reason = reason.trim().trim_end_matches('.');
+                            let msg = format!(
+                                "Rebase stopped: {reason}. Resolve the conflicts, then Continue."
+                            );
+                            log::warn!("[GIT] interactive rebase stopped");
+                            ui.last_error = Some(msg.clone());
+                            t.toasts.warning(msg);
+                            rebase_conflict = conflict;
+                        }
+                        None => {
+                            t.toasts.success("Interactive rebase completed".to_string());
+                            if !note.is_empty() {
+                                log::warn!("[GIT] {note}");
+                                ui.last_error = Some(note.clone());
+                                t.toasts.warning(note);
+                            }
+                            close_rebase = true;
+                        }
+                    }
+                }
                 Ok(note) => {
                     if label == "Commit" {
                         ui.commit_message.clear();
@@ -3358,6 +3494,17 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                     ui.last_error = Some(msg.clone());
                     t.toasts.error(format!("{label} failed: {msg}"));
                 }
+            }
+            if close_rebase
+                && let Some(idx) = find_tab(
+                    t,
+                    |s| matches!(&s.view, GitView::Rebase { key: k, .. } if *k == key),
+                )
+            {
+                crate::editor::close_tab(t, idx);
+            }
+            if let Some(path) = rebase_conflict {
+                open_conflict(t, &key, &path);
             }
             refresh_all(t, &key);
             reload_file_diffs(t, &key);
@@ -3564,6 +3711,18 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                     }
                     Ok(_) => {}
                     Err(e) => st.revisions_error = Some(describe(&e)),
+                }
+            }
+        }
+        JobResult::RebasePlan { tab_id, res } => {
+            if let Some(st) = tab_by_id(t, tab_id) {
+                st.loading = false;
+                match res {
+                    Ok(ed) => {
+                        st.error = None;
+                        st.rebase = Some(*ed);
+                    }
+                    Err(e) => st.error = Some(e),
                 }
             }
         }
