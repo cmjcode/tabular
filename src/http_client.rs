@@ -166,6 +166,7 @@ pub fn render_http_client(
 
     // Cmd/Ctrl+Enter mengirim request dari mana pun di panel ini.
     if !state.show_save_dialog
+        && state.save_example_dialog.is_none()
         && !state.show_code_dialog
         && !state.pending_prod_confirm
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter))
@@ -204,6 +205,10 @@ pub fn render_http_client(
 
     // Render the save dialog (outside the Frame so it can float as a Window)
     if render_save_dialog(ui, state, toasts, connection_id) {
+        workspaces_saved = true;
+    }
+
+    if render_save_example_dialog(ui, state, toasts) {
         workspaces_saved = true;
     }
 
@@ -1862,6 +1867,7 @@ fn render_save_dialog(
             source: None,
             route: None,
             script: state.script.clone(),
+            examples: Vec::new(),
         };
 
         let mut workspaces = crate::http_collection::load_workspaces();
@@ -1901,6 +1907,125 @@ fn render_save_dialog(
     }
 
     save
+}
+
+/// Dialog "Save as Example": simpan respons yang tampil sebagai contoh request
+/// collection asal tab ini. Mengembalikan true bila collection tersimpan.
+fn render_save_example_dialog(
+    ui: &mut egui::Ui,
+    state: &mut HttpClientState,
+    toasts: &mut crate::window_egui::notifications::ToastManager,
+) -> bool {
+    use crate::window_egui::style::{self, tokens};
+    let Some(mut name) = state.save_example_dialog.take() else {
+        return false;
+    };
+    let mut close = false;
+    let mut save = false;
+    style::render_modal_backdrop(ui.ctx(), "modal_save_example_backdrop", true);
+    egui::Window::new("Save Response as Example")
+        .title_bar(false)
+        .frame(style::modal_window_frame(ui.ctx()))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .default_width(380.0)
+        .show(ui.ctx(), |ui| {
+            style::render_modal_header(ui, "Save Response as Example", &mut close);
+            ui.add_space(tokens::SPACE_SM);
+            style::modal_card_frame(ui.ctx()).show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Example name:").strong());
+                    style::render_text_field(
+                        ui,
+                        egui::TextEdit::singleline(&mut name).hint_text("e.g. 200 OK"),
+                        f32::INFINITY,
+                        None,
+                    );
+                    ui.add_space(tokens::SPACE_SM);
+                    ui.checkbox(&mut state.save_example_default, "Use as default")
+                        .on_hover_text(
+                            "The mock server answers with the default example unless the \
+                             request picks another one",
+                        );
+                    ui.label(
+                        egui::RichText::new(
+                            "Cookies, Authorization and secret-looking headers are not saved.",
+                        )
+                        .size(tokens::TEXT_SMALL)
+                        .color(style::theme_muted_text(ui.ctx())),
+                    );
+                });
+            });
+            ui.add_space(tokens::SPACE_MD);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let save_btn = egui::Button::new(
+                    egui::RichText::new("Save")
+                        .color(egui::Color32::WHITE)
+                        .strong(),
+                )
+                .fill(style::theme_accent(ui.ctx()));
+                if ui.add(save_btn).clicked() {
+                    save = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+
+    if save {
+        let (Some(ws_id), Some(req_id)) = (
+            state.saved_workspace_id.clone(),
+            state.saved_request_id.clone(),
+        ) else {
+            toasts.error("This tab is not linked to a collection request");
+            return false;
+        };
+        let label = if name.trim().is_empty() {
+            format!(
+                "{} {}",
+                state.response_status.unwrap_or(0),
+                state.response_status_text
+            )
+        } else {
+            name.clone()
+        };
+        let ex = crate::http_collection::example_from_response(
+            &label,
+            state.response_status.unwrap_or(0),
+            &state.response_headers,
+            &state.response_body,
+        );
+        // Dibaca dari disk saat klik (bukan tiap frame) agar tidak menimpa
+        // perubahan collection dari jalur lain.
+        let mut workspaces = crate::http_collection::load_workspaces();
+        let result = crate::http_collection::add_example(
+            &mut workspaces,
+            &ws_id,
+            &req_id,
+            ex,
+            state.save_example_default,
+        )
+        .and_then(|()| crate::http_collection::save_workspaces(&workspaces));
+        return match result {
+            Ok(()) => {
+                state.workspaces = workspaces;
+                toasts.success(format!("Example '{}' saved", label.trim()));
+                true
+            }
+            Err(e) => {
+                // Gagal simpan: dialog tetap terbuka supaya bisa dicoba lagi.
+                toasts.error(e);
+                state.save_example_dialog = Some(name);
+                false
+            }
+        };
+    }
+    if !close {
+        state.save_example_dialog = Some(name);
+    }
+    false
 }
 
 /// Render the floating "Copy as Code" dialog: pick a target language and get
@@ -3290,6 +3415,26 @@ fn render_response_panel(
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let shown_body = history_entry.as_ref().map(|e| e.body.as_str());
+            // Simpan respons terbaru sebagai contoh request collection (bahan
+            // mock server); tidak saat melihat entri riwayat.
+            if history_entry.is_none()
+                && state.saved_request_id.is_some()
+                && state.test_step.is_none()
+                && style::ai_icon_button(
+                    ui,
+                    egui_icons::icons::ICON_SAVE.codepoint,
+                    "Save response as example",
+                )
+                .clicked()
+            {
+                let status = state.response_status.unwrap_or(0);
+                state.save_example_dialog = Some(
+                    format!("{} {}", status, state.response_status_text)
+                        .trim()
+                        .to_string(),
+                );
+                state.save_example_default = false;
+            }
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             if style::ai_icon_button(
                 ui,

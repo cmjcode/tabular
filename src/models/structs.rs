@@ -317,6 +317,14 @@ pub struct HttpClientState {
     #[serde(skip)]
     pub save_dialog_name: String,
 
+    /// Dialog "Save as Example" terbuka dengan nama contoh ini. Tidak disimpan.
+    #[serde(skip)]
+    pub save_example_dialog: Option<String>,
+
+    /// Pilihan "Use as default" di dialog "Save as Example".
+    #[serde(skip)]
+    pub save_example_default: bool,
+
     /// Transient flag: show the "Copy as Code" dialog.
     #[serde(skip)]
     pub show_code_dialog: bool,
@@ -470,6 +478,8 @@ impl Default for HttpClientState {
             saved_folder_id: None,
             show_save_dialog: false,
             save_dialog_name: String::new(),
+            save_example_dialog: None,
+            save_example_default: false,
             show_code_dialog: false,
             code_dialog_lang: CodeLang::default(),
             test_step: None,

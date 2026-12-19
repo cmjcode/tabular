@@ -82,6 +82,115 @@ pub struct SavedRequest {
         skip_serializing_if = "crate::http_script::RequestScript::is_empty"
     )]
     pub script: crate::http_script::RequestScript,
+    /// Contoh respons tersimpan (dipakai mock server). Kosong untuk request
+    /// lama; tidak ditulis bila kosong supaya checksum sync tidak berubah.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<SavedExample>,
+}
+
+/// Satu contoh respons dari sebuah request collection.
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+pub struct SavedExample {
+    /// Id unik (`unique_id("ex")`).
+    pub id: String,
+    /// Nama bebas, mis. "200 OK" atau "404 not found".
+    pub name: String,
+    pub status: u16,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub body: String,
+    /// Contoh yang dipakai bila request mock tidak memilih contoh tertentu.
+    #[serde(default)]
+    pub is_default: bool,
+    /// Waktu disimpan (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_at: Option<String>,
+}
+
+/// Header respons yang tidak boleh ikut tersimpan di contoh: cookie, kredensial,
+/// dan nama yang terlihat rahasia (`X-Api-Key` dll.).
+fn is_secret_response_header(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "set-cookie" | "cookie" | "authorization" | "proxy-authorization"
+    ) {
+        return true;
+    }
+    // `-` dinormalkan ke `_` supaya `X-Api-Key` cocok dengan pola `API_KEY`.
+    crate::repo_setup::env_files::is_secret_key(&lower.replace('-', "_"))
+}
+
+/// Buat contoh dari respons yang sedang tampil; header rahasia dibuang.
+pub fn example_from_response(
+    name: &str,
+    status: u16,
+    headers: &[(String, String)],
+    body: &str,
+) -> SavedExample {
+    SavedExample {
+        id: unique_id("ex"),
+        name: name.trim().to_string(),
+        status,
+        headers: headers
+            .iter()
+            .filter(|(k, _)| !is_secret_response_header(k))
+            .cloned()
+            .collect(),
+        body: body.to_string(),
+        is_default: false,
+        saved_at: Some(chrono::Utc::now().to_rfc3339()),
+    }
+}
+
+/// Contoh default sebuah request: yang ditandai default, selain itu yang pertama.
+pub fn default_example(req: &SavedRequest) -> Option<&SavedExample> {
+    req.examples
+        .iter()
+        .find(|e| e.is_default)
+        .or_else(|| req.examples.first())
+}
+
+/// Tambahkan contoh ke request `req_id` di workspace `ws_id`. Bila
+/// `make_default` (atau ini contoh pertama), contoh ini menjadi satu-satunya default.
+pub(crate) fn add_example(
+    workspaces: &mut [HttpWorkspace],
+    ws_id: &str,
+    req_id: &str,
+    mut ex: SavedExample,
+    make_default: bool,
+) -> Result<(), String> {
+    fn in_folders<'a>(folders: &'a mut [HttpFolder], id: &str) -> Option<&'a mut SavedRequest> {
+        for f in folders.iter_mut() {
+            if let Some(r) = f.requests.iter_mut().find(|r| r.id == id) {
+                return Some(r);
+            }
+            if let Some(r) = in_folders(&mut f.children, id) {
+                return Some(r);
+            }
+        }
+        None
+    }
+    let ws = workspaces
+        .iter_mut()
+        .find(|w| w.id == ws_id)
+        .ok_or_else(|| "Request not found".to_string())?;
+    let req = match ws.requests.iter_mut().position(|r| r.id == req_id) {
+        Some(i) => &mut ws.requests[i],
+        None => {
+            in_folders(&mut ws.folders, req_id).ok_or_else(|| "Request not found".to_string())?
+        }
+    };
+    let make_default = make_default || req.examples.is_empty();
+    if make_default {
+        for e in req.examples.iter_mut() {
+            e.is_default = false;
+        }
+    }
+    ex.is_default = make_default;
+    req.examples.push(ex);
+    Ok(())
 }
 
 fn is_default_auth(a: &crate::http_auth::HttpAuthExtra) -> bool {
@@ -1360,6 +1469,7 @@ fn parse_yaak_request(row: &sqlite_raw::Stmt, _warnings: &mut Vec<String>) -> Sa
         source: None,
         route: None,
         script: Default::default(),
+        examples: Vec::new(),
     }
 }
 
@@ -1757,6 +1867,7 @@ fn parse_postman_request(
             source: None,
             route: None,
             script: Default::default(),
+            examples: Vec::new(),
         };
     }
 
@@ -1835,6 +1946,7 @@ fn parse_postman_request(
         source: None,
         route: None,
         script: Default::default(),
+        examples: Vec::new(),
     }
 }
 
@@ -3117,5 +3229,107 @@ mod tests {
         workspaces[0].requests.push(req.clone());
         assert_eq!(workspaces[0].requests.len(), 1);
         assert_eq!(workspaces[0].requests[0].display_name(), "Get Users");
+    }
+
+    fn ex(name: &str, status: u16, is_default: bool) -> SavedExample {
+        SavedExample {
+            id: format!("ex_{name}"),
+            name: name.into(),
+            status,
+            is_default,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn old_collections_load_without_examples() {
+        let json = r#"{"id":"r1","workspace_id":"ws","name":"List","url":"{{base_url}}/users","method":"GET"}"#;
+        let req: SavedRequest = serde_json::from_str(json).expect("request lama");
+        assert!(req.examples.is_empty());
+        let out = serde_json::to_string(&req).expect("serialize");
+        assert!(!out.contains("examples"), "{out}");
+    }
+
+    #[test]
+    fn example_from_response_drops_secret_headers() {
+        let headers = vec![
+            ("Set-Cookie".to_string(), "sid=1".to_string()),
+            ("Authorization".to_string(), "Bearer x".to_string()),
+            ("X-Api-Key".to_string(), "k".to_string()),
+            ("Content-Type".to_string(), "application/json".to_string()),
+        ];
+        let e = example_from_response("200 OK", 200, &headers, "{\"a\":1}");
+        assert_eq!(
+            e.headers,
+            vec![("Content-Type".to_string(), "application/json".to_string())]
+        );
+        assert_eq!(e.status, 200);
+        assert_eq!(e.body, "{\"a\":1}");
+        assert_eq!(e.name, "200 OK");
+        assert!(e.id.starts_with("ex_"));
+        assert!(e.saved_at.is_some());
+    }
+
+    #[test]
+    fn default_example_prefers_flag() {
+        let mut req = SavedRequest::default();
+        assert!(default_example(&req).is_none());
+        req.examples = vec![ex("a", 200, false), ex("b", 404, true)];
+        assert_eq!(default_example(&req).map(|e| e.name.as_str()), Some("b"));
+        req.examples[1].is_default = false;
+        assert_eq!(default_example(&req).map(|e| e.name.as_str()), Some("a"));
+    }
+
+    #[test]
+    fn update_request_keeps_examples() {
+        let mut req = SavedRequest {
+            examples: vec![ex("a", 200, true)],
+            ..Default::default()
+        };
+        let state = HttpClientState {
+            url: "http://x/y".into(),
+            ..Default::default()
+        };
+        update_request_from_state(&mut req, &state);
+        assert_eq!(req.url, "http://x/y");
+        assert_eq!(req.examples.len(), 1);
+    }
+
+    #[test]
+    fn add_example_sets_single_default() {
+        let mut ws = vec![HttpWorkspace {
+            id: "ws".into(),
+            name: "W".into(),
+            folders: vec![HttpFolder {
+                id: "f".into(),
+                name: "F".into(),
+                children: vec![HttpFolder {
+                    id: "g".into(),
+                    name: "G".into(),
+                    requests: vec![SavedRequest {
+                        id: "r".into(),
+                        workspace_id: "ws".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+        // Contoh pertama otomatis default.
+        add_example(&mut ws, "ws", "r", ex("a", 200, false), false).expect("a");
+        add_example(&mut ws, "ws", "r", ex("b", 404, false), false).expect("b");
+        let r = &ws[0].folders[0].children[0].requests[0];
+        assert!(r.examples[0].is_default && !r.examples[1].is_default);
+        add_example(&mut ws, "ws", "r", ex("c", 500, false), true).expect("c");
+        let r = &ws[0].folders[0].children[0].requests[0];
+        let defaults: Vec<_> = r.examples.iter().filter(|e| e.is_default).collect();
+        assert_eq!(defaults.len(), 1);
+        assert_eq!(defaults[0].name, "c");
+        assert_eq!(
+            add_example(&mut ws, "ws", "nope", ex("d", 200, false), false),
+            Err("Request not found".to_string())
+        );
     }
 }

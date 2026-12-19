@@ -421,12 +421,17 @@ fn pack_request_details(
         "headers": req.headers,
         "description": req.description,
     });
-    let body_data = serde_json::json!({
+    let mut body_data = serde_json::json!({
         "body_type": req.body_type,
         "body_text": req.body_text,
         "form_data": req.form_data,
         "script": req.script.to_sync_value(),
     });
+    // Contoh respons (mock server) ikut terenkripsi di blob body; tidak
+    // ditulis bila kosong supaya blob request lama tidak berubah.
+    if !req.examples.is_empty() {
+        body_data["examples"] = serde_json::json!(req.examples);
+    }
     let auth_data = serde_json::json!({
         "auth_type": req.auth_type,
         "bearer_token": req.bearer_token,
@@ -494,6 +499,7 @@ fn unpack_remote_request_with(
         source: None,
         route: None,
         script: Default::default(),
+        examples: Vec::new(),
     };
 
     if let Some(h_json) = &remote.headers_json
@@ -535,6 +541,12 @@ fn unpack_remote_request_with(
         // `RequestScript::from_sync_value`).
         if let Some(sc) = val.get("script") {
             req.script = crate::http_script::RequestScript::from_sync_value(sc);
+        }
+        if let Some(ex) = val.get("examples") {
+            match serde_json::from_value(ex.clone()) {
+                Ok(e) => req.examples = e,
+                Err(e) => log::warn!("[SYNC] ignoring unreadable response examples: {e}"),
+            }
         }
     }
 
@@ -751,6 +763,14 @@ mod tests {
                 }],
                 unsupported: None,
             },
+            examples: vec![crate::http_collection::SavedExample {
+                id: "ex1".into(),
+                name: "200 OK".into(),
+                status: 200,
+                body: "{\"ok\":true}".into(),
+                is_default: true,
+                ..Default::default()
+            }],
             ..Default::default()
         };
         let (h, b, a) = pack_request_details(&key, &req).unwrap();
@@ -772,6 +792,7 @@ mod tests {
         };
         let back = unpack_remote_request(&key, &remote).unwrap();
         assert_eq!(back.script, req.script);
+        assert_eq!(back.examples, req.examples);
         assert_eq!(back.body_text, "{}");
     }
 
