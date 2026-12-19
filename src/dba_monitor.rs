@@ -14,6 +14,86 @@ pub enum DbaAction {
     OpenInSqlTab(String),
     /// Muat ulang daftar slow statement di tab Dashboard.
     RefreshSlowStatements,
+    /// Muat lock yang dipegang dan ditunggu sesi `pid`.
+    LoadLockDetails(i64),
+}
+
+/// Satu lock milik sebuah sesi.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockDetail {
+    pub resource: String,
+    pub mode: String,
+    /// `false` = sedang menunggu lock ini.
+    pub granted: bool,
+    pub object: Option<String>,
+}
+
+/// Query lock milik sesi `pid` per engine; `None` bila engine tidak
+/// mendukung. `pid` angka (`i64`), tidak pernah teks yang disisipkan.
+pub fn lock_details_query(db_type: &DatabaseType, pid: i64) -> Option<String> {
+    match db_type {
+        DatabaseType::PostgreSQL => Some(format!(
+            "SELECT l.locktype AS resource, l.mode AS mode, \
+CASE WHEN l.granted THEN 1 ELSE 0 END AS granted, \
+COALESCE(c.relname::text, '') AS object \
+FROM pg_locks l LEFT JOIN pg_class c ON l.relation = c.oid \
+WHERE l.pid = {pid} ORDER BY l.granted, l.locktype"
+        )),
+        DatabaseType::MySQL => Some(format!(
+            "SELECT l.LOCK_TYPE AS resource, l.LOCK_MODE AS mode, \
+CASE WHEN l.LOCK_STATUS = 'GRANTED' THEN 1 ELSE 0 END AS granted, \
+COALESCE(CONCAT_WS('.', l.OBJECT_SCHEMA, l.OBJECT_NAME, l.INDEX_NAME), '') AS object \
+FROM performance_schema.data_locks l \
+JOIN performance_schema.threads t ON t.THREAD_ID = l.THREAD_ID \
+WHERE t.PROCESSLIST_ID = {pid}"
+        )),
+        DatabaseType::MsSQL => Some(format!(
+            "SELECT resource_type AS resource, request_mode AS mode, \
+CASE WHEN request_status = 'GRANT' THEN 1 ELSE 0 END AS granted, \
+CASE WHEN resource_type = 'OBJECT' \
+THEN COALESCE(OBJECT_SCHEMA_NAME(resource_associated_entity_id, resource_database_id) + '.' \
++ OBJECT_NAME(resource_associated_entity_id, resource_database_id), '') \
+ELSE COALESCE(LTRIM(RTRIM(resource_description)), '') END AS object \
+FROM sys.dm_tran_locks WHERE request_session_id = {pid}"
+        )),
+        _ => None,
+    }
+}
+
+/// Baris hasil [`lock_details_query`] menjadi [`LockDetail`].
+pub fn parse_lock_details(headers: &[String], rows: &[Vec<String>]) -> Vec<LockDetail> {
+    let idx = |name: &str| headers.iter().position(|h| h.eq_ignore_ascii_case(name));
+    let get = |row: &Vec<String>, name: &str| {
+        idx(name)
+            .and_then(|i| row.get(i))
+            .map(|v| v.trim().to_string())
+            .filter(|v| v != "NULL")
+            .unwrap_or_default()
+    };
+    rows.iter()
+        .map(|row| {
+            let granted = get(row, "granted");
+            let object = get(row, "object");
+            LockDetail {
+                resource: get(row, "resource"),
+                mode: get(row, "mode"),
+                granted: granted == "1" || granted.eq_ignore_ascii_case("true"),
+                object: (!object.is_empty()).then_some(object),
+            }
+        })
+        .collect()
+}
+
+/// Ambil lock milik sesi `pid` (PostgreSQL, MySQL 8, SQL Server).
+pub async fn fetch_lock_details(
+    pool: &DatabasePool,
+    db_type: &DatabaseType,
+    pid: i64,
+) -> Result<Vec<LockDetail>, String> {
+    let sql = lock_details_query(db_type, pid)
+        .ok_or_else(|| "Lock details are not available for this database".to_string())?;
+    let (headers, rows) = query_string_rows(pool, &sql).await?;
+    Ok(parse_lock_details(&headers, &rows))
 }
 
 /// Fetch processlist asynchronously directly from the connection pool
@@ -1500,6 +1580,19 @@ fn render_lock_tree_view(
     _to_execute: &mut Option<DbaAction>,
 ) {
     let (trees, orphans) = build_lock_tree(&state.processes);
+    // Tombol "Locks" mengosongkan `lock_details`; minta datanya sekali.
+    if let Some(pid) = state.selected_pid
+        && state
+            .lock_details
+            .as_ref()
+            .is_none_or(|(loaded, _)| *loaded != pid)
+        && !state.lock_details_loading
+        && state.selected_tab == crate::models::enums::DbaMonitorTab::LockTree
+    {
+        state.lock_details_loading = true;
+        *_to_execute = Some(DbaAction::LoadLockDetails(pid));
+    }
+    render_lock_details(ui, state);
 
     if trees.is_empty() && orphans.is_empty() {
         ui.vertical_centered(|ui| {
@@ -1585,11 +1678,103 @@ fn render_lock_tree_view(
                             {
                                 state.confirm_action = Some((p.pid, false));
                             }
+                            if locks_button(ui) {
+                                request_lock_details(state, p.pid);
+                            }
                         });
                     });
             }
         }
     });
+}
+
+/// Tombol "Locks" di baris sesi.
+fn locks_button(ui: &mut egui::Ui) -> bool {
+    ui.button(format!("{} Locks", egui_icons::icons::ICON_LOCK.codepoint))
+        .on_hover_text("Show the locks this session holds and waits for")
+        .clicked()
+}
+
+/// Pilih sesi untuk panel Lock details (dimuat di frame berikutnya).
+fn request_lock_details(state: &mut DbaMonitorState, pid: i64) {
+    state.selected_pid = Some(pid);
+    state.lock_details = None;
+    state.lock_details_loading = false;
+}
+
+/// Panel lock milik sesi yang dipilih.
+fn render_lock_details(ui: &mut egui::Ui, state: &mut DbaMonitorState) {
+    use crate::window_egui::style::{self, Tone, tokens};
+    let Some(pid) = state.selected_pid else {
+        return;
+    };
+    let mut close = false;
+    egui::Frame::group(ui.style())
+        .inner_margin(egui::Margin::same(tokens::SPACE_MD as i8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("Lock details for PID {pid}")).strong());
+                if state.lock_details_loading {
+                    ui.spinner();
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if style::ai_icon_button(ui, egui_icons::icons::ICON_CLOSE.codepoint, "Close")
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
+            });
+            match &state.lock_details {
+                Some((p, Ok(locks))) if *p == pid => {
+                    if locks.is_empty() {
+                        ui.label(
+                            egui::RichText::new("This session holds no locks.")
+                                .color(style::tone_color(ui.ctx(), Tone::Muted)),
+                        );
+                    } else {
+                        egui::Grid::new("dba_lock_details")
+                            .striped(true)
+                            .num_columns(4)
+                            .spacing([tokens::SPACE_LG, tokens::SPACE_XS])
+                            .show(ui, |ui| {
+                                for h in ["Resource", "Mode", "Status", "Object"] {
+                                    ui.label(egui::RichText::new(h).strong());
+                                }
+                                ui.end_row();
+                                for lock in locks {
+                                    ui.label(&lock.resource);
+                                    ui.label(&lock.mode);
+                                    let (tone, text) = if lock.granted {
+                                        (Tone::Success, "Held")
+                                    } else {
+                                        (Tone::Warning, "Waiting")
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(text)
+                                            .color(style::tone_color(ui.ctx(), tone)),
+                                    );
+                                    ui.label(lock.object.as_deref().unwrap_or(""));
+                                    ui.end_row();
+                                }
+                            });
+                    }
+                }
+                Some((p, Err(e))) if *p == pid => {
+                    ui.label(
+                        egui::RichText::new(format!("Cannot read locks: {e}"))
+                            .color(style::tone_color(ui.ctx(), Tone::Danger)),
+                    );
+                }
+                _ => {}
+            }
+        });
+    if close {
+        state.selected_pid = None;
+        state.lock_details = None;
+        state.lock_details_loading = false;
+    }
+    ui.add_space(tokens::SPACE_SM);
 }
 
 fn render_tree_node(
@@ -1687,6 +1872,9 @@ fn render_tree_node(
                             .clicked()
                         {
                             state.confirm_action = Some((p.pid, true));
+                        }
+                        if locks_button(ui) {
+                            request_lock_details(state, p.pid);
                         }
                     });
                 });
@@ -2036,6 +2224,47 @@ fn render_confirm_modal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_details_query_per_engine() {
+        let pg = lock_details_query(&DatabaseType::PostgreSQL, 42).unwrap();
+        assert!(pg.contains("pg_locks") && pg.contains("l.pid = 42"));
+        let my = lock_details_query(&DatabaseType::MySQL, 7).unwrap();
+        assert!(my.contains("data_locks") && my.contains("PROCESSLIST_ID = 7"));
+        let ms = lock_details_query(&DatabaseType::MsSQL, 61).unwrap();
+        assert!(ms.contains("dm_tran_locks") && ms.contains("request_session_id = 61"));
+        assert!(lock_details_query(&DatabaseType::SQLite, 1).is_none());
+    }
+
+    #[test]
+    fn parse_mssql_lock_details() {
+        let headers: Vec<String> = ["resource", "mode", "granted", "object"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let rows = vec![
+            vec![
+                "OBJECT".into(),
+                "IX".into(),
+                "1".into(),
+                "dbo.orders".into(),
+            ],
+            vec![
+                "KEY".into(),
+                "X".into(),
+                "0".into(),
+                "(8194443284a0)".into(),
+            ],
+            vec!["DATABASE".into(), "S".into(), "1".into(), "".into()],
+        ];
+        let locks = parse_lock_details(&headers, &rows);
+        assert_eq!(locks.len(), 3);
+        assert_eq!(locks[0].object.as_deref(), Some("dbo.orders"));
+        assert!(locks[0].granted);
+        assert!(!locks[1].granted);
+        assert_eq!(locks[1].mode, "X");
+        assert_eq!(locks[2].object, None);
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

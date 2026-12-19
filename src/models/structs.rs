@@ -2567,6 +2567,8 @@ pub struct DbaMonitorState {
     pub own_pid: Option<i64>,
     /// Lock milik sesi yang dipilih di Lock Tree: (pid, hasil).
     pub lock_details: Option<(i64, Result<Vec<crate::dba_monitor::LockDetail>, String>)>,
+    /// Lock details sedang dimuat.
+    pub lock_details_loading: bool,
 }
 
 impl Default for DbaMonitorState {
@@ -2586,6 +2588,7 @@ impl Default for DbaMonitorState {
             dashboard: Default::default(),
             own_pid: None,
             lock_details: None,
+            lock_details_loading: false,
         }
     }
 }

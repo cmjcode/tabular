@@ -2359,6 +2359,30 @@ impl Tabular {
                             });
                         }
                     }
+                    crate::dba_monitor::DbaAction::LoadLockDetails(pid) => {
+                        let fetch_type = db_type.clone();
+                        self.spawn_then(
+                            async move {
+                                let pool =
+                                    wait_for_connection_pool(direct_pool, shared_pools, conn_id)
+                                        .await?;
+                                crate::dba_monitor::fetch_lock_details(&pool, &fetch_type, pid)
+                                    .await
+                            },
+                            move |t, result| {
+                                if let Some(state) = t
+                                    .query_tabs
+                                    .iter_mut()
+                                    .find(|tab| tab.id == active_tab_id)
+                                    .and_then(|tab| tab.dba_monitor_state.as_mut())
+                                    && state.selected_pid == Some(pid)
+                                {
+                                    state.lock_details_loading = false;
+                                    state.lock_details = Some((pid, result));
+                                }
+                            },
+                        );
+                    }
                     crate::dba_monitor::DbaAction::Refresh => {
                         if let Some(tab) = self.query_tabs.get_mut(active_tab) {
                             if let Some(state) = &mut tab.dba_monitor_state {
