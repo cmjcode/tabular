@@ -1960,61 +1960,91 @@ fn start_sync(t: &mut Tabular) {
     );
 }
 
+/// Label hasil tulis alur bisnis tim (lihat `apply_team_data_blocking`).
+const EXTRA_FLOWS: &str = "business flows";
+
+/// Tulis alur bisnis, suite, data checks dan audit tim ke disk. Berjalan
+/// di thread latar (membaca dan mengurai banyak file); hasil per bagian.
+fn apply_team_data_blocking(
+    app_dir: &std::path::Path,
+    flows_dir: &std::path::Path,
+    items: Vec<(String, crate::sync::sync_projects::SharedProject)>,
+) -> Vec<(&'static str, Result<usize, String>)> {
+    let now = chrono::Utc::now();
+    let mut out = Vec::new();
+    for (project_id, shared) in items {
+        if let Some(flows) = shared.business_flows.as_ref() {
+            out.push((
+                EXTRA_FLOWS,
+                sync_projects::apply_pulled_flows(flows_dir, &project_id, Some(flows))
+                    .map(usize::from),
+            ));
+        }
+        out.extend(sync_projects::apply_pulled_extras(
+            app_dir,
+            &project_id,
+            &shared,
+            now,
+        ));
+    }
+    out
+}
+
+/// Terapkan hasil `apply_team_data_blocking` di thread UI: revisi suite,
+/// log, dan peringatan bila ada yang gagal disimpan.
+fn apply_team_data_results(
+    _t: &mut Tabular,
+    res: Result<Vec<(&'static str, Result<usize, String>)>, String>,
+) {
+    let results = match res {
+        Ok(r) => r,
+        Err(e) => vec![("team data", Err(e))],
+    };
+    let mut written = 0usize;
+    for (what, res) in results {
+        match res {
+            Ok(0) => {}
+            Ok(n) => {
+                written += n;
+                if what == sync_projects::EXTRA_SUITES {
+                    crate::http_tests::note_suites_written();
+                }
+            }
+            Err(e) => {
+                log::warn!("[PROJECT] Cannot save the team's {what}: {e}");
+                let key = if what == EXTRA_FLOWS {
+                    "business_flows".to_string()
+                } else {
+                    format!("team_sync:{what}")
+                };
+                crate::persist_notice::report(
+                    &key,
+                    crate::persist_notice::Level::Warning,
+                    format!("Could not save the team's {what}: {e}"),
+                );
+            }
+        }
+    }
+    if written > 0 {
+        log::info!("[PROJECT] Applied {written} item(s) of team data from the server");
+    }
+}
+
 /// Merge project hasil pull ke daftar lokal dan siapkan foldernya.
 fn apply_pulled(t: &mut Tabular, pulled: Vec<PulledProject>) {
     let my_id = t.sync_account.as_ref().map(|a| a.user_id.clone());
     let dir = app_dir();
     let mut changed = 0usize;
+    let mut team_data: Vec<(String, crate::sync::sync_projects::SharedProject)> = Vec::new();
     for item in pulled {
         let mut remote = item.shared.project.clone();
         let is_mine = my_id.as_deref() == Some(item.owner_id.as_str());
         let action = sync_projects::merge_action(&t.projects.list, &remote);
-        // K17: alur bisnis dari tim tetap diterapkan walau project-nya Skip,
-        // selama project itu memang ada di lokal (atau akan dibuat).
-        if (action != MergeAction::Skip || t.projects.list.iter().any(|p| p.id == remote.id))
-            && let Some(flows) = item.shared.business_flows.as_ref()
-        {
-            match sync_projects::apply_pulled_flows(
-                &crate::business_flows::flows_dir(),
-                &remote.id,
-                Some(flows),
-            ) {
-                Ok(true) => changed += 1,
-                Ok(false) => {}
-                Err(e) => {
-                    log::warn!("[BUSINESS_FLOWS] Cannot save pulled flows: {e}");
-                    crate::persist_notice::report(
-                        "business_flows",
-                        crate::persist_notice::Level::Warning,
-                        format!("Could not save the team's business flows: {e}"),
-                    );
-                }
-            }
-        }
-        // Suite, data checks dan audit tim: aturan yang sama dengan flows.
+        // K17: alur bisnis, suite, data checks dan audit dari tim tetap
+        // diterapkan walau project-nya Skip, selama project itu memang ada di
+        // lokal (atau akan dibuat). Ditulis di job latar (banyak file).
         if action != MergeAction::Skip || t.projects.list.iter().any(|p| p.id == remote.id) {
-            let now = chrono::Utc::now();
-            for (what, res) in
-                sync_projects::apply_pulled_extras(&dir, &remote.id, &item.shared, now)
-            {
-                match res {
-                    Ok(0) => {}
-                    Ok(n) => {
-                        changed += n;
-                        if what == sync_projects::EXTRA_SUITES {
-                            crate::http_tests::note_suites_written();
-                        }
-                    }
-                    Err(e) => {
-                        log::warn!("[PROJECT] Cannot save the team's {what}: {e}");
-                        crate::persist_notice::report(
-                            &format!("team_sync:{what}"),
-                            crate::persist_notice::Level::Warning,
-                            format!("Could not save the team's {what}: {e}"),
-                        );
-                    }
-                }
-            }
+            team_data.push((remote.id.clone(), item.shared.clone()));
         }
         if action == MergeAction::Skip {
             continue;
@@ -2072,6 +2102,19 @@ fn apply_pulled(t: &mut Tabular, pulled: Vec<PulledProject>) {
         }
         replace_project(t, remote);
         changed += 1;
+    }
+    if !team_data.is_empty() {
+        let flows_dir = crate::business_flows::flows_dir();
+        t.spawn_then(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    apply_team_data_blocking(&dir, &flows_dir, team_data)
+                })
+                .await
+                .map_err(|e| e.to_string())
+            },
+            apply_team_data_results,
+        );
     }
     if changed > 0 {
         log::info!("[PROJECT] Applied {} project(s) from the server", changed);
@@ -2237,6 +2280,36 @@ mod tests {
 
     fn node(name: &str) -> TreeNode {
         TreeNode::new(name.to_string(), NodeType::CustomFolder)
+    }
+
+    #[test]
+    fn team_data_is_written_by_the_background_helper() {
+        let app = std::env::temp_dir().join(format!(
+            "tabular_team_data_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let mut check = crate::data_checks::DataCheck::new("No orphans");
+        check.id = "c1".into();
+        check.sql = "SELECT id FROM t WHERE x IS NULL".into();
+        let shared = crate::sync::sync_projects::SharedProject {
+            data_checks: Some(crate::data_checks::DataCheckSet {
+                project_id: "remote-p".into(),
+                checks: vec![check],
+                schedule: None,
+                updated_at: "2026-12-18T00:00:00Z".into(),
+            }),
+            ..Default::default()
+        };
+        let out =
+            apply_team_data_blocking(&app, &app.join("flows"), vec![("local-p".into(), shared)]);
+        assert_eq!(out, vec![(sync_projects::EXTRA_CHECKS, Ok(1))]);
+        let got = crate::data_checks::load_set_in(
+            &app.join(crate::data_checks::CHECKS_DIR_NAME),
+            "local-p",
+        );
+        assert_eq!(got.checks.len(), 1);
+        let _ = std::fs::remove_dir_all(&app);
     }
 
     #[test]

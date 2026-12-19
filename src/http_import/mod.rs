@@ -160,30 +160,9 @@ pub(crate) fn secrets_warning(n: usize) -> String {
 /// menulis token/password/kunci di sana. Rujukan variabel (`{{token}}`)
 /// tetap, karena bukan rahasia itu sendiri.
 pub(crate) fn strip_secrets(ws: &mut HttpWorkspace) -> usize {
-    fn blank(v: &mut String) -> usize {
-        if v.trim().is_empty() || v.contains("{{") {
-            0
-        } else {
-            v.clear();
-            1
-        }
-    }
-    fn auth_parts(
-        bearer: &mut String,
-        pass: &mut String,
-        key: &mut String,
-        extra: &mut crate::http_auth::HttpAuthExtra,
-    ) -> usize {
-        let mut n = blank(bearer) + blank(pass) + blank(key);
-        for (_, v) in extra.secret_fields_mut() {
-            n += blank(v);
-        }
-        // Token OAuth 1.0 bukan field rahasia di model, tetapi tetap kredensial.
-        n + blank(&mut extra.oauth1_token)
-    }
     fn parent(a: &mut Option<crate::http_collection::ParentAuth>) -> usize {
         match a {
-            Some(a) => auth_parts(
+            Some(a) => strip_auth_parts(
                 &mut a.bearer_token,
                 &mut a.basic_pass,
                 &mut a.api_key_value,
@@ -192,33 +171,13 @@ pub(crate) fn strip_secrets(ws: &mut HttpWorkspace) -> usize {
             None => 0,
         }
     }
-    fn request(r: &mut crate::http_collection::SavedRequest) -> usize {
-        let mut n = auth_parts(
-            &mut r.bearer_token,
-            &mut r.basic_pass,
-            &mut r.api_key_value,
-            &mut r.auth,
-        );
-        for (k, v, _) in &mut r.headers {
-            let lower = k.trim().to_ascii_lowercase();
-            if lower == "authorization"
-                || lower == "cookie"
-                || crate::http_tests::is_sensitive_var(k)
-            {
-                n += blank(v);
-            }
-        }
-        // Param query dan baris form (mis. form login HAR dengan `password`).
-        for (k, v, _) in r.params.iter_mut().chain(r.form_data.iter_mut()) {
-            if crate::http_tests::is_sensitive_var(k) {
-                n += blank(v);
-            }
-        }
-        n + strip_url_secrets(&mut r.url)
-    }
     fn folder(f: &mut crate::http_collection::HttpFolder, depth: usize) -> usize {
         let mut n = parent(&mut f.auth);
-        n += f.requests.iter_mut().map(request).sum::<usize>();
+        n += f
+            .requests
+            .iter_mut()
+            .map(strip_request_secrets)
+            .sum::<usize>();
         if depth < 64 {
             n += f
                 .children
@@ -229,16 +188,70 @@ pub(crate) fn strip_secrets(ws: &mut HttpWorkspace) -> usize {
         n
     }
     let mut n = parent(&mut ws.auth);
-    n += ws.requests.iter_mut().map(request).sum::<usize>();
+    n += ws
+        .requests
+        .iter_mut()
+        .map(strip_request_secrets)
+        .sum::<usize>();
     n += ws.folders.iter_mut().map(|f| folder(f, 0)).sum::<usize>();
     for env in &mut ws.environments {
         for (k, v) in &mut env.variables {
             if crate::http_tests::is_sensitive_var(k) {
-                n += blank(v);
+                n += blank_secret(v);
             }
         }
     }
     n
+}
+
+/// Kosongkan nilai literal (bukan rujukan `{{var}}`); 1 bila dikosongkan.
+fn blank_secret(v: &mut String) -> usize {
+    if v.trim().is_empty() || v.contains("{{") {
+        0
+    } else {
+        v.clear();
+        1
+    }
+}
+
+fn strip_auth_parts(
+    bearer: &mut String,
+    pass: &mut String,
+    key: &mut String,
+    extra: &mut crate::http_auth::HttpAuthExtra,
+) -> usize {
+    let mut n = blank_secret(bearer) + blank_secret(pass) + blank_secret(key);
+    for (_, v) in extra.secret_fields_mut() {
+        n += blank_secret(v);
+    }
+    // Token OAuth 1.0 bukan field rahasia di model, tetapi tetap kredensial.
+    n + blank_secret(&mut extra.oauth1_token)
+}
+
+/// Kosongkan rahasia literal satu request: auth (termasuk OAuth/AWS/NTLM),
+/// header kredensial, param query dan baris form bernama rahasia, serta
+/// `user:pass@`/query rahasia di URL. Kembalikan jumlah nilai yang dibuang.
+/// Dipakai import dan sync suite (`sync::sync_suites`).
+pub(crate) fn strip_request_secrets(r: &mut crate::http_collection::SavedRequest) -> usize {
+    let mut n = strip_auth_parts(
+        &mut r.bearer_token,
+        &mut r.basic_pass,
+        &mut r.api_key_value,
+        &mut r.auth,
+    );
+    for (k, v, _) in &mut r.headers {
+        let lower = k.trim().to_ascii_lowercase();
+        if lower == "authorization" || lower == "cookie" || crate::http_tests::is_sensitive_var(k) {
+            n += blank_secret(v);
+        }
+    }
+    // Param query dan baris form (mis. form login HAR dengan `password`).
+    for (k, v, _) in r.params.iter_mut().chain(r.form_data.iter_mut()) {
+        if crate::http_tests::is_sensitive_var(k) {
+            n += blank_secret(v);
+        }
+    }
+    n + strip_url_secrets(&mut r.url)
 }
 
 /// Buang `user:pass@` dan nilai query bernama rahasia (`?api_key=…`) dari URL;

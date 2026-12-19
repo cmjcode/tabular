@@ -49,8 +49,11 @@ pub enum CellState {
     Empty,
     Present {
         fingerprint: Option<Fingerprint>,
+        /// Secret di sumber ini sendiri (mis. variabel project bertanda
+        /// secret), bukan karena kunci yang sama secret di sumber lain.
         secret: bool,
-        /// Pratinjau nilai biasa (tidak pernah untuk secret).
+        /// Pratinjau nilai biasa (tidak pernah untuk secret, dan tidak untuk
+        /// baris yang secret di sumber mana pun).
         preview: Option<String>,
         /// Secret project yang tidak ada di keychain.
         unreadable: bool,
@@ -175,14 +178,12 @@ pub fn build(mut sources: Vec<EnvSource>) -> EnvMatrix {
         }
     }
     for row in &mut rows {
-        // Secret di satu sumber berarti secret di semua: sembunyikan pratinjau.
+        // Secret di satu sumber: sembunyikan pratinjau di semua sel, tetapi
+        // status secret tiap sel tetap milik sumbernya (Reveal dan "Mark as
+        // secret" bergantung padanya).
         if row.secret {
             for cell in &mut row.cells {
-                if let CellState::Present {
-                    secret, preview, ..
-                } = cell
-                {
-                    *secret = true;
+                if let CellState::Present { preview, .. } = cell {
                     *preview = None;
                 }
             }
@@ -318,7 +319,7 @@ pub fn findings(m: &EnvMatrix, committed: &HashSet<PathBuf>) -> Vec<EnvFinding> 
                     column: ci,
                 }),
                 CellState::Present { secret, .. } => {
-                    if *secret
+                    if (*secret || row.secret)
                         && let Some(path) = col.source.file_path()
                         && committed.contains(&path)
                     {
@@ -529,6 +530,50 @@ mod tests {
         );
         let text = findings(&m, &committed)[0].describe(&m);
         assert!(!text.contains("sk_live_x"), "{text}");
+    }
+
+    #[test]
+    fn secret_flag_stays_per_source() {
+        // API_KEY secret di Production, biasa di Development dan di file.
+        let m = build(vec![
+            project(
+                "Development",
+                Some(Environment::Development),
+                vec![var("api_key", "dev-key", false)],
+            ),
+            project(
+                "Production",
+                Some(Environment::Production),
+                vec![var("API_KEY", "prod-key", true)],
+            ),
+            file(
+                ".env",
+                "Development",
+                Some(Environment::Development),
+                vec![var("API_KEY", "file-key", false)],
+            ),
+        ]);
+        let row = &m.rows[0];
+        assert!(row.secret);
+        assert!(!row.cells[0].is_secret(), "plain project value stays plain");
+        assert!(row.cells[1].is_secret());
+        assert!(!row.cells[2].is_secret());
+        // Pratinjau tetap disembunyikan di seluruh baris.
+        assert!(row.cells.iter().all(|c| !matches!(
+            c,
+            CellState::Present {
+                preview: Some(_),
+                ..
+            }
+        )));
+        // File yang di-commit tetap dilaporkan walau sel file sendiri biasa.
+        let committed: HashSet<PathBuf> = [PathBuf::from("/r/api/.env")].into();
+        assert!(
+            findings(&m, &committed).contains(&EnvFinding::SecretInPlainFile {
+                key: "api_key".into(),
+                path: PathBuf::from("/r/api/.env"),
+            })
+        );
     }
 
     #[test]
