@@ -185,6 +185,41 @@ impl Masker {
     }
 }
 
+/// Nama placeholder dari nama header/parameter: `X-Api-Key` → `X_API_KEY`.
+fn placeholder_name(key: &str) -> String {
+    let name: String = key
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    match name.trim_matches('_') {
+        "" => "SECRET".to_string(),
+        n => n.to_string(),
+    }
+}
+
+/// Samarkan baris (header, param, form) yang namanya rahasia menurut
+/// `is_secret`; aturan nama sama dengan `http_import::strip_secrets`.
+/// Rujukan `{{var}}` dibiarkan, karena bukan rahasia itu sendiri.
+fn mask_named_rows(rows: &mut [(String, String)], m: &mut Masker, is_secret: fn(&str) -> bool) {
+    for (k, v) in rows {
+        if v.contains("{{") || !is_secret(k) {
+            continue;
+        }
+        *v = if k.trim().eq_ignore_ascii_case("authorization") {
+            m.credential_header(v, "AUTHORIZATION")
+        } else {
+            m.sec(v, &placeholder_name(k))
+        };
+    }
+}
+
 /// Waktu tanda tangan untuk komentar kedaluwarsa.
 fn signed_note(what: &str, expiry: &str, now: chrono::DateTime<chrono::Utc>) -> String {
     format!(
@@ -267,8 +302,12 @@ fn build_export(state: &HttpClientState, secrets: SecretMode) -> ReqExport {
         mode: secrets,
         used: false,
     };
+    // Header, param dan baris form buatan user bernama rahasia (Authorization,
+    // Cookie, X-Api-Key, `password`, ...) ikut disamarkan, bukan hanya tab auth.
     let mut headers = enabled_pairs(&state.headers);
+    mask_named_rows(&mut headers, &mut m, crate::http_import::is_secret_header);
     let mut query = enabled_pairs(&state.params);
+    mask_named_rows(&mut query, &mut m, crate::http_tests::is_sensitive_var);
     let mut basic_auth = None;
     let mut notes = Vec::new();
 
@@ -285,13 +324,32 @@ fn build_export(state: &HttpClientState, secrets: SecretMode) -> ReqExport {
 
     let raw_url = if state.env_vars.is_empty() {
         state.url.clone()
-    } else {
+    } else if secrets == SecretMode::Inline {
         crate::http_tests::substitute_known(&state.url, &state.env_vars)
+    } else {
+        // Variabel rahasia (namanya, atau ditandai secret di environment)
+        // tetap `{{NAMA}}`, nilainya tidak pernah masuk kode.
+        let public: std::collections::HashMap<String, String> = state
+            .env_vars
+            .iter()
+            .filter(|(k, _)| {
+                let secret = crate::http_tests::is_sensitive_var(k)
+                    || state.env_secret_keys.contains(k.as_str());
+                m.used |= secret && state.url.contains(k.as_str());
+                !secret
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        crate::http_tests::substitute_known(&state.url, &public)
     };
     let mut url = match state.resolved_env.as_ref() {
         Some(env) => crate::http_env::apply_host_to_url(&raw_url, &env.env.host),
         None => raw_url,
     };
+    // Nilai query bernama rahasia dan `user:pass@` di URL itu sendiri.
+    crate::http_import::replace_url_secrets(&mut url, &mut |name, value| {
+        m.sec(value, &placeholder_name(name))
+    });
     if !query.is_empty() {
         let qs: String = query
             .iter()
@@ -302,14 +360,19 @@ fn build_export(state: &HttpClientState, secrets: SecretMode) -> ReqExport {
         url.push_str(&qs);
     }
 
+    let form_rows = |m: &mut Masker| {
+        let mut rows = enabled_pairs(&state.form_data);
+        mask_named_rows(&mut rows, m, crate::http_tests::is_sensitive_var);
+        rows
+    };
     let body = match &state.body_type {
         HttpBodyType::NoBody => BodyExport::None,
         HttpBodyType::BinaryFile if state.body_file.is_none() => {
             BodyExport::Unsupported("Binary body has no file chosen")
         }
         HttpBodyType::BinaryFile => BodyExport::None,
-        HttpBodyType::UrlEncoded => BodyExport::Form(enabled_pairs(&state.form_data)),
-        HttpBodyType::MultiPart => BodyExport::Multipart(enabled_pairs(&state.form_data)),
+        HttpBodyType::UrlEncoded => BodyExport::Form(form_rows(&mut m)),
+        HttpBodyType::MultiPart => BodyExport::Multipart(form_rows(&mut m)),
         HttpBodyType::Json => BodyExport::Raw {
             content_type: "application/json".to_string(),
             text: state.body_text.clone(),
@@ -1959,5 +2022,89 @@ mod tests {
         s.auth.oauth2_grant = crate::http_auth::OAuth2Grant::AuthorizationCode;
         let py = generate(&CodeLang::Python, &s, SecretMode::Placeholders);
         assert!(py.contains("Get New Access Token"), "{py}");
+    }
+
+    #[test]
+    fn placeholders_mask_user_headers_params_form_and_url() {
+        let mut s = fresh();
+        s.method = HttpMethod::POST;
+        s.url = "https://bob:hunter2@api.example.com/x?token=URL-SECRET&page=2".into();
+        s.headers = vec![
+            ("Authorization".into(), "Bearer HDR-SECRET".into(), true),
+            ("Cookie".into(), "sid=COOKIE-SECRET".into(), true),
+            ("X-Api-Key".into(), "KEY-SECRET".into(), true),
+            ("X-Ref".into(), "{{API_TOKEN}}".into(), true),
+            ("X-Trace".into(), "abc".into(), true),
+        ];
+        s.params = vec![("api_key".into(), "PARAM-SECRET".into(), true)];
+        s.body_type = HttpBodyType::UrlEncoded;
+        s.form_data = vec![
+            ("username".into(), "alice".into(), true),
+            ("password".into(), "FORM-SECRET".into(), true),
+        ];
+        for lang in [CodeLang::Curl, CodeLang::Python, CodeLang::Go] {
+            let code = generate(&lang, &s, SecretMode::Placeholders);
+            for leaked in [
+                "HDR-SECRET",
+                "COOKIE-SECRET",
+                "KEY-SECRET",
+                "PARAM-SECRET",
+                "FORM-SECRET",
+                "URL-SECRET",
+                "hunter2",
+            ] {
+                assert!(!code.contains(leaked), "{lang:?} leaked {leaked}: {code}");
+            }
+            assert!(
+                code.contains("Bearer YOUR_AUTHORIZATION"),
+                "{lang:?}: {code}"
+            );
+            assert!(code.contains("YOUR_X_API_KEY"), "{lang:?}: {code}");
+            assert!(code.contains("YOUR_COOKIE"), "{lang:?}: {code}");
+            assert!(code.contains("api_key=YOUR_API_KEY"), "{lang:?}: {code}");
+            assert!(code.contains("token=YOUR_TOKEN"), "{lang:?}: {code}");
+            assert!(code.contains("YOUR_URL_CREDENTIALS@"), "{lang:?}: {code}");
+            // Nilai biasa dan rujukan variabel tetap.
+            assert!(code.contains("page=2"), "{lang:?}: {code}");
+            assert!(code.contains("abc"), "{lang:?}: {code}");
+            assert!(code.contains("alice"), "{lang:?}: {code}");
+            assert!(code.contains("{{API_TOKEN}}"), "{lang:?}: {code}");
+            assert!(code.contains("Include secrets"), "{lang:?}: {code}");
+        }
+        // Inline: nilai asli ditulis, dengan peringatan.
+        let code = generate(&CodeLang::Curl, &s, SecretMode::Inline);
+        for value in [
+            "HDR-SECRET",
+            "KEY-SECRET",
+            "FORM-SECRET",
+            "URL-SECRET",
+            "hunter2",
+        ] {
+            assert!(code.contains(value), "{value}: {code}");
+        }
+        assert!(code.contains("secrets in plain text"), "{code}");
+    }
+
+    #[test]
+    fn placeholders_do_not_substitute_secret_variables() {
+        let mut s = fresh();
+        s.url = "https://{{HOST}}/v1/{{API_KEY}}/{{region}}".into();
+        s.env_vars.insert("HOST".into(), "api.example.com".into());
+        s.env_vars.insert("API_KEY".into(), "ENV-SECRET".into());
+        s.env_vars.insert("region".into(), "MARKED-SECRET".into());
+        s.env_secret_keys.insert("region".into());
+        let code = generate(&CodeLang::Curl, &s, SecretMode::Placeholders);
+        assert!(
+            code.contains("https://api.example.com/v1/{{API_KEY}}/{{region}}"),
+            "{code}"
+        );
+        assert!(!code.contains("ENV-SECRET"), "{code}");
+        assert!(!code.contains("MARKED-SECRET"), "{code}");
+        assert!(code.contains("Include secrets"), "{code}");
+        let code = generate(&CodeLang::Curl, &s, SecretMode::Inline);
+        assert!(
+            code.contains("https://api.example.com/v1/ENV-SECRET/MARKED-SECRET"),
+            "{code}"
+        );
     }
 }

@@ -292,6 +292,10 @@ pub struct HttpClientState {
     /// frame dan dipakai saat request dikirim. Tidak disimpan.
     #[serde(skip)]
     pub env_vars: std::collections::HashMap<String, String>,
+    /// Nama variabel environment yang ditandai secret; diisi ulang setiap
+    /// frame. Copy as Code (mode placeholder) tidak menyalin nilainya.
+    #[serde(skip)]
+    pub env_secret_keys: std::collections::HashSet<String>,
 
     /// Channel receiver from background HTTP thread (Arc so Clone works).
     /// Skipped during serialization — recreated at runtime.
@@ -521,6 +525,7 @@ impl Default for HttpClientState {
             request_started: None,
             ai: Default::default(),
             env_vars: Default::default(),
+            env_secret_keys: Default::default(),
             response_receiver: None,
             response_bytes: None,
             response_truncated: false,

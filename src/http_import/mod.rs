@@ -200,11 +200,7 @@ pub(crate) fn strip_secrets(ws: &mut HttpWorkspace) -> usize {
             &mut r.auth,
         );
         for (k, v, _) in &mut r.headers {
-            let lower = k.trim().to_ascii_lowercase();
-            if lower == "authorization"
-                || lower == "cookie"
-                || crate::http_tests::is_sensitive_var(k)
-            {
+            if is_secret_header(k) {
                 n += blank(v);
             }
         }
@@ -241,9 +237,28 @@ pub(crate) fn strip_secrets(ws: &mut HttpWorkspace) -> usize {
     n
 }
 
+/// Header yang nilainya rahasia: `Authorization`, `Cookie`, atau bernama
+/// seperti rahasia (`X-Api-Key`, `X-Auth-Token`, ...). Dipakai juga oleh
+/// Copy as Code.
+pub(crate) fn is_secret_header(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower == "authorization" || lower == "cookie" || crate::http_tests::is_sensitive_var(name)
+}
+
 /// Buang `user:pass@` dan nilai query bernama rahasia (`?api_key=…`) dari URL;
 /// kembalikan jumlah nilai yang dibuang. Rujukan `{{var}}` tetap.
 pub(crate) fn strip_url_secrets(url: &mut String) -> usize {
+    replace_url_secrets(url, &mut |_, _| String::new())
+}
+
+/// Seperti [`strip_url_secrets`], tetapi nilai rahasia diganti
+/// `replace(nama, nilai)`: nama parameter query, atau `"url_credentials"`
+/// untuk `user:pass@`. Hasil kosong untuk userinfo membuang `user:pass@`
+/// seluruhnya. Rujukan `{{var}}` tidak disentuh.
+pub(crate) fn replace_url_secrets(
+    url: &mut String,
+    replace: &mut dyn FnMut(&str, &str) -> String,
+) -> usize {
     let mut n = 0;
     let (head, fragment) = match url.find('#') {
         Some(i) => (url[..i].to_string(), url[i..].to_string()),
@@ -257,9 +272,14 @@ pub(crate) fn strip_url_secrets(url: &mut String) -> usize {
         let start = pos + 3;
         let end = base[start..].find('/').map_or(base.len(), |i| start + i);
         if let Some(at) = base[start..end].rfind('@') {
-            let userinfo = &base[start..start + at];
+            let userinfo = base[start..start + at].to_string();
             if !userinfo.contains("{{") {
-                base.replace_range(start..start + at + 1, "");
+                let with = replace("url_credentials", &userinfo);
+                if with.is_empty() {
+                    base.replace_range(start..start + at + 1, "");
+                } else {
+                    base.replace_range(start..start + at, &with);
+                }
                 n += 1;
             }
         }
@@ -273,7 +293,7 @@ pub(crate) fn strip_url_secrets(url: &mut String) -> usize {
                         && crate::http_tests::is_sensitive_var(k) =>
                 {
                     n += 1;
-                    format!("{k}=")
+                    format!("{k}={}", replace(k, v))
                 }
                 _ => pair.to_string(),
             })
