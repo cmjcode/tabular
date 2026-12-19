@@ -114,7 +114,7 @@ pub(crate) fn diff_lang(path: &str) -> Option<crate::file_viewer::CodeLang> {
 }
 
 /// Path file yang diff-nya sedang tampil di tab ini.
-fn view_path(st: &GitTabState) -> Option<String> {
+pub(crate) fn view_path(st: &GitTabState) -> Option<String> {
     match &st.view {
         GitView::FileDiff { path, .. } | GitView::Conflict { path, .. } => Some(path.clone()),
         GitView::RangeDiff { change, .. } => Some(change.path.clone()),
@@ -148,6 +148,27 @@ pub fn diff_body(
         return;
     }
     if st.binary {
+        let path = view_path(st).unwrap_or_default();
+        // Merge Review dan diff konflik belum punya diff gambar (teks biasa).
+        let image_job = match &st.view {
+            GitView::FileDiff { source, .. } => {
+                super::git_image_diff::refs_for_source(*source).is_some()
+            }
+            GitView::RangeDiff { .. } | GitView::Commit { .. } => true,
+            _ => false,
+        };
+        if image_job && super::git_image_diff::wants_image(&path, true) {
+            match st.image.as_mut() {
+                Some(img) => super::git_image_diff::render_image_diff(ui, img),
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Loading images…");
+                    });
+                }
+            }
+            return;
+        }
         ui.label(
             egui::RichText::new("Binary file or diff not available.")
                 .color(style::theme_muted_text(ui.ctx())),

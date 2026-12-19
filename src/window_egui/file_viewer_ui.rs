@@ -1080,7 +1080,7 @@ fn zoom_toolbar(ui: &mut egui::Ui, zoom: &mut f32, fit: &mut bool) -> bool {
 }
 
 /// Tekstur papan catur kecil (berulang) untuk latar gambar transparan.
-fn checker_texture(ctx: &egui::Context) -> egui::TextureHandle {
+pub(crate) fn checker_texture(ctx: &egui::Context) -> egui::TextureHandle {
     let id = egui::Id::new("file_viewer_checker");
     if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return tex;

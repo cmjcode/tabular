@@ -222,6 +222,8 @@ pub struct GitTabState {
     pub decor: super::git_diff_view::DiffDecor,
     /// Pengaturan tampilan diff (disalin dari GitSettings tiap frame).
     pub look: super::git_diff_view::DiffLook,
+    /// Diff gambar (sisi lama dan baru) bila file-nya gambar.
+    pub image: Option<super::git_image_diff::ImageDiff>,
 }
 
 impl GitTabState {
@@ -259,6 +261,7 @@ impl GitTabState {
             conflict: None,
             decor: Default::default(),
             look: Default::default(),
+            image: None,
         }
     }
 
@@ -614,6 +617,12 @@ pub enum JobResult {
     Patch {
         tab_id: usize,
         res: Result<String, GitError>,
+    },
+    /// Kedua sisi diff gambar untuk `path` sudah dibaca dan didekode.
+    ImageDiff {
+        tab_id: usize,
+        path: String,
+        res: Box<super::git_image_diff::ImageDiff>,
     },
     ConflictLoaded {
         tab_id: usize,
@@ -1996,9 +2005,34 @@ pub fn open_file_diff(t: &mut Tabular, key: &str, change: &FileChange, source: D
     let tab_id = open_tab(t, reuse, title, GitTabState::new(view));
     let path = change.path.clone();
     let orig = change.orig_path.clone();
+    if diff::is_image_path(&path) {
+        if let Some(refs) = super::git_image_diff::refs_for_source(source) {
+            spawn_image_diff(&mut t.git, tab_id, repo.clone(), refs, &path, orig.clone());
+        }
+    }
     t.git.spawn(move || JobResult::Patch {
         tab_id,
         res: load_file_patch(&repo, &path, orig.as_deref(), source),
+    });
+}
+
+/// Job latar: baca dan dekode kedua sisi diff gambar.
+fn spawn_image_diff(
+    git: &mut GitUiState,
+    tab_id: usize,
+    repo: PathBuf,
+    refs: (Option<diff::BlobRef>, Option<diff::BlobRef>),
+    path: &str,
+    orig: Option<String>,
+) {
+    let path = path.to_string();
+    git.spawn(move || {
+        let res = super::git_image_diff::load(&repo, refs, &path, orig.as_deref());
+        JobResult::ImageDiff {
+            tab_id,
+            path,
+            res: Box::new(res),
+        }
     });
 }
 
@@ -2254,6 +2288,17 @@ pub fn open_range_diff(t: &mut Tabular, repo: PathBuf, range: DiffRange, change:
         change: change.clone(),
     };
     let tab_id = open_tab(t, reuse, title, GitTabState::new(view));
+    if diff::is_image_path(&change.path) {
+        let refs = super::git_image_diff::refs_for_range(&range);
+        spawn_image_diff(
+            &mut t.git,
+            tab_id,
+            repo.clone(),
+            refs,
+            &change.path,
+            change.orig_path.clone(),
+        );
+    }
     t.git.spawn(move || JobResult::Patch {
         tab_id,
         res: history::range_file_patch(&repo, &range, &change),
@@ -2320,6 +2365,21 @@ pub fn load_commit_file_for(
     st.loading = true;
     st.error = None;
     st.rows.clear();
+    st.image = None;
+    if diff::is_image_path(&file.path) {
+        let refs = super::git_image_diff::refs_for_range(&DiffRange::Commit {
+            hash: hash.clone(),
+            parent: parent.clone(),
+        });
+        spawn_image_diff(
+            git,
+            tab_id,
+            repo.clone(),
+            refs,
+            &file.path,
+            file.orig_path.clone(),
+        );
+    }
     git.spawn(move || JobResult::Patch {
         tab_id,
         res: diff::commit_file(
@@ -3325,6 +3385,14 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                     st.set_patch(&p);
                 }
                 Err(e) => st.error = Some(e.to_string()),
+            }
+        }
+        JobResult::ImageDiff { tab_id, path, res } => {
+            if let Some(st) = tab_by_id(t, tab_id) {
+                // Hasil untuk file lain (pengguna sudah pindah file) dibuang.
+                if super::git_view::view_path(st).as_deref() == Some(path.as_str()) {
+                    st.image = Some(*res);
+                }
             }
         }
         JobResult::ConflictLoaded { tab_id, res } => {
