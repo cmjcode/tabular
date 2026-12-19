@@ -283,6 +283,53 @@ A finding counts as fixed only when its area was checked again: a connection tha
 reached, a scope that did not run, a declined Production probe or a cancelled run never turns the
 previous findings into "fixed".
 
+## Scheduled audits
+
+The **Schedule** row in the audit setup (or Project > Audit Schedule…) runs the audit of the
+project once a day: set **Run daily at** (`HH:MM`, local time), tick **Enabled**, and choose an
+environment, or keep **Same as Audit setup** to use the environment saved with the setup.
+
+- Scheduled runs use the rules only: no AI review, no Active API tests, and no probes of a
+  Production API (those need a person's consent). The scopes follow the saved setup: databases,
+  REST API and source code.
+- A schedule runs while Tabular is open. When the app was closed at the scheduled time, the run
+  starts once when it opens later that day; missed days are not repeated.
+- A scheduled run waits when an audit of the same project is already running, and **Run** waits
+  while a scheduled run is in progress.
+- A notice appears only when a scheduled run finds new open High or Critical findings. A failed
+  run shows an error. Every run is saved and appears in the history and the trend, marked as
+  scheduled.
+- The schedule is personal: it is stored with your audit settings and never shared with the team.
+
+When Tabular is closed, run the CLI from cron instead (the project is the first argument):
+
+```
+0 6 * * * tabular audit "Shop" --env Staging --report "$HOME/audits/shop.md"
+```
+
+## Trend
+
+The **Trend** section plots the open rule findings per severity over the last 50 runs (Critical,
+High and Medium; tick **Show Low and Info** for the rest). Accepted findings and AI suggestions are
+not counted. Hover a point to see the date, the count, and how many findings were new and fixed
+compared with the run before it. Hollow points are incomplete runs: some areas could not be checked,
+so a drop there is not proof of a fix. Under the plot, "Last 30 days" sums the new and fixed
+findings. The section needs at least two runs.
+
+## Shared with your team
+
+A project shared through Team Sync carries its audit results to your teammates:
+
+- **Shared:** accepted findings with their reason and time, findings you reopened (so a teammate's
+  older acceptance does not come back), and the latest run (findings, evidence without secrets,
+  "Not checked", the operator who ran it).
+- **Never shared:** the AI review switch, the saved setup, the schedule, and the Active API consent.
+
+When two people accept or reopen the same finding, the newest action wins on every machine; an
+acceptance and a reopen at the same moment keep the acceptance. A pulled run is added to the history
+once; it never replaces or deletes a local run. Integration test suites and Data Health checks of the
+project are shared the same way (see `docs/HTTP_API_REPOSITORY.md`).
+
 ## The report
 
 **Export report...** writes the latest run as PDF, Markdown, HTML, JSON or SARIF; the format
@@ -360,7 +407,7 @@ bodies. Review the findings with the user before acting on them.
 
 | What | Where |
 |---|---|
-| Settings per project (AI review on/off, accepted findings, the last setup: environment, scopes, only changed code, online OSV lookup, git history) | `<data dir>/security_audit/<project id>.settings.json` |
+| Settings per project (AI review on/off, accepted and reopened findings, the last setup: environment, scopes, only changed code, online OSV lookup, git history, the daily schedule) | `<data dir>/security_audit/<project id>.settings.json` |
 | Runs (newest 50 per project) | `<data dir>/security_audit/runs/<project id>/<run id>.json` |
 | Private repository copies for the AI | the AI agent workspace cache (`repos` folder) |
 | OSV answers (online lookup, 7 days) | `<data dir>/security_audit/osv_cache/<ecosystem>/<name>@<version>.json` |
@@ -371,7 +418,6 @@ bodies. Review the findings with the user before acting on them.
   access between two users of the same role.
 - Injection probes in path segments, headers and request bodies (today: query parameters of
   `GET` requests only).
-- Scheduled audits.
 - Sampling values to confirm sensitive data (today only column and field names are used).
 - AI review from the CLI and the MCP tool.
 - CVSS vector scoring for dependencies (today: advisory severity or Medium).

@@ -1003,6 +1003,9 @@ the data on Production. Open them with Project > Data Health.
   healthy check starts failing).
 - Generate with AI turns a business rule into a SQL check using the schema of
   the connection; you review it before it is saved.
+- A project shared through Team Sync shares its checks. The schedule stays
+  personal: each teammate chooses their own time and environment. The newest
+  edit of the check list wins; a pull never deletes a local check set.
 - "Add stock checks" adds five MySQL checks from the VOLTUNES stock audit:
   duplicate receipts per document, balance vs transactions, active stock-outs
   of deleted stock-ins, stock-ins used beyond their quantity, and negative
@@ -1015,6 +1018,25 @@ tabular check run --project VOLTUNES --env Production --report health.html --jun
 ```
 
 `check run` exits with 1 when a Critical check fails or cannot run.
+
+### Shared with your team
+
+The suites of a project shared through Team Sync are sent to your teammates
+with the project:
+
+- Values of secret variables (names with token, password, secret, api key,
+  cookie, session, and `login_password`) are sent empty. Each teammate fills
+  them in; a pull keeps the values already on your machine.
+- A suite with a literal secret in a step (a bearer token, a basic-auth
+  password, an API key or a credential header that is not a `{{variable}}`)
+  is not shared at all. A notice names the suite: move the secret into a
+  variable and it is shared on the next sync. The other suites still sync.
+- A data set read from a file stays on your machine (the path is local); inline
+  rows are shared unless a column name looks like a secret, which blocks the
+  suite the same way.
+- The newest edit of a suite wins. A teammate's clock that is more than a day
+  ahead counts as now, so it cannot block your edits. A pull never deletes a
+  suite.
 
 ### Storage
 

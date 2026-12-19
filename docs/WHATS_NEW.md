@@ -2,6 +2,19 @@
 
 ## 1.18.0
 
+### Scheduled audits, audit trend and team sharing
+
+- **Project > Audit Schedule…** runs the Security Audit once a day while
+  Tabular is open, with the rules only (no AI, no Active API tests, no
+  Production probes). A notice appears when it finds new High or Critical
+  findings. Use `tabular audit` from cron when the app is closed.
+- A **Trend** section in the audit window plots open findings per severity
+  across the last 50 runs, with new and fixed counts per run.
+- Team Sync now shares a project's integration test suites, Data Health checks,
+  accepted audit findings and the latest audit run. Secret variable values are
+  sent empty, a suite with a literal secret is not shared (a notice tells you
+  which), and schedules and AI settings stay personal.
+
 ### Active API tests in the Security Audit
 
 - A new **Active API** scope sends crafted requests to find what passive
