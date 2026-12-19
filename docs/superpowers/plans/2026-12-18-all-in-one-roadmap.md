@@ -256,7 +256,7 @@ Diurutkan menurut seberapa kuat fitur itu memperkuat posisi "satu alat untuk pro
 | # | Fitur | Mengapa | Usaha |
 |---|---|---|---|
 | 1 | **Terminal tersemat** (panel bawah, per project, cwd = repo) | Alasan terbesar orang tetap pindah aplikasi; juga tempat menjalankan `tabular test`, migrasi, skrip. *Selesai (Wave 7B).* | L |
-| 2 | **Mock server** dari koleksi atau OpenAPI | Frontend bisa jalan sebelum backend jadi; melengkapi REST client | M |
+| 2 | **Mock server** dari koleksi atau OpenAPI | Frontend bisa jalan sebelum backend jadi; melengkapi REST client. *Selesai (Wave 7C), OpenAPI lewat importer Gelombang 2.* | M |
 | 3 | **Dokumentasi API otomatis** (koleksi + contoh response + proses bisnis → HTML/Markdown) | Bahan sudah ada; tinggal renderer | M |
 | 4 | **Panel Docker / Compose** (container, log, start/stop, buka koneksi ke DB di container) | `repo_setup` sudah membaca compose; langkah alami berikutnya | M |
 | 5 | **Log viewer** (tail file dan log container, filter level, lompat dari stack trace ke file) | Debugging harian | M |

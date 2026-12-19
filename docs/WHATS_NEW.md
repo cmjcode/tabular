@@ -42,6 +42,19 @@
   to disk. See them with the Variables button in the URL bar or Tools > Show
   HTTP Variables.
 
+### Mock server
+
+- **Tools > Mock Server** serves a collection on `http://127.0.0.1:4010` from
+  the examples saved on its requests, so your app can run before the backend
+  exists. Pick an example with the `X-Mock-Example` header, `?__example=` or
+  `X-Mock-Status`; CORS preflight is answered for you.
+- **Save response as example** in the response bar of a saved request. Cookies,
+  tokens and other secret headers are left out. OpenAPI imports bring their
+  examples along.
+- The server only starts when you press Start, listens on this computer unless
+  you allow the network, and stops when you close the tab or quit. From a
+  terminal: `tabular mock <collection>`.
+
 ### Terminal
 
 - **View > Toggle Terminal** (Ctrl+Backtick, Cmd+Backtick on macOS, or the terminal button in the

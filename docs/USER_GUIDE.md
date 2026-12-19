@@ -116,8 +116,19 @@ works everywhere, for example `{"_id": {"$oid": "..."}}`,
 - **DBA Process Monitoring, User Management & Enterprise Security**: process
   lists, users and roles.
 - **Platform integration**: the `tabular` command line (query, schema, export,
-  test, audit, migrate).
+  test, audit, migrate, mock).
 - **Tabular as an MCP server**: let AI agents use your saved connections safely.
+
+## Mock Server
+
+Tools > Mock Server (or "HTTP: Mock Server" in the command palette, or a
+collection's context menu in the APIs sidebar) serves an API collection on
+`http://127.0.0.1:4010` from the examples saved on its requests. Save an
+example with the save button in the response bar of a saved request; OpenAPI
+imports bring the spec's examples. Press **Start** to serve, and watch each
+request in the log. The server only listens on this computer unless you tick
+**Allow other devices on the network**, and it stops when you close the tab or
+quit. See [HTTP API: Mock server](HTTP_API_REPOSITORY.md#mock-server).
 
 ## Dev Toolbox
 

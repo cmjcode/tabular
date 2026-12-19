@@ -82,6 +82,21 @@ tabular export --conn "SuperHub" --file report.sql --out - --format ndjson | jq 
 
 On macOS, when you run `open` from the binary inside the `.app`, it launches the bundle through LaunchServices instead of tying the GUI to the terminal.
 
+### Mock server
+
+`tabular mock` serves an API collection from its saved response examples until
+Ctrl+C (see [HTTP API: Mock server](HTTP_API_REPOSITORY.md#mock-server)):
+
+```bash
+tabular mock "Shop API"                 # collection name or id, or a project name or id
+tabular mock Shop --port 4011 --no-cors
+tabular mock Shop --host 0.0.0.0        # other devices on the network; prints a warning
+```
+
+- It listens on `127.0.0.1:4010` unless you pass `--port` or `--host`.
+- Each request prints one line, such as `GET /users/1 -> 200 (200 OK)`.
+- The exit code is 1 when the collection is not found or the port is in use.
+
 ### Migrations
 
 `tabular migrate` shows and applies a project's numbered SQL migrations (see
