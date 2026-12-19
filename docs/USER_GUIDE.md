@@ -62,6 +62,20 @@ skipped and listed in the log; the message counts them. New tables are placed
 beside the diagram, existing tables keep their place, and an import is one
 undo step.
 
+**Data dictionary** (Export menu, Diagram > Data Dictionary… or Project > Data
+Dictionary…) writes a schema document of the open diagram: a summary, every
+table with its comment, groups, all columns (type, key, nullability and what
+they reference, including columns hidden on the canvas), references in both
+directions, API endpoints and notes, then the relation list and the business
+processes. The file extension picks the format: **PDF**, **HTML** (one
+self-contained page with a table of contents) or **Markdown**. HTML and PDF
+include a picture of the diagram. Tables from linked databases are left out;
+from a subset tab only the tables shown are included, and the document says
+so. The document holds the connection name and database name, never the host,
+user or password. The PDF uses the standard PDF fonts, which cover Latin text
+only: other characters print as `?` and the summary says so; use HTML or
+Markdown for such schemas. The file opens in Tabular when it is saved.
+
 ## Running SQL queries
 
 **Stop and Cancel.** The first 500 rows of a long result show while the rest is

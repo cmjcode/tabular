@@ -280,6 +280,13 @@
   and relations. The SQL is parsed, never run; unknown lines are skipped and
   counted.
 
+### Data dictionary
+
+- **Diagram > Data Dictionary…** saves a schema document of the open diagram
+  as PDF, HTML or Markdown: tables, columns, keys, relations, notes, API
+  endpoints and business processes, with a picture of the diagram in HTML and
+  PDF. It opens in Tabular when it is saved.
+
 ### A workspace that remembers where you were
 
 - Tabular reopens every kind of tab on startup: queries, HTTP requests, Redis
