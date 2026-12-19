@@ -2422,6 +2422,11 @@ pub struct QueryTab {
     /// Tab Redis Pub/Sub Monitor (koneksi langganan di `Tabular::redis_pubsub`,
     /// tidak pernah ke sesi).
     pub redis_pubsub_state: Option<crate::window_egui::redis_pubsub_ui::RedisPubSubState>,
+    /// Lipatan editor tab ini. Untuk tab aktif, salinan yang dipakai ada di
+    /// `Tabular::editor_folds` (ditukar saat pindah tab).
+    pub folds: crate::editor_folding::FoldState,
+    /// Bookmark baris (0-based). Untuk tab aktif ada di `Tabular::editor_bookmarks`.
+    pub bookmarks: std::collections::BTreeSet<usize>,
     /// Tab Welcome (tidak pernah disimpan ke sesi).
     pub welcome_state: Option<crate::window_egui::welcome_ui::WelcomeTabState>,
 
@@ -3727,6 +3732,8 @@ mod tests {
             log_viewer_state: None,
             env_matrix_state: None,
             redis_pubsub_state: None,
+            folds: Default::default(),
+            bookmarks: Default::default(),
             welcome_state: None,
             tx_mode: false,
             tx_active: false,

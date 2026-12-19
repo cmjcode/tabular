@@ -1016,6 +1016,10 @@ pub struct Tabular {
     /// Langganan Redis Pub/Sub per id tab. Drop handle = task berhenti dan
     /// koneksi langganan lepas.
     pub redis_pubsub: std::collections::HashMap<usize, crate::redis_pubsub::PubSubHandle>,
+    /// Lipatan editor milik tab aktif (ditukar dengan `QueryTab::folds`).
+    pub editor_folds: crate::editor_folding::FoldState,
+    /// Bookmark baris tab aktif (ditukar dengan `QueryTab::bookmarks`).
+    pub editor_bookmarks: std::collections::BTreeSet<usize>,
     /// Jendela jejak lintas alat (tabel/endpoint).
     pub trail: trail_ui::TrailState,
     /// Jendela "API Documentation" (Wave 7D).

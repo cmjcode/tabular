@@ -580,6 +580,8 @@ pub(crate) fn open_query_file(
         log_viewer_state: None,
         env_matrix_state: None,
         redis_pubsub_state: None,
+        folds: Default::default(),
+        bookmarks: Default::default(),
         welcome_state: None,
         tx_mode: false,
         tx_active: false,

@@ -352,10 +352,146 @@ pub fn fold_regions(text: &str, hash_is_comment: bool) -> Vec<FoldRegion> {
     out
 }
 
+/// State lipatan milik satu tab. Region dihitung ulang hanya bila hash teks
+/// berubah, tidak tiap frame.
+#[derive(Clone, Debug, Default)]
+pub struct FoldState {
+    /// Baris awal region yang sedang terlipat.
+    pub folded: BTreeSet<usize>,
+    regions: Vec<FoldRegion>,
+    text_hash: u64,
+    computed: bool,
+}
+
+fn hash_text(text: &str, hash_is_comment: bool) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    hash_is_comment.hash(&mut h);
+    h.finish()
+}
+
+impl FoldState {
+    /// Hitung ulang region bila teks berubah; lipatan yang awalnya bukan lagi
+    /// awal region dibuang supaya tidak ada yang terlipat di tempat salah.
+    pub fn refresh(&mut self, text: &str, hash_is_comment: bool) {
+        let hash = hash_text(text, hash_is_comment);
+        if self.computed && hash == self.text_hash {
+            return;
+        }
+        self.text_hash = hash;
+        self.computed = true;
+        self.regions = fold_regions(text, hash_is_comment);
+        let regions = &self.regions;
+        self.folded
+            .retain(|l| regions.iter().any(|r| r.start_line == *l));
+    }
+
+    pub fn regions(&self) -> &[FoldRegion] {
+        &self.regions
+    }
+
+    /// Region terluar yang dimulai di `line`.
+    pub fn region_at(&self, line: usize) -> Option<FoldRegion> {
+        self.regions.iter().find(|r| r.start_line == line).copied()
+    }
+
+    pub fn is_folded(&self, line: usize) -> bool {
+        self.folded.contains(&line)
+    }
+
+    /// Lipat/buka region yang dimulai di `line`. `false` bila tidak ada region.
+    pub fn toggle(&mut self, line: usize) -> bool {
+        if self.region_at(line).is_none() {
+            return false;
+        }
+        if !self.folded.remove(&line) {
+            self.folded.insert(line);
+        }
+        true
+    }
+
+    /// Lipat/buka region di baris kursor, atau region terdalam yang memuatnya.
+    pub fn toggle_at_cursor(&mut self, line: usize) -> bool {
+        if self.toggle(line) {
+            return true;
+        }
+        let inner = self
+            .regions
+            .iter()
+            .filter(|r| r.start_line <= line && line <= r.end_line)
+            .min_by_key(|r| r.end_line - r.start_line)
+            .copied();
+        match inner {
+            Some(r) => self.toggle(r.start_line),
+            None => false,
+        }
+    }
+
+    pub fn fold_all(&mut self) {
+        self.folded = self.regions.iter().map(|r| r.start_line).collect();
+    }
+
+    pub fn unfold_all(&mut self) {
+        self.folded.clear();
+    }
+
+    /// Rentang baris tersembunyi (digabung). Lipatan bersarang: yang terluar menang.
+    pub fn hidden_lines(&self) -> Vec<RangeInclusive<usize>> {
+        let mut ranges: Vec<(usize, usize)> = self
+            .folded
+            .iter()
+            .filter_map(|l| self.region_at(*l))
+            .map(|r| (r.start_line + 1, r.end_line))
+            .collect();
+        ranges.sort();
+        let mut merged: Vec<(usize, usize)> = Vec::new();
+        for (a, b) in ranges {
+            match merged.last_mut() {
+                Some((_, end)) if a <= *end + 1 => *end = (*end).max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        merged.into_iter().map(|(a, b)| a..=b).collect()
+    }
+
+    pub fn is_hidden(&self, line: usize) -> bool {
+        self.hidden_lines().iter().any(|r| r.contains(&line))
+    }
+
+    /// Buka semua lipatan yang menyembunyikan `line` (semua leluhur).
+    pub fn unfold_containing(&mut self, line: usize) -> bool {
+        let regions = &self.regions;
+        let before = self.folded.len();
+        self.folded.retain(|s| {
+            !regions
+                .iter()
+                .find(|r| r.start_line == *s)
+                .is_some_and(|r| r.start_line < line && line <= r.end_line)
+        });
+        self.folded.len() != before
+    }
+
+    /// Baris terlipat untuk disimpan di sesi.
+    pub fn folded_lines(&self) -> Vec<usize> {
+        self.folded.iter().copied().collect()
+    }
+
+    /// Pulihkan lipatan dari sesi; dipangkas saat `refresh` berikutnya.
+    pub fn restore(lines: &[usize]) -> Self {
+        Self {
+            folded: lines.iter().copied().collect(),
+            ..Self::default()
+        }
+    }
+}
+
 /// Baris (0-based) untuk offset byte.
 pub fn line_for_byte(text: &str, byte: usize) -> usize {
     let byte = byte.min(text.len());
-    text.as_bytes()[..byte].iter().filter(|b| **b == b'\n').count()
+    text.as_bytes()[..byte]
+        .iter()
+        .filter(|b| **b == b'\n')
+        .count()
 }
 
 #[cfg(test)]
@@ -433,5 +569,57 @@ mod tests {
                 .iter()
                 .any(|x| x.kind == FoldKind::Block)
         );
+    }
+
+    const PROC: &str = "begin\n  select case\n    when 1 then 2\n  end;\nend;\nselect 1;";
+
+    fn proc_state() -> FoldState {
+        let mut s = FoldState::default();
+        s.refresh(PROC, false);
+        s
+    }
+
+    #[test]
+    fn toggle_and_hidden_lines() {
+        let mut s = proc_state();
+        assert!(s.toggle(0));
+        assert_eq!(s.hidden_lines(), vec![1..=4]);
+        assert!(!s.toggle(5));
+        assert!(s.toggle(0));
+        assert!(s.hidden_lines().is_empty());
+    }
+
+    #[test]
+    fn nested_fold_hides_outermost() {
+        let mut s = proc_state();
+        s.toggle(1);
+        s.toggle(0);
+        assert_eq!(s.hidden_lines(), vec![1..=4]);
+    }
+
+    #[test]
+    fn fold_state_prunes_on_text_change() {
+        let mut s = proc_state();
+        s.toggle(1);
+        s.refresh("select 1;\nselect 2;", false);
+        assert!(s.folded.is_empty());
+        assert!(s.hidden_lines().is_empty());
+    }
+
+    #[test]
+    fn unfold_containing_opens_all_ancestors() {
+        let mut s = proc_state();
+        s.toggle(0);
+        s.toggle(1);
+        assert!(s.unfold_containing(2));
+        assert!(s.folded.is_empty());
+        assert!(!s.unfold_containing(0));
+    }
+
+    #[test]
+    fn restored_folds_are_pruned_on_refresh() {
+        let mut s = FoldState::restore(&[0, 3]);
+        s.refresh(PROC, false);
+        assert_eq!(s.folded_lines(), vec![0]);
     }
 }

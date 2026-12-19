@@ -40,6 +40,12 @@ pub struct SessionTab {
     /// Jenis tab khusus. `None` = tab query (atau File Viewer bila `viewer`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<SessionTabKind>,
+    /// Baris awal region yang terlipat (tab query saja).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded_lines: Vec<usize>,
+    /// Bookmark baris editor (0-based, tab query saja).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<usize>,
 }
 
 /// Cukup data untuk membuka ulang tab khusus lewat pembuka yang sudah ada.
@@ -222,6 +228,24 @@ fn current_content(tabular: &Tabular, index: usize) -> &str {
         &tabular.editor.text
     } else {
         &tabular.query_tabs[index].content
+    }
+}
+
+/// Lipatan terbaru sebuah tab (tab aktif memakai salinan di `Tabular`).
+fn tab_folds(tabular: &Tabular, index: usize) -> &crate::editor_folding::FoldState {
+    if index == tabular.active_tab_index {
+        &tabular.editor_folds
+    } else {
+        &tabular.query_tabs[index].folds
+    }
+}
+
+/// Bookmark terbaru sebuah tab (tab aktif memakai salinan di `Tabular`).
+fn tab_bookmarks(tabular: &Tabular, index: usize) -> &std::collections::BTreeSet<usize> {
+    if index == tabular.active_tab_index {
+        &tabular.editor_bookmarks
+    } else {
+        &tabular.query_tabs[index].bookmarks
     }
 }
 
@@ -452,6 +476,8 @@ fn session_tab(tabular: &Tabular, index: usize, with_content: bool) -> Option<Se
             is_modified: false,
             viewer: true,
             kind: None,
+            folded_lines: Vec::new(),
+            bookmarks: Vec::new(),
         });
     }
     let kind = tab_kind(tab).ok()?;
@@ -466,6 +492,8 @@ fn session_tab(tabular: &Tabular, index: usize, with_content: bool) -> Option<Se
             is_modified: false,
             viewer: false,
             kind,
+            folded_lines: Vec::new(),
+            bookmarks: Vec::new(),
         });
     }
     let content = current_content(tabular, index);
@@ -486,6 +514,8 @@ fn session_tab(tabular: &Tabular, index: usize, with_content: bool) -> Option<Se
         is_modified: tab_has_unsaved_changes(tabular, index),
         viewer: false,
         kind: None,
+        folded_lines: tab_folds(tabular, index).folded_lines(),
+        bookmarks: tab_bookmarks(tabular, index).iter().copied().collect(),
     })
 }
 
@@ -878,7 +908,27 @@ fn restore_query_tab(tabular: &mut Tabular, saved: &SessionTab) -> bool {
         tab.is_saved = saved.file_path.is_some() && !is_modified;
         tab.is_modified = is_modified;
     }
+    apply_saved_editor_marks(tabular, saved);
     is_modified
+}
+
+/// Pulihkan lipatan dan bookmark ke tab yang baru dibuat. Tab yang aktif
+/// memakai salinan di `Tabular`, tab lain menyimpannya di `QueryTab`.
+/// Lipatan yang tidak cocok lagi dengan teks dipangkas saat render.
+fn apply_saved_editor_marks(tabular: &mut Tabular, saved: &SessionTab) {
+    let Some(index) = tabular.query_tabs.len().checked_sub(1) else {
+        return;
+    };
+    let folds = crate::editor_folding::FoldState::restore(&saved.folded_lines);
+    let bookmarks: std::collections::BTreeSet<usize> = saved.bookmarks.iter().copied().collect();
+    if index == tabular.active_tab_index {
+        tabular.editor_folds = folds;
+        tabular.editor_bookmarks = bookmarks;
+    } else {
+        let tab = &mut tabular.query_tabs[index];
+        tab.folds = folds;
+        tab.bookmarks = bookmarks;
+    }
 }
 
 /// Salin kredensial dari request koleksi asal draft ke kolom kredensial
@@ -1455,7 +1505,48 @@ mod tests {
             is_modified: true,
             viewer: false,
             kind: None,
+            folded_lines: Vec::new(),
+            bookmarks: Vec::new(),
         }
+    }
+
+    #[test]
+    fn version_2_session_without_folds_parses() {
+        let json = r#"{"version":2,"active_index":0,"window":null,"tabs":[
+            {"title":"a.sql","content":"select 1","file_path":null,"connection_id":null,
+             "database_name":null,"is_pinned":false,"is_modified":true}]}"#;
+        let snap = parse_session(json).expect("v2 tanpa lipatan terbaca");
+        assert!(snap.tabs[0].folded_lines.is_empty());
+        assert!(snap.tabs[0].bookmarks.is_empty());
+    }
+
+    #[test]
+    fn folds_survive_snapshot_and_restore() {
+        let text = "begin\n  select 1;\nend;\nselect\n  2;";
+        let mut t = Tabular::new();
+        crate::editor::create_new_tab(&mut t, "q".into(), text.into());
+        let idx = t.query_tabs.len() - 1;
+        t.active_tab_index = idx;
+        t.editor.text = text.into();
+        t.editor_folds.refresh(text, false);
+        assert!(t.editor_folds.toggle(0));
+        t.editor_bookmarks.insert(3);
+        let tab = session_tab(&t, idx, true).expect("tab query");
+        assert_eq!(tab.folded_lines, vec![0]);
+        assert_eq!(tab.bookmarks, vec![3]);
+        let back: SessionTab = serde_json::from_str(&serde_json::to_string(&tab).unwrap()).unwrap();
+        assert_eq!(back, tab);
+
+        let mut fresh = Tabular::new();
+        restore_query_tab(&mut fresh, &back);
+        let i = fresh.query_tabs.len() - 1;
+        let (folds, marks) = if i == fresh.active_tab_index {
+            (&fresh.editor_folds, &fresh.editor_bookmarks)
+        } else {
+            (&fresh.query_tabs[i].folds, &fresh.query_tabs[i].bookmarks)
+        };
+        assert_eq!(folds.folded_lines(), vec![0]);
+        assert!(marks.contains(&3));
     }
 
     #[test]
@@ -1944,6 +2035,8 @@ mod tests {
                     is_modified: false,
                     viewer: false,
                     kind: None,
+                    folded_lines: Vec::new(),
+                    bookmarks: Vec::new(),
                 },
             ],
             window: Some(WindowGeometry {

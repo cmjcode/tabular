@@ -105,6 +105,8 @@ pub(crate) fn create_new_tab(
         log_viewer_state: None,
         env_matrix_state: None,
         redis_pubsub_state: None,
+        folds: Default::default(),
+        bookmarks: Default::default(),
         welcome_state: None,
         tx_mode: false,
         tx_active: false,
@@ -132,6 +134,10 @@ pub(crate) fn create_new_tab(
     tabular.query_tabs.push(new_tab);
     let new_index = tabular.query_tabs.len() - 1;
     tabular.active_tab_index = new_index;
+    // Setelah swap di atas, salinan global berisi sisa tab lama; tab baru
+    // mulai tanpa lipatan dan bookmark.
+    tabular.editor_folds = Default::default();
+    tabular.editor_bookmarks.clear();
 
     // Update editor with new tab content
     tabular.editor.set_text(content.clone());
@@ -1034,6 +1040,8 @@ pub(crate) fn store_view_into_active_tab(tabular: &mut window_egui::Tabular) {
         );
         std::mem::swap(&mut current_tab.object_ddl, &mut tabular.current_object_ddl);
         std::mem::swap(&mut current_tab.pinned_columns, &mut tabular.pinned_columns);
+        std::mem::swap(&mut current_tab.folds, &mut tabular.editor_folds);
+        std::mem::swap(&mut current_tab.bookmarks, &mut tabular.editor_bookmarks);
         // Save query message and execution state
         current_tab.query_message = tabular.query_message.clone();
         current_tab.query_message_is_error = tabular.query_message_is_error;
@@ -1078,6 +1086,8 @@ fn load_tab_state_into_view(tabular: &mut window_egui::Tabular, tab_index: usize
         );
         std::mem::swap(&mut tabular.current_object_ddl, &mut new_tab.object_ddl);
         std::mem::swap(&mut tabular.pinned_columns, &mut new_tab.pinned_columns);
+        std::mem::swap(&mut tabular.editor_folds, &mut new_tab.folds);
+        std::mem::swap(&mut tabular.editor_bookmarks, &mut new_tab.bookmarks);
         // IMPORTANT: kembalikan connection id aktif sesuai tab baru
         tabular.current_connection_id = new_tab.connection_id;
         // Restore query message and execution state

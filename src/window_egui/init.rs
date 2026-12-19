@@ -760,6 +760,8 @@ impl super::Tabular {
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             mock_servers: Default::default(),
             redis_pubsub: Default::default(),
+            editor_folds: Default::default(),
+            editor_bookmarks: Default::default(),
             trail: Default::default(),
             api_docs: Default::default(),
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
