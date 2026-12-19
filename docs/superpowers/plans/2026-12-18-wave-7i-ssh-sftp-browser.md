@@ -110,3 +110,4 @@ Remote tail in the Log Viewer (7F), port-forward manager UI, SCP fallback for ho
 **Files:** `src/window_egui/sidebar_tree.rs` (connection context menu "Browse Files over SSH" for SSH connections, deferred through egui temp data like the environment menu), `src/window_egui/app_menu.rs` (Tools menu `Browse Files over SSH…` → `"Tools: Browse Files over SSH"`, palette row, `run_extra_command` arm: active connection, else toast; NEW_COMMANDS entry), `docs/WHATS_NEW.md` (`### SSH file browser` under 1.18.0), `docs/USER_GUIDE.md` (`## SSH File Browser`), `AGENTS.md` (layout row), `docs/adr/0062-sftp-over-system-openssh.md`.
 
 ## Ledger
+- Task 1: complete (commits 63f21948..63f21948; build and tests deferred)

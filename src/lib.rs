@@ -194,6 +194,7 @@ pub mod security_audit_cli;
 pub mod self_update;
 pub mod server_metrics;
 pub mod session_restore;
+pub mod sftp;
 pub mod shell_command;
 pub mod sidebar_collection;
 pub mod sidebar_database;
