@@ -285,6 +285,24 @@
 - Load never runs on a Production environment, never on requests that change
   data, and ordinary runs skip load steps.
 
+### Security Audit: dependencies, git history, Docker, TLS and SARIF
+
+- **Vulnerable dependencies**: lockfiles (Cargo, npm, Yarn, pnpm, pip, Poetry,
+  Pipenv, Go, Composer, Bundler) are checked against OSV. Turn on "Check
+  dependencies online (OSV.dev)" in the setup, or use `tabular audit --osv` or
+  `--osv-db <all.zip>` for an offline database. Only package names and
+  versions are sent.
+- **Secrets in the git history** that were removed from the files but stay in
+  old commits, plus more token shapes (GitHub, GitLab, OpenAI, Anthropic, npm,
+  SendGrid, Twilio, Azure, JWT) and high-entropy strings.
+- **Dockerfile and compose rules**: root containers, `curl | sh`, unpinned base
+  images, privileged containers, the Docker socket and database ports open on
+  all interfaces.
+- **HTML security headers and TLS**: Content-Security-Policy, framing,
+  Referrer-Policy, TLS 1.0/1.1 and certificates that are untrusted or about to
+  expire.
+- **SARIF export** (`.sarif`) for GitHub code scanning and other tools.
+
 ### HTTP client settings, cookies and timing
 
 - **Preferences > HTTP Client** (also Tools > HTTP Client Settings…): request

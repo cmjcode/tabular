@@ -58,4 +58,17 @@ rahasia ke AI atau ke laporan.
   terjadwal, sampling nilai untuk data sensitif, AI dari CLI, pemindaian kerentanan dependensi,
   rahasia di riwayat git, dan repository yang hanya dikenal lewat URL.
 
+## Pembaruan 2026-12 (Wave 6D)
+
+Jumlah cek sekarang 19 database, 19 REST API, 20 kode. Tambahan: kerentanan dependensi dari
+lockfile lewat OSV (CODE-DEP-001), rahasia di riwayat git (CODE-SEC-003, `git log -p` dibaca per
+baris dengan batas 5.000 commit / 256 MB), string entropi tinggi (CODE-SEC-004) dan bentuk token
+baru, aturan Dockerfile/compose (CODE-IAC-001..006), header HTML (API-HDR-004..006), TLS lama dan
+sertifikat (API-TLS-001..003), serta laporan SARIF 2.1.0. Pencarian OSV online bersifat opt-in
+(setup atau `--osv`), hanya mengirim nama, versi dan ekosistem paket, lewat kategori privasi
+"Dependency vulnerability lookup", dengan cache 7 hari; `--osv-db` memakai basis data lokal tanpa
+jaringan. OSV yang tidak terjangkau membuat run tidak lengkap. Audit tetap read-only: tidak ada
+tulisan ke database, repository atau API; koneksi TLS hanya ClientHello dan satu `HEAD`, dihitung
+dalam batas probe dan tunduk pada persetujuan Production.
+
 Detail: [docs/SECURITY_AUDIT.md](../SECURITY_AUDIT.md).

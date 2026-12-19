@@ -55,6 +55,10 @@ struct State {
     code: bool,
     /// AI hanya membaca kode yang berubah sejak tinjauan AI terakhir.
     changed_only: bool,
+    /// Tanyakan kerentanan dependensi ke OSV.dev (opt-in).
+    osv_online: bool,
+    /// Pindai riwayat git untuk rahasia yang sudah dihapus.
+    scan_history: bool,
     run_job: Option<Slot<Result<AuditRun, String>>>,
     /// Kemajuan audit yang sedang berjalan, ditulis thread latar.
     live: Arc<Mutex<Live>>,
@@ -85,6 +89,8 @@ impl Default for State {
             api: true,
             code: true,
             changed_only: true,
+            osv_online: false,
+            scan_history: true,
             run_job: None,
             live: Arc::new(Mutex::new(Live::default())),
             plan: Vec::new(),
@@ -220,7 +226,7 @@ fn plan_steps(db: bool, api: bool, code: bool, repos: &[RepoTarget], ai: bool) -
     }
     if api || code {
         let detail = if code {
-            "Secrets, risky code patterns, dependencies and routes"
+            "Secrets, risky code patterns, Docker files, dependencies, git history and routes"
         } else {
             "Routes for the API inventory"
         };
@@ -496,6 +502,8 @@ fn collect_jobs(t: &mut Tabular, st: &mut State) {
             st.api = setup.api;
             st.code = setup.code;
             st.changed_only = setup.changed_code_only;
+            st.osv_online = setup.osv_online;
+            st.scan_history = setup.scan_history;
             if let Some(env) = &setup.environment
                 && let Some(p) = st
                     .project_id
@@ -870,6 +878,25 @@ fn setup_panel(
                 },
                 has_repos,
             );
+            ui.indent("sa_code_options", |ui| {
+                ui.add_enabled_ui(st.code && has_repos, |ui| {
+                    ui.checkbox(&mut st.osv_online, "Check dependencies online (OSV.dev)");
+                    ui.indent("sa_osv_hint", |ui| {
+                        hint(
+                            ui,
+                            "Sends package names and versions to osv.dev; nothing else.",
+                        )
+                    });
+                    ui.add_space(style::tokens::SPACE_XS);
+                    ui.checkbox(&mut st.scan_history, "Scan git history");
+                    ui.indent("sa_history_hint", |ui| {
+                        hint(
+                            ui,
+                            "Finds secrets that were removed from the files but stay in old commits. Read locally.",
+                        )
+                    });
+                });
+            });
             ui.add_space(8.0);
 
             section_label(ui, "REPOSITORIES");
@@ -1559,8 +1586,8 @@ fn persist_setup(t: &mut Tabular, st: &mut State, project: &crate::project::Proj
         api: st.api,
         code: st.code,
         changed_code_only: st.changed_only,
-        osv_online: false,
-        scan_history: true,
+        osv_online: st.osv_online,
+        scan_history: st.scan_history,
     };
     if st.data.settings.setup.as_ref() == Some(&setup) {
         return;
@@ -1710,8 +1737,12 @@ fn start_run(t: &mut Tabular, st: &mut State, project: &crate::project::Project,
         extra_skipped: st.data.repo_skips.clone(),
         previous: st.data.latest.clone(),
         changed_code_only: st.changed_only,
-        osv: crate::security_audit::osv::OsvChoice::Off,
-        scan_history: true,
+        osv: if st.code && st.osv_online {
+            crate::security_audit::osv::OsvChoice::Online
+        } else {
+            crate::security_audit::osv::OsvChoice::Off
+        },
+        scan_history: st.scan_history,
     };
     st.plan = plan_steps(
         req.scopes.contains(&Scope::Database),

@@ -56,6 +56,12 @@ only knows a repository URL is listed under "Not checked".
 | API-HDR-001 | HTTPS responses without HSTS | Low | OWASP API8:2023 Security Misconfiguration |
 | API-HDR-002 | Responses without X-Content-Type-Options | Low | OWASP API8:2023 Security Misconfiguration |
 | API-HDR-003 | Server version disclosed in headers | Low | OWASP API8:2023 Security Misconfiguration |
+| API-HDR-004 | HTML responses without Content-Security-Policy | Low | OWASP API8:2023; OWASP Secure Headers Project |
+| API-HDR-005 | HTML responses can be framed by other sites | Low | OWASP API8:2023; OWASP Secure Headers Project |
+| API-HDR-006 | HTML responses without Referrer-Policy | Info | OWASP API8:2023; OWASP Secure Headers Project |
+| API-TLS-001 | Server accepts TLS 1.0 or 1.1 | Medium | OWASP API8:2023; CWE-326 |
+| API-TLS-002 | Certificate not trusted, expired or for another host | High | OWASP API8:2023; CWE-295 |
+| API-TLS-003 | Certificate expires within 30 days | Low | OWASP API8:2023; CWE-295 |
 | API-CRS-001 | CORS allows any origin with credentials | High | OWASP API8:2023 Security Misconfiguration |
 | API-CRS-002 | CORS reflects any origin | Low | OWASP API8:2023 Security Misconfiguration |
 | API-CKE-001 | Cookie without security attributes | Medium | OWASP API8:2023 Security Misconfiguration |
@@ -66,12 +72,20 @@ only knows a repository URL is listed under "Not checked".
 | API-GOV-001 | Routes in the code have no saved request | Info | OWASP API9:2023 Improper Inventory Management |
 | API-GOV-002 | Secret written directly in a saved request | Low | Secret management |
 
+The HTML header checks look only at responses with `Content-Type: text/html`; an origin that
+answers only JSON gets none of them. The TLS checks make two connections per `https://` origin
+(a raw TLS 1.0 ClientHello, then one `HEAD /` that reads the certificate). They count toward the
+limit of 200 requests per run and are not made against Production without consent. Cipher
+strength is not checked.
+
 ### Source code
 
 | ID | Check | Severity | Reference |
 |---|---|---|---|
 | CODE-SEC-001 | Secret written in the source code | High | OWASP A07:2021 Identification and Authentication Failures; CWE-798 |
 | CODE-SEC-002 | Secret file committed to the repository | High | CWE-540 |
+| CODE-SEC-003 | Secret in the git history | High | CWE-798; CWE-540 |
+| CODE-SEC-004 | High-entropy string that looks like a secret | Medium | CWE-798 |
 | CODE-INJ-001 | SQL built from values | Medium | OWASP A03:2021 Injection; CWE-89 |
 | CODE-INJ-002 | Shell command built from values | Medium | OWASP A03:2021 Injection; CWE-78 |
 | CODE-INJ-003 | Unsafe deserialization | Medium | OWASP A08:2021 Software and Data Integrity Failures; CWE-502 |
@@ -80,7 +94,49 @@ only knows a repository URL is listed under "Not checked".
 | CODE-CFG-002 | Debug mode enabled | Low | OWASP A05:2021 Security Misconfiguration |
 | CODE-CFG-003 | CORS allows any origin | Medium (Low when credentials are not allowed) | OWASP A05:2021 Security Misconfiguration; CWE-942 |
 | CODE-AUT-001 | Token signature or expiry not verified | High | OWASP API2:2023 Broken Authentication; CWE-347 |
+| CODE-IAC-001 | Container runs as root | Medium | CIS Docker Benchmark 4.1 |
+| CODE-IAC-002 | Remote script piped to a shell | Medium | CIS Docker Benchmark 4.9; OWASP A08:2021 |
+| CODE-IAC-003 | Base image not pinned | Low | CIS Docker Benchmark 4.2 |
+| CODE-IAC-004 | Container with host-level privileges | High | CIS Docker Benchmark 5.4, 5.9, 5.15 |
+| CODE-IAC-005 | Docker socket mounted into a container | High | CIS Docker Benchmark 5.31 |
+| CODE-IAC-006 | Database port published on all interfaces | Low | CIS Docker Benchmark 5.13 |
+| CODE-DEP-001 | Dependency with a known vulnerability | Highest severity of its vulnerabilities | OWASP A06:2021; CWE-1395 |
 | CODE-GOV-001 | Dependency manifest without a lockfile | Info | OWASP A06:2021 Vulnerable and Outdated Components |
+
+CODE-SEC-001 knows these token shapes: AWS access keys, private key blocks, GitHub (classic,
+fine-grained, app), GitLab, Slack, Stripe (live and restricted), Google API, OpenAI, Anthropic,
+npm, SendGrid, Twilio, Azure Storage account keys and JWTs. CODE-SEC-004 reports a quoted
+string of 32 or more base64 characters with high entropy that is not a hex digest or UUID; it
+skips lockfiles, `*.min.js`, `*.map`, `*.svg`, test folders and lines with `integrity`,
+`sha256-`, `sha512-` or `data:image/`.
+
+CODE-SEC-003 reads `git log -p` of all branches (the last 5,000 commits, at most 256 MB) and
+reports a secret once per file and name, at the newest commit that added it, when it is no longer
+in the current files. Lockfiles, vendored and build folders and binary files are skipped. Turn it
+off with "Scan git history" in the setup.
+
+The Docker checks read every `Dockerfile`, `*.Dockerfile`, `Dockerfile.*` and compose file
+(`docker-compose*.yml`, `compose*.yaml`) of the repository.
+
+### Dependencies (OSV)
+
+CODE-DEP-001 reads the lockfiles of each repository (`Cargo.lock`, `package-lock.json`,
+`yarn.lock`, `pnpm-lock.yaml`, `requirements*.txt` with pinned versions, `poetry.lock`,
+`Pipfile.lock`, `go.sum`, `composer.lock`, `Gemfile.lock`) and looks the packages up in the
+[OSV](https://osv.dev) database. The lookup is off until you choose a source:
+
+- **Online** ("Check dependencies online (OSV.dev)" in the setup, `--osv` on the command line):
+  sends package names, versions and ecosystems to `api.osv.dev`, nothing else. Answers are cached
+  for 7 days in `<data dir>/security_audit/osv_cache/`. When OSV.dev cannot be reached, cached
+  answers of any age are used and the rest is listed under "Not checked"; the run is then
+  incomplete. The request can be turned off in Preferences > Privacy ("Dependency vulnerability
+  lookup").
+- **Offline** (`--osv-db <path>`): a folder of OSV JSON files or an ecosystem `all.zip`, for
+  example `https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip` (`crates.io`, `PyPI`,
+  `Go`, `Packagist`, `RubyGems` work the same way). Nothing is sent.
+
+The severity is the highest severity of the package's vulnerabilities (GitHub advisory severity,
+otherwise Medium). The evidence lists up to five advisory ids with their fixed versions.
 
 Files over 1 MB, files that are not UTF-8 text and lines longer than 2,000 bytes (minified code)
 are not read; their number is listed under "Not checked". A source code match in a test folder is
@@ -96,6 +152,9 @@ variable name and `«redacted»`.
 - No response body is kept: only status codes, response headers with credentials and cookies redacted, and the names of JSON keys.
 - No AI agent runs in your repository folder. The AI only sees a private copy (see below).
 - No secret, row value or response body reaches the AI, the saved run or the report.
+- No network request for dependencies unless you turn on the online OSV lookup; then only
+  package names, versions and ecosystems are sent.
+- The git history is read with `git log` in your folder; nothing is checked out or changed.
 
 ## How the AI is used
 
@@ -176,8 +235,9 @@ previous findings into "fixed".
 
 ## The report
 
-**Export report...** writes the latest run as PDF, Markdown, HTML or JSON; the format follows the
-file extension. All four come from the same document and have the same sections:
+**Export report...** writes the latest run as PDF, Markdown, HTML, JSON or SARIF; the format
+follows the file extension. PDF, Markdown, HTML and JSON come from the same document and have the
+same sections:
 
 1. Cover: project, environment, date, run id, operator, a confidentiality line.
 2. Executive summary: verdict, counts per severity and per scope, new and fixed since the previous
@@ -191,6 +251,11 @@ file extension. All four come from the same document and have the same sections:
 9. Not checked.
 10. Appendix A (checks performed) and Appendix B (severity scale).
 
+SARIF 2.1.0 (`.sarif`) is meant for code scanning tools such as GitHub code scanning. It holds
+the rule findings only (no AI suggestions), with the stored, redacted evidence; code findings
+point to the file and line, other findings name their target, and accepted findings carry a
+suppression with your reason.
+
 The PDF is written by Tabular's own PDF writer (`src/pdf_writer.rs`, shared with API docs and the diagram export) with the standard PDF fonts (Helvetica and Courier). These fonts
 cover Latin-1 only: other characters, such as CJK table names, print as `?` in the PDF. Markdown,
 HTML and JSON keep every character. The HTML file is self-contained and prints cleanly from a
@@ -201,6 +266,7 @@ browser.
 ```
 tabular audit <project> [--env NAME] [--scope db,api,code] [--allow-production]
               [--fail-on info|low|medium|high|critical] [--report FILE]...
+              [--osv | --osv-db PATH]
 ```
 
 The CLI runs the rules only (AI review is available in the app). It prints one line per open
@@ -221,6 +287,17 @@ CI example:
     path: audit.*
 ```
 
+Upload to GitHub code scanning:
+
+```yaml
+- name: Security audit
+  run: tabular audit "Shop" --scope code --osv --report audit.sarif
+- uses: github/codeql-action/upload-sarif@v3
+  if: always()
+  with:
+    sarif_file: audit.sarif
+```
+
 ## MCP tool
 
 `run_security_audit(project, env?, scopes?, allow_production?)` runs the same rules as the CLI
@@ -233,9 +310,10 @@ bodies. Review the findings with the user before acting on them.
 
 | What | Where |
 |---|---|
-| Settings per project (AI review on/off, accepted findings, the last setup: environment, scopes, only changed code) | `<data dir>/security_audit/<project id>.settings.json` |
+| Settings per project (AI review on/off, accepted findings, the last setup: environment, scopes, only changed code, online OSV lookup, git history) | `<data dir>/security_audit/<project id>.settings.json` |
 | Runs (newest 50 per project) | `<data dir>/security_audit/runs/<project id>/<run id>.json` |
 | Private repository copies for the AI | the AI agent workspace cache (`repos` folder) |
+| OSV answers (online lookup, 7 days) | `<data dir>/security_audit/osv_cache/<ecosystem>/<name>@<version>.json` |
 
 ## Not yet covered
 
@@ -244,6 +322,7 @@ bodies. Review the findings with the user before acting on them.
 - Scheduled audits.
 - Sampling values to confirm sensitive data (today only column and field names are used).
 - AI review from the CLI and the MCP tool.
-- Dependency vulnerability scanning.
-- Secrets in the git history (today only the last commit's files).
+- CVSS vector scoring for dependencies (today: advisory severity or Medium).
+- Kubernetes manifests, Terraform and Helm.
+- TLS cipher-suite enumeration.
 - Repositories known only by URL.
