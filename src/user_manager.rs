@@ -80,6 +80,40 @@ pub struct NewUserForm {
     pub selected_roles: HashSet<String>,
     pub show_password: bool,
     pub validation_error: Option<String>,
+    /// SQL Server: jenis principal yang dibuat.
+    pub mssql_kind: MssqlPrincipalKind,
+    /// SQL Server: database untuk `DEFAULT_DATABASE` dan `CREATE USER`
+    /// (kosong = database koneksi saat ini).
+    pub mssql_database: String,
+}
+
+/// Jenis principal SQL Server di form Create User.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MssqlPrincipalKind {
+    /// Login SQL (password) plus user database untuk login itu.
+    #[default]
+    SqlLogin,
+    /// User database tanpa login server (contained; tanpa password =
+    /// `WITHOUT LOGIN`).
+    ContainedUser,
+    /// Login Windows (`DOMAIN\user`) plus user database.
+    WindowsLogin,
+}
+
+impl MssqlPrincipalKind {
+    pub const ALL: [MssqlPrincipalKind; 3] = [
+        MssqlPrincipalKind::SqlLogin,
+        MssqlPrincipalKind::ContainedUser,
+        MssqlPrincipalKind::WindowsLogin,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MssqlPrincipalKind::SqlLogin => "SQL login",
+            MssqlPrincipalKind::ContainedUser => "Contained user",
+            MssqlPrincipalKind::WindowsLogin => "Windows login",
+        }
+    }
 }
 
 impl Default for NewUserForm {
@@ -97,6 +131,8 @@ impl Default for NewUserForm {
             selected_roles: HashSet::new(),
             show_password: false,
             validation_error: None,
+            mssql_kind: MssqlPrincipalKind::default(),
+            mssql_database: String::new(),
         }
     }
 }
@@ -130,6 +166,8 @@ pub enum UserManagerAction {
     OpenDropConfirmModal(String, String),
     CloseDropConfirmModal,
     OpenInSqlTab(String),
+    /// Aksi yang sudah dikonfirmasi user di dialog Safety mode.
+    Confirmed(Box<UserManagerAction>),
 }
 
 /// Full state of User & Privileges Manager tab
@@ -158,6 +196,8 @@ pub struct UserManagerState {
     pub is_loading: bool,
     pub status_message: Option<(String, bool)>, // (message, is_error)
     pub last_refreshed: Option<std::time::Instant>,
+    /// Aksi yang menunggu konfirmasi Safety mode: (aksi, alasan, SQL).
+    pub safety_confirm: Option<(UserManagerAction, String, String)>,
 }
 
 impl Default for UserManagerState {
@@ -186,6 +226,7 @@ impl Default for UserManagerState {
             is_loading: false,
             status_message: None,
             last_refreshed: None,
+            safety_confirm: None,
         }
     }
 }
@@ -318,8 +359,35 @@ pub async fn fetch_user_manager_data(
     result
 }
 
-/// Execute a user management DDL statement (e.g. CREATE USER, ALTER USER, DROP, GRANT)
-pub async fn execute_user_manager_command(pool: &DatabasePool, query: &str) -> Result<(), String> {
+/// Penilaian Safety mode untuk SQL user/role/grant (murni, tanpa I/O).
+pub fn user_command_verdict(
+    db_type: &DatabaseType,
+    sql: &str,
+    mode: crate::connection_safety::SafetyMode,
+) -> crate::connection_safety::Verdict {
+    crate::connection_safety::assess(db_type, sql, mode)
+}
+
+/// Error [`execute_user_manager_command`] saat Safety mode meminta
+/// konfirmasi yang belum diberikan.
+pub const NEEDS_CONFIRMATION: &str = "needs confirmation";
+
+/// Execute a user management DDL statement (e.g. CREATE USER, ALTER USER, DROP, GRANT).
+/// Safety mode dinilai lebih dulu: Block selalu ditolak, Confirm butuh
+/// `confirmed`.
+pub async fn execute_user_manager_command(
+    pool: &DatabasePool,
+    query: &str,
+    db_type: &DatabaseType,
+    mode: crate::connection_safety::SafetyMode,
+    confirmed: bool,
+) -> Result<(), String> {
+    use crate::connection_safety::Verdict;
+    match user_command_verdict(db_type, query, mode) {
+        Verdict::Block { reason } => return Err(reason),
+        Verdict::Confirm { .. } if !confirmed => return Err(NEEDS_CONFIRMATION.to_string()),
+        _ => {}
+    }
     let query_owned = query.to_string();
     match pool {
         DatabasePool::PostgreSQL(pg_pool) => {
@@ -347,6 +415,16 @@ pub async fn execute_user_manager_command(pool: &DatabasePool, query: &str) -> R
                 .execute(&**sq_pool)
                 .await
                 .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        DatabasePool::MsSQL(ms_pool) => {
+            // Batch `GO` dijalankan berurutan; satu batch boleh berisi
+            // beberapa statement (`USE [db]; CREATE USER …`).
+            for batch in
+                crate::schema_objects::exec::split_for_engine(&DatabaseType::MsSQL, &query_owned)
+            {
+                crate::driver_mssql::execute_query_multi(ms_pool.clone(), &batch).await?;
+            }
             Ok(())
         }
         _ => Err("Unsupported database pool for User Manager command".to_string()),
@@ -1978,6 +2056,138 @@ async fn fetch_mssql_user_data(
     })
 }
 
+/// Validasi form Create User sebelum SQL dibuat.
+pub fn validate_new_user_form(form: &NewUserForm, db_type: &DatabaseType) -> Result<(), String> {
+    if form.username.trim().is_empty() {
+        return Err("Username cannot be empty".to_string());
+    }
+    if form.password != form.confirm_password {
+        return Err("Passwords do not match".to_string());
+    }
+    if *db_type == DatabaseType::MsSQL {
+        match form.mssql_kind {
+            MssqlPrincipalKind::SqlLogin if form.password.is_empty() => {
+                return Err("Password is required for a SQL login".to_string());
+            }
+            MssqlPrincipalKind::WindowsLogin if !form.username.contains('\\') => {
+                return Err("A Windows login looks like DOMAIN\\user".to_string());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// SQL Server: CREATE LOGIN/USER dan keanggotaan role sesuai jenis principal.
+fn generate_mssql_create_sql(form: &NewUserForm) -> Vec<String> {
+    use crate::schema_objects::sql::{quote_ident, sql_literal};
+    let ms = DatabaseType::MsSQL;
+    let name = quote_ident(&ms, &form.username);
+    let db = form.mssql_database.trim();
+    let use_db = (!db.is_empty()).then(|| format!("USE {};", quote_ident(&ms, db)));
+    let mut stmts = Vec::new();
+    let has_login = match form.mssql_kind {
+        MssqlPrincipalKind::SqlLogin => {
+            if form.password.is_empty() {
+                // Jangan pernah menghasilkan SQL tidak valid.
+                return vec!["-- Password is required for a SQL login".to_string()];
+            }
+            let default_db = use_db
+                .as_ref()
+                .map(|_| format!(", DEFAULT_DATABASE = {}", quote_ident(&ms, db)))
+                .unwrap_or_default();
+            stmts.push(format!(
+                "CREATE LOGIN {name} WITH PASSWORD = {}{default_db};",
+                sql_literal(&ms, &form.password)
+            ));
+            true
+        }
+        MssqlPrincipalKind::WindowsLogin => {
+            let default_db = use_db
+                .as_ref()
+                .map(|_| format!(" WITH DEFAULT_DATABASE = {}", quote_ident(&ms, db)))
+                .unwrap_or_default();
+            stmts.push(format!("CREATE LOGIN {name} FROM WINDOWS{default_db};"));
+            true
+        }
+        MssqlPrincipalKind::ContainedUser => false,
+    };
+    if let Some(use_db) = &use_db {
+        stmts.push(use_db.clone());
+    }
+    if has_login {
+        stmts.push(format!("CREATE USER {name} FOR LOGIN {name};"));
+    } else if form.password.is_empty() {
+        stmts.push(format!("CREATE USER {name} WITHOUT LOGIN;"));
+    } else {
+        stmts.push(format!(
+            "CREATE USER {name} WITH PASSWORD = {};",
+            sql_literal(&ms, &form.password)
+        ));
+    }
+    // sysadmin hanya bila "Superuser" dicentang secara eksplisit.
+    if form.is_superuser && has_login {
+        stmts.push(format!("ALTER SERVER ROLE [sysadmin] ADD MEMBER {name};"));
+    }
+    let mut roles: Vec<&String> = form.selected_roles.iter().collect();
+    roles.sort();
+    for role in roles {
+        match role.strip_prefix("server: ") {
+            Some(server_role) if has_login => {
+                if !(form.is_superuser && server_role.eq_ignore_ascii_case("sysadmin")) {
+                    stmts.push(format!(
+                        "ALTER SERVER ROLE {} ADD MEMBER {name};",
+                        quote_ident(&ms, server_role)
+                    ));
+                }
+            }
+            Some(_) => {}
+            None => stmts.push(format!(
+                "ALTER ROLE {} ADD MEMBER {name};",
+                quote_ident(&ms, role)
+            )),
+        }
+    }
+    stmts
+}
+
+/// SQL Server: hapus user database, dan login hanya bila principal punya login.
+pub fn generate_mssql_drop_sql(
+    username: &str,
+    database_user: Option<&str>,
+    has_login: bool,
+) -> String {
+    use crate::schema_objects::sql::quote_ident;
+    let ms = DatabaseType::MsSQL;
+    let mut stmts = vec![format!(
+        "DROP USER IF EXISTS {};",
+        quote_ident(&ms, database_user.unwrap_or(username))
+    )];
+    if has_login {
+        stmts.push(format!("DROP LOGIN {};", quote_ident(&ms, username)));
+    }
+    stmts.join("\n")
+}
+
+/// SQL drop untuk user di state (SQL Server butuh jenis principal-nya).
+pub fn drop_user_sql_for_state(
+    state: &UserManagerState,
+    username: &str,
+    host: &str,
+    db_type: &DatabaseType,
+) -> String {
+    if *db_type != DatabaseType::MsSQL {
+        return generate_drop_user_sql(username, host, db_type);
+    }
+    let user = state.users.iter().find(|u| u.username == username);
+    let attr = |key: &str| {
+        user.and_then(|u| u.attributes.iter().find(|(k, _)| k == key))
+            .map(|(_, v)| v.as_str())
+    };
+    let has_login = attr("Type").is_none_or(mssql_type_has_login);
+    generate_mssql_drop_sql(username, attr("Database user"), has_login)
+}
+
 pub fn generate_create_user_sql(form: &NewUserForm, db_type: &DatabaseType) -> String {
     let mut stmts = Vec::new();
     match db_type {
@@ -2056,30 +2266,7 @@ pub fn generate_create_user_sql(form: &NewUserForm, db_type: &DatabaseType) -> S
             stmts.push("FLUSH PRIVILEGES;".to_string());
         }
         DatabaseType::MsSQL => {
-            let login_stmt = if !form.password.is_empty() {
-                format!(
-                    "CREATE LOGIN [{}] WITH PASSWORD = '{}';",
-                    form.username.replace(']', "]]"),
-                    form.password.replace('\'', "''")
-                )
-            } else {
-                format!(
-                    "CREATE LOGIN [{}] WITHOUT LOGIN;",
-                    form.username.replace(']', "]]")
-                )
-            };
-            stmts.push(login_stmt);
-            stmts.push(format!(
-                "CREATE USER [{}] FOR LOGIN [{}];",
-                form.username.replace(']', "]]"),
-                form.username.replace(']', "]]")
-            ));
-            if form.is_superuser {
-                stmts.push(format!(
-                    "ALTER SERVER ROLE sysadmin ADD MEMBER [{}];",
-                    form.username.replace(']', "]]")
-                ));
-            }
+            stmts.extend(generate_mssql_create_sql(form));
         }
         DatabaseType::SQLite => {
             stmts.push("-- SQLite uses file-system security. No DDL required.".to_string());
@@ -2116,9 +2303,9 @@ pub fn generate_alter_password_sql(
         }
         DatabaseType::MsSQL => {
             format!(
-                "ALTER LOGIN [{}] WITH PASSWORD = '{}';",
-                username.replace(']', "]]"),
-                new_pass.replace('\'', "''")
+                "ALTER LOGIN {} WITH PASSWORD = {};",
+                crate::schema_objects::sql::quote_ident(db_type, username),
+                crate::schema_objects::sql::sql_literal(db_type, new_pass)
             )
         }
         _ => "-- Password change not supported for this database".to_string(),
@@ -2138,13 +2325,7 @@ pub fn generate_drop_user_sql(username: &str, host: &str, db_type: &DatabaseType
                 host_part
             )
         }
-        DatabaseType::MsSQL => {
-            format!(
-                "DROP USER IF EXISTS [{}];\nDROP LOGIN [{}];",
-                username.replace(']', "]]"),
-                username.replace(']', "]]")
-            )
-        }
+        DatabaseType::MsSQL => generate_mssql_drop_sql(username, None, true),
         _ => "-- Drop user not supported for this database".to_string(),
     }
 }
@@ -2238,6 +2419,29 @@ pub fn generate_object_privilege_diff_sql(
                             grantee.replace('\'', "\\'"),
                             host_part
                         ));
+                    }
+                }
+                DatabaseType::MsSQL => {
+                    use crate::schema_objects::sql::quote_ident;
+                    let ms = DatabaseType::MsSQL;
+                    let target_obj = format!(
+                        "{}.{}",
+                        quote_ident(&ms, &original.schema),
+                        quote_ident(&ms, &original.object_name)
+                    );
+                    let who = quote_ident(&ms, grantee);
+                    if new_val {
+                        let grant_opt = if updated.grant_option {
+                            " WITH GRANT OPTION"
+                        } else {
+                            ""
+                        };
+                        statements.push(format!(
+                            "GRANT {p_name} ON {target_obj} TO {who}{grant_opt};"
+                        ));
+                    } else {
+                        // REVOKE, bukan DENY: hanya mencabut izin yang diberikan.
+                        statements.push(format!("REVOKE {p_name} ON {target_obj} FROM {who};"));
                     }
                 }
                 _ => {}
@@ -3117,16 +3321,13 @@ fn render_create_user_tab(
                 .fill(egui::Color32::from_rgb(30, 120, 60));
 
                 if ui.add(create_btn).clicked() {
-                    if state.new_user_form.username.trim().is_empty() {
-                        state.new_user_form.validation_error =
-                            Some("Username cannot be empty".to_string());
-                    } else if state.new_user_form.password != state.new_user_form.confirm_password {
-                        state.new_user_form.validation_error =
-                            Some("Passwords do not match".to_string());
-                    } else {
-                        state.new_user_form.validation_error = None;
-                        *out_action =
-                            Some(UserManagerAction::CreateUser(state.new_user_form.clone()));
+                    match validate_new_user_form(&state.new_user_form, &active_db_type) {
+                        Err(e) => state.new_user_form.validation_error = Some(e),
+                        Ok(()) => {
+                            state.new_user_form.validation_error = None;
+                            *out_action =
+                                Some(UserManagerAction::CreateUser(state.new_user_form.clone()));
+                        }
                     }
                 }
 
@@ -3928,7 +4129,8 @@ fn render_modals(
 
     if let Some((target_user, target_host)) = state.drop_confirm_user.clone() {
         use crate::window_egui::style;
-        let sql_preview = generate_drop_user_sql(&target_user, &target_host, &active_db_type);
+        let sql_preview =
+            drop_user_sql_for_state(state, &target_user, &target_host, &active_db_type);
         let body = format!(
             "User '{target_user}'@'{target_host}' will be deleted. This revokes all granted permissions and removes access.\n\nDDL: {sql_preview}"
         );
@@ -3950,6 +4152,54 @@ fn render_modals(
                 state.drop_confirm_user = None;
             }
         }
+    }
+
+    // Konfirmasi Safety mode (mis. "Confirm all writes") dengan SQL-nya.
+    if let Some((action, reason, sql)) = state.safety_confirm.clone() {
+        use crate::window_egui::style;
+        let body = format!("{reason}\n\n{sql}");
+        match style::confirm_dialog_with(
+            ctx,
+            "user_manager_safety",
+            &style::ConfirmSpec {
+                title: "Run this change?",
+                body: &body,
+                action_label: "Run",
+                tone: style::ConfirmTone::Neutral,
+                irreversible: false,
+            },
+        ) {
+            style::ConfirmChoice::Pending => {}
+            style::ConfirmChoice::Cancelled => state.safety_confirm = None,
+            style::ConfirmChoice::Confirmed => {
+                state.safety_confirm = None;
+                *out_action = Some(UserManagerAction::Confirmed(Box::new(action)));
+            }
+        }
+    }
+}
+
+/// SQL yang akan dijalankan sebuah aksi (untuk penilaian Safety mode).
+pub fn action_sql(
+    state: &UserManagerState,
+    action: &UserManagerAction,
+    db_type: &DatabaseType,
+) -> Option<String> {
+    match action {
+        UserManagerAction::CreateUser(form) => Some(generate_create_user_sql(form, db_type)),
+        UserManagerAction::ChangePassword(form) => Some(generate_alter_password_sql(
+            &form.target_user,
+            &form.target_host,
+            &form.new_password,
+            db_type,
+        )),
+        UserManagerAction::DropUser(user, host) => {
+            Some(drop_user_sql_for_state(state, user, host, db_type))
+        }
+        UserManagerAction::ApplyPrivilegeChanges { sql_statements, .. } => {
+            Some(sql_statements.join("\n"))
+        }
+        _ => None,
     }
 }
 
@@ -4026,6 +4276,154 @@ pub fn is_user_entry_visible(user: &UserInfo, search_text: &str) -> bool {
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
+
+    fn mssql_form(kind: MssqlPrincipalKind, name: &str, password: &str) -> NewUserForm {
+        NewUserForm {
+            username: name.to_string(),
+            password: password.to_string(),
+            confirm_password: password.to_string(),
+            mssql_kind: kind,
+            mssql_database: "shop".to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn mssql_create_sql_login_has_no_without_login() {
+        let sql = generate_create_user_sql(
+            &mssql_form(MssqlPrincipalKind::SqlLogin, "app", "p'w"),
+            &DatabaseType::MsSQL,
+        );
+        assert!(
+            sql.contains("CREATE LOGIN [app] WITH PASSWORD = N'p''w', DEFAULT_DATABASE = [shop];")
+        );
+        assert!(sql.contains("USE [shop];"));
+        assert!(sql.contains("CREATE USER [app] FOR LOGIN [app];"));
+        assert!(!sql.contains("WITHOUT LOGIN"));
+        assert!(!sql.contains("sysadmin"));
+    }
+
+    #[test]
+    fn mssql_empty_password_sql_login_is_rejected() {
+        let form = mssql_form(MssqlPrincipalKind::SqlLogin, "app", "");
+        assert_eq!(
+            validate_new_user_form(&form, &DatabaseType::MsSQL),
+            Err("Password is required for a SQL login".to_string())
+        );
+        let sql = generate_create_user_sql(&form, &DatabaseType::MsSQL);
+        assert!(!sql.contains("CREATE LOGIN"));
+        // Contained user tanpa password = user tanpa login, valid.
+        let contained = mssql_form(MssqlPrincipalKind::ContainedUser, "svc", "");
+        assert!(validate_new_user_form(&contained, &DatabaseType::MsSQL).is_ok());
+        assert!(
+            generate_create_user_sql(&contained, &DatabaseType::MsSQL)
+                .contains("CREATE USER [svc] WITHOUT LOGIN;")
+        );
+    }
+
+    #[test]
+    fn mssql_create_contained_user() {
+        let mut form = mssql_form(MssqlPrincipalKind::ContainedUser, "reporter", "s3cret");
+        form.selected_roles.insert("db_datareader".to_string());
+        form.selected_roles.insert("server: dbcreator".to_string());
+        form.is_superuser = true;
+        let sql = generate_create_user_sql(&form, &DatabaseType::MsSQL);
+        assert!(sql.contains("CREATE USER [reporter] WITH PASSWORD = N's3cret';"));
+        assert!(sql.contains("ALTER ROLE [db_datareader] ADD MEMBER [reporter];"));
+        assert!(!sql.contains("LOGIN"), "{sql}");
+        assert!(!sql.contains("SERVER ROLE"), "{sql}");
+    }
+
+    #[test]
+    fn mssql_windows_login_keeps_backslash() {
+        let form = mssql_form(MssqlPrincipalKind::WindowsLogin, "CORP\\ana", "");
+        assert!(validate_new_user_form(&form, &DatabaseType::MsSQL).is_ok());
+        let sql = generate_create_user_sql(&form, &DatabaseType::MsSQL);
+        assert!(
+            sql.contains("CREATE LOGIN [CORP\\ana] FROM WINDOWS WITH DEFAULT_DATABASE = [shop];")
+        );
+        assert!(sql.contains("CREATE USER [CORP\\ana] FOR LOGIN [CORP\\ana];"));
+        assert!(
+            validate_new_user_form(
+                &mssql_form(MssqlPrincipalKind::WindowsLogin, "ana", ""),
+                &DatabaseType::MsSQL
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn mssql_drop_contained_user_has_no_login() {
+        let (users, _) = parse_mssql_principals(&principal_headers(), &principal_rows());
+        let state = UserManagerState {
+            users,
+            ..Default::default()
+        };
+        let contained = drop_user_sql_for_state(&state, "reporter", "", &DatabaseType::MsSQL);
+        assert_eq!(contained, "DROP USER IF EXISTS [reporter];");
+        let login = drop_user_sql_for_state(&state, "app", "", &DatabaseType::MsSQL);
+        assert_eq!(login, "DROP USER IF EXISTS [app];\nDROP LOGIN [app];");
+        let windows = drop_user_sql_for_state(&state, "CORP\\ana", "", &DatabaseType::MsSQL);
+        assert!(windows.contains("DROP LOGIN [CORP\\ana];"));
+    }
+
+    #[test]
+    fn mssql_grant_diff_quotes_schema_object() {
+        let original = ObjectPrivilegeEntry {
+            database: "shop".to_string(),
+            schema: "sales".to_string(),
+            object_name: "orders".to_string(),
+            object_type: "TABLE".to_string(),
+            has_select: false,
+            has_insert: true,
+            has_update: false,
+            has_delete: false,
+            has_execute: false,
+            has_all: false,
+            grant_option: false,
+            is_modified: false,
+        };
+        let mut updated = original.clone();
+        updated.has_select = true;
+        updated.has_insert = false;
+        let sqls = generate_object_privilege_diff_sql(
+            "app_reader",
+            "",
+            &original,
+            &updated,
+            &DatabaseType::MsSQL,
+        );
+        assert_eq!(
+            sqls,
+            vec![
+                "GRANT SELECT ON [sales].[orders] TO [app_reader];".to_string(),
+                "REVOKE INSERT ON [sales].[orders] FROM [app_reader];".to_string(),
+            ]
+        );
+        assert!(sqls.iter().all(|s| !s.contains("DENY")));
+    }
+
+    #[test]
+    fn user_command_blocked_on_read_only() {
+        use crate::connection_safety::{SafetyMode, Verdict};
+        let sql = "CREATE LOGIN [app] WITH PASSWORD = N'x';";
+        assert!(matches!(
+            user_command_verdict(&DatabaseType::MsSQL, sql, SafetyMode::ReadOnly),
+            Verdict::Block { .. }
+        ));
+        assert!(matches!(
+            user_command_verdict(&DatabaseType::MsSQL, sql, SafetyMode::ConfirmWrites),
+            Verdict::Confirm { .. }
+        ));
+        assert!(matches!(
+            user_command_verdict(
+                &DatabaseType::PostgreSQL,
+                "GRANT SELECT ON t TO bob;",
+                SafetyMode::ReadOnly
+            ),
+            Verdict::Block { .. }
+        ));
+    }
 
     fn strs(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

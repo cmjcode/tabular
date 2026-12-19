@@ -2497,66 +2497,107 @@ impl Tabular {
                     let shared_pools = self.shared_connection_pools.clone();
                     let rt_opt = self.runtime.clone();
 
-                    match action {
-                        crate::user_manager::UserManagerAction::OpenInSqlTab(query) => {
-                            let conn_name = self
-                                .connections
-                                .iter()
-                                .find(|c| c.id == Some(conn_id))
-                                .map(|c| c.name.clone())
-                                .unwrap_or_else(|| "DB".to_string());
-                            crate::editor::create_new_tab_with_connection_and_database(
-                                self,
-                                format!("Users: {}", conn_name),
-                                query,
-                                Some(conn_id),
-                                db_name,
-                            );
-                        }
-                        crate::user_manager::UserManagerAction::Refresh => {
-                            if let Some(tab) = self.query_tabs.get_mut(active_tab) {
-                                if let Some(state) = &mut tab.user_manager_state {
-                                    state.is_loading = true;
+                    // Safety mode: Block = toast error, Confirm = dialog dengan SQL-nya;
+                    // aksi yang sudah dikonfirmasi datang lagi sebagai `Confirmed`.
+                    let safety_mode = self.connection_safety_mode(conn_id);
+                    let (action, user_cmd_confirmed) = match action {
+                        crate::user_manager::UserManagerAction::Confirmed(inner) => (*inner, true),
+                        other => (other, false),
+                    };
+                    let gated_sql = if user_cmd_confirmed {
+                        None
+                    } else {
+                        self.query_tabs
+                            .get(active_tab)
+                            .and_then(|t| t.user_manager_state.as_ref())
+                            .and_then(|state| {
+                                crate::user_manager::action_sql(state, &action, &db_type)
+                            })
+                    };
+                    let mut pending_action = Some(action);
+                    if let Some(sql) = gated_sql {
+                        match crate::user_manager::user_command_verdict(&db_type, &sql, safety_mode)
+                        {
+                            crate::connection_safety::Verdict::Block { reason } => {
+                                self.toasts.error(reason);
+                                pending_action = None;
+                            }
+                            crate::connection_safety::Verdict::Confirm { reason, .. } => {
+                                if let Some(action) = pending_action.take()
+                                    && let Some(state) = self
+                                        .query_tabs
+                                        .get_mut(active_tab)
+                                        .and_then(|t| t.user_manager_state.as_mut())
+                                {
+                                    state.safety_confirm = Some((action, reason, sql));
                                 }
                             }
-                            if let Some(rt) = rt_opt {
-                                rt.spawn(async move {
-                                    let pool_res = wait_for_connection_pool(
-                                        direct_pool,
-                                        shared_pools,
-                                        conn_id,
-                                    )
-                                    .await;
-                                    let res = match pool_res {
-                                        Ok(pool) => {
-                                            crate::user_manager::fetch_user_manager_data(
-                                                &pool,
-                                                &db_type,
-                                                db_name.as_deref(),
-                                                schema_name.as_deref(),
-                                            )
-                                            .await
-                                        }
-                                        Err(e) => Err(e),
-                                    };
-                                    let _ = sender.send((
-                                        active_tab_id,
-                                        crate::user_manager::UserManagerResult::Data(res),
-                                    ));
-                                    ctx.request_repaint();
-                                });
-                            }
+                            crate::connection_safety::Verdict::Allow => {}
                         }
-                        crate::user_manager::UserManagerAction::CreateUser(form) => {
-                            let sql =
-                                crate::user_manager::generate_create_user_sql(&form, &db_type);
-                            if let Some(rt) = rt_opt {
-                                let sql_clone = sql.clone();
-                                rt.spawn(async move {
+                    }
+                    if let Some(action) = pending_action {
+                        match action {
+                            // Sudah dibuka di atas.
+                            crate::user_manager::UserManagerAction::Confirmed(_) => {}
+                            crate::user_manager::UserManagerAction::OpenInSqlTab(query) => {
+                                let conn_name = self
+                                    .connections
+                                    .iter()
+                                    .find(|c| c.id == Some(conn_id))
+                                    .map(|c| c.name.clone())
+                                    .unwrap_or_else(|| "DB".to_string());
+                                crate::editor::create_new_tab_with_connection_and_database(
+                                    self,
+                                    format!("Users: {}", conn_name),
+                                    query,
+                                    Some(conn_id),
+                                    db_name,
+                                );
+                            }
+                            crate::user_manager::UserManagerAction::Refresh => {
+                                if let Some(tab) = self.query_tabs.get_mut(active_tab) {
+                                    if let Some(state) = &mut tab.user_manager_state {
+                                        state.is_loading = true;
+                                    }
+                                }
+                                if let Some(rt) = rt_opt {
+                                    rt.spawn(async move {
+                                        let pool_res = wait_for_connection_pool(
+                                            direct_pool,
+                                            shared_pools,
+                                            conn_id,
+                                        )
+                                        .await;
+                                        let res = match pool_res {
+                                            Ok(pool) => {
+                                                crate::user_manager::fetch_user_manager_data(
+                                                    &pool,
+                                                    &db_type,
+                                                    db_name.as_deref(),
+                                                    schema_name.as_deref(),
+                                                )
+                                                .await
+                                            }
+                                            Err(e) => Err(e),
+                                        };
+                                        let _ = sender.send((
+                                            active_tab_id,
+                                            crate::user_manager::UserManagerResult::Data(res),
+                                        ));
+                                        ctx.request_repaint();
+                                    });
+                                }
+                            }
+                            crate::user_manager::UserManagerAction::CreateUser(form) => {
+                                let sql =
+                                    crate::user_manager::generate_create_user_sql(&form, &db_type);
+                                if let Some(rt) = rt_opt {
+                                    let sql_clone = sql.clone();
+                                    rt.spawn(async move {
                                 let pool_res = wait_for_connection_pool(direct_pool, shared_pools, conn_id).await;
                                 match pool_res {
                                     Ok(pool) => {
-                                        let exec_res = crate::user_manager::execute_user_manager_command(&pool, &sql_clone).await;
+                                        let exec_res = crate::user_manager::execute_user_manager_command(&pool, &sql_clone, &db_type, safety_mode, user_cmd_confirmed).await;
                                         let cmd_res = exec_res.map(|_| format!("User '{}' created successfully", form.username));
                                         let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
                                             action_name: "Create User".to_string(),
@@ -2583,22 +2624,22 @@ impl Tabular {
                                 }
                                 ctx.request_repaint();
                             });
+                                }
                             }
-                        }
-                        crate::user_manager::UserManagerAction::ChangePassword(form) => {
-                            let sql = crate::user_manager::generate_alter_password_sql(
-                                &form.target_user,
-                                &form.target_host,
-                                &form.new_password,
-                                &db_type,
-                            );
-                            if let Some(rt) = rt_opt {
-                                let sql_clone = sql.clone();
-                                rt.spawn(async move {
+                            crate::user_manager::UserManagerAction::ChangePassword(form) => {
+                                let sql = crate::user_manager::generate_alter_password_sql(
+                                    &form.target_user,
+                                    &form.target_host,
+                                    &form.new_password,
+                                    &db_type,
+                                );
+                                if let Some(rt) = rt_opt {
+                                    let sql_clone = sql.clone();
+                                    rt.spawn(async move {
                                 let pool_res = wait_for_connection_pool(direct_pool, shared_pools, conn_id).await;
                                 match pool_res {
                                     Ok(pool) => {
-                                        let exec_res = crate::user_manager::execute_user_manager_command(&pool, &sql_clone).await;
+                                        let exec_res = crate::user_manager::execute_user_manager_command(&pool, &sql_clone, &db_type, safety_mode, user_cmd_confirmed).await;
                                         let cmd_res = exec_res.map(|_| format!("Password updated for user '{}'", form.target_user));
                                         let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
                                             action_name: "Change Password".to_string(),
@@ -2616,18 +2657,30 @@ impl Tabular {
                                 }
                                 ctx.request_repaint();
                             });
+                                }
                             }
-                        }
-                        crate::user_manager::UserManagerAction::DropUser(user, host) => {
-                            let sql =
-                                crate::user_manager::generate_drop_user_sql(&user, &host, &db_type);
-                            if let Some(rt) = rt_opt {
-                                let sql_clone = sql.clone();
-                                rt.spawn(async move {
+                            crate::user_manager::UserManagerAction::DropUser(user, host) => {
+                                let sql = self
+                                    .query_tabs
+                                    .get(active_tab)
+                                    .and_then(|t| t.user_manager_state.as_ref())
+                                    .map(|st| {
+                                        crate::user_manager::drop_user_sql_for_state(
+                                            st, &user, &host, &db_type,
+                                        )
+                                    })
+                                    .unwrap_or_else(|| {
+                                        crate::user_manager::generate_drop_user_sql(
+                                            &user, &host, &db_type,
+                                        )
+                                    });
+                                if let Some(rt) = rt_opt {
+                                    let sql_clone = sql.clone();
+                                    rt.spawn(async move {
                                 let pool_res = wait_for_connection_pool(direct_pool, shared_pools, conn_id).await;
                                 match pool_res {
                                     Ok(pool) => {
-                                        let exec_res = crate::user_manager::execute_user_manager_command(&pool, &sql_clone).await;
+                                        let exec_res = crate::user_manager::execute_user_manager_command(&pool, &sql_clone, &db_type, safety_mode, user_cmd_confirmed).await;
                                         let cmd_res = exec_res.map(|_| format!("User '{}' dropped successfully", user));
                                         let _ = sender.send((active_tab_id, crate::user_manager::UserManagerResult::CommandExecuted {
                                             action_name: "Drop User".to_string(),
@@ -2654,22 +2707,22 @@ impl Tabular {
                                 }
                                 ctx.request_repaint();
                             });
+                                }
                             }
-                        }
-                        crate::user_manager::UserManagerAction::ApplyPrivilegeChanges {
-                            grantee,
-                            grantee_host: _,
-                            sql_statements,
-                        } => {
-                            if let Some(rt) = rt_opt {
-                                let all_sqls = sql_statements.join("\n");
-                                rt.spawn(async move {
+                            crate::user_manager::UserManagerAction::ApplyPrivilegeChanges {
+                                grantee,
+                                grantee_host: _,
+                                sql_statements,
+                            } => {
+                                if let Some(rt) = rt_opt {
+                                    let all_sqls = sql_statements.join("\n");
+                                    rt.spawn(async move {
                                 let pool_res = wait_for_connection_pool(direct_pool, shared_pools, conn_id).await;
                                 match pool_res {
                                     Ok(pool) => {
                                         let mut errors = Vec::new();
                                         for stmt in &sql_statements {
-                                            if let Err(e) = crate::user_manager::execute_user_manager_command(&pool, stmt).await {
+                                            if let Err(e) = crate::user_manager::execute_user_manager_command(&pool, stmt, &db_type, safety_mode, user_cmd_confirmed).await {
                                                 errors.push(e);
                                             }
                                         }
@@ -2703,49 +2756,53 @@ impl Tabular {
                                 }
                                 ctx.request_repaint();
                             });
-                            }
-                        }
-                        crate::user_manager::UserManagerAction::OpenChangePasswordModal(u, h) => {
-                            if let Some(tab) = self.query_tabs.get_mut(active_tab) {
-                                if let Some(state) = &mut tab.user_manager_state {
-                                    state.change_password_form =
-                                        Some(crate::user_manager::ChangePasswordForm {
-                                            target_user: u,
-                                            target_host: h,
-                                            new_password: String::new(),
-                                            confirm_password: String::new(),
-                                            show_password: false,
-                                            validation_error: None,
-                                        });
                                 }
                             }
-                        }
-                        crate::user_manager::UserManagerAction::CloseChangePasswordModal => {
-                            if let Some(tab) = self.query_tabs.get_mut(active_tab) {
-                                if let Some(state) = &mut tab.user_manager_state {
-                                    state.change_password_form = None;
+                            crate::user_manager::UserManagerAction::OpenChangePasswordModal(
+                                u,
+                                h,
+                            ) => {
+                                if let Some(tab) = self.query_tabs.get_mut(active_tab) {
+                                    if let Some(state) = &mut tab.user_manager_state {
+                                        state.change_password_form =
+                                            Some(crate::user_manager::ChangePasswordForm {
+                                                target_user: u,
+                                                target_host: h,
+                                                new_password: String::new(),
+                                                confirm_password: String::new(),
+                                                show_password: false,
+                                                validation_error: None,
+                                            });
+                                    }
                                 }
                             }
-                        }
-                        crate::user_manager::UserManagerAction::OpenDropConfirmModal(u, h) => {
-                            if let Some(tab) = self.query_tabs.get_mut(active_tab) {
-                                if let Some(state) = &mut tab.user_manager_state {
-                                    state.drop_confirm_user = Some((u, h));
+                            crate::user_manager::UserManagerAction::CloseChangePasswordModal => {
+                                if let Some(tab) = self.query_tabs.get_mut(active_tab) {
+                                    if let Some(state) = &mut tab.user_manager_state {
+                                        state.change_password_form = None;
+                                    }
                                 }
                             }
-                        }
-                        crate::user_manager::UserManagerAction::CloseDropConfirmModal => {
-                            if let Some(tab) = self.query_tabs.get_mut(active_tab) {
-                                if let Some(state) = &mut tab.user_manager_state {
-                                    state.drop_confirm_user = None;
+                            crate::user_manager::UserManagerAction::OpenDropConfirmModal(u, h) => {
+                                if let Some(tab) = self.query_tabs.get_mut(active_tab) {
+                                    if let Some(state) = &mut tab.user_manager_state {
+                                        state.drop_confirm_user = Some((u, h));
+                                    }
                                 }
                             }
-                        }
-                        crate::user_manager::UserManagerAction::SelectUser(u, h) => {
-                            if let Some(tab) = self.query_tabs.get_mut(active_tab) {
-                                if let Some(state) = &mut tab.user_manager_state {
-                                    state.selected_grantee = Some(u);
-                                    state.selected_grantee_host = h;
+                            crate::user_manager::UserManagerAction::CloseDropConfirmModal => {
+                                if let Some(tab) = self.query_tabs.get_mut(active_tab) {
+                                    if let Some(state) = &mut tab.user_manager_state {
+                                        state.drop_confirm_user = None;
+                                    }
+                                }
+                            }
+                            crate::user_manager::UserManagerAction::SelectUser(u, h) => {
+                                if let Some(tab) = self.query_tabs.get_mut(active_tab) {
+                                    if let Some(state) = &mut tab.user_manager_state {
+                                        state.selected_grantee = Some(u);
+                                        state.selected_grantee_host = h;
+                                    }
                                 }
                             }
                         }
