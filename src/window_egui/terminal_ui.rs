@@ -41,6 +41,9 @@ pub struct TermTab {
     pub selection: Option<Selection>,
     /// Galat saat memulai shell (sesi `None`).
     pub error: Option<String>,
+    /// Program siap pakai (mis. `ssh` dari Files browser, Wave 7I); Restart
+    /// memakainya lagi. `None` = shell project biasa.
+    pub(crate) launch: Option<crate::terminal::LaunchSpec>,
     drag_anchor: Option<(u16, u16)>,
     wheel_acc: f32,
     /// `output_seq` sesi saat pilihan dibuat; output baru membuang pilihan
@@ -64,6 +67,7 @@ impl TermTab {
             scroll: 0,
             selection: None,
             error,
+            launch: None,
             drag_anchor: None,
             wheel_acc: 0.0,
             sel_seq: 0,
@@ -415,9 +419,40 @@ pub fn new_session(t: &mut Tabular) {
     t.terminal.focus_requested = true;
 }
 
+/// Sesi baru dari `spec` yang sudah jadi (mis. `ssh user@host` dari Files
+/// browser), milik project aktif. Restart menjalankan `spec` yang sama.
+pub fn open_launch(t: &mut Tabular, spec: crate::terminal::LaunchSpec) {
+    let project_id = active_project_id(t);
+    let (session, error) = match spawn_for(t, &spec) {
+        Ok(s) => (Some(s), None),
+        Err(e) => {
+            log::warn!("[TERMINAL] {e}");
+            t.toasts.error(e.clone());
+            (None, Some(e))
+        }
+    };
+    t.terminal.next_id += 1;
+    let id = t.terminal.next_id;
+    let mut tab = TermTab::new(id, project_id, session, spec.title.clone(), error);
+    tab.launch = Some(spec);
+    t.terminal.tabs.push(tab);
+    t.terminal.active = Some(id);
+    t.terminal.visible = true;
+    t.terminal.focus_requested = true;
+}
+
 /// Mulai ulang shell sesi `id` (setelah keluar atau gagal mulai).
 fn restart(t: &mut Tabular, id: u64) {
-    let (_, spec) = launch_inputs_spec(t);
+    let fixed = t
+        .terminal
+        .tabs
+        .iter()
+        .find(|tab| tab.id == id)
+        .and_then(|tab| tab.launch.clone());
+    let spec = match fixed {
+        Some(spec) => spec,
+        None => launch_inputs_spec(t).1,
+    };
     let result = spawn_for(t, &spec);
     let Some(tab) = t.terminal.tabs.iter_mut().find(|tab| tab.id == id) else {
         return;
