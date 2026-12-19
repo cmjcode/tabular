@@ -62,6 +62,7 @@ pub(crate) mod http_cookies_ui;
 pub(crate) mod http_diff_ui;
 pub(crate) mod http_history_jobs;
 pub(crate) mod http_import_ui;
+pub(crate) mod http_oauth_jobs;
 pub(crate) mod http_preview_ui;
 pub(crate) mod http_rules_ui;
 pub mod init;
@@ -642,6 +643,12 @@ pub struct Tabular {
     pub pending_delete_http_folder: Option<(String, String, String)>, // (workspace_id, folder_id, folder_name)
     /// Dialog Edit Auth… folder atau collection HTTP.
     pub pending_edit_http_auth: Option<crate::http_collection::ParentAuthEdit>,
+    /// Sign-in OAuth 2.0 dari dialog Edit Auth: (workspace, folder, job).
+    pub(crate) folder_oauth_flow: Option<(
+        String,
+        Option<String>,
+        crate::window_egui::http_oauth_jobs::OAuthFlowJob,
+    )>,
     pub pending_rename_http_folder: Option<(String, String, String, String)>, // (workspace_id, folder_id, current_name, edit_name)
     pub pending_create_http_folder: Option<(String, Option<String>, String, String)>, // (workspace_id, parent_folder_id, parent_display_name, input_folder_name)
     pub pending_create_http_workspace: Option<String>, // input_workspace_name

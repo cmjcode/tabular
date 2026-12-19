@@ -197,6 +197,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Show HTTP Variables", "HTTP: Show Variables", None),
         Item("Clear HTTP Session Variables", "HTTP: Clear Session Variables", None),
         Item("Compare Last Two Responses", "HTTP: Compare Last Two Responses", None),
+        Item("Get OAuth 2.0 Token", "HTTP: Get OAuth 2.0 Token", None),
         Separator,
         Item("Install 'tabular' Command in PATH", "Shell Command: Install 'tabular' Command in PATH", None),
         Item("Uninstall 'tabular' Command from PATH", "Shell Command: Uninstall 'tabular' Command from PATH", None),
@@ -527,6 +528,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "HTTP: Compare Last Two Responses",
         "Compare the two newest responses of the active HTTP request",
+    ),
+    (
+        "HTTP: Get OAuth 2.0 Token",
+        "Sign in with the browser for the active request's OAuth 2.0 authorization code auth",
     ),
     (
         "Tests: Run Suite",
@@ -1026,6 +1031,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             }
         }
         "HTTP: Compare Last Two Responses" => super::http_diff_ui::compare_last_two(t),
+        "HTTP: Get OAuth 2.0 Token" => super::http_oauth_jobs::get_token_command(t),
         "HTTP: Clear Session Variables" => {
             let idx = super::split_view::focused_tab_index(t);
             let scope = t
@@ -1360,6 +1366,34 @@ mod tests {
     }
 
     #[test]
+    fn get_token_command_requires_code_grant() {
+        use crate::window_egui::split_view::tests::{Kind, add, fresh};
+        let mut t = fresh();
+        let idx = add(&mut t, Kind::Http);
+        crate::editor::switch_to_tab(&mut t, idx);
+        assert!(run_extra_command(&mut t, "HTTP: Get OAuth 2.0 Token"));
+        assert!(
+            t.toasts
+                .messages()
+                .contains(&"This request does not use OAuth 2.0 authorization code"),
+        );
+        let state = t.query_tabs[idx].http_client_state.as_mut().unwrap();
+        assert!(state.oauth_action.is_none());
+        state.auth_type = crate::models::structs::HttpAuthType::OAuth2;
+        state.auth.oauth2_grant = crate::http_auth::OAuth2Grant::AuthorizationCode;
+        assert!(run_extra_command(&mut t, "HTTP: Get OAuth 2.0 Token"));
+        // Perintah hanya mengantre aksi; sign-in dimulai oleh tick tab.
+        assert_eq!(
+            t.query_tabs[idx]
+                .http_client_state
+                .as_ref()
+                .unwrap()
+                .oauth_action,
+            Some(crate::http_client::AuthEditorAction::GetToken)
+        );
+    }
+
+    #[test]
     fn compare_last_two_needs_two_responses() {
         use crate::window_egui::split_view::tests::{Kind, add, fresh};
         let mut t = fresh();
@@ -1402,6 +1436,7 @@ mod tests {
 
     const NEW_COMMANDS: &[&str] = &[
         "HTTP: Compare Last Two Responses",
+        "HTTP: Get OAuth 2.0 Token",
         "HTTP: Import Collection",
         "HTTP: Show Variables",
         "HTTP: Clear Session Variables",

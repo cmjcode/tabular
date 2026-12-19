@@ -560,7 +560,7 @@ mod tests {
         crate::runtime::block_on(async move {
             crate::http_auth::execute(&client, &spec, &settings)
                 .await
-                .map(|r| r.status().as_u16())
+                .map(|r| r.response.status().as_u16())
         })
         .unwrap()
     }
@@ -710,7 +710,7 @@ mod tests {
         crate::runtime::block_on(async move {
             crate::http_auth::execute(&client, &spec, &settings)
                 .await
-                .map(|r| r.status().as_u16())
+                .map(|r| r.response.status().as_u16())
         })
         .unwrap()
     }

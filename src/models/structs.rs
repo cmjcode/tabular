@@ -157,6 +157,8 @@ pub struct HttpClientResponse {
     pub json: Option<Arc<serde_json::Value>>,
     /// Entri riwayat (sudah disamarkan) yang dibangun di thread kirim.
     pub history_entry: Option<Arc<crate::http_history::HistoryEntry>>,
+    /// Token OAuth 2.0 baru bila kirim ini melakukan refresh.
+    pub oauth_update: Option<crate::http_auth::OAuthUpdate>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -332,6 +334,9 @@ pub struct HttpClientState {
     /// Language currently selected in the "Copy as Code" dialog.
     #[serde(skip)]
     pub code_dialog_lang: CodeLang,
+    /// "Include secrets" di Copy as Code; selalu mati saat dibuka ulang.
+    #[serde(skip)]
+    pub code_dialog_include_secrets: bool,
 
     /// Tab ini mengedit satu langkah integration test; simpan menulis ke
     /// langkah tersebut, bukan ke collection. Tidak disimpan.
@@ -401,6 +406,15 @@ pub struct HttpClientState {
     /// Pratinjau gambar/SVG/HTML respons terakhir.
     #[serde(skip)]
     pub preview: crate::http_preview::PreviewState,
+    /// Sign-in browser / refresh manual OAuth 2.0 yang sedang berjalan.
+    #[serde(skip)]
+    pub(crate) oauth_flow: Option<crate::window_egui::http_oauth_jobs::OAuthFlowJob>,
+    /// Token baru dari kirim terakhir, ditulis oleh `http_oauth_jobs::tick`.
+    #[serde(skip)]
+    pub pending_oauth_update: Option<crate::http_auth::OAuthUpdate>,
+    /// Aksi tombol editor auth, diproses `http_oauth_jobs::tick`.
+    #[serde(skip)]
+    pub(crate) oauth_action: Option<crate::http_client::AuthEditorAction>,
 }
 
 /// Aksi riwayat respons dari panel, diproses `http_history_jobs::tick`.
@@ -482,6 +496,7 @@ impl Default for HttpClientState {
             save_example_default: false,
             show_code_dialog: false,
             code_dialog_lang: CodeLang::default(),
+            code_dialog_include_secrets: false,
             test_step: None,
             resolved_env: None,
             pending_prod_confirm: false,
@@ -501,6 +516,9 @@ impl Default for HttpClientState {
             json_tree: Default::default(),
             response_json: None,
             preview: Default::default(),
+            oauth_flow: None,
+            pending_oauth_update: None,
+            oauth_action: None,
         }
     }
 }

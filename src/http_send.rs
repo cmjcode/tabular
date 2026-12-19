@@ -401,7 +401,10 @@ async fn send_inner(
 ) -> HttpClientResponse {
     let start = std::time::Instant::now();
     match crate::http_auth::execute(client, &spec, settings).await {
-        Ok(response) => {
+        Ok(crate::http_auth::Executed {
+            response,
+            oauth_update,
+        }) => {
             let headers_at = std::time::Instant::now();
             let status = response.status().as_u16();
             let status_text = response
@@ -458,6 +461,7 @@ async fn send_inner(
                 timing,
                 json: None,
                 history_entry: None,
+                oauth_update,
             }
         }
         Err(e) => failed(e, start.elapsed().as_millis()),

@@ -1701,6 +1701,7 @@ impl Tabular {
             }
             super::http_history_jobs::tick(self, idx);
             super::http_preview_ui::tick(self, idx);
+            super::http_oauth_jobs::tick(self, idx);
             rendered = true;
         }
         rendered
@@ -3812,6 +3813,11 @@ impl Tabular {
                     self.render_delete_http_folder_confirmation(ui.ctx());
                     self.render_create_http_folder_dialog(ui.ctx());
                     self.render_rename_http_folder_dialog(ui.ctx());
+                    super::http_oauth_jobs::tick_dialog(self);
+                    if self.folder_oauth_flow.as_ref().is_some_and(|(_, _, j)| j.running()) {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(200));
+                    }
                     self.render_edit_http_auth_dialog(ui.ctx());
                     self.render_create_http_workspace_dialog(ui.ctx());
                     self.render_delete_http_workspace_confirmation(ui.ctx());

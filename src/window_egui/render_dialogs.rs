@@ -2427,7 +2427,14 @@ impl super::Tabular {
         };
         let mut close_dialog = false;
         let mut save = false;
+        let mut oauth_action = None;
         let is_folder = edit.folder_id.is_some();
+        // Status sign-in hanya untuk folder/collection yang sedang diedit.
+        let flow_job = self
+            .folder_oauth_flow
+            .as_ref()
+            .filter(|(ws, f, _)| *ws == edit.ws_id && *f == edit.folder_id)
+            .map(|(_, _, j)| j.clone());
 
         crate::window_egui::style::render_modal_backdrop(ctx, "modal_edit_http_auth", true);
         egui::Window::new("Edit Auth")
@@ -2449,11 +2456,17 @@ impl super::Tabular {
                         "Requests and sub-folders set to \"Inherit from Parent\" use this auth.",
                     );
                     ui.add_space(8.0);
-                    crate::http_client::render_auth_editor(
+                    let flow = crate::window_egui::http_oauth_jobs::flow_status(flow_job.as_ref());
+                    if flow.running {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(200));
+                    }
+                    oauth_action = crate::http_client::render_auth_editor(
                         ui,
                         &mut edit.draft,
                         is_folder,
                         Some("This folder uses the auth of its parent folder or collection."),
+                        Some(flow),
                     );
                 });
                 ui.add_space(8.0);
@@ -2470,6 +2483,19 @@ impl super::Tabular {
                 });
             });
 
+        if let Some(action) = oauth_action {
+            if action == crate::http_client::AuthEditorAction::ClearTokens {
+                crate::window_egui::http_oauth_jobs::clear_tokens(&mut edit.draft.auth);
+            } else {
+                crate::window_egui::http_oauth_jobs::dialog_action(
+                    self,
+                    &edit.ws_id.clone(),
+                    edit.folder_id.clone().as_deref(),
+                    &edit.draft.auth,
+                    action,
+                );
+            }
+        }
         if save {
             // Folder dengan "Inherit" tidak perlu menyimpan auth sendiri.
             let auth = (!(is_folder

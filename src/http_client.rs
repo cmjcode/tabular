@@ -2063,7 +2063,12 @@ fn render_code_dialog(
             );
             ui.add_space(8.0);
 
-            let mut code = crate::http_code_export::generate(&state.code_dialog_lang, state);
+            let secrets = if state.code_dialog_include_secrets {
+                crate::http_code_export::SecretMode::Inline
+            } else {
+                crate::http_code_export::SecretMode::Placeholders
+            };
+            let mut code = cached_export_code(ui.ctx(), state, secrets);
 
             crate::window_egui::style::modal_card_frame(ui.ctx()).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -2072,6 +2077,10 @@ fn render_code_dialog(
                         ui.selectable_value(&mut state.code_dialog_lang, lang, label);
                     }
                 });
+                ui.checkbox(
+                    &mut state.code_dialog_include_secrets,
+                    "Include secrets (tokens, passwords and keys in plain text)",
+                );
             });
 
             ui.add_space(8.0);
@@ -2130,7 +2139,60 @@ fn render_code_dialog(
 
     if close_requested {
         state.show_code_dialog = false;
+        // Tanda tangan (AWS, OAuth 1.0) dibuat ulang saat dialog dibuka lagi.
+        ui.ctx().data_mut(|d| {
+            d.remove::<(u64, String)>(egui::Id::new("http_code_export_cache"));
+        });
     }
+}
+
+/// Kode ekspor untuk isi request saat ini. Disimpan per isi agar tanda
+/// tangan dan nonce tidak berubah tiap frame.
+fn cached_export_code(
+    ctx: &egui::Context,
+    state: &HttpClientState,
+    secrets: crate::http_code_export::SecretMode,
+) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    format!(
+        "{:?}|{:?}|{}|{:?}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{}|{}|{:?}",
+        state.code_dialog_lang,
+        secrets,
+        state.url,
+        state.method,
+        state.headers,
+        state.params,
+        state.body_text,
+        state.body_type,
+        state.form_data,
+        state.form_files,
+        state.body_file,
+        state.auth_type,
+        state.bearer_token,
+        state.basic_user,
+        state.basic_pass,
+        state.api_key_name,
+        state.api_key_value,
+        state.api_key_in_header,
+        state.auth,
+    )
+    .hash(&mut h);
+    if let Some(live) = &state.live_parent_auth {
+        format!("{live:?}").hash(&mut h);
+    }
+    let key = h.finish();
+    let id = egui::Id::new("http_code_export_cache");
+    if let Some((k, code)) = ctx.data(|d| d.get_temp::<(u64, String)>(id))
+        && k == key
+    {
+        return code;
+    }
+    let code = crate::http_code_export::generate(&state.code_dialog_lang, state, secrets);
+    ctx.data_mut(|d| {
+        d.insert_temp(id, (key, code.clone()));
+    });
+    code
 }
 
 /// Save or update an HTTP client tab.
@@ -2863,8 +2925,9 @@ fn auth_description(auth: &HttpAuthType) -> &'static str {
              Authorization header."
         }
         HttpAuthType::OAuth2 => {
-            "Uses the access token if set. Otherwise a token is requested from the token URL \
-             before the request and reused until it expires."
+            "Uses the access token if set and refreshes it with the refresh token when it \
+             expires. Otherwise a token is requested from the token URL, or you sign in with \
+             the browser (Authorization Code)."
         }
         HttpAuthType::AwsSignature => {
             "Signs the request with AWS Signature Version 4 (API Gateway, S3, Lambda URLs, ...)."
@@ -2939,6 +3002,165 @@ fn auth_secret_field(
     ui.add_space(4.0);
     secret_field(ui, id, value, hint, width);
     ui.add_space(10.0);
+}
+
+/// Aksi tombol OAuth 2.0 di editor auth; dijalankan di luar render
+/// (`http_oauth_jobs`), karena butuh thread latar dan penyimpanan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AuthEditorAction {
+    GetToken,
+    CancelSignIn,
+    RefreshNow,
+    ClearTokens,
+}
+
+/// Status sign-in yang ditampilkan editor.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct OAuthFlowStatus<'a> {
+    pub running: bool,
+    pub last_error: Option<&'a str>,
+}
+
+/// "Token expires in 42 min", "Token expired", "No token".
+pub(crate) fn token_status(a: &crate::http_auth::HttpAuthExtra, now: i64) -> String {
+    if a.oauth2_access_token.trim().is_empty() {
+        return "No token".into();
+    }
+    if a.oauth2_expires_at <= 0 {
+        return "Token set (expiry unknown)".into();
+    }
+    let left = a.oauth2_expires_at - now;
+    if left <= 0 {
+        "Token expired".into()
+    } else if left < 60 {
+        format!("Token expires in {left} s")
+    } else if left < 2 * 3600 {
+        format!("Token expires in {} min", left / 60)
+    } else {
+        format!("Token expires in {} h", left / 3600)
+    }
+}
+
+/// Field grant authorization code beserta tombol sign-in dan status token.
+fn render_oauth_code_fields(
+    ui: &mut egui::Ui,
+    a: &mut crate::http_auth::HttpAuthExtra,
+    flow: Option<OAuthFlowStatus<'_>>,
+    w: f32,
+) -> Option<AuthEditorAction> {
+    use crate::window_egui::style;
+    let muted = style::nav_text_muted(ui.ctx());
+    let mut action = None;
+    auth_text_field(
+        ui,
+        "Auth URL",
+        &mut a.oauth2_auth_url,
+        "https://auth.example.com/authorize",
+        w,
+    );
+    auth_text_field(
+        ui,
+        "Token URL",
+        &mut a.oauth2_token_url,
+        "https://auth.example.com/oauth/token",
+        w,
+    );
+    auth_text_field(ui, "Client ID", &mut a.oauth2_client_id, "client id", w);
+    auth_secret_field(
+        ui,
+        "Client Secret (optional with PKCE)",
+        "http_auth_oauth2_cs",
+        &mut a.oauth2_client_secret,
+        "client secret",
+        w,
+    );
+    auth_text_field(ui, "Scope", &mut a.oauth2_scope, "openid profile", w);
+    auth_text_field(
+        ui,
+        "Callback URL",
+        &mut a.oauth2_callback_url,
+        crate::http_auth::DEFAULT_CALLBACK_URL,
+        w,
+    );
+    ui.label(
+        egui::RichText::new("Register this exact redirect URI with the provider")
+            .size(11.5)
+            .color(muted),
+    );
+    ui.add_space(6.0);
+    let mut pkce = !a.oauth2_disable_pkce;
+    if ui.checkbox(&mut pkce, "Use PKCE (S256)").changed() {
+        a.oauth2_disable_pkce = !pkce;
+    }
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.radio_value(
+            &mut a.oauth2_client_auth_in_body,
+            false,
+            "Client secret in Basic header",
+        );
+        ui.radio_value(&mut a.oauth2_client_auth_in_body, true, "In request body");
+    });
+    ui.add_space(10.0);
+
+    let now = chrono::Utc::now().timestamp();
+    ui.label(
+        egui::RichText::new(token_status(a, now))
+            .size(12.0)
+            .color(muted),
+    );
+    ui.add_space(4.0);
+    let flow = flow.unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        #[cfg(not(target_os = "ios"))]
+        if flow.running {
+            ui.label(egui::RichText::new("Waiting for the browser…").color(muted));
+            if ui
+                .button(format!(
+                    "{} Cancel",
+                    egui_icons::icons::ICON_CANCEL.codepoint
+                ))
+                .clicked()
+            {
+                action = Some(AuthEditorAction::CancelSignIn);
+            }
+        } else if ui
+            .button(format!(
+                "{} Get New Access Token",
+                egui_icons::icons::ICON_LOGIN.codepoint
+            ))
+            .clicked()
+        {
+            action = Some(AuthEditorAction::GetToken);
+        }
+        if !flow.running
+            && !a.oauth2_refresh_token.trim().is_empty()
+            && ui
+                .button(format!(
+                    "{} Refresh Now",
+                    egui_icons::icons::ICON_SYNC.codepoint
+                ))
+                .clicked()
+        {
+            action = Some(AuthEditorAction::RefreshNow);
+        }
+        let has_tokens = !a.oauth2_access_token.is_empty() || !a.oauth2_refresh_token.is_empty();
+        if has_tokens && ui.button("Clear Tokens").clicked() {
+            action = Some(AuthEditorAction::ClearTokens);
+        }
+    });
+    #[cfg(target_os = "ios")]
+    ui.label(
+        egui::RichText::new(crate::window_egui::http_oauth_jobs::IOS_HINT)
+            .size(11.5)
+            .color(muted),
+    );
+    if let Some(e) = flow.last_error {
+        ui.add_space(4.0);
+        ui.colored_label(style::tone_color(ui.ctx(), style::Tone::Danger), e);
+    }
+    ui.add_space(10.0);
+    action
 }
 
 /// Batas ukuran file private key yang dibaca lewat "Load from File…".
@@ -3111,7 +3333,14 @@ fn render_auth_panel(ui: &mut egui::Ui, state: &mut HttpClientState) {
         auth: state.auth.clone(),
     };
     let hint = inherited_auth_hint(state);
-    render_auth_editor(ui, &mut draft, true, Some(&hint));
+    let flow = crate::window_egui::http_oauth_jobs::flow_status(state.oauth_flow.as_ref());
+    if flow.running {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(200));
+    }
+    if let Some(action) = render_auth_editor(ui, &mut draft, true, Some(&hint), Some(flow)) {
+        state.oauth_action = Some(action);
+    }
     state.auth_type = draft.auth_type;
     state.bearer_token = draft.bearer_token;
     state.basic_user = draft.basic_user;
@@ -3155,9 +3384,11 @@ pub(crate) fn render_auth_editor(
     state: &mut crate::http_collection::ParentAuth,
     allow_inherit: bool,
     inherit_hint: Option<&str>,
-) {
+    flow: Option<OAuthFlowStatus<'_>>,
+) -> Option<AuthEditorAction> {
     use crate::http_auth::{JwtAlgorithm, OAuth1Method, OAuth2Grant};
     use crate::window_egui::style;
+    let mut action = None;
     let ctx = ui.ctx().clone();
     let muted = style::nav_text_muted(&ctx);
     let w = ui.available_width().min(460.0);
@@ -3358,7 +3589,9 @@ pub(crate) fn render_auth_editor(
                 &OAuth2Grant::ALL,
                 OAuth2Grant::label,
             );
-            if a.oauth2_grant != OAuth2Grant::Manual {
+            if a.oauth2_grant == OAuth2Grant::AuthorizationCode {
+                action = render_oauth_code_fields(ui, a, flow, w);
+            } else if a.oauth2_grant != OAuth2Grant::Manual {
                 auth_text_field(
                     ui,
                     "Token URL",
@@ -3426,6 +3659,7 @@ pub(crate) fn render_auth_editor(
         }
         HttpAuthType::NoAuth | HttpAuthType::InheritParent => {}
     }
+    action
 }
 
 // ─── Response panel ──────────────────────────────────────────────────────────
@@ -5178,6 +5412,10 @@ fn prepare_response(resp: &mut HttpClientResponse, method: &str, url: &str, reco
 }
 
 fn apply_response(state: &mut HttpClientState, resp: HttpClientResponse) {
+    // Token hasil refresh ditulis ke tab atau folder oleh http_oauth_jobs.
+    if resp.oauth_update.is_some() {
+        state.pending_oauth_update = resp.oauth_update.clone();
+    }
     // Entri riwayat sudah dibangun dan disamarkan di thread kirim; tab
     // langkah suite tidak mencatat riwayat.
     if state.test_step.is_none() {

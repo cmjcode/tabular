@@ -516,6 +516,7 @@ impl super::Tabular {
             pending_delete_http_folder: None,
             pending_rename_http_folder: None,
             pending_edit_http_auth: None,
+            folder_oauth_flow: None,
             pending_create_http_folder: None,
             pending_create_http_workspace: None,
             pending_delete_http_workspace: None,

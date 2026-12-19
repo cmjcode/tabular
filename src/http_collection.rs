@@ -542,6 +542,34 @@ pub fn resolve_parent_auth_source<'a>(
     }
 }
 
+/// Lokasi auth yang diwarisi (aturan sama dengan [`resolve_parent_auth_source`]):
+/// `Some(Some(folder_id))` = folder, `Some(None)` = collection, `None` = tidak ada.
+pub fn resolve_parent_auth_location(
+    ws: &HttpWorkspace,
+    folder_id: Option<&str>,
+) -> Option<Option<String>> {
+    let decided = |auth: &ParentAuth, at: Option<String>| {
+        (auth.auth_type != HttpAuthType::NoAuth).then_some(at)
+    };
+    if let Some(fid) = folder_id {
+        let chain = folder_chain(&ws.folders, fid);
+        if chain.is_empty() {
+            return None;
+        }
+        for (id, _) in chain {
+            if let Some(auth) = find_folder(&ws.folders, &id).and_then(|f| f.auth.as_ref())
+                && auth.decides()
+            {
+                return decided(auth, Some(id));
+            }
+        }
+    }
+    match ws.auth.as_ref() {
+        Some(auth) if auth.decides() => decided(auth, None),
+        _ => None,
+    }
+}
+
 /// Auth milik folder `folder_id` sendiri (atau collection bila `None`), tanpa
 /// menelusuri induk.
 pub fn parent_auth_of<'a>(
@@ -656,6 +684,11 @@ pub fn save_workspaces(workspaces: &[HttpWorkspace]) -> Result<(), String> {
     let mut first_error = None;
     for ws in workspaces {
         let path = dir.join(format!("{}.json", ws.id));
+        // Token OAuth 2.0 (hasil sign-in/refresh) disimpan di secret store,
+        // file collection hanya memuat sentinel.
+        let mut ws = ws.clone();
+        protect_oauth_tokens(&mut ws, &mut crate::secrets::store_or_keep);
+        let ws = &ws;
         let result = serde_json::to_string_pretty(ws)
             .map_err(|e| e.to_string())
             .and_then(|json| {
@@ -673,6 +706,81 @@ pub fn save_workspaces(workspaces: &[HttpWorkspace]) -> Result<(), String> {
         }
     }
     first_error.map_or(Ok(()), Err)
+}
+
+/// Nama secret token OAuth 2.0 milik collection, folder (`f:<id>`) atau
+/// request (`r:<id>`).
+fn oauth_secret_name(ws_id: &str, scope: &str, field: &str) -> String {
+    format!("httpcol:{ws_id}:{scope}:{field}")
+}
+
+/// Field token OAuth 2.0 yang tidak boleh tertulis di file collection:
+/// refresh token selalu, access token bila didapat lewat sign-in browser.
+fn oauth_token_fields(a: &mut crate::http_auth::HttpAuthExtra) -> Vec<(&'static str, &mut String)> {
+    let code = a.oauth2_grant == crate::http_auth::OAuth2Grant::AuthorizationCode;
+    let mut out = vec![("oauth2_refresh_token", &mut a.oauth2_refresh_token)];
+    if code {
+        out.push(("oauth2_access_token", &mut a.oauth2_access_token));
+    }
+    out
+}
+
+/// Kunjungi setiap auth di workspace beserta lingkup secret-nya.
+fn for_each_auth(
+    ws: &mut HttpWorkspace,
+    f: &mut dyn FnMut(&str, &mut crate::http_auth::HttpAuthExtra),
+) {
+    fn requests(
+        reqs: &mut [SavedRequest],
+        f: &mut dyn FnMut(&str, &mut crate::http_auth::HttpAuthExtra),
+    ) {
+        for r in reqs {
+            f(&format!("r:{}", r.id), &mut r.auth);
+        }
+    }
+    fn folders(
+        list: &mut [HttpFolder],
+        f: &mut dyn FnMut(&str, &mut crate::http_auth::HttpAuthExtra),
+    ) {
+        for folder in list {
+            if let Some(a) = folder.auth.as_mut() {
+                f(&format!("f:{}", folder.id), &mut a.auth);
+            }
+            requests(&mut folder.requests, f);
+            folders(&mut folder.children, f);
+        }
+    }
+    if let Some(a) = ws.auth.as_mut() {
+        f("-", &mut a.auth);
+    }
+    requests(&mut ws.requests, f);
+    folders(&mut ws.folders, f);
+}
+
+/// Ganti token OAuth 2.0 dengan hasil `store(nama, nilai)` (sentinel bila
+/// tersimpan di secret store).
+pub(crate) fn protect_oauth_tokens(
+    ws: &mut HttpWorkspace,
+    store: &mut dyn FnMut(&str, &str) -> String,
+) {
+    let ws_id = ws.id.clone();
+    for_each_auth(ws, &mut |scope, a| {
+        for (field, value) in oauth_token_fields(a) {
+            *value = store(&oauth_secret_name(&ws_id, scope, field), value);
+        }
+    });
+}
+
+/// Kebalikan [`protect_oauth_tokens`]: sentinel diganti nilai asli.
+pub(crate) fn restore_oauth_tokens(ws: &mut HttpWorkspace, resolve: &dyn Fn(&str, &str) -> String) {
+    let ws_id = ws.id.clone();
+    for_each_auth(ws, &mut |scope, a| {
+        for (field, value) in oauth_token_fields(a) {
+            if !value.is_empty() {
+                *value = resolve(&oauth_secret_name(&ws_id, scope, field), value);
+            }
+        }
+    });
 }
 
 /// Load all persisted workspaces from disk.
@@ -699,7 +807,10 @@ pub fn load_workspaces() -> Vec<HttpWorkspace> {
             }
         };
         match serde_json::from_str::<HttpWorkspace>(&contents) {
-            Ok(ws) => result.push(ws),
+            Ok(mut ws) => {
+                restore_oauth_tokens(&mut ws, &crate::secrets::resolve_readonly);
+                result.push(ws)
+            }
             Err(e) => {
                 // File tidak dihapus agar bisa dipulihkan manual.
                 log::warn!("Skipping corrupt HTTP workspace {}: {}", path.display(), e);
@@ -2931,6 +3042,55 @@ mod tests {
             ("u", "CORP")
         );
         assert!(parse_postman_auth_extra(Some(&serde_json::json!({"type": "noauth"}))).is_none());
+    }
+
+    #[test]
+    fn oauth_tokens_never_reach_collection_files() {
+        use crate::http_auth::OAuth2Grant;
+        let auth = |grant| ParentAuth {
+            auth_type: HttpAuthType::OAuth2,
+            auth: crate::http_auth::HttpAuthExtra {
+                oauth2_grant: grant,
+                oauth2_access_token: "ACCESS".into(),
+                oauth2_refresh_token: "REFRESH".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut ws = HttpWorkspace {
+            id: "ws1".into(),
+            auth: Some(auth(OAuth2Grant::AuthorizationCode)),
+            folders: vec![HttpFolder {
+                id: "f1".into(),
+                auth: Some(auth(OAuth2Grant::ClientCredentials)),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let original = ws.clone();
+        let mut vault = std::collections::HashMap::new();
+        protect_oauth_tokens(&mut ws, &mut |name: &str, value: &str| {
+            vault.insert(name.to_string(), value.to_string());
+            crate::secrets::SECRET_SENTINEL.to_string()
+        });
+        let json = serde_json::to_string(&ws).unwrap();
+        assert!(!json.contains("REFRESH"), "{json}");
+        // Access token sign-in (authorization code) ikut dilindungi; token
+        // manual/client credentials tetap seperti sebelumnya.
+        assert_eq!(json.matches("ACCESS").count(), 1, "{json}");
+        assert!(vault.contains_key("httpcol:ws1:-:oauth2_access_token"));
+        assert!(vault.contains_key("httpcol:ws1:f:f1:oauth2_refresh_token"));
+        restore_oauth_tokens(&mut ws, &|name: &str, stored: &str| {
+            if stored == crate::secrets::SECRET_SENTINEL {
+                vault.get(name).cloned().unwrap_or_default()
+            } else {
+                stored.to_string()
+            }
+        });
+        assert_eq!(
+            serde_json::to_value(&ws).unwrap(),
+            serde_json::to_value(&original).unwrap()
+        );
     }
 
     #[test]

@@ -3,15 +3,28 @@
 //! client panel, for the "Copy as Code" dialog. This is the mirror of
 //! [`crate::curl_import`]: that module turns pasted text into an
 //! `HttpClientState`, this one turns an `HttpClientState` into text.
+//!
+//! Rahasia (token, password, secret key) hanya ditulis apa adanya bila user
+//! memilih [`SecretMode::Inline`]; selain itu diganti placeholder
+//! `YOUR_...`. Kode selalu menyebut pilihan itu dalam komentar.
 
 use crate::models::structs::{CodeLang, HttpAuthType, HttpBodyType, HttpClientState};
 
+/// Cara menulis nilai rahasia di kode hasil ekspor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SecretMode {
+    /// Rahasia diganti placeholder `YOUR_...` (bawaan).
+    #[default]
+    Placeholders,
+    /// Rahasia ditulis apa adanya (user memintanya secara eksplisit).
+    Inline,
+}
+
 /// Generate source code for `state` in the given target `lang`.
-pub fn generate(lang: &CodeLang, state: &HttpClientState) -> String {
-    let export = build_export(state);
-    let has_files = export.binary_file.is_some() || !export.files.is_empty();
-    let mut code = match lang {
-        CodeLang::Curl => return to_curl(&export),
+pub fn generate(lang: &CodeLang, state: &HttpClientState, secrets: SecretMode) -> String {
+    let export = build_export(state, secrets);
+    let code = match lang {
+        CodeLang::Curl => to_curl(&export),
         CodeLang::Python => to_python(&export),
         CodeLang::JavaScript => to_javascript(&export),
         CodeLang::NodeJs => to_nodejs(&export),
@@ -19,20 +32,39 @@ pub fn generate(lang: &CodeLang, state: &HttpClientState) -> String {
         CodeLang::Php => to_php(&export),
         CodeLang::Rust => to_rust(&export),
     };
-    if has_files {
-        let prefix = if matches!(lang, CodeLang::Python) {
-            "#"
-        } else {
-            "//"
-        };
-        if !code.ends_with('\n') {
-            code.push('\n');
+    with_notes(lang, &export, code)
+}
+
+/// Komentar di awal kode: rahasia, tanda tangan yang kedaluwarsa, galat auth.
+fn with_notes(lang: &CodeLang, export: &ReqExport, code: String) -> String {
+    let mut notes: Vec<String> = Vec::new();
+    match export.secrets {
+        _ if !export.had_secret => {}
+        SecretMode::Placeholders => notes.push(
+            "Secrets are replaced with placeholders (YOUR_...). Turn on \"Include secrets\" to put the real values in the code."
+                .into(),
+        ),
+        SecretMode::Inline => {
+            notes.push("This code contains secrets in plain text. Do not commit or share it.".into())
         }
-        code.push_str(&format!(
-            "{prefix} NOTE: file uploads are exported for cURL only; add the file parts by hand\n"
-        ));
     }
-    code
+    notes.extend(export.notes.iter().cloned());
+    if notes.is_empty() {
+        return code;
+    }
+    let prefix = match lang {
+        CodeLang::Curl | CodeLang::Python => "#",
+        _ => "//",
+    };
+    let block: String = notes.iter().map(|n| format!("{prefix} {n}\n")).collect();
+    match lang {
+        // PHP: komentar sesudah tag pembuka.
+        CodeLang::Php => match code.strip_prefix("<?php\n\n") {
+            Some(rest) => format!("<?php\n\n{block}\n{rest}"),
+            None => format!("{block}{code}"),
+        },
+        _ => format!("{block}\n{code}"),
+    }
 }
 
 // ─── Intermediate representation ─────────────────────────────────────────────
@@ -49,11 +81,50 @@ struct ReqExport {
     headers: Vec<(String, String)>,
     basic_auth: Option<(String, String)>,
     body: BodyExport,
-    unsupported_auth_note: Option<&'static str>,
-    /// Path file body "Binary" (hanya dirender untuk cURL).
+    auth: AuthExport,
+    /// Path file body "Binary".
     binary_file: Option<String>,
-    /// Bagian file multipart (nama field, path); hanya dirender untuk cURL.
+    /// Bagian file multipart (nama field, path).
     files: Vec<(String, String)>,
+    secrets: SecretMode,
+    /// Ada nilai rahasia yang ditulis (asli atau placeholder).
+    had_secret: bool,
+    /// Komentar tambahan di awal kode (tanda tangan, galat auth).
+    notes: Vec<String>,
+}
+
+/// Cara auth diekspor, di luar header/basic auth biasa.
+enum AuthExport {
+    /// Tanpa auth, atau sudah masuk `headers`/`basic_auth`.
+    Headers,
+    /// Handshake yang hanya bisa dilakukan library: Digest atau NTLM.
+    Handshake {
+        kind: HandshakeKind,
+        user: String,
+        pass: String,
+    },
+    /// Token OAuth 2.0 belum ada: dibaca dari environment `ACCESS_TOKEN`.
+    TokenFromEnv {
+        prefix: String,
+        /// Perintah curl untuk mengambil token (client credentials/password).
+        token_curl: Option<String>,
+    },
+    /// AWS SigV4: cURL menandatangani sendiri (`--aws-sigv4`), bahasa lain
+    /// memakai header yang ditandatangani saat ekspor (`signed_headers`).
+    Aws {
+        region: String,
+        service: String,
+        key: String,
+        secret: String,
+        session: String,
+        signed_headers: Vec<(String, String)>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HandshakeKind {
+    Digest,
+    Ntlm,
 }
 
 enum BodyExport {
@@ -84,7 +155,92 @@ fn enabled_pairs(rows: &[(String, String, bool)]) -> Vec<(String, String)> {
         .collect()
 }
 
-fn build_export(state: &HttpClientState) -> ReqExport {
+/// Penulis nilai rahasia sesuai [`SecretMode`]; mencatat bila ada rahasia.
+struct Masker {
+    mode: SecretMode,
+    used: bool,
+}
+
+impl Masker {
+    fn sec(&mut self, value: &str, name: &str) -> String {
+        if value.is_empty() {
+            return String::new();
+        }
+        self.used = true;
+        match self.mode {
+            SecretMode::Inline => value.to_string(),
+            SecretMode::Placeholders => format!("YOUR_{name}"),
+        }
+    }
+
+    /// Header "Prefix token": prefix dipertahankan, token disamarkan.
+    fn credential_header(&mut self, value: &str, name: &str) -> String {
+        match value.split_once(' ') {
+            Some((prefix, token)) => format!("{prefix} {}", self.sec(token, name)),
+            None => self.sec(value, name),
+        }
+    }
+}
+
+/// Waktu tanda tangan untuk komentar kedaluwarsa.
+fn signed_note(what: &str, expiry: &str, now: chrono::DateTime<chrono::Utc>) -> String {
+    format!(
+        "{what}: signed at {} UTC; the signature expires{expiry}. Export again for a fresh one.",
+        now.format("%Y-%m-%d %H:%M:%S")
+    )
+}
+
+/// Perintah curl untuk mengambil access token (client credentials/password).
+fn token_curl(a: &crate::http_auth::HttpAuthExtra, m: &mut Masker) -> Option<String> {
+    let url = a.oauth2_token_url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let mut form = crate::http_auth::oauth2::token_form(a).ok()?;
+    for (k, v) in &mut form {
+        match k.as_str() {
+            "client_secret" => *v = m.sec(v, "CLIENT_SECRET"),
+            "password" => *v = m.sec(v, "PASSWORD"),
+            _ => {}
+        }
+    }
+    let mut cmd = format!("curl -s -X POST {}", sh_quoted(url));
+    if !a.oauth2_client_auth_in_body && !a.oauth2_client_id.is_empty() {
+        let secret = m.sec(&a.oauth2_client_secret, "CLIENT_SECRET");
+        cmd.push_str(&format!(
+            " -u {}",
+            sh_quoted(&format!("{}:{secret}", a.oauth2_client_id))
+        ));
+    }
+    for (k, v) in form {
+        cmd.push_str(&format!(
+            " --data-urlencode {}",
+            sh_quoted(&format!("{k}={v}"))
+        ));
+    }
+    cmd.push_str(" | jq -r .access_token");
+    Some(cmd)
+}
+
+/// Byte body yang ditandatangani AWS; `None` = UNSIGNED-PAYLOAD (file).
+fn aws_body_bytes(body: &BodyExport, has_files: bool) -> Option<Vec<u8>> {
+    if has_files {
+        return None;
+    }
+    match body {
+        BodyExport::Raw { text, .. } => Some(text.as_bytes().to_vec()),
+        BodyExport::Form(pairs) => Some(
+            url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(pairs)
+                .finish()
+                .into_bytes(),
+        ),
+        BodyExport::Multipart(_) => None,
+        _ => Some(Vec::new()),
+    }
+}
+
+fn build_export(state: &HttpClientState, secrets: SecretMode) -> ReqExport {
     // "Inherit from Parent": ekspor auth folder/collection yang benar-benar
     // dikirim, bukan request tanpa auth.
     let inherited;
@@ -104,45 +260,24 @@ fn build_export(state: &HttpClientState) -> ReqExport {
     } else {
         state
     };
+    let mut m = Masker {
+        mode: secrets,
+        used: false,
+    };
     let mut headers = enabled_pairs(&state.headers);
     let mut query = enabled_pairs(&state.params);
     let mut basic_auth = None;
-    let mut unsupported_auth_note = None;
+    let mut notes = Vec::new();
 
-    match &state.auth_type {
-        HttpAuthType::BearerToken => {
-            headers.push((
-                "Authorization".to_string(),
-                format!("Bearer {}", state.bearer_token),
-            ));
-        }
-        // Header yang sama dengan yang dikirim aplikasi (JWT ditandatangani
-        // sekarang, OAuth 2.0 dengan access token yang sudah ada).
-        HttpAuthType::JwtBearer | HttpAuthType::InternalToken | HttpAuthType::OAuth2 => {
-            let spec = crate::http_send::RequestSpec::from_state(state);
-            match crate::http_auth::static_headers(&spec) {
-                Ok(h) if !h.is_empty() => headers.extend(h),
-                Ok(_) => unsupported_auth_note = Some("OAuth 2.0"),
-                Err(_) => unsupported_auth_note = Some("JWT Bearer"),
-            }
-        }
-        HttpAuthType::DigestAuth => unsupported_auth_note = Some("Digest"),
-        HttpAuthType::BasicAuth => {
-            basic_auth = Some((state.basic_user.clone(), state.basic_pass.clone()));
-        }
-        HttpAuthType::ApiKey => {
-            if !state.api_key_name.is_empty() {
-                if state.api_key_in_header {
-                    headers.push((state.api_key_name.clone(), state.api_key_value.clone()));
-                } else {
-                    query.push((state.api_key_name.clone(), state.api_key_value.clone()));
-                }
-            }
-        }
-        HttpAuthType::OAuth1 => unsupported_auth_note = Some("OAuth 1.0"),
-        HttpAuthType::AwsSignature => unsupported_auth_note = Some("AWS Signature"),
-        HttpAuthType::NtlmAuth => unsupported_auth_note = Some("NTLM"),
-        HttpAuthType::InheritParent | HttpAuthType::NoAuth => {}
+    // Kunci API di query ikut URL; nilainya disamarkan seperti rahasia lain.
+    if state.auth_type == HttpAuthType::ApiKey
+        && !state.api_key_in_header
+        && !state.api_key_name.is_empty()
+    {
+        query.push((
+            state.api_key_name.clone(),
+            m.sec(&state.api_key_value, "API_KEY"),
+        ));
     }
 
     let raw_url = if state.env_vars.is_empty() {
@@ -189,6 +324,172 @@ fn build_export(state: &HttpClientState) -> ReqExport {
             text: state.body_text.clone(),
         },
     };
+    let binary_file = (state.body_type == HttpBodyType::BinaryFile)
+        .then(|| state.body_file.as_ref().map(|p| p.display().to_string()))
+        .flatten();
+    let files: Vec<(String, String)> = if state.body_type == HttpBodyType::MultiPart {
+        state
+            .form_files
+            .iter()
+            .filter(|(k, _, on)| *on && !k.trim().is_empty())
+            .map(|(k, p, _)| (k.clone(), p.display().to_string()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let a = &state.auth;
+    let now = chrono::Utc::now();
+    let mut auth = AuthExport::Headers;
+    match &state.auth_type {
+        HttpAuthType::BearerToken => {
+            headers.push((
+                "Authorization".to_string(),
+                format!("Bearer {}", m.sec(&state.bearer_token, "BEARER_TOKEN")),
+            ));
+        }
+        // Header yang sama dengan yang dikirim aplikasi (JWT ditandatangani
+        // sekarang, OAuth 2.0 dengan access token yang sudah ada).
+        HttpAuthType::JwtBearer | HttpAuthType::InternalToken | HttpAuthType::OAuth2 => {
+            let spec = crate::http_send::RequestSpec::from_state(state);
+            match crate::http_auth::static_headers(&spec) {
+                Ok(h) if !h.is_empty() => {
+                    for (k, v) in h {
+                        let v = match state.auth_type {
+                            HttpAuthType::InternalToken => m.sec(&v, "INTERNAL_TOKEN"),
+                            HttpAuthType::JwtBearer => m.credential_header(&v, "JWT"),
+                            _ => m.credential_header(&v, "ACCESS_TOKEN"),
+                        };
+                        headers.push((k, v));
+                    }
+                }
+                Ok(_) => {
+                    let prefix = match a.oauth2_prefix.trim() {
+                        "" => "Bearer".to_string(),
+                        p => p.to_string(),
+                    };
+                    let token_curl = token_curl(a, &mut m);
+                    if token_curl.is_none() {
+                        notes.push(
+                            "Get a token with Tabular (Auth > Get New Access Token) and export ACCESS_TOKEN."
+                                .into(),
+                        );
+                    }
+                    auth = AuthExport::TokenFromEnv { prefix, token_curl };
+                }
+                Err(e) => notes.push(format!("The JWT could not be signed: {e}")),
+            }
+        }
+        HttpAuthType::DigestAuth | HttpAuthType::NtlmAuth => {
+            let kind = if state.auth_type == HttpAuthType::DigestAuth {
+                HandshakeKind::Digest
+            } else {
+                HandshakeKind::Ntlm
+            };
+            let domain = a.ntlm_domain.trim();
+            let user = if kind == HandshakeKind::Ntlm
+                && !domain.is_empty()
+                && !state.basic_user.contains('\\')
+            {
+                format!("{domain}\\{}", state.basic_user)
+            } else {
+                state.basic_user.clone()
+            };
+            auth = AuthExport::Handshake {
+                kind,
+                user,
+                pass: m.sec(&state.basic_pass, "PASSWORD"),
+            };
+        }
+        HttpAuthType::BasicAuth => {
+            basic_auth = Some((
+                state.basic_user.clone(),
+                m.sec(&state.basic_pass, "PASSWORD"),
+            ));
+        }
+        HttpAuthType::ApiKey => {
+            if !state.api_key_name.is_empty() && state.api_key_in_header {
+                headers.push((
+                    state.api_key_name.clone(),
+                    m.sec(&state.api_key_value, "API_KEY"),
+                ));
+            }
+        }
+        HttpAuthType::OAuth1 => match reqwest::Url::parse(&url) {
+            Ok(parsed) => {
+                let form = match &body {
+                    BodyExport::Form(pairs) => pairs.clone(),
+                    _ => Vec::new(),
+                };
+                // PLAINTEXT: tanda tangannya adalah secret itu sendiri.
+                let mut signer = a.clone();
+                if a.oauth1_method == crate::http_auth::OAuth1Method::Plaintext {
+                    signer.oauth1_consumer_secret =
+                        m.sec(&a.oauth1_consumer_secret, "CONSUMER_SECRET");
+                    signer.oauth1_token_secret = m.sec(&a.oauth1_token_secret, "TOKEN_SECRET");
+                } else {
+                    m.used |= !a.oauth1_consumer_secret.is_empty();
+                }
+                let header = crate::http_auth::sign::oauth1_header(
+                    &signer,
+                    state.method.label(),
+                    &parsed,
+                    &form,
+                    &crate::http_auth::sign::OAuth1Nonce::fresh(),
+                );
+                headers.push(("Authorization".into(), header));
+                notes.push(signed_note("OAuth 1.0", "", now));
+            }
+            Err(e) => notes.push(format!("OAuth 1.0 needs a valid URL to sign: {e}")),
+        },
+        HttpAuthType::AwsSignature => {
+            let has_files = binary_file.is_some() || !files.is_empty();
+            let body_bytes = aws_body_bytes(&body, has_files);
+            let signed = reqwest::Url::parse(&url)
+                .map_err(|e| format!("AWS Signature needs a valid URL to sign: {e}"))
+                .and_then(|parsed| {
+                    crate::http_auth::sign::aws_sigv4(
+                        a,
+                        state.method.label(),
+                        &parsed,
+                        body_bytes.as_deref(),
+                        now,
+                    )
+                });
+            let signed_headers = match signed {
+                Ok(h) => h
+                    .into_iter()
+                    // Host diisi klien HTTP sendiri.
+                    .filter(|(k, _)| !k.eq_ignore_ascii_case("host"))
+                    .map(|(k, v)| {
+                        let v = if k.eq_ignore_ascii_case("x-amz-security-token") {
+                            m.sec(&v, "AWS_SESSION_TOKEN")
+                        } else {
+                            v
+                        };
+                        (k, v)
+                    })
+                    .collect(),
+                Err(e) => {
+                    notes.push(e);
+                    Vec::new()
+                }
+            };
+            let region = match a.aws_region.trim() {
+                "" => "us-east-1".to_string(),
+                r => r.to_string(),
+            };
+            auth = AuthExport::Aws {
+                region,
+                service: a.aws_service.trim().to_string(),
+                key: a.aws_access_key.trim().to_string(),
+                secret: m.sec(a.aws_secret_key.trim(), "AWS_SECRET_KEY"),
+                session: m.sec(a.aws_session_token.trim(), "AWS_SESSION_TOKEN"),
+                signed_headers,
+            };
+        }
+        HttpAuthType::InheritParent | HttpAuthType::NoAuth => {}
+    }
 
     ReqExport {
         method: state.method.label().to_string(),
@@ -196,26 +497,19 @@ fn build_export(state: &HttpClientState) -> ReqExport {
         headers,
         basic_auth,
         body,
-        unsupported_auth_note,
-        binary_file: (state.body_type == HttpBodyType::BinaryFile)
-            .then(|| state.body_file.as_ref().map(|p| p.display().to_string()))
-            .flatten(),
-        files: if state.body_type == HttpBodyType::MultiPart {
-            state
-                .form_files
-                .iter()
-                .filter(|(k, _, on)| *on && !k.trim().is_empty())
-                .map(|(k, p, _)| (k.clone(), p.display().to_string()))
-                .collect()
-        } else {
-            Vec::new()
-        },
+        auth,
+        binary_file,
+        files,
+        secrets,
+        had_secret: m.used,
+        notes,
     }
 }
 
 /// Custom headers plus the body's implied `Content-Type`, unless the user
-/// already set one explicitly.
-fn effective_headers(export: &ReqExport) -> Vec<(String, String)> {
+/// already set one explicitly. AWS: header yang ditandatangani saat ekspor
+/// (`with_signed`), kecuali cURL yang menandatangani sendiri.
+fn effective_headers(export: &ReqExport, with_signed: bool) -> Vec<(String, String)> {
     let mut headers = export.headers.clone();
     if let Some(ct) = export.body.content_type()
         && !headers
@@ -224,7 +518,48 @@ fn effective_headers(export: &ReqExport) -> Vec<(String, String)> {
     {
         headers.push(("Content-Type".to_string(), ct.to_string()));
     }
+    if with_signed && let AuthExport::Aws { signed_headers, .. } = &export.auth {
+        headers.extend(signed_headers.iter().cloned());
+    }
     headers
+}
+
+/// Catatan AWS untuk bahasa selain cURL (header ditandatangani saat ekspor).
+fn aws_signed_comment(export: &ReqExport, prefix: &str) -> String {
+    match &export.auth {
+        AuthExport::Aws { signed_headers, .. } if !signed_headers.is_empty() => format!(
+            "{prefix} AWS Signature v4: {}\n",
+            signed_note("headers", " (AWS: after 15 minutes)", chrono::Utc::now())
+        ),
+        _ => String::new(),
+    }
+}
+
+/// Komentar library untuk Digest/NTLM di bahasa tanpa dukungan bawaan.
+fn handshake_comment(kind: HandshakeKind, lang: &CodeLang, prefix: &str) -> String {
+    let (what, lib) = match (kind, lang) {
+        (HandshakeKind::Digest, CodeLang::JavaScript) => {
+            ("Digest", "a library such as digest-fetch (npm)")
+        }
+        (HandshakeKind::Digest, CodeLang::NodeJs) => {
+            ("Digest", "a library such as digest-fetch (npm)")
+        }
+        (HandshakeKind::Digest, CodeLang::Go) => ("Digest", "github.com/icholy/digest"),
+        (HandshakeKind::Digest, _) => ("Digest", "the diqwest crate"),
+        (HandshakeKind::Ntlm, CodeLang::JavaScript) => (
+            "NTLM",
+            "the browser itself (it negotiates NTLM when the server asks) or httpntlm in Node.js",
+        ),
+        (HandshakeKind::Ntlm, CodeLang::NodeJs) => ("NTLM", "the httpntlm package (npm)"),
+        (HandshakeKind::Ntlm, CodeLang::Go) => ("NTLM", "github.com/Azure/go-ntlmssp"),
+        (HandshakeKind::Ntlm, _) => (
+            "NTLM",
+            "curl --ntlm (there is no maintained NTLM crate for reqwest)",
+        ),
+    };
+    format!(
+        "{prefix} {what} authentication needs a handshake: use {lib}. The request below is sent without auth.\n"
+    )
 }
 
 fn header_entries(headers: &[(String, String)]) -> Vec<String> {
@@ -232,14 +567,6 @@ fn header_entries(headers: &[(String, String)]) -> Vec<String> {
         .iter()
         .map(|(k, v)| format!("{}: {},", quoted(k), quoted(v)))
         .collect()
-}
-
-fn auth_comment(export: &ReqExport, comment_prefix: &str) -> Option<String> {
-    export.unsupported_auth_note.map(|kind| {
-        format!(
-            "{comment_prefix} NOTE: {kind} authentication is not yet supported by this generator"
-        )
-    })
 }
 
 // ─── String-literal escaping helpers ─────────────────────────────────────────
@@ -286,10 +613,25 @@ fn rust_string_literal(s: &str) -> String {
 // ─── curl ─────────────────────────────────────────────────────────────────
 
 fn to_curl(export: &ReqExport) -> String {
-    let mut out = format!("curl -X {} {}", export.method, sh_quoted(&export.url));
-
-    for (k, v) in effective_headers(export) {
+    let mut out = String::new();
+    let mut env_header = None;
+    if let AuthExport::TokenFromEnv { prefix, token_curl } = &export.auth {
+        match token_curl {
+            Some(cmd) => out.push_str(&format!("ACCESS_TOKEN=$({cmd})\n\n")),
+            None => out.push_str("# export ACCESS_TOKEN=...\n\n"),
+        }
+        env_header = Some(format!("\"Authorization: {prefix} $ACCESS_TOKEN\""));
+    }
+    out.push_str(&format!(
+        "curl -X {} {}",
+        export.method,
+        sh_quoted(&export.url)
+    ));
+    for (k, v) in effective_headers(export, false) {
         out.push_str(&format!(" \\\n  -H {}", sh_quoted(&format!("{k}: {v}"))));
+    }
+    if let Some(h) = env_header {
+        out.push_str(&format!(" \\\n  -H {h}"));
     }
 
     if let Some((user, pass)) = &export.basic_auth {
@@ -297,6 +639,42 @@ fn to_curl(export: &ReqExport) -> String {
             " \\\n  -u {}",
             sh_quoted(&format!("{user}:{pass}"))
         ));
+    }
+    match &export.auth {
+        AuthExport::Handshake { kind, user, pass } => {
+            let flag = match kind {
+                HandshakeKind::Digest => "--digest",
+                HandshakeKind::Ntlm => "--ntlm",
+            };
+            out.push_str(&format!(
+                " \\\n  {flag} -u {}",
+                sh_quoted(&format!("{user}:{pass}"))
+            ));
+        }
+        AuthExport::Aws {
+            region,
+            service,
+            key,
+            secret,
+            session,
+            ..
+        } => {
+            out.push_str(&format!(
+                " \\\n  --aws-sigv4 {}",
+                sh_quoted(&format!("aws:amz:{region}:{service}"))
+            ));
+            out.push_str(&format!(
+                " \\\n  --user {}",
+                sh_quoted(&format!("{key}:{secret}"))
+            ));
+            if !session.is_empty() {
+                out.push_str(&format!(
+                    " \\\n  -H {}",
+                    sh_quoted(&format!("x-amz-security-token: {session}"))
+                ));
+            }
+        }
+        _ => {}
     }
 
     match &export.body {
@@ -330,10 +708,6 @@ fn to_curl(export: &ReqExport) -> String {
         ));
     }
 
-    if let Some(note) = auth_comment(export, "\n#") {
-        out.push_str(&note);
-    }
-
     out.push('\n');
     out
 }
@@ -341,21 +715,65 @@ fn to_curl(export: &ReqExport) -> String {
 // ─── Python (requests) ───────────────────────────────────────────────────
 
 fn to_python(export: &ReqExport) -> String {
-    let mut out = String::from("import requests\n\n");
-    out.push_str(&format!("url = {}\n\n", quoted(&export.url)));
+    let mut imports = vec!["import requests".to_string()];
+    let mut pre = String::new();
+    let mut kwargs = vec!["headers=headers".to_string()];
 
-    let headers = effective_headers(export);
-    if headers.is_empty() {
+    let mut headers_src: Vec<String> = effective_headers(export, true)
+        .iter()
+        .map(|(k, v)| format!("    {}: {},", quoted(k), quoted(v)))
+        .collect();
+    match &export.auth {
+        AuthExport::TokenFromEnv { prefix, token_curl } => {
+            imports.push("import os".into());
+            if let Some(cmd) = token_curl {
+                pre.push_str(&format!(
+                    "# Get a token first: export ACCESS_TOKEN=$({cmd})\n"
+                ));
+            }
+            headers_src.push(format!(
+                "    \"Authorization\": {} + os.environ[\"ACCESS_TOKEN\"],",
+                quoted(&format!("{prefix} "))
+            ));
+        }
+        AuthExport::Handshake { kind, user, pass } => match kind {
+            HandshakeKind::Digest => {
+                imports.push("from requests.auth import HTTPDigestAuth".into());
+                kwargs.push(format!(
+                    "auth=HTTPDigestAuth({}, {})",
+                    quoted(user),
+                    quoted(pass)
+                ));
+            }
+            HandshakeKind::Ntlm => {
+                imports.push(
+                    "from requests_ntlm import HttpNtlmAuth  # pip install requests_ntlm".into(),
+                );
+                kwargs.push(format!(
+                    "auth=HttpNtlmAuth({}, {})",
+                    quoted(user),
+                    quoted(pass)
+                ));
+            }
+        },
+        _ => {}
+    }
+
+    let mut out = imports.join("\n");
+    out.push_str("\n\n");
+    out.push_str(&aws_signed_comment(export, "#"));
+    out.push_str(&pre);
+    out.push_str(&format!("url = {}\n\n", quoted(&export.url)));
+    if headers_src.is_empty() {
         out.push_str("headers = {}\n\n");
     } else {
         out.push_str("headers = {\n");
-        for (k, v) in &headers {
-            out.push_str(&format!("    {}: {},\n", quoted(k), quoted(v)));
+        for l in &headers_src {
+            out.push_str(l);
+            out.push('\n');
         }
         out.push_str("}\n\n");
     }
-
-    let mut kwargs = vec!["headers=headers".to_string()];
 
     match &export.body {
         BodyExport::None => {}
@@ -379,18 +797,24 @@ fn to_python(export: &ReqExport) -> String {
             for (k, v) in pairs {
                 out.push_str(&format!("    {}: (None, {}),\n", quoted(k), quoted(v)));
             }
+            for (k, path) in &export.files {
+                out.push_str(&format!(
+                    "    {}: open({}, \"rb\"),\n",
+                    quoted(k),
+                    quoted(path)
+                ));
+            }
             out.push_str("}\n\n");
             kwargs.push("files=files".to_string());
         }
     }
+    if let Some(path) = &export.binary_file {
+        out.push_str(&format!("payload = open({}, \"rb\")\n\n", quoted(path)));
+        kwargs.push("data=payload".to_string());
+    }
 
     if let Some((user, pass)) = &export.basic_auth {
         kwargs.push(format!("auth=({}, {})", quoted(user), quoted(pass)));
-    }
-
-    if let Some(note) = auth_comment(export, "#") {
-        out.push_str(&note);
-        out.push_str("\n\n");
     }
 
     out.push_str(&format!(
@@ -405,9 +829,9 @@ fn to_python(export: &ReqExport) -> String {
 // ─── JavaScript (browser fetch) ──────────────────────────────────────────
 
 fn to_javascript(export: &ReqExport) -> String {
-    let mut header_lines = header_entries(&effective_headers(export));
+    let mut header_lines = header_entries(&effective_headers(export, true));
 
-    let mut leading_comment = String::new();
+    let mut leading_comment = aws_signed_comment(export, "//");
     if let Some((user, pass)) = &export.basic_auth {
         leading_comment.push_str(
             "// btoa() is a browser global; in Node.js use Buffer.from(...).toString(\"base64\")\n",
@@ -416,6 +840,24 @@ fn to_javascript(export: &ReqExport) -> String {
             "Authorization: \"Basic \" + btoa({}),",
             quoted(&format!("{user}:{pass}"))
         ));
+    }
+    match &export.auth {
+        AuthExport::TokenFromEnv { prefix, token_curl } => {
+            if let Some(cmd) = token_curl {
+                leading_comment.push_str(&format!("// Get a token: {cmd}\n"));
+            }
+            leading_comment.push_str(
+                "// Browsers have no environment variables: paste the access token here.\nconst ACCESS_TOKEN = \"YOUR_ACCESS_TOKEN\";\n\n",
+            );
+            header_lines.push(format!(
+                "Authorization: {} + ACCESS_TOKEN,",
+                quoted(&format!("{prefix} "))
+            ));
+        }
+        AuthExport::Handshake { kind, .. } => {
+            leading_comment.push_str(&handshake_comment(*kind, &CodeLang::JavaScript, "//"));
+        }
+        _ => {}
     }
 
     let mut preamble = String::new();
@@ -439,9 +881,21 @@ fn to_javascript(export: &ReqExport) -> String {
             for (k, v) in pairs {
                 preamble.push_str(&format!("formData.append({}, {});\n", quoted(k), quoted(v)));
             }
+            for (k, path) in &export.files {
+                preamble.push_str(&format!(
+                    "// {}: pick the file with <input type=file>; browsers cannot read local paths ({path})\n// formData.append({}, fileInput.files[0]);\n",
+                    k,
+                    quoted(k)
+                ));
+            }
             preamble.push('\n');
             body_line = Some("  body: formData,".to_string());
         }
+    }
+    if let Some(path) = &export.binary_file {
+        preamble.push_str(&format!(
+            "// Pick the file with <input type=file>; browsers cannot read local paths ({path})\n// then send it with body: fileInput.files[0]\n\n"
+        ));
     }
 
     let mut out = leading_comment;
@@ -461,21 +915,37 @@ fn to_javascript(export: &ReqExport) -> String {
     out.push_str(
         "})\n  .then((res) => res.text())\n  .then(console.log)\n  .catch(console.error);\n",
     );
-
-    if let Some(note) = auth_comment(export, "//") {
-        out.push_str(&note);
-        out.push('\n');
-    }
-
     out
 }
 
 // ─── Node.js (axios) ──────────────────────────────────────────────────────
 
 fn to_nodejs(export: &ReqExport) -> String {
-    let mut header_lines = header_entries(&effective_headers(export));
+    let mut header_lines = header_entries(&effective_headers(export, true));
+    let mut requires = vec!["const axios = require(\"axios\");".to_string()];
+    let needs_fs = export.binary_file.is_some() || !export.files.is_empty();
+    if needs_fs {
+        requires.push("const fs = require(\"fs\");".into());
+    }
 
-    let mut preamble = String::new();
+    let mut preamble = aws_signed_comment(export, "//");
+    match &export.auth {
+        AuthExport::TokenFromEnv { prefix, token_curl } => {
+            if let Some(cmd) = token_curl {
+                preamble.push_str(&format!(
+                    "// Get a token first: export ACCESS_TOKEN=$({cmd})\n"
+                ));
+            }
+            header_lines.push(format!(
+                "Authorization: {} + process.env.ACCESS_TOKEN,",
+                quoted(&format!("{prefix} "))
+            ));
+        }
+        AuthExport::Handshake { kind, .. } => {
+            preamble.push_str(&handshake_comment(*kind, &CodeLang::NodeJs, "//"));
+        }
+        _ => {}
+    }
     let mut data_line: Option<String> = None;
     match &export.body {
         BodyExport::None => {}
@@ -495,19 +965,30 @@ fn to_nodejs(export: &ReqExport) -> String {
             data_line = Some("  data: payload,".to_string());
         }
         BodyExport::Multipart(pairs) => {
-            preamble.push_str(
-                "// npm install form-data\nconst FormData = require(\"form-data\");\nconst form = new FormData();\n",
-            );
+            requires
+                .push("// npm install form-data\nconst FormData = require(\"form-data\");".into());
+            preamble.push_str("const form = new FormData();\n");
             for (k, v) in pairs {
                 preamble.push_str(&format!("form.append({}, {});\n", quoted(k), quoted(v)));
+            }
+            for (k, path) in &export.files {
+                preamble.push_str(&format!(
+                    "form.append({}, fs.createReadStream({}));\n",
+                    quoted(k),
+                    quoted(path)
+                ));
             }
             preamble.push('\n');
             data_line = Some("  data: form,".to_string());
             header_lines.push("...form.getHeaders(),".to_string());
         }
     }
+    if let Some(path) = &export.binary_file {
+        data_line = Some(format!("  data: fs.readFileSync({}),", quoted(path)));
+    }
 
-    let mut out = String::from("const axios = require(\"axios\");\n\n");
+    let mut out = requires.join("\n");
+    out.push_str("\n\n");
     out.push_str(&preamble);
     out.push_str("axios({\n");
     out.push_str(&format!(
@@ -533,12 +1014,6 @@ fn to_nodejs(export: &ReqExport) -> String {
         ));
     }
     out.push_str("})\n  .then((res) => console.log(res.data))\n  .catch(console.error);\n");
-
-    if let Some(note) = auth_comment(export, "//") {
-        out.push_str(&note);
-        out.push('\n');
-    }
-
     out
 }
 
@@ -549,7 +1024,7 @@ fn to_go(export: &ReqExport) -> String {
     let mut preamble = String::new();
     let is_multipart = matches!(export.body, BodyExport::Multipart(_));
 
-    let body_expr = match &export.body {
+    let mut body_expr = match &export.body {
         BodyExport::None => "nil".to_string(),
         BodyExport::Unsupported(msg) => {
             preamble.push_str(&format!("\t// NOTE: {msg}\n"));
@@ -588,10 +1063,39 @@ fn to_go(export: &ReqExport) -> String {
                     go_string_literal(v)
                 ));
             }
+            for (i, (k, path)) in export.files.iter().enumerate() {
+                imports.push("\"os\"");
+                imports.push("\"path/filepath\"");
+                preamble.push_str(&format!(
+                    "\tf{i}, err := os.Open({p})\n\tif err != nil {{\n\t\tpanic(err)\n\t}}\n\tdefer f{i}.Close()\n\tpart{i}, err := writer.CreateFormFile({k}, filepath.Base({p}))\n\tif err != nil {{\n\t\tpanic(err)\n\t}}\n\tio.Copy(part{i}, f{i})\n",
+                    p = go_string_literal(path),
+                    k = go_string_literal(k),
+                ));
+            }
             preamble.push_str("\twriter.Close()\n\tpayload := &buf\n");
             "payload".to_string()
         }
     };
+    if let Some(path) = &export.binary_file {
+        imports.push("\"os\"");
+        preamble.push_str(&format!(
+            "\tfile, err := os.Open({})\n\tif err != nil {{\n\t\tpanic(err)\n\t}}\n\tdefer file.Close()\n",
+            go_string_literal(path)
+        ));
+        body_expr = "file".to_string();
+    }
+    let mut auth_comment = aws_signed_comment(export, "\t//");
+    if let AuthExport::Handshake { kind, .. } = &export.auth {
+        auth_comment.push_str(&handshake_comment(*kind, &CodeLang::Go, "\t//"));
+    }
+    if let AuthExport::TokenFromEnv { token_curl, .. } = &export.auth {
+        imports.push("\"os\"");
+        if let Some(cmd) = token_curl {
+            auth_comment.push_str(&format!(
+                "\t// Get a token first: export ACCESS_TOKEN=$({cmd})\n"
+            ));
+        }
+    }
 
     imports.sort();
     imports.dedup();
@@ -601,6 +1105,7 @@ fn to_go(export: &ReqExport) -> String {
         out.push_str(&format!("\t{imp}\n"));
     }
     out.push_str(")\n\nfunc main() {\n");
+    out.push_str(&auth_comment);
     out.push_str(&format!("\turl := {}\n", go_string_literal(&export.url)));
     out.push_str(&preamble);
     out.push('\n');
@@ -610,7 +1115,7 @@ fn to_go(export: &ReqExport) -> String {
         body_expr
     ));
 
-    let headers = effective_headers(export);
+    let headers = effective_headers(export, true);
     let mut wrote_header_setup = false;
     if is_multipart {
         out.push_str("\treq.Header.Set(\"Content-Type\", writer.FormDataContentType())\n");
@@ -621,6 +1126,13 @@ fn to_go(export: &ReqExport) -> String {
             "\treq.Header.Add({}, {})\n",
             go_string_literal(k),
             go_string_literal(v)
+        ));
+        wrote_header_setup = true;
+    }
+    if let AuthExport::TokenFromEnv { prefix, .. } = &export.auth {
+        out.push_str(&format!(
+            "\treq.Header.Add(\"Authorization\", {}+os.Getenv(\"ACCESS_TOKEN\"))\n",
+            go_string_literal(&format!("{prefix} "))
         ));
         wrote_header_setup = true;
     }
@@ -639,19 +1151,24 @@ fn to_go(export: &ReqExport) -> String {
     out.push_str(
         "\tclient := &http.Client{}\n\tresp, err := client.Do(req)\n\tif err != nil {\n\t\tpanic(err)\n\t}\n\tdefer resp.Body.Close()\n\n\tbody, _ := io.ReadAll(resp.Body)\n\tfmt.Println(resp.StatusCode)\n\tfmt.Println(string(body))\n}\n",
     );
-
-    if let Some(note) = auth_comment(export, "\t//") {
-        out.push_str(&note);
-        out.push('\n');
-    }
-
     out
 }
 
 // ─── PHP (cURL) ───────────────────────────────────────────────────────────
 
 fn to_php(export: &ReqExport) -> String {
-    let mut out = String::from("<?php\n\n$curl = curl_init();\n\ncurl_setopt_array($curl, [\n");
+    let mut out = String::from("<?php\n\n");
+    out.push_str(&aws_signed_comment(export, "//"));
+    if let AuthExport::TokenFromEnv {
+        token_curl: Some(cmd),
+        ..
+    } = &export.auth
+    {
+        out.push_str(&format!(
+            "// Get a token first: export ACCESS_TOKEN=$({cmd})\n"
+        ));
+    }
+    out.push_str("$curl = curl_init();\n\ncurl_setopt_array($curl, [\n");
     out.push_str(&format!(
         "    CURLOPT_URL => {},\n",
         php_quoted(&export.url)
@@ -693,8 +1210,21 @@ fn to_php(export: &ReqExport) -> String {
                     php_quoted(v)
                 ));
             }
+            for (k, path) in &export.files {
+                out.push_str(&format!(
+                    "        {} => new CURLFile({}),\n",
+                    php_quoted(k),
+                    php_quoted(path)
+                ));
+            }
             out.push_str("    ],\n");
         }
+    }
+    if let Some(path) = &export.binary_file {
+        out.push_str(&format!(
+            "    CURLOPT_POSTFIELDS => file_get_contents({}),\n",
+            php_quoted(path)
+        ));
     }
 
     if let Some((user, pass)) = &export.basic_auth {
@@ -703,12 +1233,33 @@ fn to_php(export: &ReqExport) -> String {
             php_quoted(&format!("{user}:{pass}"))
         ));
     }
+    if let AuthExport::Handshake { kind, user, pass } = &export.auth {
+        let flag = match kind {
+            HandshakeKind::Digest => "CURLAUTH_DIGEST",
+            HandshakeKind::Ntlm => "CURLAUTH_NTLM",
+        };
+        out.push_str(&format!("    CURLOPT_HTTPAUTH => {flag},\n"));
+        out.push_str(&format!(
+            "    CURLOPT_USERPWD => {},\n",
+            php_quoted(&format!("{user}:{pass}"))
+        ));
+    }
 
-    let headers = effective_headers(export);
-    if !headers.is_empty() {
+    let headers = effective_headers(export, true);
+    let env_header = match &export.auth {
+        AuthExport::TokenFromEnv { prefix, .. } => Some(format!(
+            "{} . getenv('ACCESS_TOKEN')",
+            php_quoted(&format!("Authorization: {prefix} "))
+        )),
+        _ => None,
+    };
+    if !headers.is_empty() || env_header.is_some() {
         out.push_str("    CURLOPT_HTTPHEADER => [\n");
         for (k, v) in &headers {
             out.push_str(&format!("        {},\n", php_quoted(&format!("{k}: {v}"))));
+        }
+        if let Some(h) = env_header {
+            out.push_str(&format!("        {h},\n"));
         }
         out.push_str("    ],\n");
     }
@@ -716,12 +1267,6 @@ fn to_php(export: &ReqExport) -> String {
     out.push_str(
         "]);\n\n$response = curl_exec($curl);\n$err = curl_error($curl);\ncurl_close($curl);\n\nif ($err) {\n    echo \"cURL Error: \" . $err;\n} else {\n    echo $response;\n}\n",
     );
-
-    if let Some(note) = auth_comment(export, "//") {
-        out.push_str(&note);
-        out.push('\n');
-    }
-
     out
 }
 
@@ -745,29 +1290,59 @@ fn to_rust(export: &ReqExport) -> String {
     };
 
     let mut out = String::from(
-        "use reqwest::blocking::Client;\n\nfn main() -> Result<(), Box<dyn std::error::Error>> {\n    let client = Client::new();\n\n",
+        "use reqwest::blocking::Client;\n\nfn main() -> Result<(), Box<dyn std::error::Error>> {\n",
     );
+    out.push_str(&aws_signed_comment(export, "    //"));
+    match &export.auth {
+        AuthExport::Handshake { kind, .. } => {
+            out.push_str(&handshake_comment(*kind, &CodeLang::Rust, "    //"));
+        }
+        AuthExport::TokenFromEnv { token_curl, .. } => {
+            if let Some(cmd) = token_curl {
+                out.push_str(&format!(
+                    "    // Get a token first: export ACCESS_TOKEN=$({cmd})\n"
+                ));
+            }
+            out.push_str("    let access_token = std::env::var(\"ACCESS_TOKEN\")?;\n");
+        }
+        _ => {}
+    }
+    out.push_str("    let client = Client::new();\n\n");
 
     if let BodyExport::Unsupported(msg) = &export.body {
         out.push_str(&format!("    // NOTE: {msg}\n"));
     }
-    if matches!(export.body, BodyExport::Multipart(_)) {
+    if let BodyExport::Multipart(pairs) = &export.body {
         out.push_str("    let form = reqwest::blocking::multipart::Form::new()\n");
-        if let BodyExport::Multipart(pairs) = &export.body {
-            for (k, v) in pairs {
-                out.push_str(&format!("        .text({}, {})\n", quoted(k), quoted(v)));
-            }
+        for (k, v) in pairs {
+            out.push_str(&format!("        .text({}, {})\n", quoted(k), quoted(v)));
+        }
+        for (k, path) in &export.files {
+            out.push_str(&format!(
+                "        .file({}, {})?\n",
+                quoted(k),
+                quoted(path)
+            ));
         }
         out.push_str("        ;\n\n");
     }
 
     out.push_str(&format!("    let response = {method_call}\n"));
 
-    for (k, v) in effective_headers(export) {
+    for (k, v) in effective_headers(export, true) {
         out.push_str(&format!(
             "        .header({}, {})\n",
             quoted(&k),
             quoted(&v)
+        ));
+    }
+    if let AuthExport::TokenFromEnv { prefix, .. } = &export.auth {
+        out.push_str(&format!(
+            "        .header(\"Authorization\", format!(\"{} {{access_token}}\"))\n",
+            prefix
+                .replace('"', "\\\"")
+                .replace('{', "{{")
+                .replace('}', "}}")
         ));
     }
     if let Some((user, pass)) = &export.basic_auth {
@@ -795,15 +1370,15 @@ fn to_rust(export: &ReqExport) -> String {
             out.push_str("        .multipart(form)\n");
         }
     }
+    if let Some(path) = &export.binary_file {
+        out.push_str(&format!(
+            "        .body(std::fs::read({})?)\n",
+            quoted(path)
+        ));
+    }
 
     out.push_str("        .send()?;\n\n");
     out.push_str("    println!(\"{}\", response.status());\n    println!(\"{}\", response.text()?);\n\n    Ok(())\n}\n");
-
-    if let Some(note) = auth_comment(export, "    //") {
-        out.push_str(&note);
-        out.push('\n');
-    }
-
     out
 }
 
@@ -811,6 +1386,11 @@ fn to_rust(export: &ReqExport) -> String {
 mod tests {
     use super::*;
     use crate::models::structs::HttpMethod;
+
+    /// Ekspor dengan rahasia ditulis apa adanya (perilaku tes lama).
+    fn code_for(lang: &CodeLang, s: &HttpClientState) -> String {
+        generate(lang, s, SecretMode::Inline)
+    }
 
     fn fresh() -> HttpClientState {
         let mut s = HttpClientState::default();
@@ -827,7 +1407,7 @@ mod tests {
         let mut s = fresh();
         s.url = "https://api.example.com/users".to_string();
         s.method = HttpMethod::GET;
-        let code = generate(&CodeLang::Curl, &s);
+        let code = code_for(&CodeLang::Curl, &s);
         assert!(code.contains("curl -X GET 'https://api.example.com/users'"));
     }
 
@@ -840,7 +1420,7 @@ mod tests {
         s.body_text = r#"{"name":"Jayuda"}"#.to_string();
         s.headers
             .push(("X-Trace".to_string(), "abc".to_string(), true));
-        let code = generate(&CodeLang::Curl, &s);
+        let code = code_for(&CodeLang::Curl, &s);
         assert!(code.contains("-X POST"));
         assert!(code.contains("Content-Type: application/json"));
         assert!(code.contains(r#"{"name":"Jayuda"}"#));
@@ -854,7 +1434,7 @@ mod tests {
         s.method = HttpMethod::GET;
         s.auth_type = HttpAuthType::BearerToken;
         s.bearer_token = "abc123".to_string();
-        let code = generate(&CodeLang::Python, &s);
+        let code = code_for(&CodeLang::Python, &s);
         assert!(code.contains("import requests"));
         assert!(code.contains("\"Authorization\": \"Bearer abc123\""));
         assert!(code.contains("requests.get(url, headers=headers)"));
@@ -868,7 +1448,7 @@ mod tests {
         s.body_type = HttpBodyType::UrlEncoded;
         s.form_data.push(("a".to_string(), "1".to_string(), true));
         s.form_data.push(("b".to_string(), "2".to_string(), true));
-        let code = generate(&CodeLang::Python, &s);
+        let code = code_for(&CodeLang::Python, &s);
         assert!(code.contains("\"a\": \"1\""));
         assert!(code.contains("\"b\": \"2\""));
         assert!(code.contains("data=payload"));
@@ -879,7 +1459,7 @@ mod tests {
         let mut s = fresh();
         s.url = "https://api.example.com/x".to_string();
         s.method = HttpMethod::GET;
-        let code = generate(&CodeLang::JavaScript, &s);
+        let code = code_for(&CodeLang::JavaScript, &s);
         assert!(code.contains(r#"fetch("https://api.example.com/x""#));
         assert!(code.contains(r#"method: "GET""#));
     }
@@ -892,37 +1472,59 @@ mod tests {
         s.auth_type = HttpAuthType::BasicAuth;
         s.basic_user = "alice".to_string();
         s.basic_pass = "secret".to_string();
-        let code = generate(&CodeLang::NodeJs, &s);
+        let code = code_for(&CodeLang::NodeJs, &s);
         assert!(code.contains("require(\"axios\")"));
         assert!(code.contains("auth: { username: \"alice\", password: \"secret\" }"));
     }
 
     #[test]
-    fn file_uploads_export_to_curl_and_note_elsewhere() {
+    fn file_bodies_export_everywhere_but_browser_js() {
         let mut s = fresh();
         s.url = "https://api.example.com/up".to_string();
         s.method = HttpMethod::POST;
         s.body_type = HttpBodyType::BinaryFile;
         s.body_file = Some("/tmp/a b.bin".into());
-        let curl = generate(&CodeLang::Curl, &s);
+        let curl = code_for(&CodeLang::Curl, &s);
         assert!(curl.contains("--data-binary '@/tmp/a b.bin'"), "{curl}");
-        let py = generate(&CodeLang::Python, &s);
-        assert!(
-            py.contains("file uploads are exported for cURL only"),
-            "{py}"
-        );
+        let expect_binary = [
+            (CodeLang::Python, "open(\"/tmp/a b.bin\", \"rb\")"),
+            (CodeLang::NodeJs, "fs.readFileSync(\"/tmp/a b.bin\")"),
+            (CodeLang::Go, "os.Open(`/tmp/a b.bin`)"),
+            (CodeLang::Php, "file_get_contents('/tmp/a b.bin')"),
+            (CodeLang::Rust, "std::fs::read(\"/tmp/a b.bin\")?"),
+        ];
+        for (lang, needle) in &expect_binary {
+            let code = code_for(lang, &s);
+            assert!(code.contains(needle), "{lang:?}: {code}");
+            assert!(!code.contains("exported for cURL only"), "{lang:?}: {code}");
+        }
+        let js = code_for(&CodeLang::JavaScript, &s);
+        assert!(js.contains("browsers cannot read local paths"), "{js}");
 
         s.body_type = HttpBodyType::MultiPart;
         s.form_data = vec![("name".into(), "a".into(), true)];
         s.form_files = vec![("doc".into(), "/tmp/b.txt".into(), true)];
-        let curl = generate(&CodeLang::Curl, &s);
+        let curl = code_for(&CodeLang::Curl, &s);
         assert!(curl.contains("-F 'name=a'"), "{curl}");
         assert!(curl.contains("-F 'doc=@/tmp/b.txt'"), "{curl}");
-        let go = generate(&CodeLang::Go, &s);
-        assert!(
-            go.contains("file uploads are exported for cURL only"),
-            "{go}"
-        );
+        let expect_parts = [
+            (CodeLang::Python, "\"doc\": open(\"/tmp/b.txt\", \"rb\")"),
+            (
+                CodeLang::NodeJs,
+                "form.append(\"doc\", fs.createReadStream(\"/tmp/b.txt\"))",
+            ),
+            (CodeLang::Go, "writer.CreateFormFile(`doc`"),
+            (CodeLang::Php, "'doc' => new CURLFile('/tmp/b.txt')"),
+            (CodeLang::Rust, ".file(\"doc\", \"/tmp/b.txt\")?"),
+        ];
+        for (lang, needle) in &expect_parts {
+            let code = code_for(lang, &s);
+            assert!(code.contains(needle), "{lang:?}: {code}");
+            assert!(code.contains("name"), "{lang:?}: {code}");
+        }
+        let js = code_for(&CodeLang::JavaScript, &s);
+        assert!(js.contains("browsers cannot read local paths"), "{js}");
+        assert!(js.contains("formData.append(\"name\", \"a\")"), "{js}");
     }
 
     #[test]
@@ -940,7 +1542,7 @@ mod tests {
             }),
             ..Default::default()
         }];
-        let code = generate(&CodeLang::Curl, &s);
+        let code = code_for(&CodeLang::Curl, &s);
         assert!(code.contains("Authorization: Bearer T"), "{code}");
     }
 
@@ -950,7 +1552,7 @@ mod tests {
         s.url = "https://api.example.com/search".to_string();
         s.method = HttpMethod::GET;
         s.params.push(("q".to_string(), "rust".to_string(), true));
-        let code = generate(&CodeLang::Go, &s);
+        let code = code_for(&CodeLang::Go, &s);
         assert!(code.contains("package main"));
         assert!(code.contains("net/http"));
         assert!(code.contains("api.example.com/search?q=rust"));
@@ -963,7 +1565,7 @@ mod tests {
         s.method = HttpMethod::GET;
         s.headers
             .push(("Accept".to_string(), "application/json".to_string(), true));
-        let code = generate(&CodeLang::Php, &s);
+        let code = code_for(&CodeLang::Php, &s);
         assert!(code.contains("curl_init()"));
         assert!(code.contains("'Accept: application/json'"));
     }
@@ -975,7 +1577,7 @@ mod tests {
         s.method = HttpMethod::POST;
         s.body_type = HttpBodyType::Json;
         s.body_text = r#"{"name":"Jayuda"}"#.to_string();
-        let code = generate(&CodeLang::Rust, &s);
+        let code = code_for(&CodeLang::Rust, &s);
         assert!(code.contains("use reqwest::blocking::Client"));
         assert!(code.contains("client.post(\"https://api.example.com/users\")"));
         assert!(code.contains(".header(\"Content-Type\", \"application/json\")"));
@@ -989,7 +1591,7 @@ mod tests {
         s.auth_type = HttpAuthType::BasicAuth;
         s.basic_user = "alice".to_string();
         s.basic_pass = "secret".to_string();
-        let code = generate(&CodeLang::Rust, &s);
+        let code = code_for(&CodeLang::Rust, &s);
         assert!(code.contains(".basic_auth(\"alice\", Some(\"secret\"))"));
     }
 
@@ -1002,7 +1604,7 @@ mod tests {
         s.params
             .push(("off".to_string(), "nope".to_string(), false));
         for lang in CodeLang::all() {
-            let code = generate(&lang, &s);
+            let code = code_for(&lang, &s);
             assert!(!code.contains("X-Off"), "{lang:?} leaked a disabled header");
             assert!(
                 !code.contains("nope"),
@@ -1018,7 +1620,7 @@ mod tests {
         s.method = HttpMethod::POST;
         s.body_type = HttpBodyType::BinaryFile;
         for lang in CodeLang::all() {
-            let code = generate(&lang, &s);
+            let code = code_for(&lang, &s);
             assert!(
                 code.contains("no file chosen"),
                 "{lang:?} missing no-file note"
@@ -1033,23 +1635,214 @@ mod tests {
         s.auth_type = HttpAuthType::InternalToken;
         s.auth.internal_token = "svc-123".to_string();
         for lang in CodeLang::all() {
-            let code = generate(&lang, &s);
+            let code = code_for(&lang, &s);
             assert!(code.contains("X-Internal-Token"), "{lang:?}: {code}");
             assert!(code.contains("svc-123"), "{lang:?}: {code}");
         }
     }
 
-    #[test]
-    fn unsupported_auth_kind_emits_note_across_all_langs() {
+    const AUTH_KINDS: [HttpAuthType; 10] = [
+        HttpAuthType::BearerToken,
+        HttpAuthType::BasicAuth,
+        HttpAuthType::ApiKey,
+        HttpAuthType::DigestAuth,
+        HttpAuthType::JwtBearer,
+        HttpAuthType::InternalToken,
+        HttpAuthType::OAuth1,
+        HttpAuthType::OAuth2,
+        HttpAuthType::AwsSignature,
+        HttpAuthType::NtlmAuth,
+    ];
+
+    /// Request dengan isian auth lengkap untuk semua jenis.
+    fn with_auth(kind: HttpAuthType) -> HttpClientState {
         let mut s = fresh();
         s.url = "https://api.example.com/x".to_string();
-        s.auth_type = HttpAuthType::OAuth2;
-        for lang in CodeLang::all() {
-            let code = generate(&lang, &s);
-            assert!(
-                code.contains("OAuth 2.0 authentication is not yet supported"),
-                "{lang:?} missing unsupported-auth note"
-            );
+        s.auth_type = kind;
+        s.bearer_token = "BEARER-SECRET".into();
+        s.basic_user = "alice".into();
+        s.basic_pass = "PASS-SECRET".into();
+        s.api_key_name = "X-Key".into();
+        s.api_key_value = "KEY-SECRET".into();
+        s.api_key_in_header = true;
+        let a = &mut s.auth;
+        a.internal_token = "INTERNAL-SECRET".into();
+        a.oauth2_access_token = "ACCESS-SECRET".into();
+        a.jwt_secret = "JWT-SECRET".into();
+        a.oauth1_consumer_key = "ck".into();
+        a.oauth1_consumer_secret = "CS-SECRET".into();
+        a.aws_access_key = "AKID".into();
+        a.aws_secret_key = "AWS-SECRET".into();
+        a.aws_region = "ap-southeast-1".into();
+        a.aws_service = "execute-api".into();
+        a.ntlm_domain = "CORP".into();
+        s
+    }
+
+    #[test]
+    fn every_auth_type_exports_in_every_language() {
+        for kind in AUTH_KINDS {
+            for lang in CodeLang::all() {
+                for mode in [SecretMode::Placeholders, SecretMode::Inline] {
+                    let code = generate(&lang, &with_auth(kind.clone()), mode);
+                    assert!(!code.trim().is_empty(), "{kind:?} {lang:?}");
+                    assert!(
+                        !code.contains("not yet supported"),
+                        "{kind:?} {lang:?}: {code}"
+                    );
+                }
+            }
         }
+    }
+
+    #[test]
+    fn placeholders_never_inline_secrets() {
+        for kind in AUTH_KINDS {
+            for lang in CodeLang::all() {
+                let code = generate(&lang, &with_auth(kind.clone()), SecretMode::Placeholders);
+                for secret in [
+                    "BEARER-SECRET",
+                    "PASS-SECRET",
+                    "KEY-SECRET",
+                    "INTERNAL-SECRET",
+                    "JWT-SECRET",
+                    "CS-SECRET",
+                    "AWS-SECRET",
+                    "ACCESS-SECRET",
+                ] {
+                    assert!(!code.contains(secret), "{kind:?} {lang:?}: {code}");
+                }
+                if kind == HttpAuthType::BearerToken {
+                    assert!(code.contains("YOUR_BEARER_TOKEN"), "{lang:?}: {code}");
+                }
+                assert!(
+                    code.contains("Include secrets"),
+                    "{kind:?} {lang:?}: {code}"
+                );
+            }
+        }
+        let code = generate(
+            &CodeLang::Curl,
+            &with_auth(HttpAuthType::BearerToken),
+            SecretMode::Inline,
+        );
+        assert!(code.contains("BEARER-SECRET"), "{code}");
+        assert!(code.contains("secrets in plain text"), "{code}");
+        // Tanpa rahasia, tanpa catatan.
+        let mut plain = fresh();
+        plain.url = "https://api.example.com/x".into();
+        let code = generate(&CodeLang::Curl, &plain, SecretMode::Placeholders);
+        assert!(!code.contains("Include secrets"), "{code}");
+    }
+
+    #[test]
+    fn curl_digest_and_ntlm_flags() {
+        let code = code_for(&CodeLang::Curl, &with_auth(HttpAuthType::DigestAuth));
+        assert!(code.contains("--digest -u 'alice:PASS-SECRET'"), "{code}");
+        let code = code_for(&CodeLang::Curl, &with_auth(HttpAuthType::NtlmAuth));
+        assert!(
+            code.contains("--ntlm -u 'CORP\\alice:PASS-SECRET'"),
+            "{code}"
+        );
+    }
+
+    #[test]
+    fn python_digest_uses_requests_auth() {
+        let code = code_for(&CodeLang::Python, &with_auth(HttpAuthType::DigestAuth));
+        assert!(
+            code.contains("from requests.auth import HTTPDigestAuth"),
+            "{code}"
+        );
+        assert!(
+            code.contains("auth=HTTPDigestAuth(\"alice\", \"PASS-SECRET\")"),
+            "{code}"
+        );
+        let code = code_for(&CodeLang::Python, &with_auth(HttpAuthType::NtlmAuth));
+        assert!(code.contains("HttpNtlmAuth(\"CORP\\\\alice\""), "{code}");
+        for lang in [
+            CodeLang::JavaScript,
+            CodeLang::NodeJs,
+            CodeLang::Go,
+            CodeLang::Rust,
+        ] {
+            let code = code_for(&lang, &with_auth(HttpAuthType::DigestAuth));
+            assert!(code.contains("needs a handshake"), "{lang:?}: {code}");
+        }
+        let go = code_for(&CodeLang::Go, &with_auth(HttpAuthType::DigestAuth));
+        assert!(go.contains("github.com/icholy/digest"), "{go}");
+        let rs = code_for(&CodeLang::Rust, &with_auth(HttpAuthType::NtlmAuth));
+        assert!(rs.contains("curl --ntlm"), "{rs}");
+    }
+
+    #[test]
+    fn php_ntlm_sets_curlauth() {
+        let code = code_for(&CodeLang::Php, &with_auth(HttpAuthType::NtlmAuth));
+        assert!(code.contains("CURLOPT_HTTPAUTH => CURLAUTH_NTLM"), "{code}");
+        assert!(
+            code.contains("CURLOPT_USERPWD => 'CORP\\\\alice:PASS-SECRET'"),
+            "{code}"
+        );
+        let code = code_for(&CodeLang::Php, &with_auth(HttpAuthType::DigestAuth));
+        assert!(code.contains("CURLAUTH_DIGEST"), "{code}");
+    }
+
+    #[test]
+    fn aws_curl_uses_aws_sigv4_flag() {
+        let mut s = with_auth(HttpAuthType::AwsSignature);
+        s.auth.aws_session_token = "SESSION-SECRET".into();
+        let code = code_for(&CodeLang::Curl, &s);
+        assert!(
+            code.contains("--aws-sigv4 'aws:amz:ap-southeast-1:execute-api'"),
+            "{code}"
+        );
+        assert!(code.contains("--user 'AKID:AWS-SECRET'"), "{code}");
+        assert!(
+            code.contains("x-amz-security-token: SESSION-SECRET"),
+            "{code}"
+        );
+        assert!(!code.contains("AWS4-HMAC-SHA256"), "{code}");
+    }
+
+    #[test]
+    fn aws_python_has_signed_headers_and_expiry_comment() {
+        let code = code_for(&CodeLang::Python, &with_auth(HttpAuthType::AwsSignature));
+        assert!(code.contains("x-amz-date"), "{code}");
+        assert!(code.contains("AWS4-HMAC-SHA256"), "{code}");
+        assert!(code.contains("\"authorization\""), "{code}");
+        assert!(code.contains("15 minutes"), "{code}");
+        let oauth1 = code_for(&CodeLang::Go, &with_auth(HttpAuthType::OAuth1));
+        assert!(oauth1.contains("OAuth oauth_consumer_key"), "{oauth1}");
+        assert!(oauth1.contains("signature expires"), "{oauth1}");
+    }
+
+    #[test]
+    fn oauth2_without_token_reads_env_everywhere() {
+        let mut s = with_auth(HttpAuthType::OAuth2);
+        s.auth.oauth2_access_token.clear();
+        s.auth.oauth2_grant = crate::http_auth::OAuth2Grant::ClientCredentials;
+        s.auth.oauth2_token_url = "https://auth.example.com/token".into();
+        s.auth.oauth2_client_id = "cid".into();
+        s.auth.oauth2_client_secret = "CLIENT-SECRET".into();
+        let expect = [
+            (CodeLang::Curl, "$ACCESS_TOKEN"),
+            (CodeLang::Python, "os.environ[\"ACCESS_TOKEN\"]"),
+            (CodeLang::JavaScript, "ACCESS_TOKEN"),
+            (CodeLang::NodeJs, "process.env.ACCESS_TOKEN"),
+            (CodeLang::Go, "os.Getenv(\"ACCESS_TOKEN\")"),
+            (CodeLang::Php, "getenv('ACCESS_TOKEN')"),
+            (CodeLang::Rust, "std::env::var(\"ACCESS_TOKEN\")"),
+        ];
+        for (lang, needle) in &expect {
+            let code = generate(lang, &s, SecretMode::Placeholders);
+            assert!(code.contains(needle), "{lang:?}: {code}");
+            assert!(!code.contains("CLIENT-SECRET"), "{lang:?}: {code}");
+        }
+        let curl = generate(&CodeLang::Curl, &s, SecretMode::Placeholders);
+        assert!(curl.contains("ACCESS_TOKEN=$(curl -s -X POST"), "{curl}");
+        assert!(curl.contains("grant_type=client_credentials"), "{curl}");
+        assert!(curl.contains("jq -r .access_token"), "{curl}");
+        s.auth.oauth2_grant = crate::http_auth::OAuth2Grant::AuthorizationCode;
+        let py = generate(&CodeLang::Python, &s, SecretMode::Placeholders);
+        assert!(py.contains("Get New Access Token"), "{py}");
     }
 }

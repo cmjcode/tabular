@@ -33,6 +33,7 @@ src/driver_sqlite.rs 1
 src/editor_autocomplete_new.rs 1
 src/export_import_all.rs 11
 src/git/review/insights.rs 2
+src/http_auth/oauth2_code.rs 2
 src/http_collection.rs 2
 src/http_send.rs 1
 src/http_test_cli.rs 1
