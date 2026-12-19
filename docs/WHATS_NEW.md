@@ -29,6 +29,15 @@
   never response bodies or the other account's data.
 - Project > Active API Tests…, or `tabular audit --active` once allowed in the
   app. The MCP tool never runs active tests.
+### Import from DataGrip and TablePlus; SSH and credential profiles
+
+- Database > Import Connections from DataGrip… and from TablePlus… add the
+  connections you do not have yet, like the DBeaver import. Passwords are
+  never imported.
+- SSH & Credential Profiles (Database menu): one bastion or one user name and
+  password shared by many connections. Change it once and every linked
+  connection uses the new values. Imported SSH tunnels are linked to a
+  matching profile, or get one profile per bastion.
 
 ### SSH file browser
 

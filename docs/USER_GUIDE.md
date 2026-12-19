@@ -464,6 +464,56 @@ Terminal opens another session.
 The panel height is remembered; sessions are not restored after a restart.
 The terminal is not available in the mobile apps.
 
+## Importing connections
+
+**Database > Import Connections from DBeaver…, from DataGrip… or from TablePlus…**
+reads the other app's connection list and adds the connections you do not have
+yet:
+
+| App | File to pick |
+|---|---|
+| DBeaver | `data-sources.json` (in the DBeaver workspace, `General/.dbeaver/`) |
+| DataGrip | `dataSources.xml` in a project's `.idea` folder. `dataSources.local.xml` next to it (user names) and `options/sshConfigs.xml` in the IDE settings folder (SSH tunnels) are read too when they are there |
+| TablePlus | `Connections.plist` in `~/Library/Application Support/com.tinyapp.TablePlus/Data/`; group names come from `ConnectionGroups.plist` next to it |
+
+PostgreSQL (also Redshift and CockroachDB), MySQL and MariaDB, SQLite, SQL
+Server, MongoDB and Redis connections are imported; other drivers are listed as
+skipped with the reason. A connection that points at the same server, port,
+database and user as one you already have is skipped ("Skipped (already
+exists)"), so importing twice does not create duplicates. Imported connections go
+to the folder **Imported from <app>**, with the app's group or folder as a
+sub-folder.
+
+**Passwords are never imported.** These apps keep them in the system keychain;
+enter each password when you first connect. A TablePlus file saved as a binary
+plist can only be read on macOS; on Windows and Linux export the connections as
+XML first.
+
+## SSH and credential profiles
+
+**Database > SSH & Credential Profiles…** keeps settings that many connections
+share:
+
+- An **SSH profile** holds a bastion host, port, user, key path or password,
+  jump host and the unknown-host-key setting.
+- A **credential profile** holds a database user name and password.
+
+In the connection form, pick an SSH profile under **SSH Tunnel** or a credential
+profile next to **Credentials**. The fields then show the profile's values and are
+read-only. Change the profile once and every connection that uses it picks up the
+new values; their open connections are closed so the next query reconnects with
+the new key or password. Profile passwords live in the secret store, never in the
+connections database or a file.
+
+A profile that is still used cannot be deleted; the message lists the connections
+that use it. If a profile's password cannot be read (for example the secret store
+is locked), connecting fails with "SSH profile '<name>' password unavailable"
+instead of trying an empty password.
+
+When an import brings SSH tunnels, Tabular links each one to an SSH profile with
+the same host, port and user, or creates one profile per bastion (named
+`<user>@<host>`), so ten connections behind one bastion share one profile.
+
 ## SSH File Browser
 
 Right-click a connection that has SSH settings and choose **Browse Files over

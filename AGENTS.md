@@ -35,7 +35,8 @@ locally). Windows failures do not block yet.
 | Connections & execution | `src/connection/` | `pool.rs` builds pools (SSH/TLS), `execute.rs` runs `QueryJob`s |
 | Drivers | `src/driver_*.rs` | Per-database metadata fetching |
 | Local cache | `connections.db` (SQLite) via `src/sidebar_database.rs`, `src/cache_data.rs` | Tables: `connections`, `table_cache`, `column_cache`, `foreign_key_cache`, `query_history` |
-| Secrets | `src/secrets.rs` | OS keychain, encrypted-file fallback; failures queue a `SecretNotice` the UI shows |
+| Secrets | `src/secrets.rs` | OS keychain, encrypted-file fallback; failures queue a `SecretNotice` the UI shows. Profile secrets: `ssh_profile:<id>:password`, `credential_profile:<id>:password` |
+| Connection import and profiles | `src/connection_import/` (headless: DBeaver `mod.rs`, `datagrip.rs`, `tableplus.rs`), `src/connection_profiles.rs` (headless), `src/window_egui/{connection_mgr,profiles_ui}.rs` | Imports never read passwords; duplicates skipped via `deeplink::find_matching_connection`. Profiles in `connections.db` (`ssh_profiles`, `credential_profiles`; `connections.ssh_profile_id`/`credential_profile_id`), applied to `ConnectionConfig` by `connection_profiles::apply_linked` in every loader; never serialized to agents, sync or the session |
 | Runtime | `src/runtime.rs` | The one tokio runtime: `shared()`, `block_on()` (safe from any context), `spawn()` |
 | Execution safety | `src/connection_safety.rs` | Per-connection Safety mode (Standard / Confirm all writes / Read-only); `assess()` uses the agent classifier |
 | Split view | `src/window_egui/split_view.rs` | Main pane is `active_tab_index`; the right pane holds one pane-capable tab (HTTP, diagram, Git, Compare, Tests, Audit, Mock Server, File Viewer except tables) by `QueryTab::id` in `Tabular::split`; keys go to the focused pane only; saved in the session as `SessionSnapshot::split` (format stays v2) |

@@ -122,14 +122,15 @@ Status 2026-09-29: diterapkan di `src/data_table/grid_{model,prefs,state,ui}.rs`
 
 ## F. Koneksi, tunnel, kredensial
 
-- [ ] **F1. Credential profiles (username/password reusable)** · P1 · M · Belum
+- [x] **F1. Credential profiles (username/password reusable)** · P1 · M · Selesai (Wave 3H)
   Tabel baru di `connections.db` (`src/sidebar_database.rs`), secret tetap di `src/secrets.rs`.
-- [ ] **F2. SSH profiles reusable** · P1 · S · Belum
+- [x] **F2. SSH profiles reusable** · P1 · S · Selesai (Wave 3H)
   Bergantung F1 untuk pola penyimpanan.
 - [ ] **F3. Import koneksi dari klien lain** · P1 · M · Sebagian
   DBeaver selesai (`src/connection_import.rs`, Database > Import Connections from DBeaver…):
   PostgreSQL/MySQL/SQLite/SQL Server/MongoDB/Redis + SSH tunnel, koneksi yang sama dipakai ulang,
-  password tidak diimpor. Belum: TablePlus, Sequel Ace, DataGrip, Beekeeper, Navicat.
+  password tidak diimpor. DataGrip dan TablePlus juga selesai (Wave 3H). Belum: Sequel Ace,
+  Beekeeper, Navicat.
   TablePlus (Keychain), Sequel Ace, DBeaver (`data-sources.json`), DataGrip, Beekeeper (`app.db`),
   Navicat `.ncx`. Password mungkin tidak bisa diambil tanpa entitlement; minta isi ulang.
 - [ ] **F4. Scan `.env` / `DATABASE_URL` / project folder jadi koneksi** · P2 · S · Belum
