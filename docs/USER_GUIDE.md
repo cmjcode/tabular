@@ -92,6 +92,23 @@ database matches a design, the design is cleared on the next schema reload.
 
 ## Running SQL queries
 
+**Folding.** Hover the line-number gutter to see a chevron next to every
+region that can fold: a statement over several lines, a `BEGIN … END`,
+`CASE … END` or `IF … END IF` block, parentheses spanning three lines or more,
+a `/* … */` comment and three or more `--` comment lines in a row. Click the
+chevron to fold; the first line stays visible with a badge that unfolds it on
+click. Moving the cursor into a folded region opens it. Folding only hides
+lines: running, copying, saving and formatting still use the whole text, so
+running a folded statement runs all of it. Edit > Fold / Unfold at Cursor
+(Cmd Alt [), Fold All (Cmd Alt Shift [) and Unfold All (Cmd Alt Shift ]).
+
+**Bookmarks.** Click the gutter left of the line numbers, or use Edit > Toggle
+Bookmark (Cmd Alt K), to bookmark a line. Next Bookmark (Cmd Alt .) and
+Previous Bookmark (Cmd Alt ,) wrap around; Edit > Go to Bookmark… lists them.
+Bookmarks move with the text when you add or remove lines above them, and a
+bookmark on a deleted line goes away. Folds and bookmarks are saved with the
+tab and come back after a restart. On Windows and Linux, Cmd is Ctrl.
+
 **Stop and Cancel.** The first 500 rows of a long result show while the rest is
 still loading. While a query runs, **Stop** (the button next to the running
 query, Query > Stop Fetching, or Cmd Shift .) stops reading rows and keeps the

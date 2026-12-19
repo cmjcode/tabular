@@ -88,8 +88,8 @@ Status 2026-09-29: diterapkan di `src/data_table/grid_{model,prefs,state,ui}.rs`
 - [ ] **D3. Run split-button: Run All / Run Without Limit / Stop** · P2 · S · Sebagian
 - [x] **D4. Statement navigation (Ctrl+Cmd+Left/Right) + run-and-advance** · P2 · S · Selesai (`next_statement`, `prev_statement`, `run_and_advance` di `src/keymap.rs`)
   Memakai `src/query_tools/statement_parser.rs`.
-- [ ] **D5. Code folding (statement, CTE, subquery, BEGIN)** · P3 · L · Belum
-  Editor custom `src/editor.rs`; perlu region map + hidden lines di galley.
+- [x] **D5. Code folding (statement, CTE, subquery, BEGIN)** · P3 · L · Selesai (+ bookmark baris)
+  Region dari `src/editor_folding.rs` (statement, BEGIN/CASE/IF … END, kurung ≥ 3 baris, komentar); baris tersembunyi dikempiskan di layouter (`window_egui/editor_folds_ui.rs`); bookmark di `src/editor_bookmarks.rs`; disimpan per tab di sesi.
 - [ ] **D6. Vim mode** · P4 · XL · Belum
   Normal/Insert/Visual/Visual Line/Replace/Command, motions, text objects, register, marks, macro.
 - [ ] **D7. Query parameters sebagai prepared statement** · P4 · M · Sebagian
@@ -110,7 +110,7 @@ Status 2026-09-29: diterapkan di `src/data_table/grid_{model,prefs,state,ui}.rs`
   macOS). Riwayat tidak disimpan antar sesi.
 - [ ] **E2. Multi-window (drag tab keluar jadi window baru)** · P3 · L · Belum
   egui viewports; state `Tabular` harus bisa dibagi per viewport.
-- [ ] **E3. Split panes editor/hasil vertikal/horizontal** · P3 · M · Belum
+- [x] **E3. Split panes editor/hasil vertikal/horizontal** · P3 · M · Selesai (split view, `src/window_egui/split_view.rs`)
 - [ ] **E4. Tab rows (multi-baris tab strip)** · P4 · S · Belum
 - [x] **E5. Favorites: star database/tabel, pin di sidebar** · P2 · S · Selesai (tabel/view)
   `src/favorites.rs` → `<data dir>/favorites.json`; menu konteks tabel/view, bagian "Favorites" di

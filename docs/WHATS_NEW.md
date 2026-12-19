@@ -70,6 +70,14 @@
 - **Database > Redis Pub/Sub Monitor** subscribes to channels and patterns,
   keeps the last 2000 messages and can publish a message.
 
+### Code folding and bookmarks
+
+- Fold multi-line statements, `BEGIN … END` and `CASE … END` blocks, long
+  parentheses and comments from the editor gutter; the cursor unfolds a region
+  when it moves inside.
+- Bookmark lines and jump between them; bookmarks follow the text as you edit.
+- Folds and bookmarks are saved per tab. See Edit menu for the shortcuts.
+
 ### SQL Server users and blocking sessions
 
 - **Database > Users and Privileges** now works on SQL Server: logins, database users, roles
