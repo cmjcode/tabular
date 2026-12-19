@@ -492,24 +492,39 @@ pub fn run_audit(
                     .push(not("active API tests never run on Production"));
             }
             (Some(plan), Some(active)) => {
-                let requests = (deps.requests)(&req.project);
-                let facts = active(plan, &requests, &req.vars, cancel);
-                let origins: BTreeSet<String> = requests
-                    .iter()
-                    .filter_map(|r| {
-                        let url = crate::http_tests::substitute(&r.url, &req.vars);
-                        url.split_once("://").map(|(s, rest)| {
-                            let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-                            let host = host.rsplit('@').next().unwrap_or(host);
-                            format!("{}://{}", s.to_ascii_lowercase(), host.to_ascii_lowercase())
+                let all = (deps.requests)(&req.project);
+                // Hanya origin dari environment yang disetujui; origin
+                // environment Production selalu ditolak.
+                let scope = super::active::OriginScope::for_project(
+                    &req.project,
+                    req.environment.as_deref(),
+                    &req.vars,
+                );
+                let (limited, origin_skips) = super::active::limit_to_origins(plan, &all, &scope);
+                run.skipped.extend(origin_skips);
+                if let Some((plan, requests)) = limited {
+                    let facts = active(&plan, &requests, &req.vars, cancel);
+                    let origins: BTreeSet<String> = requests
+                        .iter()
+                        .filter_map(|r| {
+                            let url = crate::http_tests::substitute(&r.url, &req.vars);
+                            url.split_once("://").map(|(s, rest)| {
+                                let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+                                let host = host.rsplit('@').next().unwrap_or(host);
+                                format!(
+                                    "{}://{}",
+                                    s.to_ascii_lowercase(),
+                                    host.to_ascii_lowercase()
+                                )
+                            })
                         })
-                    })
-                    .collect();
-                run.targets
-                    .extend(origins.into_iter().map(|o| format!("active: {o}")));
-                let (found, skipped) = super::active::check_active(&facts);
-                run.findings.extend(found);
-                run.skipped.extend(skipped);
+                        .collect();
+                    run.targets
+                        .extend(origins.into_iter().map(|o| format!("active: {o}")));
+                    let (found, skipped) = super::active::check_active(&facts);
+                    run.findings.extend(found);
+                    run.skipped.extend(skipped);
+                }
             }
             _ => run.skipped.push(not(ACTIVE_NOT_ALLOWED)),
         }
@@ -1537,11 +1552,49 @@ mod tests {
     }
 
     fn active_plan() -> ActivePlan {
+        let login = crate::http_tests::HttpTestStep {
+            request: SavedRequest {
+                url: "{{base_url}}/login".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         ActivePlan {
-            login: crate::http_tests::HttpTestStep::default(),
+            login,
             mass_assignment: Vec::new(),
             rate_limit_request: None,
         }
+    }
+
+    /// Permintaan dengan environment Staging (`base_url` = https://api.test)
+    /// dan environment Production (`base_url` = https://api.shop.example).
+    fn staged_request() -> AuditRequest {
+        use crate::connection_env::Environment;
+        use crate::project::{EnvVar, ProjectEnv};
+        let env = |name: &str, kind: Environment, url: &str| {
+            let mut e = ProjectEnv::new(name, Some(kind));
+            e.variables.push(EnvVar {
+                key: "base_url".into(),
+                value: url.into(),
+                ..Default::default()
+            });
+            e
+        };
+        let mut req = request(vec![Scope::ActiveApi]);
+        req.project.environments = vec![
+            env("Staging", Environment::Staging, "https://api.test"),
+            env(
+                "Production",
+                Environment::Production,
+                "https://api.shop.example",
+            ),
+        ];
+        req.environment = Some("Staging".into());
+        req.vars = [("base_url".to_string(), "https://api.test".to_string())]
+            .into_iter()
+            .collect();
+        req.active = Some(active_plan());
+        req
     }
 
     fn run_active_with(req: &AuditRequest, calls: &Cell<usize>) -> AuditRun {
@@ -1594,12 +1647,76 @@ mod tests {
         assert_eq!(calls.get(), 0);
         assert!(run.findings.is_empty());
         // Keduanya: dijalankan sekali, temuan BOLA.
-        let mut req = request(vec![Scope::ActiveApi]);
-        req.active = Some(active_plan());
-        let run = run_active_with(&req, &calls);
+        let run = run_active_with(&staged_request(), &calls);
         assert_eq!(calls.get(), 1);
         assert_eq!(checks(&run), ["API-ACT-001"]);
         assert!(run.targets.iter().any(|t| t == "active: https://api.test"));
+    }
+
+    #[test]
+    fn active_stage_probes_only_origins_of_the_consented_environment() {
+        let seen: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let active = |_: &ActivePlan,
+                      requests: &[SavedRequest],
+                      _: &HashMap<String, String>,
+                      _: &AtomicBool| {
+            seen.borrow_mut()
+                .extend(requests.iter().map(|r| r.url.clone()));
+            super::super::active::ActiveFacts::default()
+        };
+        let saved = |id: &str, url: &str| SavedRequest {
+            id: id.into(),
+            method: HttpMethod::GET,
+            url: url.into(),
+            ..Default::default()
+        };
+        let all = vec![
+            saved("a", "{{base_url}}/orders/{{id}}"),
+            saved("b", "https://api.shop.example/orders/{{id}}"),
+            saved("c", "https://elsewhere.example/orders/{{id}}"),
+        ];
+        let deps = AuditDeps {
+            db_facts: &|_, _| panic!("no db"),
+            requests: &|_| all.clone(),
+            send: &|_| panic!("no passive send"),
+            code: &no_code,
+            ai: None,
+            ai_code: None,
+            changed_since: &|_, _, _| None,
+            osv: None,
+            history: None,
+            tls: None,
+            active: Some(&active),
+        };
+        let run = run_audit(
+            &staged_request(),
+            &deps,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        );
+        assert_eq!(*seen.borrow(), ["{{base_url}}/orders/{{id}}"]);
+        assert_eq!(
+            run.skipped
+                .iter()
+                .filter(|s| s.check == "active" && s.reason.starts_with("not probed"))
+                .count(),
+            2
+        );
+        assert!(run.targets.iter().all(|t| !t.contains("shop.example")));
+
+        // Login di luar environment: tahap tidak dipanggil sama sekali.
+        seen.borrow_mut().clear();
+        let mut req = staged_request();
+        if let Some(plan) = req.active.as_mut() {
+            plan.login.request.url = "https://api.shop.example/login".into();
+        }
+        let run = run_audit(&req, &deps, &mut |_| {}, &AtomicBool::new(false));
+        assert!(seen.borrow().is_empty());
+        assert!(
+            run.skipped
+                .iter()
+                .any(|s| s.check == "active" && s.reason.contains("sign-in request is outside"))
+        );
     }
 
     #[test]

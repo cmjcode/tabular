@@ -9,7 +9,7 @@
 //! Bukti tidak pernah memuat nilai dari respons.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -1173,16 +1173,10 @@ pub fn build_plan(
             .find(|c| c.request_id == id)
             .cloned()
             .or_else(|| {
-                requests.iter().find(|r| r.id == id).map(|r| {
-                    crate::http_test_quick::LoginCandidate {
-                        request_id: r.id.clone(),
-                        folder_id: String::new(),
-                        label: r.display_name(),
-                        user_key: None,
-                        pass_key: None,
-                        score: 0,
-                    }
-                })
+                requests
+                    .iter()
+                    .find(|r| r.id == id)
+                    .map(|r| crate::http_test_quick::candidate_for(&catalogs[0], r))
             }),
         None => candidates.first().cloned(),
     }
@@ -1194,6 +1188,15 @@ pub fn build_plan(
         .iter()
         .find(|r| r.id == chosen.request_id)
         .ok_or_else(|| "the chosen sign-in request no longer exists".to_string())?;
+    // Tanpa kunci field kredensial yang dikenali (mis. request pilihan tangan
+    // yang tidak terdeteksi) dan tanpa placeholder, kredensial literalnya
+    // ikut terkirim untuk akun B (BOLA palsu, burst ke akun asli).
+    let keys_known = chosen.user_key.is_some() || chosen.pass_key.is_some();
+    if !keys_known && !mentions_login_vars(req) {
+        return Err(format!(
+            "the chosen sign-in request has no {{{{{LOGIN_USER_VAR}}}}} or {{{{{LOGIN_PASSWORD_VAR}}}}} placeholder; put {{{{{LOGIN_USER_VAR}}}}} and {{{{{LOGIN_PASSWORD_VAR}}}}} in the sign-in request"
+        ));
+    }
     let login = crate::http_test_quick::login_step(&catalogs[0], req, &chosen, None);
     let mass_assignment = settings
         .active
@@ -1218,6 +1221,15 @@ pub fn build_plan(
     })
 }
 
+/// Request memuat `{{login_user}}` atau `{{login_password}}` di mana pun
+/// (URL, header, body, form, auth).
+fn mentions_login_vars(r: &SavedRequest) -> bool {
+    let text = serde_json::to_string(r).unwrap_or_default();
+    crate::http_tests::unresolved_vars(&text)
+        .iter()
+        .any(|v| v == LOGIN_USER_VAR || v == LOGIN_PASSWORD_VAR)
+}
+
 /// Request GET pertama tanpa variabel yang belum terisi (untuk burst baca).
 fn first_plain_get(
     requests: &[SavedRequest],
@@ -1231,6 +1243,233 @@ fn first_plain_get(
             crate::http_tests::unresolved_vars(&spec.url).is_empty()
         })
         .cloned()
+}
+
+// ─── Batas origin ──────────────────────────────────────────────────────────
+
+/// Origin `scheme://host[:port]` huruf kecil dari URL absolut; port bawaan
+/// (80/443) dibuang. None bila bukan URL absolut atau host masih memuat `{{x}}`.
+fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme.is_empty()
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return None;
+    }
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit('@').next().unwrap_or(host).to_ascii_lowercase();
+    let host = match (scheme.as_str(), host.rsplit_once(':')) {
+        ("https", Some((h, "443"))) | ("http", Some((h, "80"))) => h.to_string(),
+        _ => host.clone(),
+    };
+    if host.is_empty() || host.contains("{{") {
+        return None;
+    }
+    Some(format!("{scheme}://{host}"))
+}
+
+/// Host tanpa port (`api.example.com:8443` → `api.example.com`).
+fn without_port(host: &str) -> &str {
+    host.rsplit_once(':')
+        .filter(|(_, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        .map_or(host, |(h, _)| h)
+}
+
+/// Bagian origin dari templat URL: skema dan host (`https://{{host}}:8080`)
+/// atau token di depan path (`{{base_url}}` dari `{{base_url}}/orders`).
+fn origin_part(template: &str) -> &str {
+    let t = template.trim_start();
+    let cut = |s: &str| s.find(['/', '?', '#']).unwrap_or(s.len());
+    match t.find("://") {
+        Some(i) if !t[..i].contains(['/', '?', '#']) => &t[..i + 3 + cut(&t[i + 3..])],
+        _ => &t[..cut(t)],
+    }
+}
+
+/// Tanda origin di satu nilai variabel Production: origin lengkap, host,
+/// host tanpa port; nilai tanpa skema yang mirip host juga dicatat.
+fn production_marks(value: &str, out: &mut BTreeSet<String>) {
+    let v = value.trim();
+    if v.is_empty() || v.contains("{{") || v.contains(char::is_whitespace) {
+        return;
+    }
+    let host = match origin_of(v) {
+        Some(origin) => {
+            let host = origin.split_once("://").map_or("", |(_, h)| h).to_string();
+            out.insert(origin);
+            host
+        }
+        None if !v.contains("://") => v
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase(),
+        None => return,
+    };
+    if host.contains('.') || host.starts_with("localhost") {
+        out.insert(without_port(&host).to_string());
+        out.insert(host);
+    }
+}
+
+/// Batas origin uji aktif: hanya origin dari variabel environment yang
+/// disetujui, tidak pernah origin yang tercatat di environment Production.
+#[derive(Debug, Clone, Default)]
+pub struct OriginScope {
+    /// Nama variabel yang didefinisikan environment yang disetujui.
+    pub env_keys: BTreeSet<String>,
+    /// Nilai variabel environment yang disetujui (untuk resolusi URL).
+    pub env_vars: HashMap<String, String>,
+    /// Origin dan host di nilai variabel semua environment Production project.
+    pub production: BTreeSet<String>,
+}
+
+impl OriginScope {
+    /// Dari project: kunci variabel environment `env_name`, nilainya
+    /// (`env_vars`, sudah dengan secret), dan nilai variabel biasa semua
+    /// environment Production (secret tidak dibaca dari keychain di sini).
+    pub fn for_project(
+        project: &Project,
+        env_name: Option<&str>,
+        env_vars: &HashMap<String, String>,
+    ) -> Self {
+        let env_keys = env_name
+            .and_then(|n| project.env(n))
+            .map(|e| {
+                e.variables
+                    .iter()
+                    .map(|v| v.key.trim().to_string())
+                    .filter(|k| !k.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut production = BTreeSet::new();
+        for env in project
+            .environments
+            .iter()
+            .filter(|e| e.environment() == Some(Environment::Production))
+        {
+            for v in &env.variables {
+                production_marks(&v.value, &mut production);
+            }
+        }
+        Self {
+            env_keys,
+            env_vars: env_vars.clone(),
+            production,
+        }
+    }
+}
+
+/// Boleh-tidaknya URL (templat `{{x}}`) diprobe. Origin hasil resolusi dengan
+/// variabel environment yang disetujui harus berasal dari environment itu:
+/// bagian origin templat memakai `{{var}}` milik environment tersebut, atau
+/// origin sama dengan origin di salah satu nilai variabelnya. Origin yang
+/// tercatat di environment Production mana pun selalu ditolak. Murni.
+pub fn probe_origin_allowed(url_template: &str, scope: &OriginScope) -> Result<(), String> {
+    let resolved = crate::http_tests::substitute_known(url_template, &scope.env_vars);
+    let origin = origin_of(&resolved).ok_or_else(|| {
+        "the URL has no absolute origin with the consented environment's variables".to_string()
+    })?;
+    let host = origin.split_once("://").map_or("", |(_, h)| h);
+    if scope.production.contains(&origin)
+        || scope.production.contains(host)
+        || scope.production.contains(without_port(host))
+    {
+        return Err(format!(
+            "{origin} is used by a Production environment of this project"
+        ));
+    }
+    let from_var = crate::http_tests::unresolved_vars(origin_part(url_template))
+        .iter()
+        .any(|k| scope.env_keys.contains(k));
+    let from_value = scope
+        .env_vars
+        .iter()
+        .filter(|(k, _)| scope.env_keys.contains(k.as_str()))
+        .filter_map(|(_, v)| origin_of(v))
+        .any(|o| o == origin);
+    if from_var || from_value {
+        Ok(())
+    } else {
+        Err(format!(
+            "{origin} does not come from the consented environment's variables"
+        ))
+    }
+}
+
+/// Batasi rencana dan request ke origin yang boleh ([`probe_origin_allowed`]).
+/// None bila request login sendiri di luar batas: tahap tidak mengirim apa pun.
+pub fn limit_to_origins(
+    plan: &ActivePlan,
+    requests: &[SavedRequest],
+    scope: &OriginScope,
+) -> (Option<(ActivePlan, Vec<SavedRequest>)>, Vec<Skipped>) {
+    let mut skipped = Vec::new();
+    if let Err(e) = probe_origin_allowed(&plan.login.request.url, scope) {
+        skipped.push(skip(
+            "active",
+            "all",
+            format!(
+                "the sign-in request is outside the consented environment, nothing was sent: {e}"
+            ),
+        ));
+        return (None, skipped);
+    }
+    let mut kept = Vec::new();
+    for r in requests {
+        match probe_origin_allowed(&r.url, scope) {
+            Ok(()) => kept.push(r.clone()),
+            Err(e) => skipped.push(skip("active", &target_of(r), format!("not probed: {e}"))),
+        }
+    }
+    let mut limited = plan.clone();
+    if let Some(r) = &plan.rate_limit_request
+        && let Err(e) = probe_origin_allowed(&r.url, scope)
+    {
+        skipped.push(skip(
+            "API-ACT-002",
+            &target_of(r),
+            format!("the chosen rate limit request was not used: {e}"),
+        ));
+        limited.rate_limit_request = None;
+    }
+    limited.mass_assignment.retain(|(suite, _)| {
+        // Variabel suite yang tidak kosong menimpa environment saat run.
+        let overrides: HashMap<String, String> = suite
+            .variables
+            .iter()
+            .filter(|(k, v)| !k.trim().is_empty() && !v.is_empty())
+            .map(|(k, v)| (k.trim().to_string(), v.clone()))
+            .collect();
+        let mut suite_scope = scope.clone();
+        for k in overrides.keys() {
+            suite_scope.env_keys.remove(k);
+        }
+        let refused = suite
+            .steps
+            .iter()
+            .filter(|s| s.enabled && s.kind.is_http())
+            .find_map(|s| {
+                let url = crate::http_tests::substitute_known(&s.request.url, &overrides);
+                probe_origin_allowed(&url, &suite_scope).err()
+            });
+        match refused {
+            Some(e) => {
+                skipped.push(skip(
+                    "API-ACT-005",
+                    &suite.name,
+                    format!("the suite was not run: {e}"),
+                ));
+                false
+            }
+            None => true,
+        }
+    });
+    (Some((limited, kept)), skipped)
 }
 
 /// Tahap Active lengkap: login A dan B, lalu BOLA, rate limit, injeksi dan
@@ -1937,6 +2176,190 @@ mod tests {
             ..Default::default()
         };
         assert!(run.incomplete());
+    }
+
+    fn with_base(name: &str, kind: Environment, url: &str) -> ProjectEnv {
+        let mut e = ProjectEnv::new(name, Some(kind));
+        e.variables.push(crate::project::EnvVar {
+            key: "base_url".into(),
+            value: url.into(),
+            ..Default::default()
+        });
+        e
+    }
+
+    /// Staging (`base_url` = https://staging.shop.test) dan Production
+    /// (`base_url` = https://api.company.com).
+    fn shop_scope(staging_url: &str) -> OriginScope {
+        let p = Project {
+            id: "p1".into(),
+            name: "Shop".into(),
+            environments: vec![
+                with_base("Staging", Environment::Staging, staging_url),
+                with_base("Live", Environment::Production, "https://api.company.com"),
+            ],
+            ..Default::default()
+        };
+        let vars = p.env_vars_with("Staging", |_| None);
+        OriginScope::for_project(&p, Some("Staging"), &vars)
+    }
+
+    #[test]
+    fn origin_hard_coded_production_host_is_refused() {
+        let scope = shop_scope("https://staging.shop.test");
+        let err =
+            probe_origin_allowed("https://api.company.com/orders/{{id}}", &scope).unwrap_err();
+        assert!(err.contains("Production"), "{err}");
+        // Port bawaan dan huruf besar tidak mengelabui.
+        assert!(probe_origin_allowed("HTTPS://API.company.com:443/x", &scope).is_err());
+        // Host keras lain yang bukan dari environment juga ditolak.
+        let err = probe_origin_allowed("https://other.example/orders", &scope).unwrap_err();
+        assert!(err.contains("does not come from"), "{err}");
+    }
+
+    #[test]
+    fn origin_from_staging_variable_is_allowed() {
+        let scope = shop_scope("https://staging.shop.test");
+        assert_eq!(
+            probe_origin_allowed("{{base_url}}/orders/{{id}}", &scope),
+            Ok(())
+        );
+        assert_eq!(probe_origin_allowed("{{ base_url }}?q=1", &scope), Ok(()));
+        // Host keras yang sama dengan nilai variabel Staging juga boleh.
+        assert_eq!(
+            probe_origin_allowed("https://staging.shop.test/orders", &scope),
+            Ok(())
+        );
+        // Variabel tanpa nilai: tidak ada origin, ditolak.
+        assert!(probe_origin_allowed("{{api_host}}/orders", &scope).is_err());
+        // Tanpa environment yang disetujui: semua ditolak.
+        let none = OriginScope::default();
+        assert!(probe_origin_allowed("https://staging.shop.test/orders", &none).is_err());
+    }
+
+    #[test]
+    fn origin_of_production_refused_even_when_staging_has_it() {
+        // Staging salah konfigurasi: base_url menunjuk host Production.
+        let scope = shop_scope("https://api.company.com");
+        assert!(
+            probe_origin_allowed("https://api.company.com/orders", &scope)
+                .unwrap_err()
+                .contains("Production")
+        );
+        assert!(
+            probe_origin_allowed("{{base_url}}/orders", &scope)
+                .unwrap_err()
+                .contains("Production")
+        );
+    }
+
+    #[test]
+    fn limit_to_origins_drops_outside_requests_and_suites() {
+        let scope = shop_scope("https://staging.shop.test");
+        let mut login = login_step();
+        login.request.url = "{{base_url}}/login".into();
+        let step = |url: &str| HttpTestStep {
+            id: "s1".into(),
+            enabled: true,
+            request: SavedRequest {
+                method: HttpMethod::POST,
+                url: url.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let suite = |id: &str, url: &str, vars: Vec<(String, String)>| HttpTestSuite {
+            id: id.into(),
+            name: id.into(),
+            variables: vars,
+            steps: vec![step(url)],
+            ..Default::default()
+        };
+        let plan = ActivePlan {
+            login,
+            mass_assignment: vec![
+                (suite("ok", "{{base_url}}/users", vec![]), "s1".into()),
+                (
+                    suite("hard", "https://api.company.com/users", vec![]),
+                    "s1".into(),
+                ),
+                // Variabel suite menimpa base_url environment ke Production.
+                (
+                    suite(
+                        "override",
+                        "{{base_url}}/users",
+                        vec![("base_url".into(), "https://api.company.com".into())],
+                    ),
+                    "s1".into(),
+                ),
+            ],
+            rate_limit_request: Some(SavedRequest {
+                id: "rl".into(),
+                method: HttpMethod::GET,
+                url: "https://api.company.com/health".into(),
+                ..Default::default()
+            }),
+        };
+        let requests = vec![
+            SavedRequest {
+                id: "a".into(),
+                method: HttpMethod::GET,
+                url: "{{base_url}}/orders/{{id}}".into(),
+                ..Default::default()
+            },
+            SavedRequest {
+                id: "b".into(),
+                method: HttpMethod::GET,
+                url: "https://api.company.com/orders/{{id}}".into(),
+                ..Default::default()
+            },
+        ];
+        let (limited, skipped) = limit_to_origins(&plan, &requests, &scope);
+        let (plan2, kept) = limited.expect("login is inside the environment");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, "a");
+        assert!(plan2.rate_limit_request.is_none());
+        let names: Vec<&str> = plan2
+            .mass_assignment
+            .iter()
+            .map(|(s, _)| s.id.as_str())
+            .collect();
+        assert_eq!(names, ["ok"]);
+        assert!(skipped.iter().any(|s| s.check == "active"));
+        assert!(skipped.iter().any(|s| s.check == "API-ACT-002"));
+        assert_eq!(
+            skipped.iter().filter(|s| s.check == "API-ACT-005").count(),
+            2
+        );
+
+        // Login di luar batas: tidak ada rencana sama sekali.
+        let mut outside = plan.clone();
+        outside.login.request.url = "https://api.company.com/login".into();
+        let (limited, skipped) = limit_to_origins(&outside, &requests, &scope);
+        assert!(limited.is_none());
+        assert!(skipped[0].reason.contains("sign-in request is outside"));
+    }
+
+    #[test]
+    fn hand_picked_login_without_placeholders_is_refused() {
+        // Tidak terdeteksi (GET, tanpa kata login, tanpa field kredensial).
+        let literal = SavedRequest {
+            id: "auth".into(),
+            method: HttpMethod::GET,
+            url: "https://api.test/session?u=alice&p=secret".into(),
+            ..Default::default()
+        };
+        let mut settings = AuditSettings::default();
+        settings.active.login_request_id = Some("auth".into());
+        let err = build_plan(&settings, std::slice::from_ref(&literal), &[]).unwrap_err();
+        assert!(err.contains("{{login_user}}"), "{err}");
+        assert!(err.contains("{{login_password}}"), "{err}");
+
+        // Dengan placeholder: rencana jadi.
+        let mut placeholder = literal.clone();
+        placeholder.url = "https://api.test/session?u={{login_user}}&p={{login_password}}".into();
+        let plan = build_plan(&settings, &[placeholder], &[]).expect("plan");
+        assert!(plan.login.request.url.contains("{{login_user}}"));
     }
 
     #[test]
