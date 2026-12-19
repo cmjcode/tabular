@@ -1743,6 +1743,7 @@ fn start_run(t: &mut Tabular, st: &mut State, project: &crate::project::Project,
             crate::security_audit::osv::OsvChoice::Off
         },
         scan_history: st.scan_history,
+        active: None,
     };
     st.plan = plan_steps(
         req.scopes.contains(&Scope::Database),

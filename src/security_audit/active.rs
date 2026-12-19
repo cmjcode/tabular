@@ -1134,6 +1134,181 @@ pub fn check_active(facts: &ActiveFacts) -> (Vec<Finding>, Vec<Skipped>) {
     (out, skipped)
 }
 
+// ─── Rencana dan tahap ─────────────────────────────────────────────────────
+
+/// Bahan stage Active yang sudah diperiksa gerbangnya (dibuat hanya oleh
+/// pemanggil yang lolos [`allowed`]).
+#[derive(Debug, Clone)]
+pub struct ActivePlan {
+    pub login: HttpTestStep,
+    pub mass_assignment: Vec<(HttpTestSuite, String)>,
+    pub rate_limit_request: Option<SavedRequest>,
+}
+
+/// Susun rencana dari pengaturan project: request login (pilihan atau yang
+/// terdeteksi), langkah mass assignment, request rate limit. Murni.
+pub fn build_plan(
+    settings: &AuditSettings,
+    requests: &[SavedRequest],
+    suites: &[HttpTestSuite],
+) -> Result<ActivePlan, String> {
+    let catalog = crate::http_tests::FolderCatalog {
+        folder_id: String::new(),
+        folder_name: String::new(),
+        base_var: String::new(),
+        base_url: String::new(),
+        requests: requests.to_vec(),
+    };
+    let catalogs = [catalog];
+    let candidates = crate::http_test_quick::detect_login_requests(&catalogs);
+    let chosen = match settings.active.login_request_id.as_deref() {
+        Some(id) => candidates
+            .iter()
+            .find(|c| c.request_id == id)
+            .cloned()
+            .or_else(|| {
+                requests.iter().find(|r| r.id == id).map(|r| {
+                    crate::http_test_quick::LoginCandidate {
+                        request_id: r.id.clone(),
+                        folder_id: String::new(),
+                        label: r.display_name(),
+                        user_key: None,
+                        pass_key: None,
+                        score: 0,
+                    }
+                })
+            }),
+        None => candidates.first().cloned(),
+    }
+    .ok_or_else(|| {
+        "no sign-in request was found; choose one in Project > Security Audit > Active API tests"
+            .to_string()
+    })?;
+    let req = requests
+        .iter()
+        .find(|r| r.id == chosen.request_id)
+        .ok_or_else(|| "the chosen sign-in request no longer exists".to_string())?;
+    let login = crate::http_test_quick::login_step(&catalogs[0], req, &chosen, None);
+    let mass_assignment = settings
+        .active
+        .mass_assignment
+        .iter()
+        .filter_map(|(sid, step)| {
+            suites
+                .iter()
+                .find(|s| &s.id == sid)
+                .map(|s| (s.clone(), step.clone()))
+        })
+        .collect();
+    let rate_limit_request = settings
+        .active
+        .rate_limit_request_id
+        .as_deref()
+        .and_then(|id| requests.iter().find(|r| r.id == id).cloned());
+    Ok(ActivePlan {
+        login,
+        mass_assignment,
+        rate_limit_request,
+    })
+}
+
+/// Request GET pertama tanpa variabel yang belum terisi (untuk burst baca).
+fn first_plain_get(
+    requests: &[SavedRequest],
+    env_vars: &HashMap<String, String>,
+) -> Option<SavedRequest> {
+    requests
+        .iter()
+        .filter(|r| r.method == HttpMethod::GET)
+        .find(|r| {
+            let spec = RequestSpec::from_saved(r).with_vars(env_vars);
+            crate::http_tests::unresolved_vars(&spec.url).is_empty()
+        })
+        .cloned()
+}
+
+/// Tahap Active lengkap: login A dan B, lalu BOLA, rate limit, injeksi dan
+/// mass assignment, berbagi satu [`Pacer`].
+pub fn run_active(
+    plan: &ActivePlan,
+    requests: &[SavedRequest],
+    env_vars: &HashMap<String, String>,
+    send: &(dyn Fn(RequestSpec) -> HttpClientResponse + Sync),
+    run_id: &str,
+    cancel: &AtomicBool,
+) -> ActiveFacts {
+    let mut facts = ActiveFacts::default();
+    let mut pacer = Pacer::new(ACTIVE_BUDGET, ACTIVE_RPS);
+    let sign = |b: bool, pacer: &mut Pacer| -> Result<Session, String> {
+        pacer.acquire(cancel)?;
+        sign_in(&plan.login, env_vars, b, send)
+    };
+    let a = sign(false, &mut pacer);
+    let b = sign(true, &mut pacer);
+    match &a {
+        Ok(a) => {
+            let (bola, sk) = probe_bola(
+                requests,
+                env_vars,
+                a,
+                b.as_ref().map_err(|e| e.clone()),
+                send,
+                &mut pacer,
+                cancel,
+            );
+            facts.bola = bola;
+            facts.skipped.extend(sk);
+        }
+        Err(e) => facts.skipped.push(skip(
+            "API-ACT-001",
+            "object access",
+            format!("account A could not sign in: {e}"),
+        )),
+    }
+    let a = a.ok();
+    match pacer.reserve(2 * RATE_BURST, cancel) {
+        Ok(()) => {
+            let read = plan
+                .rate_limit_request
+                .clone()
+                .or_else(|| first_plain_get(requests, env_vars));
+            let (rl, sk) = probe_rate_limit(
+                Some(&plan.login),
+                read.as_ref(),
+                a.as_ref(),
+                env_vars,
+                send,
+                cancel,
+                run_id,
+            );
+            facts.rate_limit = rl;
+            facts.skipped.extend(sk);
+        }
+        Err(e) => facts.skipped.push(skip("API-ACT-002", "login", e)),
+    }
+    let (inj, sk) = probe_injection(requests, env_vars, a.as_ref(), send, &mut pacer, cancel);
+    facts.injection = inj;
+    facts.skipped.extend(sk);
+    for (suite, step) in &plan.mass_assignment {
+        if let Err(e) = pacer.reserve(suite.steps.len().max(1), cancel) {
+            facts.skipped.push(skip("API-ACT-005", &suite.name, e));
+            break;
+        }
+        let io = RunIo {
+            send,
+            send_parallel: Some(send),
+            db: None,
+            contract: None,
+            contract_enforce: false,
+        };
+        let (fact, sk) = probe_mass_assignment(suite, step, env_vars, &io, cancel);
+        facts.mass_assignment.extend(fact);
+        facts.skipped.extend(sk);
+    }
+    facts.requests_sent = pacer.used();
+    facts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

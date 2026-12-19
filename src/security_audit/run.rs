@@ -44,6 +44,8 @@ pub struct AuditRequest {
     pub osv: super::osv::OsvChoice,
     /// Pindai riwayat git untuk rahasia yang sudah dihapus (CODE-SEC-003).
     pub scan_history: bool,
+    /// Rencana uji Active API; hanya diisi pemanggil yang lolos `active::allowed`.
+    pub active: Option<super::active::ActivePlan>,
 }
 
 pub struct AuditDeps<'a> {
@@ -66,7 +68,22 @@ pub struct AuditDeps<'a> {
     pub history: Option<HistoryFn<'a>>,
     /// Fakta TLS satu origin HTTPS; None = tidak dicek (dicatat sebagai lewatan).
     pub tls: Option<&'a dyn Fn(&str) -> super::tls::TlsFacts>,
+    /// Tahap Active API; None = tidak tersedia (dicatat sebagai lewatan).
+    pub active: Option<ActiveFn<'a>>,
 }
+
+pub use super::active::ActivePlan;
+
+/// (rencana, request project, variabel environment, batal) -> fakta Active API.
+pub type ActiveFn<'a> = &'a dyn Fn(
+    &ActivePlan,
+    &[SavedRequest],
+    &HashMap<String, String>,
+    &AtomicBool,
+) -> super::active::ActiveFacts;
+
+/// Alasan lewatan bila scope Active diminta tanpa rencana yang sah.
+pub const ACTIVE_NOT_ALLOWED: &str = "active tests were not allowed for this environment";
 
 /// (repository, hit HEAD, batal) -> hit riwayat git dan lewatan.
 pub type HistoryFn<'a> = &'a dyn Fn(
@@ -269,6 +286,8 @@ pub enum Stage {
     Code,
     Ai,
     CodeAi,
+    /// Uji Active API (ADR 0053).
+    ActiveApi,
     Done,
 }
 
@@ -455,6 +474,47 @@ pub fn run_audit(
         }
     }
 
+    // 3b. Active API: hanya dengan rencana yang lolos gerbang, tidak pernah Production.
+    if has(Scope::ActiveApi) {
+        progress(Progress::Stage(Stage::ActiveApi));
+        let not = |reason: &str| Skipped {
+            check: "active".into(),
+            target: "all".into(),
+            reason: reason.into(),
+        };
+        match (&req.active, deps.active) {
+            // Pertahanan berlapis: rencana dari pemanggil mana pun ditolak di Production.
+            _ if req.production => {
+                run.skipped
+                    .push(not("active API tests never run on Production"));
+            }
+            (Some(plan), Some(active)) => {
+                let requests = (deps.requests)(&req.project);
+                let facts = active(plan, &requests, &req.vars, cancel);
+                let origins: BTreeSet<String> = requests
+                    .iter()
+                    .filter_map(|r| {
+                        let url = crate::http_tests::substitute(&r.url, &req.vars);
+                        url.split_once("://").map(|(s, rest)| {
+                            let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+                            let host = host.rsplit('@').next().unwrap_or(host);
+                            format!("{}://{}", s.to_ascii_lowercase(), host.to_ascii_lowercase())
+                        })
+                    })
+                    .collect();
+                run.targets
+                    .extend(origins.into_iter().map(|o| format!("active: {o}")));
+                let (found, skipped) = super::active::check_active(&facts);
+                run.findings.extend(found);
+                run.skipped.extend(skipped);
+            }
+            _ => run.skipped.push(not(ACTIVE_NOT_ALLOWED)),
+        }
+        if cancelled(cancel, &mut run) {
+            return finish(run, progress);
+        }
+    }
+
     // 4. AI atas fakta database dan API.
     if let Some((label, ask)) = deps.ai {
         if !db.is_empty() || api.as_ref().is_some_and(|a| !a.requests.is_empty()) {
@@ -462,7 +522,8 @@ pub fn run_audit(
             let reviewed: Vec<Finding> = run
                 .findings
                 .iter()
-                .filter(|f| f.scope != Scope::Code)
+                // Temuan Active belum ditinjau AI (ADR 0053).
+                .filter(|f| f.scope != Scope::Code && f.scope != Scope::ActiveApi)
                 .cloned()
                 .collect();
             let input = AiInput {
@@ -640,6 +701,20 @@ pub fn run_and_save(
         super::api::project_requests(project, &crate::http_collection::load_workspaces())
     };
     let osv = super::osv::source_for(&req.osv);
+    let active_stage = |plan: &ActivePlan,
+                        requests: &[SavedRequest],
+                        vars: &HashMap<String, String>,
+                        c: &AtomicBool| {
+        let run_id = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
+        super::active::run_active(
+            plan,
+            requests,
+            vars,
+            &super::api::no_redirect_send,
+            &run_id,
+            c,
+        )
+    };
     let history_scan = |t: &RepoTarget, hits: &[CodeHit], c: &AtomicBool| {
         super::history::scan_history(&t.root, hits, c)
     };
@@ -654,6 +729,7 @@ pub fn run_and_save(
         osv: osv.as_deref(),
         history: Some(&history_scan),
         tls: Some(&super::tls::collect_tls),
+        active: Some(&active_stage),
     };
     let run = run_audit(
         req,
@@ -796,6 +872,7 @@ mod tests {
             osv: None,
             history: None,
             tls: None,
+            active: None,
         };
         let stages = RefCell::new(Vec::new());
         let run = run_audit(
@@ -914,6 +991,7 @@ mod tests {
             osv: None,
             history: None,
             tls: None,
+            active: None,
         };
         run_audit(req, &deps, &mut |_| {}, &AtomicBool::new(false))
     }
@@ -1031,6 +1109,7 @@ mod tests {
             osv: None,
             history: None,
             tls: None,
+            active: None,
         };
         let events = RefCell::new(Vec::new());
         run_audit(
@@ -1454,6 +1533,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&facts.root);
     }
 
+    fn active_plan() -> ActivePlan {
+        ActivePlan {
+            login: crate::http_tests::HttpTestStep::default(),
+            mass_assignment: Vec::new(),
+            rate_limit_request: None,
+        }
+    }
+
+    fn run_active_with(req: &AuditRequest, calls: &Cell<usize>) -> AuditRun {
+        let active =
+            |_: &ActivePlan, _: &[SavedRequest], _: &HashMap<String, String>, _: &AtomicBool| {
+                bump(calls);
+                super::super::active::ActiveFacts {
+                    bola: vec![super::super::active::BolaFact {
+                        target: "GET https://api.test/orders/{id}".into(),
+                        status_a: 200,
+                        status_b: 200,
+                        shared_keys: 5,
+                        keys_a: 5,
+                    }],
+                    ..Default::default()
+                }
+            };
+        let deps = AuditDeps {
+            db_facts: &|_, _| panic!("no db"),
+            requests: &|_| vec![get_orders()],
+            send: &|_| panic!("no passive send"),
+            code: &no_code,
+            ai: None,
+            ai_code: None,
+            changed_since: &|_, _, _| None,
+            osv: None,
+            history: None,
+            tls: None,
+            active: Some(&active),
+        };
+        run_audit(req, &deps, &mut |_| {}, &AtomicBool::new(false))
+    }
+
+    #[test]
+    fn active_stage_runs_only_with_plan_and_scope() {
+        let calls = Cell::new(0);
+        // Scope tanpa rencana: lewatan, tanpa panggilan.
+        let run = run_active_with(&request(vec![Scope::ActiveApi]), &calls);
+        assert_eq!(calls.get(), 0);
+        assert!(
+            run.skipped
+                .iter()
+                .any(|s| s.check == "active" && s.reason == ACTIVE_NOT_ALLOWED)
+        );
+        // Rencana tanpa scope: tidak dijalankan.
+        let mut req = request(vec![Scope::Database]);
+        req.active = Some(active_plan());
+        req.scopes = vec![];
+        let run = run_active_with(&req, &calls);
+        assert_eq!(calls.get(), 0);
+        assert!(run.findings.is_empty());
+        // Keduanya: dijalankan sekali, temuan BOLA.
+        let mut req = request(vec![Scope::ActiveApi]);
+        req.active = Some(active_plan());
+        let run = run_active_with(&req, &calls);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(checks(&run), ["API-ACT-001"]);
+        assert!(run.targets.iter().any(|t| t == "active: https://api.test"));
+    }
+
+    #[test]
+    fn active_stage_refuses_production_even_with_plan() {
+        let calls = Cell::new(0);
+        let mut req = request(vec![Scope::ActiveApi]);
+        req.active = Some(active_plan());
+        req.production = true;
+        req.allow_production_probes = true;
+        let run = run_active_with(&req, &calls);
+        assert_eq!(calls.get(), 0);
+        assert!(run.findings.is_empty());
+        assert!(
+            run.skipped
+                .iter()
+                .any(|s| s.check == "active" && s.reason.contains("never run on Production"))
+        );
+    }
+
     #[test]
     fn cancelled_run_stops_between_stages() {
         let deps = AuditDeps {
@@ -1467,6 +1629,7 @@ mod tests {
             osv: None,
             history: None,
             tls: None,
+            active: None,
         };
         let cancel = AtomicBool::new(false);
         let run = run_audit(

@@ -748,15 +748,7 @@ impl HeadlessSession {
         use crate::security_audit::{FindingSource, Scope, Skipped, code, store};
 
         let p = self.find_project(project)?;
-        let mut wanted: Vec<Scope> = Vec::new();
-        for s in scopes.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            let scope = Scope::parse(s).ok_or_else(|| {
-                AgentError::Refused(format!("unknown scope '{s}': use db, api or code"))
-            })?;
-            if !wanted.contains(&scope) {
-                wanted.push(scope);
-            }
-        }
+        let mut wanted = audit_scopes(&scopes)?;
         if wanted.is_empty() {
             wanted = vec![Scope::Database, Scope::Api, Scope::Code];
         }
@@ -839,6 +831,8 @@ impl HeadlessSession {
                 osv: crate::security_audit::osv::OsvChoice::Off,
                 // Riwayat git dibaca lokal dan read-only; aman untuk MCP.
                 scan_history: true,
+                // MCP tidak pernah menjalankan scope Active (ADR 0053).
+                active: None,
             };
             let db_facts = move |_: &Project, _: Option<&str>| Ok(db.clone());
             let requests =
@@ -857,6 +851,7 @@ impl HeadlessSession {
                 osv: None,
                 history: Some(&history_scan),
                 tls: Some(&crate::security_audit::tls::collect_tls),
+                active: None,
             };
             let run = run_audit(&req, &deps, &mut |_| {}, &AtomicBool::new(false));
             store::save_run_in(&dir, &run).map(|()| run)
@@ -948,6 +943,27 @@ impl HeadlessSession {
             replaced: existed,
         })
     }
+}
+
+/// Scope audit yang diminta agent. Scope Active API selalu ditolak: hanya
+/// aplikasi dan `tabular audit --active` setelah user mengizinkannya.
+fn audit_scopes(scopes: &[String]) -> Result<Vec<crate::security_audit::Scope>, AgentError> {
+    use crate::security_audit::Scope;
+    let mut wanted: Vec<Scope> = Vec::new();
+    for s in scopes.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let scope = Scope::parse(s).ok_or_else(|| {
+            AgentError::Refused(format!("unknown scope '{s}': use db, api or code"))
+        })?;
+        if scope == Scope::ActiveApi {
+            return Err(AgentError::Refused(
+                "active API tests run only from Tabular or `tabular audit --active` after the user allows them for the environment".into(),
+            ));
+        }
+        if !wanted.contains(&scope) {
+            wanted.push(scope);
+        }
+    }
+    Ok(wanted)
 }
 
 #[cfg(test)]
@@ -1114,6 +1130,17 @@ mod tests {
         );
         // Koneksi yang diblokir tetap tersembunyi: namanya tidak disebut.
         assert!(!serde_json::to_string(&report).unwrap().contains("shopdb"));
+    }
+
+    #[test]
+    fn mcp_refuses_active_scope() {
+        let err = audit_scopes(&["db".into(), "active".into()]).unwrap_err();
+        assert!(
+            matches!(&err, AgentError::Refused(m) if m.contains("tabular audit --active")),
+            "{err:?}"
+        );
+        assert!(audit_scopes(&["active_api".into()]).is_err());
+        assert_eq!(audit_scopes(&["db".into()]).unwrap().len(), 1);
     }
 
     #[tokio::test]

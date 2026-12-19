@@ -21,6 +21,9 @@ OPTIONS:
                                severity: info, low, medium, high, critical (default: high)
   --report <file>              write a report; format from the extension
                                (.pdf, .md, .json, .sarif, otherwise HTML); repeatable
+  --active                     also run the Active API tests (two accounts, rate limits,
+                               injection probes); needs --env and a permission given
+                               in Project > Security Audit; never on Production
   --osv                        check dependencies against OSV.dev (sends only package
                                names, versions and ecosystems; answers are cached 7 days)
   --osv-db <path>              check dependencies against a local OSV database: a folder
@@ -41,6 +44,8 @@ pub struct AuditArgs {
     pub reports: Vec<String>,
     /// `--osv` / `--osv-db`.
     pub osv: crate::security_audit::osv::OsvChoice,
+    /// `--active`: tambahkan scope Active API (butuh persetujuan tersimpan).
+    pub active: bool,
 }
 
 fn value(rest: &[String], i: &mut usize, name: &str) -> Result<String, String> {
@@ -61,6 +66,7 @@ pub fn parse_args(rest: &[String]) -> Result<AuditArgs, String> {
         fail_on: Severity::High,
         reports: Vec::new(),
         osv: crate::security_audit::osv::OsvChoice::Off,
+        active: false,
     };
     let mut osv_online = false;
     let mut osv_db: Option<String> = None;
@@ -93,6 +99,7 @@ pub fn parse_args(rest: &[String]) -> Result<AuditArgs, String> {
             }
             "--report" => args.reports.push(value(rest, &mut i, "--report")?),
             "--osv" => osv_online = true,
+            "--active" => args.active = true,
             "--osv-db" => osv_db = Some(value(rest, &mut i, "--osv-db")?),
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown option {flag}\n\n{USAGE}"));
@@ -141,8 +148,20 @@ fn stage_text(s: Stage) -> Option<&'static str> {
         Stage::Databases => Some("Reading databases..."),
         Stage::Api => Some("Probing API..."),
         Stage::Code => Some("Scanning source code..."),
+        Stage::ActiveApi => Some("Running active API tests..."),
         _ => None,
     }
+}
+
+/// Gerbang `--active`: environment wajib, lalu `active::allowed`.
+fn active_gate(
+    project: &crate::project::Project,
+    env: Option<&str>,
+    settings: &crate::security_audit::AuditSettings,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), String> {
+    let env = env.ok_or_else(|| "--active needs --env <environment>".to_string())?;
+    crate::security_audit::active::allowed(project, env, settings, now)
 }
 
 /// Titik masuk `tabular audit …`.
@@ -167,13 +186,31 @@ pub fn run(rest: &[String]) -> Result<(), String> {
     };
     let dir = store::audit_dir();
     let settings = store::load_settings_in(&dir, &project.id);
+    let mut scopes = args.scopes.clone();
+    let active = if args.active {
+        // Gerbang sebelum apa pun dikirim; --allow-production tidak berlaku di sini.
+        active_gate(&project, env.as_deref(), &settings, chrono::Utc::now())?;
+        let requests = crate::security_audit::api::project_requests(
+            &project,
+            &crate::http_collection::load_workspaces(),
+        );
+        let suites = crate::http_tests::load_project_suites(&project.id);
+        let plan = crate::security_audit::active::build_plan(&settings, &requests, &suites)?;
+        if !scopes.contains(&Scope::ActiveApi) {
+            scopes.push(Scope::ActiveApi);
+        }
+        Some(plan)
+    } else {
+        scopes.retain(|s| *s != Scope::ActiveApi);
+        None
+    };
     let previous = store::load_runs_in(&dir, &project.id, 1).into_iter().next();
     let req = AuditRequest {
         project: project.clone(),
         environment: env,
         vars,
         production,
-        scopes: args.scopes.clone(),
+        scopes,
         allow_production_probes: args.allow_production,
         repos,
         operator: crate::http_tests::operator_and_host().0,
@@ -182,6 +219,7 @@ pub fn run(rest: &[String]) -> Result<(), String> {
         changed_code_only: false,
         osv: args.osv.clone(),
         scan_history: true,
+        active,
     };
     let cancel = AtomicBool::new(false);
     let run = run_and_save(
@@ -300,6 +338,33 @@ mod tests {
             source,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn cli_active_requires_consent() {
+        use crate::connection_env::Environment;
+        let project = crate::project::Project {
+            id: "p1".into(),
+            name: "Shop".into(),
+            environments: vec![
+                crate::project::ProjectEnv::new("Staging", Some(Environment::Staging)),
+                crate::project::ProjectEnv::new("Production", Some(Environment::Production)),
+            ],
+            ..Default::default()
+        };
+        let now = chrono::Utc::now();
+        let mut settings = crate::security_audit::AuditSettings::default();
+        assert!(parse_args(&s(&["shop", "--active"])).unwrap().active);
+        assert!(active_gate(&project, None, &settings, now).is_err());
+        let err = active_gate(&project, Some("Staging"), &settings, now).unwrap_err();
+        assert!(err.contains("not allowed"), "{err}");
+        crate::security_audit::active::give_consent(&mut settings, &project, "Staging", "t", now)
+            .unwrap();
+        assert_eq!(
+            active_gate(&project, Some("Staging"), &settings, now),
+            Ok(())
+        );
+        assert!(active_gate(&project, Some("Production"), &settings, now).is_err());
     }
 
     #[test]

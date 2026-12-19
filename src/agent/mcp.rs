@@ -2169,7 +2169,7 @@ impl TabularMcp {
 
     #[tool(
         title = "Run security audit",
-        description = "Run a read-only Security Audit of a project: reads the catalogs of the project's database connections (no table data), sends only the project's saved GET and HEAD requests (once with and once without credentials), and scans the project's local repository folders with fixed patterns. Returns rule findings with OWASP/CWE references; it never returns secrets, row values or response bodies. The caller should review the findings with the user before acting. A Production API is never probed from MCP (the user runs that from Tabular or `tabular audit --allow-production`); its static checks still run. Same checks as `tabular audit`.",
+        description = "Run a read-only Security Audit of a project: reads the catalogs of the project's database connections (no table data), sends only the project's saved GET and HEAD requests (once with and once without credentials), and scans the project's local repository folders with fixed patterns. Returns rule findings with OWASP/CWE references; it never returns secrets, row values or response bodies. The caller should review the findings with the user before acting. A Production API is never probed from MCP (the user runs that from Tabular or `tabular audit --allow-production`); its static checks still run. Same checks as `tabular audit`. The Active API scope is never available here.",
         annotations(title = "Run security audit", read_only_hint = true, open_world_hint = true),
         output_schema = out::<super::test_tools::SecurityAuditReport>()
     )]
