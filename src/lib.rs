@@ -141,6 +141,7 @@ pub mod in_app_docs;
 pub mod index_check;
 pub mod json_schema_check;
 pub mod keymap;
+pub mod log_view;
 pub mod managed_policy;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod migrate_cli;
