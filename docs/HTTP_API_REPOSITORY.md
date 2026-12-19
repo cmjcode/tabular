@@ -805,7 +805,7 @@ Give a read-only HTTP step a load profile (step panel > **Load profile**):
 | `duration_s` | 1..600 | how long requests are sent |
 | `ramp_up_s` | 0..duration | virtual users start one after another over this time |
 | `vus` | 1..200 | virtual users (parallel senders) |
-| `target_rps` | 1..2,000, optional | total requests per second; without it every virtual user sends as fast as the server answers |
+| `target_rps` | 1..2,000, optional | total requests per second; without it every virtual user sends as fast as the server answers, capped at 2,000 requests per second in total. A virtual user that keeps getting connection errors waits 100 ms, then longer, up to 1 s, before it sends again |
 
 Rules that keep load away from places it does harm:
 

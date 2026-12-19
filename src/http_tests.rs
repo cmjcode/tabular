@@ -2488,6 +2488,10 @@ pub struct RunIo<'a> {
     pub contract: Option<&'a crate::openapi_spec::OpenApiSpec>,
     /// Pelanggaran kontrak menggagalkan langkah.
     pub contract_enforce: bool,
+    /// Pengaturan klien untuk langkah load: satu klien dibangun per langkah
+    /// dan dipakai bersama semua VU. `None` = langkah load memakai
+    /// `send_parallel` (pengirim palsu di tes).
+    pub load_ctx: Option<&'a crate::http_send::SendContext>,
 }
 
 impl<'a> RunIo<'a> {
@@ -2498,6 +2502,7 @@ impl<'a> RunIo<'a> {
             db: None,
             contract: None,
             contract_enforce: false,
+            load_ctx: None,
         }
     }
 }
@@ -3136,12 +3141,22 @@ pub fn run_with_session_as(
             return preflight_failed(suite, scope, e);
         }
     }
+    // Pengaturan klien untuk langkah load dibaca sekali per run (bukan per
+    // request); klien sendiri dibangun sekali per langkah load.
+    let disk_ctx = (!scope.portable && suite.steps.iter().any(|s| s.load.is_some()))
+        .then(crate::http_send::SendContext::from_disk);
+    let load_ctx = if scope.portable {
+        Some(&portable_ctx)
+    } else {
+        disk_ctx.as_ref()
+    };
     let io = RunIo {
         send,
         send_parallel: Some(send),
         db: executor.as_ref().map(|e| e as &dyn DbExecutor),
         contract: spec.as_ref(),
         contract_enforce: suite.contract.as_ref().is_some_and(|c| c.enforce),
+        load_ctx,
     };
     match rows {
         Some(rows) => crate::http_test_data::run_iterations(
@@ -6393,6 +6408,7 @@ mod tests {
             db: Some(&fake),
             contract: None,
             contract_enforce: false,
+            load_ctx: None,
         };
         let (c, a) = (AtomicBool::new(false), AtomicBool::new(false));
         let s = run_suite_with(
@@ -6482,6 +6498,7 @@ mod tests {
             db: None,
             contract: None,
             contract_enforce: false,
+            load_ctx: None,
         };
         let (c, a) = (AtomicBool::new(false), AtomicBool::new(false));
         let s = run_suite_with(
@@ -6521,6 +6538,7 @@ mod tests {
             db: None,
             contract: None,
             contract_enforce: false,
+            load_ctx: None,
         };
         let s = run_suite_with(
             &suite,
@@ -6592,6 +6610,7 @@ mod tests {
             db: None,
             contract: None,
             contract_enforce: false,
+            load_ctx: None,
         };
         let (c, a) = (AtomicBool::new(false), AtomicBool::new(false));
         let s = run_suite_with(

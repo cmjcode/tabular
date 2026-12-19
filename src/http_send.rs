@@ -570,6 +570,38 @@ pub fn send_blocking_with(ctx: &SendContext, spec: RequestSpec) -> HttpClientRes
         .unwrap_or_else(|| failed("Could not start HTTP runtime".to_string(), 0))
 }
 
+/// Satu klien reqwest yang dipakai bersama banyak request ke URL yang sama
+/// (langkah load): koneksi dipakai ulang, pengaturan dan keychain dibaca
+/// sekali. Tanpa probe timing karena probe hanya berlaku per klien.
+#[derive(Clone)]
+pub struct SharedClient {
+    client: reqwest::Client,
+    settings: std::sync::Arc<crate::http_client_config::ClientSettings>,
+}
+
+impl SharedClient {
+    /// Bangun klien dari `ctx` untuk `url` (proxy, TLS per host, jar).
+    pub fn build(ctx: &SendContext, url: &str) -> Result<Self, String> {
+        let mut builder = ctx.settings.builder_for(url)?;
+        if let Some(jar) = &ctx.jar {
+            builder = builder.cookie_provider(jar.clone());
+        }
+        let client = builder
+            .build()
+            .map_err(|e| format!("Could not build the HTTP client: {e}"))?;
+        Ok(Self {
+            client,
+            settings: ctx.settings.clone(),
+        })
+    }
+
+    /// Kirim satu request lewat klien bersama dari thread biasa.
+    pub fn send_blocking(&self, spec: RequestSpec) -> HttpClientResponse {
+        crate::runtime::block_on(send_inner(&self.client, spec, &self.settings, None))
+            .unwrap_or_else(|| failed("Could not start HTTP runtime".to_string(), 0))
+    }
+}
+
 /// Kirim satu request dari thread biasa dengan pengaturan dari disk dan
 /// tanpa jar cookie (suite memakai ekstrak `cookie:` sendiri).
 pub fn send_blocking(spec: RequestSpec) -> HttpClientResponse {
