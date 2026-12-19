@@ -101,15 +101,21 @@ pub fn load_contract(c: &ContractRef, base_dir: Option<&Path>) -> Result<OpenApi
     crate::openapi_spec::load(&spec_path(c, base_dir)?)
 }
 
-/// Cakupan kontrak suite untuk laporan; `None` bila suite tanpa kontrak atau
-/// dokumennya tidak terbaca.
+/// Cakupan kontrak suite untuk laporan; `None` bila suite tanpa kontrak.
+/// Dokumen yang tidak terbaca setelah run dilaporkan lewat `error`, bukan
+/// bagian yang hilang diam-diam.
 pub fn coverage_for(
     c: Option<&ContractRef>,
     base_dir: Option<&Path>,
     results: &[StepResult],
 ) -> Option<ContractCoverage> {
-    let spec = load_contract(c?, base_dir).ok()?;
-    Some(coverage(&spec, results))
+    Some(match load_contract(c?, base_dir) {
+        Ok(spec) => coverage(&spec, results),
+        Err(e) => ContractCoverage {
+            error: Some(format!("The OpenAPI contract could not be read: {e}")),
+            ..Default::default()
+        },
+    })
 }
 
 /// Hasil per respons: target `contract:operation`, `contract:status`, `contract:body`.
@@ -125,7 +131,7 @@ pub fn check_response(
     }
     let method = method.trim().to_ascii_uppercase();
     let path = request_path(url);
-    let Some(op) = spec.find_operation(&method, &path) else {
+    let Some(m) = spec.match_operation(&method, &path) else {
         return vec![result(
             TARGET_OPERATION,
             AssertOp::Exists,
@@ -134,6 +140,11 @@ pub fn check_response(
             "not in the contract".into(),
         )];
     };
+    let op = m.op;
+    let skipped = m
+        .skipped_prefix
+        .map(|p| format!(" (matched after skipping the prefix {p})"))
+        .unwrap_or_default();
     let mut out = Vec::new();
     let Some(doc) = response_for(op, resp.status) else {
         out.push(result(
@@ -141,16 +152,29 @@ pub fn check_response(
             AssertOp::Exists,
             op.key(),
             false,
-            format!("HTTP {} is not documented", resp.status),
+            format!("HTTP {} is not documented{skipped}", resp.status),
         ));
         return out;
     };
+    if let Some(r) = &doc.unresolved {
+        out.push(result(
+            TARGET_STATUS,
+            AssertOp::Exists,
+            op.key(),
+            false,
+            format!(
+                "the response for HTTP {} refers to {r}, which cannot be resolved{skipped}",
+                doc.status
+            ),
+        ));
+        return out;
+    }
     out.push(result(
         TARGET_STATUS,
         AssertOp::Exists,
         op.key(),
         true,
-        format!("HTTP {} documented as {}", resp.status, doc.status),
+        format!("HTTP {} documented as {}{skipped}", resp.status, doc.status),
     ));
     if doc.schemas.is_empty() {
         return out;
@@ -187,8 +211,12 @@ pub fn check_response(
         out.push(body(false, "response is not JSON".into()));
         return out;
     };
-    let errors =
-        crate::json_schema_check::validate(schema, &json, &spec.root, spec.dialect_for_schemas());
+    let errors = crate::json_schema_check::validate_response(
+        schema,
+        &json,
+        &spec.root,
+        spec.dialect_for_schemas(),
+    );
     out.push(body(
         errors.is_empty(),
         crate::json_schema_check::summarize(&errors),
@@ -223,6 +251,9 @@ pub struct ContractCoverage {
     pub missing: Vec<String>,
     /// "POST /internal/reset" dipanggil tetapi tidak ada di spec.
     pub undocumented: Vec<String>,
+    /// Dokumen kontrak tidak terbaca saat laporan dibuat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Cakupan kontrak dari hasil langkah HTTP yang mendapat respons.
@@ -235,6 +266,22 @@ pub fn coverage(spec: &OpenApiSpec, results: &[StepResult]) -> ContractCoverage 
         .iter()
         .filter(|r| r.kind.is_http() && r.status > 0 && !r.method.is_empty())
     {
+        // Hasil kontrak saat run adalah sumbernya: URL di hasil bisa sudah
+        // disamarkan (nilai baris data set), pencocokan ulang bisa meleset.
+        if !r.contract.is_empty() {
+            for a in &r.contract {
+                let key = a.assertion.value.clone();
+                let list = match a.assertion.target.as_str() {
+                    TARGET_OPERATION if !a.passed => &mut cov.undocumented,
+                    TARGET_STATUS => &mut cov.exercised,
+                    _ => continue,
+                };
+                if !key.is_empty() && !list.contains(&key) {
+                    list.push(key);
+                }
+            }
+            continue;
+        }
         let method = r.method.trim().to_ascii_uppercase();
         let path = request_path(&r.url);
         match spec.find_operation(&method, &path) {
@@ -384,5 +431,93 @@ mod tests {
         assert_eq!(c.undocumented, ["POST /v1/internal/reset"]);
         assert_eq!(c.missing.len(), 2);
         assert!(c.missing.contains(&"DELETE /users/{id}".to_string()));
+    }
+
+    #[test]
+    fn coverage_uses_run_results_not_masked_urls() {
+        let s = spec();
+        // URL disamarkan (nilai baris data set) tidak lagi cocok dengan spec,
+        // tetapi hasil kontrak saat run tetap dipakai.
+        let mut masked = StepResult {
+            method: "GET".into(),
+            url: "http://h/[row value]/users/1".into(),
+            status: 200,
+            ..Default::default()
+        };
+        masked.contract = check_response(
+            &s,
+            "GET",
+            "http://h/v1/users/1",
+            &resp(200, "application/json", r#"{"id":1}"#),
+        );
+        let c = coverage(&s, &[masked]);
+        assert_eq!(c.exercised, ["GET /users/{id}"]);
+        assert!(c.undocumented.is_empty(), "{c:?}");
+        // Dokumen tidak terbaca setelah run: disebut, bukan dibuang.
+        let gone = ContractRef {
+            spec_path: "/nonexistent/tabular-openapi.yaml".into(),
+            enforce: true,
+        };
+        let c = coverage_for(Some(&gone), None, &[]).unwrap();
+        assert!(
+            c.error
+                .as_deref()
+                .is_some_and(|e| e.contains("could not be read")),
+            "{c:?}"
+        );
+        assert!(coverage_for(None, None, &[]).is_none());
+    }
+
+    #[test]
+    fn unresolved_response_ref_fails_the_status() {
+        let s = crate::openapi_spec::parse(
+            r##"{"openapi":"3.0.0","paths":{"/a":{"get":{"responses":{
+              "200":{"$ref":"other.yaml#/responses/Ok"}}}}}}"##,
+        )
+        .unwrap();
+        let r = check_response(&s, "GET", "/a", &resp(200, "application/json", "{}"));
+        let f = failed(&r);
+        assert_eq!(f.len(), 1, "{r:?}");
+        assert_eq!(f[0].0, TARGET_STATUS);
+        assert!(f[0].1.contains("cannot be resolved"), "{}", f[0].1);
+    }
+
+    #[test]
+    fn write_only_required_is_skipped_in_responses() {
+        let s = crate::openapi_spec::parse(
+            r##"{"openapi":"3.0.0","paths":{"/u":{"get":{"responses":{
+              "200":{"description":"ok","content":{"application/json":{"schema":{
+                "type":"object","required":["id","password"],
+                "properties":{"id":{"type":"integer"},
+                  "password":{"$ref":"#/components/schemas/Secret"}}}}}}}}}},
+              "components":{"schemas":{"Secret":{"type":"string","writeOnly":true}}}}"##,
+        )
+        .unwrap();
+        let ok = check_response(
+            &s,
+            "GET",
+            "/u",
+            &resp(200, "application/json", r#"{"id":1}"#),
+        );
+        assert!(ok.iter().all(|r| r.passed), "{ok:?}");
+        let bad = check_response(&s, "GET", "/u", &resp(200, "application/json", "{}"));
+        assert_eq!(failed(&bad).len(), 1, "{bad:?}");
+    }
+
+    #[test]
+    fn skipped_prefix_is_named() {
+        let s = crate::openapi_spec::parse(
+            r#"{"openapi":"3.0.0","paths":{"/users/{id}":{"get":{"responses":{"200":{"description":"ok"}}}}}}"#,
+        )
+        .unwrap();
+        let r = check_response(&s, "GET", "http://h/gw/users/1", &resp(200, "", ""));
+        assert!(r[0].passed, "{r:?}");
+        assert!(
+            r[0].actual
+                .as_deref()
+                .unwrap_or("")
+                .contains("skipping the prefix /gw"),
+            "{r:?}"
+        );
     }
 }

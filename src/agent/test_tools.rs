@@ -358,10 +358,7 @@ pub(crate) fn step_detail(s: &HttpTestSuite, r: &http_tests::StepResult) -> Step
         status: r.status,
         time_ms: r.time_ms,
         error: r.error.clone(),
-        failed_assertions: r
-            .assertions
-            .iter()
-            .filter(|a| !a.passed)
+        failed_assertions: http_tests::failed_checks(r)
             .map(|a| {
                 format!(
                     "expected {}, actual {}",
@@ -955,6 +952,31 @@ mod tests {
         let plain = http_tests::StepResult::default();
         let summary = serde_json::to_string(&super::step_summary(&plain)).unwrap();
         assert!(!summary.contains("iteration"), "{summary}");
+    }
+
+    #[test]
+    fn step_detail_lists_contract_failures() {
+        let mut r = http_tests::StepResult {
+            step_id: "a".into(),
+            ..Default::default()
+        };
+        r.contract.push(http_tests::AssertResult {
+            assertion: http_tests::Assertion {
+                target: "contract:body".into(),
+                op: http_tests::AssertOp::MatchesSchema,
+                value: String::new(),
+            },
+            passed: false,
+            actual: Some("$.id: expected integer, got string".into()),
+        });
+        let d = super::step_detail(&HttpTestSuite::default(), &r);
+        assert!(
+            d.failed_assertions
+                .iter()
+                .any(|f| f.contains("contract:body") && f.contains("$.id")),
+            "{:?}",
+            d.failed_assertions
+        );
     }
 
     use super::*;

@@ -248,7 +248,17 @@ fn export(rest: &[String]) -> Result<(), String> {
         crate::http_test_portable::export_suite(&suite, &workspaces, std::path::Path::new(&out))?;
     println!("Wrote {out}");
     for f in &report.copied_files {
-        println!("Copied the OpenAPI contract to {}", f.display());
+        println!("Copied {}", f.display());
+    }
+    for n in &report.notes {
+        println!("{n}");
+    }
+    if !report.kept_literal.is_empty() {
+        // Hanya nama: nilainya bisa saja rahasia yang tidak dikenali.
+        println!(
+            "Suite variables kept as written: {}",
+            report.kept_literal.join(", ")
+        );
     }
     if report.required_vars.is_empty() {
         println!("No variables or files need to be provided in CI.");
@@ -261,13 +271,13 @@ fn export(rest: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Variabel run portabel: file env berurutan (yang belakangan menang), lalu `--var`.
-fn portable_vars(opts: &RunOptions) -> Result<std::collections::HashMap<String, String>, String> {
+/// Variabel dari baris perintah: file env berurutan (yang belakangan menang),
+/// lalu `--var`. Parser ketat tanpa ekspansi `$`, lihat
+/// [`crate::http_test_portable::parse_env`].
+fn env_vars(opts: &RunOptions) -> Result<std::collections::HashMap<String, String>, String> {
     let mut vars = std::collections::HashMap::new();
     for path in &opts.env_files {
-        let iter = dotenvy::from_path_iter(path).map_err(|e| format!("cannot read {path}: {e}"))?;
-        for item in iter {
-            let (k, v) = item.map_err(|e| format!("cannot read {path}: {e}"))?;
+        for (k, v) in crate::http_test_portable::load_env_file(std::path::Path::new(path))? {
             vars.insert(k, v);
         }
     }
@@ -290,8 +300,9 @@ fn run_portable(opts: &RunOptions) -> Result<(), String> {
         ));
     }
     http_tests::fill_test_credentials(&mut suite.variables);
-    let env_vars = portable_vars(opts)?;
-    let vars = http_tests::initial_vars_with(&suite, &env_vars);
+    let env_vars = env_vars(opts)?;
+    // Baris perintah > file env > file suite.
+    let vars = crate::http_test_portable::portable_vars(&suite, &env_vars);
     let mut scope = RunScope::groups(&suite, opts.groups.clone());
     scope.portable = true;
     scope.saved_connections = opts.saved_connections;
@@ -301,8 +312,10 @@ fn run_portable(opts: &RunOptions) -> Result<(), String> {
             .map(std::path::Path::to_path_buf)
             .unwrap_or_else(|| std::path::PathBuf::from(".")),
     );
-    http_tests::preflight(&suite, &scope, &vars)?;
     let run_id = vars.get("run_id").cloned().unwrap_or_default();
+    if let Err(e) = http_tests::preflight(&suite, &scope, &vars) {
+        return preflight_failed(&suite, &scope, run_id, e, opts);
+    }
     // Nilai dari file env tidak pernah dicetak, hanya jumlahnya.
     println!(
         "Running '{}' from {file} (run {run_id}) with {} variable(s) from the environment files",
@@ -418,8 +431,10 @@ fn run_suite(opts: RunOptions) -> Result<(), String> {
     let mut suite = suite;
     http_tests::fill_test_credentials(&mut suite.variables);
     let vars = http_tests::initial_vars_with(&suite, &env_vars);
-    http_tests::preflight(&suite, &scope, &vars)?;
     let run_id = vars.get("run_id").cloned().unwrap_or_default();
+    if let Err(e) = http_tests::preflight(&suite, &scope, &vars) {
+        return preflight_failed(&suite, &scope, run_id, e, &opts);
+    }
     println!(
         "Running '{}'{} (run {run_id}){}",
         suite.name,
@@ -464,34 +479,8 @@ fn finish_run(
     opts: &RunOptions,
     history: &[TestRun],
 ) -> Result<(), String> {
+    write_reports(suite, scope, run, opts, history)?;
     let run_id = run.run_id.as_str();
-    let contract = crate::http_test_contract::coverage_for(
-        suite.contract.as_ref(),
-        scope.base_dir.as_deref(),
-        &run.results,
-    );
-    let input = ReportInput {
-        suite,
-        run,
-        history,
-        catalog: &[],
-        contract: contract.as_ref(),
-    };
-    for (path, fallback) in [
-        (opts.report.as_deref(), ReportFormat::Html),
-        (opts.junit.as_deref(), ReportFormat::JUnit),
-    ] {
-        let Some(path) = path else { continue };
-        let format = std::path::Path::new(path)
-            .extension()
-            .and_then(|e| e.to_str())
-            .and_then(ReportFormat::parse)
-            .unwrap_or(fallback);
-        std::fs::write(path, format.render(&input))
-            .map_err(|e| format!("cannot write {path}: {e}"))?;
-        println!("{} report written to {path}", format.label());
-    }
-
     let s = report::compute(run);
     println!(
         "\n{}: {} passed, {} failed, {} error, {} blocked, {} skipped; pass rate {:.1}% (criterion {:.0}%)",
@@ -528,6 +517,60 @@ fn finish_run(
         Verdict::Pass | Verdict::PassWithDeviations => Ok(()),
         v => Err(format!("integration tests {}", v.label())),
     }
+}
+
+/// Tulis `--report` dan `--junit`.
+fn write_reports(
+    suite: &HttpTestSuite,
+    scope: &RunScope,
+    run: &TestRun,
+    opts: &RunOptions,
+    history: &[TestRun],
+) -> Result<(), String> {
+    let contract = crate::http_test_contract::coverage_for(
+        suite.contract.as_ref(),
+        scope.base_dir.as_deref(),
+        &run.results,
+    );
+    let input = ReportInput {
+        suite,
+        run,
+        history,
+        catalog: &[],
+        contract: contract.as_ref(),
+    };
+    for (path, fallback) in [
+        (opts.report.as_deref(), ReportFormat::Html),
+        (opts.junit.as_deref(), ReportFormat::JUnit),
+    ] {
+        let Some(path) = path else { continue };
+        let format = std::path::Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .and_then(ReportFormat::parse)
+            .unwrap_or(fallback);
+        std::fs::write(path, format.render(&input))
+            .map_err(|e| format!("cannot write {path}: {e}"))?;
+        println!("{} report written to {path}", format.label());
+    }
+    Ok(())
+}
+
+/// Preflight gagal: tetap tulis `--report`/`--junit` (JUnit memuat testcase
+/// error) supaya CI melihat sebabnya, lalu kembalikan galatnya.
+fn preflight_failed(
+    suite: &HttpTestSuite,
+    scope: &RunScope,
+    run_id: String,
+    error: String,
+    opts: &RunOptions,
+) -> Result<(), String> {
+    if opts.report.is_some() || opts.junit.is_some() {
+        let summary = http_tests::preflight_failed(suite, scope, error.clone());
+        let run = TestRun::from_summary(suite, scope, run_id, chrono::Utc::now(), summary);
+        write_reports(suite, scope, &run, opts, &[])?;
+    }
+    Err(error)
 }
 
 /// Verifikasi sisa data di koneksi milik project.

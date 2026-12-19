@@ -71,6 +71,8 @@ pub enum FindingKind {
     CleanupFailed,
     DataLeftBehind,
     NotSent,
+    /// Respons melanggar kontrak OpenAPI suite.
+    ContractBroken,
 }
 
 /// Tindakan yang ditawarkan untuk satu temuan.
@@ -157,7 +159,7 @@ fn evidence(r: &StepResult) -> String {
     if let Some(e) = &r.error {
         lines.push(e.clone());
     }
-    for a in r.assertions.iter().filter(|a| !a.passed) {
+    for a in crate::http_tests::failed_checks(r) {
         lines.push(format!(
             "Expected {}, got {}",
             a.assertion.describe(),
@@ -253,6 +255,14 @@ fn step_finding(r: &StepResult, step: Option<&HttpTestStep>) -> Finding {
             format!("{name}: the server rejected the request (HTTP {st})"),
             "The test sends data the API does not accept. Let AI fix the test from the server's answer.",
             FixAction::FixTestWithAi,
+        )
+    } else if r.assertions.iter().all(|a| a.passed) && r.contract.iter().any(|a| !a.passed) {
+        (
+            FindingKind::ContractBroken,
+            Owner::Api,
+            format!("{name}: the answer does not match the OpenAPI contract"),
+            "Fix the API or update the OpenAPI document.",
+            FixAction::FixApiCode,
         )
     } else {
         (
@@ -569,6 +579,32 @@ mod tests {
         assert!(
             f.iter().any(|x| x.kind == FindingKind::MissingValue),
             "row 2 is blocked by the missing token, not by row 1: {f:?}"
+        );
+    }
+
+    #[test]
+    fn contract_only_failures_have_a_cause() {
+        let steps = vec![step("a", "Get user", StepPhase::Test)];
+        let mut r = result(&steps[0], 201, true);
+        r.contract_enforced = true;
+        r.contract.push(AssertResult {
+            assertion: Assertion {
+                target: "contract:body".into(),
+                op: AssertOp::MatchesSchema,
+                value: String::new(),
+            },
+            passed: false,
+            actual: Some("$.id: expected integer, got string".into()),
+        });
+        let f = findings(&suite(steps), &run(vec![r]));
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].kind, FindingKind::ContractBroken);
+        assert_eq!(f[0].owner, Owner::Api);
+        assert!(f[0].advice.contains("OpenAPI document"), "{}", f[0].advice);
+        assert!(
+            f[0].detail.contains("$.id: expected integer"),
+            "{}",
+            f[0].detail
         );
     }
 

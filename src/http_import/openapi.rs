@@ -10,9 +10,8 @@ use super::{ImportResult, as_bool, str_at};
 use crate::http_auth::OAuth2Grant;
 use crate::http_collection::{HttpFolder, HttpWorkspace, ParentAuth, SavedRequest, unique_id};
 use crate::models::structs::{HttpAuthType, HttpBodyType, HttpMethod};
+pub(crate) use crate::openapi_spec::resolve_ref;
 
-/// Batas kedalaman rantai `$ref`.
-const MAX_REF_DEPTH: usize = 32;
 /// Batas kedalaman contoh body dari schema.
 const MAX_SAMPLE_DEPTH: usize = 8;
 /// Batas jumlah node per contoh body: schema lebar yang saling merujuk
@@ -66,10 +65,7 @@ fn import_spec(doc: &Value, source_name: &str, flavor: Flavor) -> Result<ImportR
     let mut warn = Warnings::default();
     let title = str_at(doc, &["info", "title"]).unwrap_or("").trim();
     let name = if title.is_empty() { source_name } else { title };
-    let base = match flavor {
-        Flavor::OpenApi3 => base_url_v3(doc, &mut warn),
-        Flavor::Swagger2 => base_url_v2(doc),
-    };
+    let base = base_url(doc, flavor, &mut warn);
     let schemes = security_schemes(doc, flavor);
     let root_scheme = first_scheme_name(doc.get("security"));
     let root_auth = root_scheme
@@ -482,28 +478,6 @@ fn object_properties(
     out
 }
 
-/// Ikuti `$ref` lokal (`#/...`, JSON Pointer `~0`/`~1`). Tanpa `$ref`
-/// mengembalikan `v`. Ref eksternal, rantai terlalu panjang, atau siklus
-/// menghasilkan `None`.
-pub(crate) fn resolve_ref<'a>(root: &'a Value, v: &'a Value) -> Option<&'a Value> {
-    let mut cur = v;
-    let mut visited: Vec<&str> = Vec::new();
-    for _ in 0..MAX_REF_DEPTH {
-        let Some(r) = cur.get("$ref").and_then(Value::as_str) else {
-            return Some(cur);
-        };
-        let pointer = r.strip_prefix('#')?;
-        if visited.contains(&r) {
-            return None;
-        }
-        visited.push(r);
-        let pointer = if pointer.is_empty() { "" } else { pointer };
-        // `Value::pointer` sudah menangani `~0`/`~1`.
-        cur = root.pointer(pointer)?;
-    }
-    None
-}
-
 /// Contoh nilai dari schema. `$ref` yang sudah ada di `seen`, kedalaman
 /// lebih dari 8, atau lebih dari [`MAX_SAMPLE_NODES`] node menghasilkan `null`.
 pub(crate) fn sample_from_schema(
@@ -621,50 +595,19 @@ pub(crate) fn path_to_tabular(path: &str) -> String {
     out
 }
 
-/// Base URL OpenAPI 3 dari `servers[0]`.
-fn base_url_v3(doc: &Value, warn: &mut Warnings) -> String {
-    let Some(server) = doc.pointer("/servers/0") else {
+/// Base URL dari server pertama dokumen ([`crate::openapi_spec::server_urls`]).
+/// URL relatif mendapat prefix `{{base_url}}`; OpenAPI 3 memberi peringatan.
+fn base_url(doc: &Value, flavor: Flavor, warn: &mut Warnings) -> String {
+    let Some(url) = crate::openapi_spec::server_urls(doc).into_iter().next() else {
         return "{{base_url}}".into();
     };
-    let mut url = server
-        .get("url")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    if let Some(vars) = server.get("variables").and_then(Value::as_object) {
-        for (name, var) in vars {
-            let default = match var.get("default") {
-                Some(Value::String(s)) => s.clone(),
-                Some(Value::Null) | None => String::new(),
-                Some(other) => other.to_string(),
-            };
-            url = url.replace(&format!("{{{name}}}"), &default);
-        }
-    }
-    let url = url.trim_end_matches('/').to_string();
     if url.contains("://") {
-        url
-    } else {
+        return url;
+    }
+    if flavor == Flavor::OpenApi3 {
         warn.add("The spec has a relative server URL; set base_url in the project environment");
-        format!("{{{{base_url}}}}{url}")
     }
-}
-
-/// Base URL Swagger 2: scheme + host + basePath.
-fn base_url_v2(doc: &Value) -> String {
-    let base_path = str_at(doc, &["basePath"])
-        .unwrap_or("")
-        .trim_end_matches('/');
-    match str_at(doc, &["host"]).filter(|h| !h.trim().is_empty()) {
-        Some(host) => {
-            let scheme = doc
-                .pointer("/schemes/0")
-                .and_then(Value::as_str)
-                .unwrap_or("https");
-            format!("{scheme}://{}{base_path}", host.trim())
-        }
-        None => format!("{{{{base_url}}}}{base_path}"),
-    }
+    format!("{{{{base_url}}}}{url}")
 }
 
 /// Skema security: `components.securitySchemes` atau `securityDefinitions`.
