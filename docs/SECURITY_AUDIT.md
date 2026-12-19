@@ -17,6 +17,7 @@ the verdict.
 | Databases | Catalog views of each connection of the project (users, grants, settings, table and column names) with read-only statements, at most 5,000 columns per connection | Nothing besides those statements |
 | REST API | The project's saved requests | Only saved `GET` and `HEAD` requests, once with and once without credentials, at most 200 per run |
 | Source code | The files of the project's local repository folders (at most 5 repositories, 20,000 files, 1 MB per file) | Nothing |
+| Active API (off by default) | The project's saved requests and integration test suites, with two test accounts | Crafted requests (see "Active API tests"), at most 300 per run, never to Production |
 
 The repository folders come from the project's repository setup (Project > Set Up from Git Folder)
 and from the HTTP API folders of the project that point at a local git checkout. A project that
@@ -146,6 +147,8 @@ variable name and `«redacted»`.
 
 ## What is never done
 
+Without the Active API scope (see below):
+
 - No write to a database, no statement other than catalog reads, no table data read.
 - No `POST`, `PUT`, `PATCH` or `DELETE` request; no request to a Production API without consent
   (see below).
@@ -158,8 +161,10 @@ variable name and `«redacted»`.
 
 ## Active API tests
 
-*Planned.* A fourth scope, **Active API**, sends crafted requests to find what the passive
-checks cannot see. It is off by default and is described in ADR 0053.
+A fourth scope, **Active API**, sends crafted requests to find what the passive checks cannot
+see. It is off by default and is described in ADR 0053. Turn it on in Project > Security Audit
+(or Project > Active API Tests…): tick **Active API**, choose one environment (not "All"), allow
+it by typing the environment's name, and fill in account B.
 
 - **Allowed per environment.** In Project > Security Audit you allow active tests for one
   environment by typing its name. The permission records who gave it and when, and ends when the
@@ -185,8 +190,21 @@ checks cannot see. It is off by default and is described in ADR 0053.
   sent to the AI or written to a report.
 - **Tell your team first:** injection payloads can raise WAF or intrusion-detection alarms.
 
-The CLI runs the scope only with `--active` and a permission given in the app. The MCP tool
-never runs it.
+| Check | Finding | Severity |
+|---|---|---|
+| API-ACT-001 | Account B gets the same object as account A (BOLA) | High |
+| API-ACT-002 | 30 failed sign-ins get no 429, no `Retry-After` and no rate-limit headers | Medium |
+| API-ACT-003 | 30 reads of one endpoint get no 429 and no rate-limit headers | Low |
+| API-ACT-004 | A payload causes a database error, a stack trace, an evaluated template, a new server error or a reflected marker in HTML | High (database error, stack trace, template), Medium (others) |
+| API-ACT-005 | A privileged field sent on write comes back in the response or a later read | High |
+
+When a probe cannot run (no second account, sign-in fails, no suitable request, budget used up,
+server unstable) the reason is listed under "Not checked". If the mass-assignment suite's cleanup
+fails, the run is marked incomplete with "test data may be left behind".
+
+The CLI runs the scope only with `--active` and a permission given in the app; it refuses
+Production and an environment without a valid permission. The MCP tool never runs it: asking
+`run_security_audit` for the `active` scope is an error.
 
 ## How the AI is used
 
@@ -298,7 +316,7 @@ browser.
 ```
 tabular audit <project> [--env NAME] [--scope db,api,code] [--allow-production]
               [--fail-on info|low|medium|high|critical] [--report FILE]...
-              [--osv | --osv-db PATH]
+              [--osv | --osv-db PATH] [--active]
 ```
 
 The CLI runs the rules only (AI review is available in the app). It prints one line per open
@@ -349,8 +367,10 @@ bodies. Review the findings with the user before acting on them.
 
 ## Not yet covered
 
-- Access tests with two different users (horizontal and vertical privilege checks).
-- Rate-limit and injection probes against the API.
+- Vertical privilege checks (a normal user calling admin endpoints); Active API covers object
+  access between two users of the same role.
+- Injection probes in path segments, headers and request bodies (today: query parameters of
+  `GET` requests only).
 - Scheduled audits.
 - Sampling values to confirm sensitive data (today only column and field names are used).
 - AI review from the CLI and the MCP tool.

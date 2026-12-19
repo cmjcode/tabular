@@ -2,6 +2,21 @@
 
 ## 1.18.0
 
+### Active API tests in the Security Audit
+
+- A new **Active API** scope sends crafted requests to find what passive
+  checks cannot see: another user reading your objects (BOLA), sign-in and
+  API rate limits, injection signals in query parameters, and privileged
+  fields accepted on write (mass assignment).
+- **Off by default and never on Production.** Allow it per environment by
+  typing the environment's name; the permission ends after 90 days or when
+  the environment changes. Account B's password stays in the keychain.
+- At most 300 requests per run and 10 per second; the stage stops when the
+  server looks unstable. Only status codes, header and key names are kept,
+  never response bodies or the other account's data.
+- Project > Active API Tests…, or `tabular audit --active` once allowed in the
+  app. The MCP tool never runs active tests.
+
 ### SSH file browser
 
 - **Browse Files over SSH** from a connection's right-click menu in the sidebar,

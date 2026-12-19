@@ -1,6 +1,6 @@
 # ADR 0053: Uji API aktif, opt-in per environment dan tidak pernah di Production
 
-Tanggal: 2026-12-19 · Status: Diterima
+Tanggal: 2026-12-19 · Status: Diterima, diterapkan 2026-12-19
 
 ## Konteks
 
