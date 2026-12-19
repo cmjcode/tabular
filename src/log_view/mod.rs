@@ -2,6 +2,7 @@
 //! indeks filter, dan ekstraksi lokasi stack trace. Tidak bergantung pada
 //! `egui`/`window_egui`; UI ada di `window_egui::log_viewer_ui`.
 
+pub mod buffer;
 pub mod parse;
 
 /// Folder sementara untuk tes; dihapus saat di-drop.
