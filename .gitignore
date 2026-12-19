@@ -39,3 +39,4 @@ DerivedData/
 .env
 .venv
 build.sh
+docs/superpowers/
