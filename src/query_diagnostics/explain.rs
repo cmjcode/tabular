@@ -321,7 +321,7 @@ const EXPLANATIONS: &[Explanation] = &[
         code: DiagCode::UnsupportedCommand,
         id: "RDS6002",
         title: "Command not run by the editor",
-        explanation: "This is a real Redis command, but the query editor does not run it because it would hold the connection open forever. Subscriptions (SUBSCRIBE, PSUBSCRIBE, SSUBSCRIBE, MONITOR) belong in Redis > Pub/Sub Monitor. Blocking commands such as BLPOP, BRPOP or XREAD BLOCK need a timeout greater than 0.",
+        explanation: "This is a real Redis command, but the query editor does not run it because it would hold the connection open forever. Subscriptions (SUBSCRIBE, PSUBSCRIBE, SSUBSCRIBE, MONITOR) belong in Database > Redis Pub/Sub Monitor. Blocking commands such as BLPOP, BRPOP or XREAD BLOCK need a timeout greater than 0.",
         example: Some(("BLPOP jobs 0", "BLPOP jobs 5")),
     },
     Explanation {

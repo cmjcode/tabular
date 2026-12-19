@@ -280,7 +280,7 @@ pub fn parse_lines(text: &str) -> Result<Vec<Vec<String>>, String> {
 /// Perintah yang tidak dijalankan editor karena memblokir koneksi tanpa
 /// batas: langganan Pub/Sub, `MONITOR`, dan perintah blocking dengan timeout 0.
 pub fn refuse_blocking(argv: &[String]) -> Option<&'static str> {
-    const PUBSUB: &str = "Use Redis > Pub/Sub Monitor for subscriptions";
+    const PUBSUB: &str = "Use Database > Redis Pub/Sub Monitor for subscriptions";
     const NEEDS_TIMEOUT: &str = "Blocking commands need a timeout";
     let cmd = argv.first()?.to_ascii_uppercase();
     let is_zero = |s: Option<&String>| s.and_then(|v| v.parse::<f64>().ok()) == Some(0.0);
@@ -774,15 +774,15 @@ mod tests {
         let r = |line: &str| refuse_blocking(&tokenize(line).unwrap());
         assert_eq!(
             r("SUBSCRIBE news"),
-            Some("Use Redis > Pub/Sub Monitor for subscriptions")
+            Some("Use Database > Redis Pub/Sub Monitor for subscriptions")
         );
         assert_eq!(
             r("psubscribe n*"),
-            Some("Use Redis > Pub/Sub Monitor for subscriptions")
+            Some("Use Database > Redis Pub/Sub Monitor for subscriptions")
         );
         assert_eq!(
             r("MONITOR"),
-            Some("Use Redis > Pub/Sub Monitor for subscriptions")
+            Some("Use Database > Redis Pub/Sub Monitor for subscriptions")
         );
         assert_eq!(r("BLPOP q 0"), Some("Blocking commands need a timeout"));
         assert_eq!(r("BRPOP a b 0"), Some("Blocking commands need a timeout"));
