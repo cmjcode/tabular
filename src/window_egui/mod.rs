@@ -158,6 +158,9 @@ pub struct QueryJobsState {
     pub tab_of: std::collections::HashMap<u64, usize>,
     /// `StopFlag` tiap job yang berjalan (tombol Stop: simpan baris yang sudah ada).
     pub stop_flags: std::collections::HashMap<u64, crate::connection::types::StopFlag>,
+    /// SQL ber-placeholder yang dijalankan → teks riwayat (`:nama` + `-- params:`),
+    /// supaya riwayat tidak memuat `$1` maupun nilai parameter.
+    pub history_text: std::collections::HashMap<String, String>,
     last_id: u64,
 }
 
@@ -387,6 +390,8 @@ pub struct Tabular {
     pub unsafe_dml_type: String,
     /// Kalimat penjelasan untuk dialog konfirmasi (dari `connection_safety::assess`).
     pub unsafe_dml_reason: String,
+    /// Statement ber-parameter yang menunggu konfirmasi (statement, teks riwayat).
+    pub unsafe_dml_bound: Option<(Vec<crate::query_params::BoundStatement>, Vec<String>)>,
     /// Id tab yang ditutup saat transaksi manualnya masih terbuka; menunggu konfirmasi.
     pub pending_close_tx_tab: Option<usize>,
     /// Id tab yang sudah dikonfirmasi untuk ditutup (rollback) oleh dialog di atas.

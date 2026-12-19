@@ -2793,8 +2793,9 @@ pub(crate) fn render_parameter_dialog(tabular: &mut window_egui::Tabular, ctx: &
                 ui.add_space(6.0);
                 ui.label(
                     egui::RichText::new(
-                        "Values are inserted as escaped SQL literals. Auto treats NULL, numbers \
-                         and true/false as SQL values and everything else as text.",
+                        "Values are sent as bound parameters (escaped SQL literals in \
+                         manual-commit tabs). Auto sends NULL and numbers as typed values and \
+                         everything else as text; SQL expression is inserted as written.",
                     )
                     .size(11.0)
                     .weak(),
@@ -2834,14 +2835,46 @@ pub(crate) fn render_parameter_dialog(tabular: &mut window_egui::Tabular, ctx: &
         let query = tabular.parameter_dialog_query.clone();
         let db = editor::active_tab_db_type(tabular)
             .unwrap_or(crate::models::enums::DatabaseType::PostgreSQL);
-        match crate::query_params::substitute(&query, &db, &tabular.parameter_inputs) {
-            Ok(substituted) => {
-                tabular.show_parameter_dialog = false;
-                tabular.parameter_error = None;
-                editor::execute_query_with_safety(tabular, substituted);
+        if binds_natively(tabular, &db, &query) {
+            match crate::query_params::bind(&query, &db, &tabular.parameter_inputs) {
+                Ok(statements) => {
+                    let history = crate::query_params::history_entries(&query, &db);
+                    tabular.show_parameter_dialog = false;
+                    tabular.parameter_error = None;
+                    editor::execute_bound_with_safety(tabular, statements, history);
+                }
+                Err(err) => tabular.parameter_error = Some(err),
             }
-            Err(err) => tabular.parameter_error = Some(err),
+        } else {
+            match crate::query_params::substitute(&query, &db, &tabular.parameter_inputs) {
+                Ok(substituted) => {
+                    tabular.show_parameter_dialog = false;
+                    tabular.parameter_error = None;
+                    editor::execute_query_with_safety(tabular, substituted);
+                }
+                Err(err) => tabular.parameter_error = Some(err),
+            }
         }
+    }
+}
+
+/// Parameter diikat native (bukan disisipkan sebagai literal) untuk engine SQL
+/// lewat pool. Tab manual-commit (sesi), skrip MsSQL dengan `GO`, dan engine
+/// non-SQL tetap memakai literal yang di-escape.
+fn binds_natively(
+    tabular: &window_egui::Tabular,
+    db: &models::enums::DatabaseType,
+    query: &str,
+) -> bool {
+    use models::enums::DatabaseType as D;
+    let tx_mode = tabular
+        .query_tabs
+        .get(tabular.active_tab_index)
+        .is_some_and(|t| t.tx_mode);
+    match db {
+        D::PostgreSQL | D::MySQL | D::SQLite => !tx_mode,
+        D::MsSQL => !tx_mode && crate::connection::sql::split_mssql_go_batches(query).is_none(),
+        _ => false,
     }
 }
 
@@ -2988,11 +3021,16 @@ pub(crate) fn render_unsafe_dml_dialog(tabular: &mut window_egui::Tabular, ctx: 
         window_egui::style::ConfirmChoice::Pending => {}
         window_egui::style::ConfirmChoice::Cancelled => {
             tabular.show_unsafe_dml_dialog = false;
+            tabular.unsafe_dml_bound = None;
         }
         window_egui::style::ConfirmChoice::Confirmed => {
             tabular.show_unsafe_dml_dialog = false;
-            let query = tabular.unsafe_dml_query.clone();
-            editor::execute_query_bypass_checks(tabular, query);
+            if let Some((statements, history)) = tabular.unsafe_dml_bound.take() {
+                editor::execute_bound_bypass_checks(tabular, statements, history);
+            } else {
+                let query = tabular.unsafe_dml_query.clone();
+                editor::execute_query_bypass_checks(tabular, query);
+            }
         }
     }
 }

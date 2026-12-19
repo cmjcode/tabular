@@ -368,7 +368,7 @@ pub fn to_bind_value(value: &ParamValue) -> Result<BindValue, String> {
 
 /// Rentang isi tiap statement yang dijalankan; statement kosong atau yang
 /// hanya berisi komentar dilewati. Dipakai bersama oleh [`bind`] dan
-/// teks riwayat supaya keduanya selalu sejajar.
+/// [`history_entries`] supaya keduanya selalu sejajar.
 fn statement_ranges(sql: &str, db: &DatabaseType) -> Vec<Range<usize>> {
     let hash_is_comment = matches!(db, DatabaseType::MySQL);
     crate::connection::sql::split_sql_segments(sql, hash_is_comment)
@@ -377,6 +377,23 @@ fn statement_ranges(sql: &str, db: &DatabaseType) -> Vec<Range<usize>> {
         .filter(|range| {
             let body = &sql[range.clone()];
             !body.trim().is_empty() && !crate::connection::sql::is_comment_only_statement(body)
+        })
+        .collect()
+}
+
+/// Teks riwayat per statement, sejajar dengan hasil [`bind`]: statement asli
+/// (placeholder `:nama`, bukan nilai) ditambah komentar `-- params: …`.
+pub fn history_entries(sql: &str, db: &DatabaseType) -> Vec<String> {
+    statement_ranges(sql, db)
+        .into_iter()
+        .map(|range| {
+            let body = sql[range].trim();
+            let names = names_for(body, db);
+            if names.is_empty() {
+                body.to_string()
+            } else {
+                format!("{body}\n-- params: {}", names.join(", "))
+            }
         })
         .collect()
 }
@@ -551,6 +568,27 @@ mod tests {
             "select * from t where d > now() - interval '1 day' and id = $1"
         );
         assert_eq!(out[0].params, vec![BindValue::Int(3)]);
+    }
+
+    #[test]
+    fn history_entries_keep_names_not_values() {
+        let sql = "select :a; -- note\nselect * from t where x = :a and y = :b";
+        let entries = history_entries(sql, &DatabaseType::PostgreSQL);
+        assert_eq!(
+            entries,
+            vec![
+                "select :a\n-- params: :a".to_string(),
+                "-- note\nselect * from t where x = :a and y = :b\n-- params: :a, :b".to_string(),
+            ]
+        );
+        let bound = bind(
+            sql,
+            &DatabaseType::PostgreSQL,
+            &[auto(":a", "secret"), auto(":b", "2")],
+        )
+        .unwrap();
+        assert_eq!(bound.len(), entries.len());
+        assert!(entries.iter().all(|e| !e.contains("secret")));
     }
 
     #[test]

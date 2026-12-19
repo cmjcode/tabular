@@ -811,7 +811,7 @@ pub(crate) async fn run_query_limited(
     query: &str,
     max_rows: usize,
 ) -> Result<(Vec<String>, Vec<Vec<String>>, bool), String> {
-    run_query_limited_stoppable(client, query, max_rows, &StopFlag::default()).await
+    run_query_limited_stoppable(client, query, &[], max_rows, &StopFlag::default()).await
 }
 
 /// [`run_query_limited`] yang berhenti mengonversi baris saat `stop` di-set
@@ -820,6 +820,7 @@ pub(crate) async fn run_query_limited(
 async fn run_query_limited_stoppable(
     client: &mut Client<Ready>,
     query: &str,
+    params: &[&(dyn mssql_client::ToSql + Sync)],
     max_rows: usize,
     stop: &StopFlag,
 ) -> Result<(Vec<String>, Vec<Vec<String>>, bool), String> {
@@ -831,7 +832,7 @@ async fn run_query_limited_stoppable(
     // previous tiberius stream, headers follow the latest result set with
     // columns while rows accumulate across result sets.
     let mut stream = client
-        .query_multiple(query, &[])
+        .query_multiple(query, params)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -887,7 +888,7 @@ pub(crate) async fn run_query_multi_limited(
     query: &str,
     max_rows: usize,
 ) -> Result<Vec<MssqlResultSet>, String> {
-    run_query_multi_limited_stoppable(client, query, max_rows, &StopFlag::default()).await
+    run_query_multi_limited_stoppable(client, query, &[], max_rows, &StopFlag::default()).await
 }
 
 /// [`run_query_multi_limited`] yang berhenti saat `stop` di-set: result set
@@ -896,12 +897,13 @@ pub(crate) async fn run_query_multi_limited(
 async fn run_query_multi_limited_stoppable(
     client: &mut Client<Ready>,
     query: &str,
+    params: &[&(dyn mssql_client::ToSql + Sync)],
     max_rows: usize,
     stop: &StopFlag,
 ) -> Result<Vec<MssqlResultSet>, String> {
     let mut sets: Vec<MssqlResultSet> = Vec::new();
     let mut stream = client
-        .query_multiple(query, &[])
+        .query_multiple(query, params)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -1000,6 +1002,7 @@ enum BoundedMode {
 async fn execute_bounded(
     pool: &mssql_driver_pool::Pool,
     query: &str,
+    params: &[crate::query_params::BindValue],
     max_rows: usize,
     timeout: Option<std::time::Duration>,
     mode: BoundedMode,
@@ -1018,16 +1021,36 @@ async fn execute_bounded(
         crate::connection::pool::lock_or_recover(&CANCEL_HANDLES).insert(*id, cancel.clone());
     }));
 
+    // Parameter native (`@P1..@Pn`), sama seperti `agent::bound_query`.
+    let owned: Vec<Box<dyn mssql_client::ToSql + Send + Sync>> = params
+        .iter()
+        .map(|p| -> Box<dyn mssql_client::ToSql + Send + Sync> {
+            match p {
+                crate::query_params::BindValue::Null => Box::new(Option::<String>::None),
+                crate::query_params::BindValue::Int(v) => Box::new(*v),
+                crate::query_params::BindValue::Float(v) => Box::new(*v),
+                crate::query_params::BindValue::Text(v) => Box::new(v.clone()),
+            }
+        })
+        .collect();
+    let refs: Vec<&(dyn mssql_client::ToSql + Sync)> = owned
+        .iter()
+        .map(|b| b.as_ref() as &(dyn mssql_client::ToSql + Sync))
+        .collect();
     let run = async {
         match mode {
-            BoundedMode::Split => run_query_multi_limited_stoppable(client, query, max_rows, stop)
-                .await
-                .map(|sets| (sets, None)),
-            BoundedMode::Merged => run_query_limited_stoppable(client, query, max_rows, stop)
-                .await
-                .map(|set| (vec![set], None)),
+            BoundedMode::Split => {
+                run_query_multi_limited_stoppable(client, query, &refs, max_rows, stop)
+                    .await
+                    .map(|sets| (sets, None))
+            }
+            BoundedMode::Merged => {
+                run_query_limited_stoppable(client, query, &refs, max_rows, stop)
+                    .await
+                    .map(|set| (vec![set], None))
+            }
             BoundedMode::Count => client
-                .execute(query, &[])
+                .execute(query, &refs)
                 .await
                 .map(|affected| (Vec::new(), Some(affected)))
                 .map_err(|e| e.to_string()),
@@ -1056,6 +1079,7 @@ async fn execute_bounded(
 pub(crate) async fn execute_query_bounded(
     pool: std::sync::Arc<mssql_driver_pool::Pool>,
     query: &str,
+    params: &[crate::query_params::BindValue],
     max_rows: usize,
     timeout: Option<std::time::Duration>,
     job_id: Option<u64>,
@@ -1064,6 +1088,7 @@ pub(crate) async fn execute_query_bounded(
     let (mut sets, _) = execute_bounded(
         pool.as_ref(),
         query,
+        params,
         max_rows,
         timeout,
         BoundedMode::Merged,
@@ -1079,12 +1104,14 @@ pub(crate) async fn execute_query_bounded(
 pub(crate) async fn execute_write_bounded(
     pool: std::sync::Arc<mssql_driver_pool::Pool>,
     query: &str,
+    params: &[crate::query_params::BindValue],
     timeout: Option<std::time::Duration>,
     job_id: Option<u64>,
 ) -> Result<u64, MssqlExecError> {
     let (_, affected) = execute_bounded(
         pool.as_ref(),
         query,
+        params,
         0,
         timeout,
         BoundedMode::Count,
@@ -1100,6 +1127,7 @@ pub(crate) async fn execute_write_bounded(
 pub(crate) async fn execute_query_multi_bounded(
     pool: std::sync::Arc<mssql_driver_pool::Pool>,
     query: &str,
+    params: &[crate::query_params::BindValue],
     max_rows: usize,
     timeout: Option<std::time::Duration>,
     job_id: Option<u64>,
@@ -1108,6 +1136,7 @@ pub(crate) async fn execute_query_multi_bounded(
     execute_bounded(
         pool.as_ref(),
         query,
+        params,
         max_rows,
         timeout,
         BoundedMode::Split,

@@ -16,6 +16,23 @@ use super::types::{
 };
 use futures_util::TryStreamExt;
 
+/// Ikat parameter native (dialog parameter) ke `sqlx::query`. `Null` dikirim
+/// sebagai NULL bertipe teks.
+macro_rules! bind_params {
+    ($query:expr, $params:expr) => {{
+        let mut query = $query;
+        for value in $params.iter() {
+            query = match value {
+                crate::query_params::BindValue::Null => query.bind(Option::<String>::None),
+                crate::query_params::BindValue::Int(n) => query.bind(*n),
+                crate::query_params::BindValue::Float(f) => query.bind(*f),
+                crate::query_params::BindValue::Text(t) => query.bind(t.clone()),
+            };
+        }
+        query
+    }};
+}
+
 /// Membaca result set lewat stream dan berhenti setelah `$max` baris, atau
 /// saat `$stop` (`&StopFlag`) di-set: baris yang sudah terbaca tetap
 /// dikembalikan. Stream di-drop saat berhenti.
@@ -254,9 +271,24 @@ pub(super) async fn run_mysql_statement(
     stop: &super::types::StopFlag,
     early: &mut (dyn FnMut(&[sqlx::mysql::MySqlRow]) + Send),
 ) -> Result<MySqlStatementResult, sqlx::Error> {
+    run_mysql_statement_with(conn, sql, &[], returns_rows, max_rows, stop, early).await
+}
+
+/// [`run_mysql_statement`] dengan parameter native. Statement yang ditolak
+/// protokol prepared statement (1295) tidak bisa diulang lewat protokol teks
+/// bila ada parameter, jadi ditolak dengan pesan yang jelas.
+pub(super) async fn run_mysql_statement_with(
+    conn: &mut MySqlConnection,
+    sql: &str,
+    params: &[crate::query_params::BindValue],
+    returns_rows: bool,
+    max_rows: usize,
+    stop: &super::types::StopFlag,
+    early: &mut (dyn FnMut(&[sqlx::mysql::MySqlRow]) + Send),
+) -> Result<MySqlStatementResult, sqlx::Error> {
     let prepared = if returns_rows {
         fetch_rows_limited!(
-            sqlx::query(sqlx::AssertSqlSafe(sql)),
+            bind_params!(sqlx::query(sqlx::AssertSqlSafe(sql)), params),
             &mut *conn,
             max_rows,
             stop,
@@ -265,12 +297,17 @@ pub(super) async fn run_mysql_statement(
         .await
         .map(|(rows, truncated, stopped)| (rows, truncated, stopped, None))
     } else {
-        sqlx::query(sqlx::AssertSqlSafe(sql))
+        bind_params!(sqlx::query(sqlx::AssertSqlSafe(sql)), params)
             .execute(&mut *conn)
             .await
             .map(|r| (Vec::new(), false, false, Some(r.rows_affected())))
     };
     match prepared {
+        Err(e) if mysql_error_number(&e) == Some(MYSQL_ER_UNSUPPORTED_PS) && !params.is_empty() => {
+            Err(sqlx::Error::InvalidArgument(
+                "This statement cannot use parameters on MySQL; use Raw values".to_string(),
+            ))
+        }
         Err(e) if mysql_error_number(&e) == Some(MYSQL_ER_UNSUPPORTED_PS) => {
             if returns_rows {
                 fetch_rows_limited!(
@@ -671,6 +708,7 @@ pub(crate) fn prepare_query_job(
         read_only: false,
         stop: Default::default(),
         early_rows: None,
+        params: Vec::new(),
     };
 
     let tab_id = tabular
@@ -837,6 +875,7 @@ async fn execute_query_job_all_in(
     let outcome = driver_mssql::execute_query_multi_bounded(
         pool,
         &query,
+        &job.options.params,
         job.options.max_rows.max(1),
         job.options.query_timeout,
         Some(job.job_id),
@@ -1309,9 +1348,10 @@ async fn execute_mysql_query_job(
             let returns_rows = statement_returns_rows(trimmed);
             let query_result = run_with_timeout(
                 options.query_timeout,
-                run_mysql_statement(
+                run_mysql_statement_with(
                     &mut conn,
                     trimmed,
+                    &options.params,
                     returns_rows,
                     options.max_rows,
                     &options.stop,
@@ -1981,7 +2021,7 @@ async fn execute_postgres_query_job(
         let result = run_with_timeout(options.query_timeout, async {
             if returns_rows {
                 fetch_rows_limited!(
-                    sqlx::query(sqlx::AssertSqlSafe(trimmed)),
+                    bind_params!(sqlx::query(sqlx::AssertSqlSafe(trimmed)), options.params),
                     &mut *conn,
                     options.max_rows,
                     &options.stop,
@@ -1997,7 +2037,7 @@ async fn execute_postgres_query_job(
                 .await
                 .map(|(rows, truncated, stopped)| (rows, truncated, stopped, None))
             } else {
-                sqlx::query(sqlx::AssertSqlSafe(trimmed))
+                bind_params!(sqlx::query(sqlx::AssertSqlSafe(trimmed)), options.params)
                     .execute(&mut *conn)
                     .await
                     .map(|r| (Vec::new(), false, false, Some(r.rows_affected())))
@@ -2301,7 +2341,7 @@ async fn execute_sqlite_query_job(
         let result = run_with_timeout(options.query_timeout, async {
             if returns_rows {
                 fetch_rows_limited!(
-                    sqlx::query(sqlx::AssertSqlSafe(trimmed)),
+                    bind_params!(sqlx::query(sqlx::AssertSqlSafe(trimmed)), options.params),
                     &mut *conn,
                     options.max_rows,
                     &options.stop,
@@ -2317,7 +2357,7 @@ async fn execute_sqlite_query_job(
                 .await
                 .map(|(rows, truncated, stopped)| (rows, truncated, stopped, None))
             } else {
-                sqlx::query(sqlx::AssertSqlSafe(trimmed))
+                bind_params!(sqlx::query(sqlx::AssertSqlSafe(trimmed)), options.params)
                     .execute(&mut *conn)
                     .await
                     .map(|r| (Vec::new(), false, false, Some(r.rows_affected())))
@@ -2889,6 +2929,7 @@ async fn execute_mssql_query_job(
         return match driver_mssql::execute_write_bounded(
             config.clone(),
             &query_str,
+            &options.params,
             options.query_timeout,
             Some(options.job_id),
         )
@@ -2914,6 +2955,7 @@ async fn execute_mssql_query_job(
     match driver_mssql::execute_query_bounded(
         config.clone(),
         &query_str,
+        &options.params,
         options.max_rows.max(1),
         options.query_timeout,
         Some(options.job_id),
@@ -3026,6 +3068,15 @@ mod tests {
         max_rows: usize,
         stop: StopFlag,
     ) -> QueryResultMessage {
+        sqlite_job_with_params(query, max_rows, stop, Vec::new()).await
+    }
+
+    async fn sqlite_job_with_params(
+        query: &str,
+        max_rows: usize,
+        stop: StopFlag,
+        params: Vec<crate::query_params::BindValue>,
+    ) -> QueryResultMessage {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -3065,6 +3116,7 @@ mod tests {
                 read_only: false,
                 stop,
                 early_rows: None,
+                params,
             },
             connection_pool: models::enums::DatabasePool::SQLite(Arc::new(pool)),
             started_at: Instant::now(),
@@ -3103,6 +3155,7 @@ mod tests {
             read_only: false,
             stop: Default::default(),
             early_rows: None,
+            params: Vec::new(),
         }
     }
 
@@ -3191,6 +3244,7 @@ mod tests {
                 read_only: false,
                 stop: Default::default(),
                 early_rows: None,
+                params: Vec::new(),
             },
             connection_pool: models::enums::DatabasePool::SQLite(pool.clone()),
             started_at: Instant::now(),
@@ -3623,6 +3677,7 @@ mod tests {
                 read_only: false,
                 stop: Default::default(),
                 early_rows: None,
+                params: Vec::new(),
             },
             connection_pool: models::enums::DatabasePool::Plugin(Arc::new(plugin_pool)),
             started_at: Instant::now(),
@@ -3704,6 +3759,49 @@ mod tests {
         assert!(!msg.rows.is_empty(), "rows read before Stop are kept");
         assert!(msg.rows.len() < 1_000_000, "{}", msg.rows.len());
         assert!(msg.stopped && msg.truncated);
+    }
+
+    #[tokio::test]
+    async fn sqlite_job_binds_params() {
+        use crate::query_params::BindValue;
+        let msg = sqlite_job_with_params(
+            "select ? as a, ? as b",
+            100,
+            StopFlag::default(),
+            vec![BindValue::Int(1), BindValue::Text("x'y".into())],
+        )
+        .await;
+        assert!(msg.success, "{:?}", msg.error);
+        assert_eq!(msg.rows, vec![vec!["1".to_string(), "x'y".to_string()]]);
+    }
+
+    #[tokio::test]
+    async fn sqlite_null_param_is_null_cell() {
+        use crate::query_params::BindValue;
+        let msg = sqlite_job_with_params(
+            "select ? as a, ? is null as n",
+            100,
+            StopFlag::default(),
+            vec![BindValue::Null, BindValue::Null],
+        )
+        .await;
+        assert!(msg.success, "{:?}", msg.error);
+        assert_eq!(
+            msg.rows,
+            vec![vec![
+                models::structs::NULL_CELL.to_string(),
+                "1".to_string()
+            ]]
+        );
+        // Nilai berisi kutip tidak pernah menjadi bagian dari SQL.
+        let msg = sqlite_job_with_params(
+            "select count(*) from t where name = ?",
+            100,
+            StopFlag::default(),
+            vec![BindValue::Text("a' or '1'='1".into())],
+        )
+        .await;
+        assert_eq!(msg.rows, vec![vec!["0".to_string()]]);
     }
 
     #[tokio::test]

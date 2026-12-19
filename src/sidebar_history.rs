@@ -142,6 +142,10 @@ pub(crate) fn save_query_to_history(
     query: &str,
     connection_id: i64,
 ) {
+    // Query ber-parameter: riwayat memakai teks `:nama` + `-- params:`,
+    // bukan placeholder driver (`$1`) dan bukan nilainya.
+    let bound_history = tabular.jobs.history_text.remove(query);
+    let query = bound_history.as_deref().unwrap_or(query);
     let trimmed = query.trim();
     if trimmed.is_empty() {
         debug!("[save_query_to_history] Skipping empty query string");

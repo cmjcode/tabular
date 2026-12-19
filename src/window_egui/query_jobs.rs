@@ -9,6 +9,9 @@ impl super::Tabular {
         self.prune_cancelled_jobs();
         self.jobs.handles.remove(&message.job_id);
         self.jobs.stop_flags.remove(&message.job_id);
+        if !message.success {
+            self.jobs.history_text.remove(&message.query);
+        }
 
         // Drop this job from its sequential-batch group (if any); the group
         // entry disappears once every member has reported a result.

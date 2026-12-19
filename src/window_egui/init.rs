@@ -372,6 +372,7 @@ impl super::Tabular {
             unsafe_dml_query: String::new(),
             unsafe_dml_type: String::new(),
             unsafe_dml_reason: String::new(),
+            unsafe_dml_bound: None,
             pending_close_tx_tab: None,
             confirmed_close_tx_tab: None,
             pending_view_ddl: None,

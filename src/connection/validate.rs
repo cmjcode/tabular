@@ -316,6 +316,7 @@ async fn validate_mssql(
     let run = crate::driver_mssql::execute_query_bounded(
         pool,
         &batch,
+        &[],
         1,
         Some(Duration::from_secs(3)),
         None,

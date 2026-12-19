@@ -994,6 +994,7 @@ impl HeadlessSession {
             read_only,
             stop: Default::default(),
             early_rows: None,
+            params: Vec::new(),
         };
         let job = QueryJob {
             job_id,

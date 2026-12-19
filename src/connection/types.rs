@@ -98,6 +98,9 @@ pub struct QueryExecutionOptions {
     pub stop: StopFlag,
     /// Kirim `EARLY_ROWS` baris pertama lebih awal ke UI (lihat [`EarlyRows`]).
     pub early_rows: Option<EarlyRows>,
+    /// Parameter native dari dialog parameter. Bila tidak kosong, job berisi
+    /// tepat satu statement dengan placeholder gaya driver (`$n`, `?`, `@Pn`).
+    pub params: Vec<crate::query_params::BindValue>,
 }
 
 /// Dipanggil dari task eksekusi setelah sebuah hasil masuk ke channel, supaya

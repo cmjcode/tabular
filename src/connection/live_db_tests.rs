@@ -648,3 +648,104 @@ async fn aggregate_with_out_writes_the_target() {
     mongo_drop(&client, &target).await;
     mongo_drop(&client, &coll).await;
 }
+
+/// Job editor dengan parameter native (dialog parameter).
+fn bound_job(
+    pool: DatabasePool,
+    kind: DatabaseType,
+    sql: &str,
+    params: Vec<crate::query_params::BindValue>,
+) -> crate::connection::types::QueryJob {
+    use crate::connection::types::{QueryExecutionOptions, QueryJob};
+    QueryJob {
+        job_id: 1,
+        tab_id: None,
+        options: QueryExecutionOptions {
+            connection_id: 1,
+            connection: ConnectionConfig {
+                connection_type: kind,
+                ..Default::default()
+            },
+            query: sql.to_string(),
+            selected_database: None,
+            schema_name: None,
+            use_server_pagination: false,
+            current_page: 0,
+            page_size: 100,
+            base_query: None,
+            dba_special_mode: None,
+            save_to_history: false,
+            split_result_sets: false,
+            ast_enabled: false,
+            job_id: 1,
+            query_timeout: None,
+            max_rows: 100,
+            backend_pids: Default::default(),
+            read_only: false,
+            stop: Default::default(),
+            early_rows: None,
+            params,
+        },
+        connection_pool: pool,
+        started_at: std::time::Instant::now(),
+        on_result: None,
+    }
+}
+
+/// Nilai parameter dikirim terpisah dari SQL: kutip di dalam nilai tidak
+/// mengubah statement, dan NULL tetap NULL.
+#[tokio::test(flavor = "multi_thread")]
+async fn pg_job_binds_params() {
+    use crate::query_params::BindValue;
+    let Some(url) = env_url("TABULAR_TEST_PG_URL") else {
+        return;
+    };
+    let pg = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(url.as_str())
+        .await
+        .expect("connect to TABULAR_TEST_PG_URL");
+    let job = bound_job(
+        DatabasePool::PostgreSQL(Arc::new(pg)),
+        DatabaseType::PostgreSQL,
+        "select $1 as a, $2 as b, $3::text is null as n",
+        vec![
+            BindValue::Int(1),
+            BindValue::Text("x' or '1'='1".into()),
+            BindValue::Null,
+        ],
+    );
+    let msg = crate::connection::execute::execute_query_job(job).await;
+    assert!(msg.success, "{:?}", msg.error);
+    assert_eq!(msg.rows[0][0], "1");
+    assert_eq!(msg.rows[0][1], "x' or '1'='1");
+    assert_eq!(msg.rows[0][2].to_ascii_lowercase(), "true");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mysql_job_binds_params() {
+    use crate::query_params::BindValue;
+    let Some(url) = env_url("TABULAR_TEST_MYSQL_URL") else {
+        return;
+    };
+    let my = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(1)
+        .connect(url.as_str())
+        .await
+        .expect("connect to TABULAR_TEST_MYSQL_URL");
+    let job = bound_job(
+        DatabasePool::MySQL(Arc::new(my)),
+        DatabaseType::MySQL,
+        "select ? as a, ? as b, ? is null as n",
+        vec![
+            BindValue::Int(1),
+            BindValue::Text("x' or '1'='1".into()),
+            BindValue::Null,
+        ],
+    );
+    let msg = crate::connection::execute::execute_query_job(job).await;
+    assert!(msg.success, "{:?}", msg.error);
+    assert_eq!(msg.rows[0][0], "1");
+    assert_eq!(msg.rows[0][1], "x' or '1'='1");
+    assert_eq!(msg.rows[0][2], "1");
+}

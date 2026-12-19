@@ -10373,6 +10373,7 @@ pub(crate) fn execute_query_with_safety(tabular: &mut window_egui::Tabular, quer
         crate::connection_safety::Verdict::Allow => {}
         crate::connection_safety::Verdict::Confirm { title, reason } => {
             tabular.show_unsafe_dml_dialog = true;
+            tabular.unsafe_dml_bound = None;
             tabular.unsafe_dml_query = query;
             tabular.unsafe_dml_type = title;
             tabular.unsafe_dml_reason = reason;
@@ -10386,6 +10387,171 @@ pub(crate) fn execute_query_with_safety(tabular: &mut window_egui::Tabular, quer
         }
     }
     execute_query_bypass_checks(tabular, query);
+}
+
+/// Jalankan statement hasil [`crate::query_params::bind`] setelah dinilai
+/// mode keamanan per statement (placeholder tetap di tempatnya; nilai diikat
+/// driver). `history` sejajar dengan `statements`.
+pub(crate) fn execute_bound_with_safety(
+    tabular: &mut window_egui::Tabular,
+    statements: Vec<crate::query_params::BoundStatement>,
+    history: Vec<String>,
+) {
+    let mut confirm: Option<(String, String)> = None;
+    for statement in &statements {
+        match assess_query_for_active_tab(tabular, &statement.sql) {
+            crate::connection_safety::Verdict::Allow => {}
+            crate::connection_safety::Verdict::Confirm { title, reason } => {
+                confirm.get_or_insert((title, reason));
+            }
+            crate::connection_safety::Verdict::Block { reason } => {
+                tabular.unsafe_dml_bound = None;
+                block_query(tabular, reason);
+                return;
+            }
+        }
+    }
+    if let Some((title, reason)) = confirm {
+        tabular.show_unsafe_dml_dialog = true;
+        // Dialog menampilkan teks `:nama`, bukan nilai parameter.
+        tabular.unsafe_dml_query = history.join(";\n\n");
+        tabular.unsafe_dml_type = title;
+        tabular.unsafe_dml_reason = reason;
+        tabular.unsafe_dml_bound = Some((statements, history));
+        tabular.query_execution_in_progress = false;
+        tabular.extend_query_icon_hold();
+        return;
+    }
+    execute_bound_bypass_checks(tabular, statements, history);
+}
+
+/// Jalankan statement ber-parameter tanpa konfirmasi (sudah dikonfirmasi),
+/// tetapi read-only tetap dinilai ulang. Pagination server tidak dipakai:
+/// halaman berikutnya tidak bisa diulang tanpa nilai parameternya.
+pub(crate) fn execute_bound_bypass_checks(
+    tabular: &mut window_egui::Tabular,
+    statements: Vec<crate::query_params::BoundStatement>,
+    history: Vec<String>,
+) {
+    for statement in &statements {
+        if let crate::connection_safety::Verdict::Block { reason } =
+            assess_query_for_active_tab(tabular, &statement.sql)
+        {
+            block_query(tabular, reason);
+            return;
+        }
+    }
+    if statements.is_empty() {
+        return;
+    }
+    let Some(connection_id) = tabular
+        .query_tabs
+        .get(tabular.active_tab_index)
+        .and_then(|t| t.connection_id)
+    else {
+        tabular
+            .toasts
+            .error("Choose a connection for this tab, then run the query again".to_string());
+        tabular.query_execution_in_progress = false;
+        tabular.extend_query_icon_hold();
+        return;
+    };
+    if !tabular.connection_pool_ready(connection_id) {
+        connection::ensure_background_pool_creation(tabular, connection_id);
+        tabular
+            .toasts
+            .info("Connecting… run the query again when the connection is open".to_string());
+        tabular.query_execution_in_progress = false;
+        tabular.extend_query_icon_hold();
+        return;
+    }
+
+    tabular.use_server_pagination = false;
+    tabular.sort_column = None;
+    tabular.current_base_query.clear();
+    if let Some(tab) = tabular.query_tabs.get_mut(tabular.active_tab_index) {
+        tab.results.clear();
+        tab.active_result_index = 0;
+        tab.mongo_find = None;
+    }
+
+    let total = statements.len();
+    let mut jobs = Vec::with_capacity(total);
+    let mut job_ids = Vec::with_capacity(total);
+    for (idx, statement) in statements.into_iter().enumerate() {
+        let job_id = tabular.jobs.allocate_id();
+        let shown = history.get(idx).unwrap_or(&statement.sql);
+        let preview: String = shown.chars().take(72).collect();
+        let mut job = match connection::prepare_query_job(
+            tabular,
+            connection_id,
+            statement.sql.clone(),
+            job_id,
+        ) {
+            Ok(job) => job,
+            Err(err) => {
+                for id in &job_ids {
+                    tabular.jobs.active.remove(id);
+                }
+                report_query_start_failure(tabular, &err);
+                return;
+            }
+        };
+        job.options.params = statement.params;
+        if let Some(text) = history.get(idx) {
+            tabular
+                .jobs
+                .history_text
+                .insert(job.options.query.clone(), text.clone());
+        }
+        tabular.jobs.active.insert(
+            job_id,
+            connection::QueryJobStatus {
+                job_id,
+                connection_id,
+                query_preview: if total > 1 {
+                    format!("[{}/{}] {}", idx + 1, total, preview)
+                } else {
+                    preview
+                },
+                started_at: Instant::now(),
+                completed: false,
+            },
+        );
+        job_ids.push(job_id);
+        jobs.push(job);
+    }
+
+    tabular.query_execution_in_progress = true;
+    if jobs.len() == 1 {
+        let job = jobs.remove(0);
+        let job_id = job_ids[0];
+        match connection::spawn_query_job(tabular, job, tabular.query_result_sender.clone()) {
+            Ok(handle) => {
+                tabular.jobs.handles.insert(job_id, handle);
+                tabular.current_table_name = "Running query…".to_string();
+            }
+            Err(err) => {
+                tabular.jobs.active.remove(&job_id);
+                report_query_start_failure(tabular, &err);
+            }
+        }
+        return;
+    }
+    match connection::spawn_query_job_batch(tabular, jobs, tabular.query_result_sender.clone()) {
+        Ok(handle) => {
+            let last_id = *job_ids.last().expect("jobs not empty");
+            tabular.jobs.batches.push((job_ids, handle.abort_handle()));
+            tabular.jobs.handles.insert(last_id, handle);
+            tabular.current_table_name = format!("Running {} queries…", total);
+        }
+        Err(err) => {
+            for job_id in &job_ids {
+                tabular.jobs.active.remove(job_id);
+            }
+            report_query_start_failure(tabular, &err);
+        }
+    }
 }
 
 /// Tipe database koneksi tab aktif, bila ada.
@@ -10974,8 +11140,9 @@ pub(crate) fn process_query_result(
             String::new()
         };
 
-        let allows_auto_pagination =
-            connection::should_enable_auto_pagination(&base_query_for_pagination);
+        // Query ber-parameter tidak bisa diulang per halaman tanpa nilainya.
+        let allows_auto_pagination = !tabular.jobs.history_text.contains_key(query)
+            && connection::should_enable_auto_pagination(&base_query_for_pagination);
 
         if allows_auto_pagination {
             tabular.current_base_query = base_query_for_pagination.clone();
@@ -11646,6 +11813,65 @@ mod tests {
         // Cursor on second query
         let stmt2 = extract_statement_at_cursor_from_text(sql, 50);
         assert_eq!(stmt2, "SELECT * FROM orders;");
+    }
+
+    mod bound_params {
+        use super::*;
+        use crate::connection_safety::SafetyMode;
+        use crate::query_params::{BindValue, BoundStatement};
+
+        fn app(mode: SafetyMode) -> window_egui::Tabular {
+            let mut t = window_egui::Tabular::new();
+            t.connections.push(models::structs::ConnectionConfig {
+                id: Some(41),
+                connection_type: models::enums::DatabaseType::SQLite,
+                ..Default::default()
+            });
+            t.query_tabs.clear();
+            create_new_tab_with_connection_and_database(
+                &mut t,
+                "Q".to_string(),
+                String::new(),
+                Some(41),
+                None,
+            );
+            t.platform_ui.connection_safety.insert(41, mode);
+            t
+        }
+
+        fn delete() -> (Vec<BoundStatement>, Vec<String>) {
+            (
+                vec![BoundStatement {
+                    sql: "DELETE FROM t WHERE id = ?".into(),
+                    params: vec![BindValue::Int(1)],
+                }],
+                vec!["DELETE FROM t WHERE id = :id\n-- params: :id".into()],
+            )
+        }
+
+        #[test]
+        fn bound_run_is_blocked_in_read_only() {
+            let mut t = app(SafetyMode::ReadOnly);
+            let (stmts, history) = delete();
+            execute_bound_with_safety(&mut t, stmts, history);
+            assert!(t.query_message_is_error, "{}", t.query_message);
+            assert!(t.jobs.active.is_empty());
+            assert!(t.unsafe_dml_bound.is_none());
+        }
+
+        #[test]
+        fn bound_run_asks_before_a_write() {
+            let mut t = app(SafetyMode::ConfirmWrites);
+            let (stmts, history) = delete();
+            execute_bound_with_safety(&mut t, stmts.clone(), history);
+            assert!(t.show_unsafe_dml_dialog);
+            assert!(t.unsafe_dml_query.contains(":id"), "{}", t.unsafe_dml_query);
+            assert_eq!(
+                t.unsafe_dml_bound.as_ref().map(|(s, _)| s.clone()),
+                Some(stmts)
+            );
+            assert!(t.jobs.active.is_empty());
+        }
     }
 
     #[test]
