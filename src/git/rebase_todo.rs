@@ -77,6 +77,11 @@ pub struct RebasePlan {
     pub items: Vec<TodoItem>,
     /// Indeks item terakhir grup squash → pesan gabungan.
     pub squash_messages: BTreeMap<usize, String>,
+    /// Hash HEAD saat rencana dimuat; [`run`] menolak bila HEAD sudah bergeser
+    /// (commit baru di antaranya akan hilang diam-diam).
+    pub head: String,
+    /// Branch (`--abbrev-ref HEAD`) saat rencana dimuat.
+    pub branch: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -165,7 +170,10 @@ fn amend_exec(path: &Path) -> String {
 
 /// Commit setelah `base` sampai HEAD, tertua dulu. HasMerges bila ada merge.
 pub fn load_plan(repo: &Path, base: &str) -> Result<RebasePlan, GitError> {
-    let range = format!("{base}..HEAD");
+    // HEAD dibaca sekali lalu dipakai sebagai ujung range, supaya rencana dan
+    // hash yang dicek di `run` sama persis.
+    let (head, branch) = head_and_branch(repo)?;
+    let range = format!("{base}..{head}");
     let merges = cli::run_text(repo, &["rev-list", "--merges", "--count", &range, "--"])?;
     if merges.trim().parse::<u64>().unwrap_or(0) > 0 {
         return Err(GitError::Parse(PlanError::HasMerges.to_string()));
@@ -191,8 +199,24 @@ pub fn load_plan(repo: &Path, base: &str) -> Result<RebasePlan, GitError> {
         base: base.to_string(),
         items,
         squash_messages: BTreeMap::new(),
+        head,
+        branch,
     })
 }
+
+/// Hash HEAD dan nama branch (`HEAD` bila detached).
+fn head_and_branch(repo: &Path) -> Result<(String, String), GitError> {
+    let head = cli::run_text(repo, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_string();
+    let branch = cli::run_text(repo, &["rev-parse", "--abbrev-ref", "HEAD"])?
+        .trim()
+        .to_string();
+    Ok((head, branch))
+}
+
+/// Pesan penolakan bila HEAD/branch berubah sejak rencana dimuat.
+pub const STALE_PLAN: &str = "The branch changed since the rebase editor was opened (new commit or branch switch). Reload the editor and try again.";
 
 /// `base` adalah leluhur HEAD (`merge-base --is-ancestor`).
 pub fn is_ancestor_of_head(repo: &Path, base: &str) -> Result<bool, GitError> {
@@ -283,6 +307,15 @@ fn autostash_note(repo: &Path) -> String {
 pub fn run(repo: &Path, plan: &RebasePlan) -> Result<RebaseOutcome, GitError> {
     plan.validate()
         .map_err(|e| GitError::Parse(e.to_string()))?;
+    // Rencana dibuat dari HEAD lama: commit baru atau pindah branch membuat
+    // commit yang tidak ada di todo ikut terbuang.
+    let (head, branch) = head_and_branch(repo)?;
+    if plan.head.is_empty() || head != plan.head || branch != plan.branch {
+        return Err(GitError::Command {
+            action: "rebase".to_string(),
+            detail: STALE_PLAN.to_string(),
+        });
+    }
     let dir = msg_dir(repo)?;
     if dir.exists() {
         std::fs::remove_dir_all(&dir)?;
@@ -309,6 +342,9 @@ pub fn run(repo: &Path, plan: &RebasePlan) -> Result<RebaseOutcome, GitError> {
         &[
             "-c",
             "core.editor=true",
+            // Jaring kedua: git sendiri menolak todo yang kehilangan commit.
+            "-c",
+            "rebase.missingCommitsCheck=error",
             "rebase",
             "-i",
             "--autostash",
@@ -360,6 +396,8 @@ mod tests {
             base: "base".into(),
             items,
             squash_messages: BTreeMap::new(),
+            head: String::new(),
+            branch: String::new(),
         }
     }
 
@@ -534,6 +572,30 @@ mod tests {
         ));
         assert_eq!(subjects(&r.0, &base), ["c3", "c1", "c2"]);
         assert!(!msg_dir(&r.0).expect("dir").exists());
+    }
+
+    #[test]
+    fn stale_plan_is_refused() {
+        use crate::git::test_support::{commit_file, git, temp_repo};
+        let Some(r) = temp_repo("rb-stale") else {
+            return;
+        };
+        let base = commit_file_base(&r.0);
+        let p = load_plan(&r.0, &base).expect("plan");
+        // Commit baru setelah editor dibuka: rencana lama tidak memuatnya.
+        commit_file(&r.0, "late.txt", "late\n", "late");
+        let before = git(&r.0, &["rev-parse", "HEAD"]);
+        match run(&r.0, &p) {
+            Err(GitError::Command { detail, .. }) => assert_eq!(detail, STALE_PLAN),
+            o => panic!("{o:?}"),
+        }
+        assert_eq!(git(&r.0, &["rev-parse", "HEAD"]), before);
+        assert_eq!(subjects(&r.0, &base), ["late", "c3", "c2", "c1"]);
+
+        // Pindah branch juga ditolak walau HEAD-nya sama.
+        let p = load_plan(&r.0, &base).expect("plan");
+        git(&r.0, &["checkout", "-q", "-b", "other"]);
+        assert!(matches!(run(&r.0, &p), Err(GitError::Command { .. })));
     }
 
     #[test]
