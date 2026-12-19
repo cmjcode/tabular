@@ -16,12 +16,13 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::db_checks::CheckInfo;
-use super::model::AuditSettings;
+use super::model::{AuditSettings, Category, Finding, Scope, Severity, Skipped};
 use crate::connection_env::Environment;
+use crate::http_collection::SavedRequest;
 use crate::http_send::RequestSpec;
 use crate::http_test_quick::{LOGIN_PASSWORD_VAR, LOGIN_USER_VAR, TOKEN_VAR};
 use crate::http_tests::HttpTestStep;
-use crate::models::structs::HttpClientResponse;
+use crate::models::structs::{HttpClientResponse, HttpMethod};
 use crate::project::Project;
 
 /// Persetujuan uji aktif untuk satu environment.
@@ -51,8 +52,41 @@ pub struct ActiveSetup {
     pub rate_limit_request_id: Option<String>,
 }
 
-/// Registry cek scope Active API (diisi per probe).
-pub const ACTIVE_CHECKS: &[CheckInfo] = &[];
+const fn c(
+    id: &'static str,
+    title: &'static str,
+    category: Category,
+    reference: &'static str,
+    advice: &'static str,
+) -> CheckInfo {
+    CheckInfo {
+        id,
+        title,
+        category,
+        reference,
+        advice,
+    }
+}
+
+/// Registry cek scope Active API.
+pub const ACTIVE_CHECKS: &[CheckInfo] = &[c(
+    "API-ACT-001",
+    "Another user can read this object",
+    Category::Access,
+    "OWASP API1:2023 Broken Object Level Authorization; CWE-639",
+    "Check in the handler that the object belongs to the signed-in user (or that the user may read it), and return 403 or 404 otherwise.",
+)];
+
+fn info(id: &str) -> &'static CheckInfo {
+    ACTIVE_CHECKS
+        .iter()
+        .find(|c| c.id == id)
+        .expect("cek terdaftar di ACTIVE_CHECKS")
+}
+
+fn finding(id: &str, severity: Severity, target: String, evidence: String) -> Finding {
+    super::db_checks::finding_from(info(id), Scope::ActiveApi, severity, target, evidence)
+}
 
 pub const CONSENT_DAYS: i64 = 90;
 pub const ACTIVE_BUDGET: usize = 300;
@@ -366,6 +400,205 @@ impl Pacer {
     }
 }
 
+// ─── Fakta dan aturan ──────────────────────────────────────────────────────
+
+/// Fakta scope Active API. Tidak memuat nilai dari respons.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ActiveFacts {
+    #[serde(default)]
+    pub bola: Vec<BolaFact>,
+    #[serde(default)]
+    pub rate_limit: Vec<RateLimitFact>,
+    #[serde(default)]
+    pub injection: Vec<InjectionFact>,
+    #[serde(default)]
+    pub mass_assignment: Vec<MassAssignmentFact>,
+    #[serde(default)]
+    pub skipped: Vec<Skipped>,
+    #[serde(default)]
+    pub requests_sent: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BolaFact {
+    /// "GET https://api.test/orders/{id}"
+    pub target: String,
+    pub status_a: u16,
+    pub status_b: u16,
+    /// Jumlah nama key JSON yang sama.
+    pub shared_keys: usize,
+    pub keys_a: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RateLimitFact {
+    pub target: String,
+    pub kind: RateLimitKind,
+    pub sent: usize,
+    pub status_429: usize,
+    pub limit_headers: bool,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RateLimitKind {
+    Login,
+    Read,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InjectionFact {
+    pub target: String,
+    pub param: String,
+    /// Label payload (bukan nilainya).
+    pub payload: String,
+    pub baseline_status: u16,
+    pub status: u16,
+    /// "server error" | "sql error" | "stack trace" | "debug page" | "reflected markup" | "evaluated template"
+    pub signal: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MassAssignmentFact {
+    pub target: String,
+    pub step: String,
+    pub accepted_fields: Vec<String>,
+    pub status: u16,
+}
+
+/// Request BOLA paling banyak per run.
+pub const MAX_BOLA: usize = 50;
+
+fn is_ok(status: u16) -> bool {
+    (200..300).contains(&status)
+}
+
+/// Target tampilan: method, origin dan path dengan `{{x}}` menjadi `{x}`, tanpa query.
+fn target_of(r: &SavedRequest) -> String {
+    let url = r.url.split(['?', '#']).next().unwrap_or(&r.url);
+    let url = crate::http_ai::redact_url(url);
+    let shaped = url.replace("{{", "{").replace("}}", "}");
+    format!("{} {shaped}", r.method.label())
+}
+
+/// Path (tanpa origin dan query) memuat `{{var}}`.
+fn path_has_var(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let path = rest.find('/').map_or("", |i| &rest[i..]);
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    path.contains("{{")
+}
+
+fn skip(check: &str, target: &str, reason: String) -> Skipped {
+    Skipped {
+        check: check.into(),
+        target: target.into(),
+        reason,
+    }
+}
+
+/// Request GET tersimpan dengan parameter path (`{{var}}` di path) yang
+/// dijawab 2xx untuk A, dikirim lagi dengan sesi B. Maks 50 request. Body
+/// dibuang segera setelah nama key JSON diambil.
+pub fn probe_bola(
+    requests: &[SavedRequest],
+    env_vars: &HashMap<String, String>,
+    a: &Session,
+    b: Result<&Session, String>,
+    send: &dyn Fn(RequestSpec) -> HttpClientResponse,
+    pacer: &mut Pacer,
+    cancel: &AtomicBool,
+) -> (Vec<BolaFact>, Vec<Skipped>) {
+    let mut facts = Vec::new();
+    let mut skipped = Vec::new();
+    let b = match b {
+        Ok(b) => b,
+        Err(e) => {
+            skipped.push(skip(
+                "API-ACT-001",
+                "object access",
+                format!("account B could not sign in: {e}"),
+            ));
+            return (facts, skipped);
+        }
+    };
+    let mut unresolved = 0usize;
+    let candidates = requests
+        .iter()
+        .filter(|r| r.method == HttpMethod::GET && path_has_var(&r.url))
+        .take(MAX_BOLA);
+    for r in candidates {
+        let spec = RequestSpec::from_saved(r).with_vars(env_vars);
+        if !crate::http_tests::unresolved_vars(&spec.url).is_empty() {
+            unresolved += 1;
+            continue;
+        }
+        if let Err(e) = pacer.acquire(cancel) {
+            skipped.push(skip("API-ACT-001", "object access", e));
+            break;
+        }
+        let ra = send(a.apply(spec.clone()));
+        pacer.record(&ra);
+        let fa = super::api::response_facts(&ra);
+        drop(ra);
+        if !is_ok(fa.status) {
+            continue;
+        }
+        if let Err(e) = pacer.acquire(cancel) {
+            skipped.push(skip("API-ACT-001", "object access", e));
+            break;
+        }
+        let rb = send(b.apply(spec));
+        pacer.record(&rb);
+        let fb = super::api::response_facts(&rb);
+        drop(rb);
+        let shared = fa
+            .json_keys
+            .iter()
+            .filter(|k| fb.json_keys.contains(k))
+            .count();
+        facts.push(BolaFact {
+            target: target_of(r),
+            status_a: fa.status,
+            status_b: fb.status,
+            shared_keys: shared,
+            keys_a: fa.json_keys.len(),
+        });
+    }
+    if unresolved > 0 {
+        skipped.push(skip(
+            "API-ACT-001",
+            "object access",
+            format!(
+                "{unresolved} request(s) with path variables that have no value in this environment were not sent"
+            ),
+        ));
+    }
+    (facts, skipped)
+}
+
+/// Aturan atas fakta Active API.
+pub fn check_active(facts: &ActiveFacts) -> (Vec<Finding>, Vec<Skipped>) {
+    let mut out = Vec::new();
+    let skipped = facts.skipped.clone();
+    for f in &facts.bola {
+        if is_ok(f.status_a) && is_ok(f.status_b) && f.shared_keys * 10 >= f.keys_a * 8 {
+            out.push(finding(
+                "API-ACT-001",
+                Severity::High,
+                f.target.clone(),
+                format!(
+                    "account B got HTTP {} with {} of the {} JSON key names of account A's answer (account A: HTTP {})",
+                    f.status_b, f.shared_keys, f.keys_a, f.status_a
+                ),
+            ));
+        }
+    }
+    // Aturan probe berikutnya.
+    (out, skipped)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,6 +793,128 @@ mod tests {
         );
         cancel.store(true, Ordering::SeqCst);
         assert!(p.acquire(&cancel).is_err());
+    }
+
+    pub(super) fn session(label: &'static str, token: &str) -> Session {
+        Session {
+            label,
+            vars: HashMap::from([(TOKEN_VAR.to_string(), token.to_string())]),
+            auth: SessionAuth::Bearer(token.to_string()),
+        }
+    }
+
+    fn order_request() -> SavedRequest {
+        SavedRequest {
+            id: "o1".into(),
+            method: HttpMethod::GET,
+            url: "https://api.test/orders/{{order_id}}".into(),
+            ..Default::default()
+        }
+    }
+
+    fn bola_with(answer_b: HttpClientResponse) -> (ActiveFacts, Vec<Finding>) {
+        let mut vars = env_vars();
+        vars.insert("order_id".into(), "41".into());
+        let a = session("A", "tok-a-0123456789");
+        let b = session("B", "tok-b-0123456789");
+        let send = |spec: RequestSpec| {
+            assert_eq!(spec.url, "https://api.test/orders/41");
+            if spec.bearer_token == "tok-a-0123456789" {
+                ok(r#"{"id":41,"email":"alice@example.com","total":10,"items":[]}"#)
+            } else {
+                answer_b.clone()
+            }
+        };
+        let mut pacer = Pacer::new(ACTIVE_BUDGET, 1000);
+        let (bola, skipped) = probe_bola(
+            &[order_request()],
+            &vars,
+            &a,
+            Ok(&b),
+            &send,
+            &mut pacer,
+            &AtomicBool::new(false),
+        );
+        let facts = ActiveFacts {
+            bola,
+            skipped,
+            requests_sent: pacer.used(),
+            ..Default::default()
+        };
+        let (f, _) = check_active(&facts);
+        (facts, f)
+    }
+
+    #[test]
+    fn bola_flags_shared_object() {
+        let (facts, f) = bola_with(ok(
+            r#"{"id":41,"email":"alice@example.com","total":10,"items":[]}"#,
+        ));
+        assert_eq!(facts.requests_sent, 2);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].check, "API-ACT-001");
+        assert_eq!(f[0].target, "GET https://api.test/orders/{order_id}");
+        assert_eq!(f[0].severity, Severity::High);
+    }
+
+    #[test]
+    fn bola_respects_denial() {
+        for status in [401, 403, 404] {
+            let (_, f) = bola_with(HttpClientResponse {
+                status,
+                body: r#"{"error":"not yours"}"#.into(),
+                ..Default::default()
+            });
+            assert!(f.is_empty(), "{status}");
+        }
+    }
+
+    #[test]
+    fn bola_skipped_when_second_login_fails() {
+        let a = session("A", "tok-a-0123456789");
+        let mut pacer = Pacer::new(ACTIVE_BUDGET, 1000);
+        let (facts, skipped) = probe_bola(
+            &[order_request()],
+            &env_vars(),
+            &a,
+            Err("The server answered HTTP 401".into()),
+            &|_| panic!("nothing is sent without account B"),
+            &mut pacer,
+            &AtomicBool::new(false),
+        );
+        assert!(facts.is_empty());
+        assert_eq!(skipped.len(), 1);
+        assert!(
+            skipped[0]
+                .reason
+                .starts_with("account B could not sign in: ")
+        );
+    }
+
+    #[test]
+    fn active_evidence_never_contains_response_values() {
+        let (facts, f) = bola_with(ok(
+            r#"{"id":41,"email":"alice@example.com","total":10,"items":[]}"#,
+        ));
+        let run = super::super::model::AuditRun {
+            run_id: "r1".into(),
+            project_id: "p1".into(),
+            scopes: vec![Scope::ActiveApi],
+            findings: f.clone(),
+            ..Default::default()
+        };
+        let doc = super::super::report::build(&run, &AuditSettings::default(), None);
+        let md = String::from_utf8(super::super::report::render_for_path("r.md", &doc)).unwrap();
+        let sarif = super::super::sarif::to_sarif(&run, &AuditSettings::default());
+        for text in [
+            serde_json::to_string(&facts).unwrap(),
+            serde_json::to_string(&f).unwrap(),
+            md,
+            sarif,
+        ] {
+            assert!(!text.contains("alice@example.com"));
+            assert!(!text.contains("tok-a-0123456789"));
+        }
     }
 
     #[test]

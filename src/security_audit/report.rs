@@ -367,6 +367,7 @@ pub fn build(run: &AuditRun, settings: &AuditSettings, previous: Option<&AuditRu
         (Scope::Database, DB_CHECKS),
         (Scope::Api, API_CHECKS),
         (Scope::Code, CODE_CHECKS),
+        (Scope::ActiveApi, super::active::ACTIVE_CHECKS),
     ] {
         if ran(scope) {
             catalogue.extend(list.iter().map(|c: &CheckInfo| {
