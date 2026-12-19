@@ -1,6 +1,7 @@
 //! Request stream tanpa UI: WebSocket dan Server-Sent Events. Sesi berjalan
 //! di runtime tokio bersama dan berkomunikasi dengan UI lewat channel:
-//! event dari sesi ke UI (`std::sync::mpsc`, dibaca `try_recv` di render),
+//! event dari sesi ke UI (`std::sync::mpsc::sync_channel` berkapasitas
+//! `EVENT_CAPACITY`, dibaca `try_recv` di render),
 //! perintah dari UI ke sesi (`tokio::sync::mpsc`). `Drop` pada
 //! `StreamHandle` menghentikan task, jadi menutup tab menutup koneksi.
 
@@ -19,6 +20,10 @@ pub const MAX_LOG: usize = 2_000;
 pub const MAX_DRAIN_PER_FRAME: usize = 500;
 /// Teks satu pesan yang disimpan untuk ditampilkan (1 MB).
 pub const MAX_MESSAGE_TEXT: usize = 1024 * 1024;
+/// Kapasitas channel event sesi → UI. `drain` hanya jalan saat tab terlihat,
+/// jadi feed ramai di tab tersembunyi tidak boleh menumpuk tanpa batas: pesan
+/// yang tidak muat dibuang dan dihitung di `StreamUiState::dropped`.
+pub const EVENT_CAPACITY: usize = MAX_LOG;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
@@ -62,6 +67,70 @@ pub struct StreamHandle {
     pub events: std::sync::mpsc::Receiver<StreamEvent>,
     commands: tokio::sync::mpsc::UnboundedSender<StreamCommand>,
     abort: tokio::task::AbortHandle,
+    overflow: std::sync::Arc<Overflow>,
+}
+
+/// Luapan channel event yang dibagi sesi dan UI.
+#[derive(Default)]
+struct Overflow {
+    /// Pesan yang dibuang karena channel penuh.
+    dropped: std::sync::atomic::AtomicUsize,
+    /// Event kontrol (Opened/Closed/Error) yang tidak muat: jumlahnya
+    /// sedikit dan tidak boleh hilang, jadi disimpan di sini.
+    control: std::sync::Mutex<Vec<StreamEvent>>,
+}
+
+/// UI sudah melepas handle; sesi sebaiknya berhenti.
+#[derive(Debug)]
+pub(crate) struct UiGone;
+
+/// Pengirim event sesi: channel terbatas, pesan dibuang bila penuh.
+#[derive(Clone)]
+pub(crate) struct EventTx {
+    tx: std::sync::mpsc::SyncSender<StreamEvent>,
+    overflow: std::sync::Arc<Overflow>,
+}
+
+impl EventTx {
+    /// Kirim event tanpa menunggu. `Err` hanya bila UI sudah tidak
+    /// mendengar; channel penuh membuang pesan (dihitung) dan menyimpan
+    /// event kontrol di luapan.
+    pub(crate) fn send(&self, ev: StreamEvent) -> Result<(), UiGone> {
+        match self.tx.try_send(ev) {
+            Ok(()) => Ok(()),
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => Err(UiGone),
+            Err(std::sync::mpsc::TrySendError::Full(ev)) => {
+                if matches!(ev, StreamEvent::Message { .. }) {
+                    self.overflow
+                        .dropped
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                } else if let Ok(mut q) = self.overflow.control.lock() {
+                    q.push(ev);
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Buat pasangan channel event berkapasitas `cap`.
+fn event_channel(
+    cap: usize,
+) -> (
+    EventTx,
+    std::sync::mpsc::Receiver<StreamEvent>,
+    std::sync::Arc<Overflow>,
+) {
+    let (tx, rx) = std::sync::mpsc::sync_channel(cap);
+    let overflow = std::sync::Arc::new(Overflow::default());
+    (
+        EventTx {
+            tx,
+            overflow: overflow.clone(),
+        },
+        rx,
+        overflow,
+    )
 }
 
 impl StreamHandle {
@@ -86,7 +155,6 @@ impl std::fmt::Debug for StreamHandle {
     }
 }
 
-type EventTx = std::sync::mpsc::Sender<StreamEvent>;
 type CommandRx = tokio::sync::mpsc::UnboundedReceiver<StreamCommand>;
 
 /// Jalankan `session` di runtime bersama dan kembalikan pegangannya.
@@ -96,13 +164,14 @@ where
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
     let rt = crate::runtime::shared().ok_or("Could not start the background runtime")?;
-    let (ev_tx, ev_rx) = std::sync::mpsc::channel();
+    let (ev_tx, ev_rx, overflow) = event_channel(EVENT_CAPACITY);
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let task = rt.spawn(session(ev_tx, cmd_rx));
     Ok(StreamHandle {
         events: ev_rx,
         commands: cmd_tx,
         abort: task.abort_handle(),
+        overflow,
     })
 }
 
@@ -289,6 +358,9 @@ async fn sse_session(req: reqwest::RequestBuilder, tx: EventTx, mut cmds: Comman
             chunk = resp.chunk() => match chunk {
                 Ok(Some(bytes)) => {
                     for ev in parser.push(&bytes) {
+                        if ev.truncated {
+                            log::debug!("[HTTP-STREAM] SSE event over the size limit was truncated");
+                        }
                         let msg = StreamEvent::Message {
                             dir: Direction::Received,
                             text: cap_text(ev.data, MAX_MESSAGE_TEXT),
@@ -706,16 +778,30 @@ pub fn drain(state: &mut StreamUiState) -> usize {
     let mut batch = Vec::new();
     let mut gone = false;
     if let Some(h) = &state.handle {
+        let mut emptied = false;
         while batch.len() < MAX_DRAIN_PER_FRAME {
             match h.events.try_recv() {
                 Ok(ev) => batch.push(ev),
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    emptied = true;
+                    break;
+                }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    emptied = true;
                     gone = true;
                     break;
                 }
             }
         }
+        // Event kontrol luapan selalu yang terakhir dikirim sesi, jadi
+        // baru diambil setelah channel kosong supaya urutannya terjaga.
+        if emptied && let Ok(mut q) = h.overflow.control.lock() {
+            batch.append(&mut q);
+        }
+        state.dropped += h
+            .overflow
+            .dropped
+            .swap(0, std::sync::atomic::Ordering::Relaxed);
     }
     let n = batch.len();
     for ev in batch {
@@ -1106,9 +1192,13 @@ pub(crate) mod tests {
     }
 
     /// Handle uji dengan channel buatan sendiri.
-    pub(crate) fn fake_handle() -> (std::sync::mpsc::Sender<StreamEvent>, StreamHandle) {
+    pub(crate) fn fake_handle() -> (EventTx, StreamHandle) {
+        fake_handle_with(EVENT_CAPACITY)
+    }
+
+    pub(crate) fn fake_handle_with(cap: usize) -> (EventTx, StreamHandle) {
         let rt = crate::runtime::shared().unwrap();
-        let (ev_tx, ev_rx) = std::sync::mpsc::channel();
+        let (ev_tx, ev_rx, overflow) = event_channel(cap);
         let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::unbounded_channel();
         let task = rt.spawn(std::future::pending::<()>());
         (
@@ -1117,23 +1207,67 @@ pub(crate) mod tests {
                 events: ev_rx,
                 commands: cmd_tx,
                 abort: task.abort_handle(),
+                overflow,
             },
         )
+    }
+
+    fn text_message(text: String) -> StreamEvent {
+        StreamEvent::Message {
+            dir: Direction::Received,
+            text,
+            binary_len: None,
+            event: None,
+            id: None,
+            at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn full_channel_drops_messages_but_keeps_control_events() {
+        // Tab tersembunyi: tidak ada drain, sesi terus mengirim.
+        let (tx, h) = fake_handle_with(10);
+        tx.send(StreamEvent::Opened {
+            status: Some(200),
+            headers: Vec::new(),
+        })
+        .unwrap();
+        for i in 0..1_000 {
+            tx.send(text_message(i.to_string())).unwrap();
+        }
+        tx.send(StreamEvent::Closed {
+            code: None,
+            reason: "Server closed the stream".into(),
+        })
+        .unwrap();
+        let mut state = StreamUiState {
+            handle: Some(h),
+            status: StreamStatus::Connecting,
+            ..Default::default()
+        };
+        drop(tx);
+        while drain(&mut state) > 0 {}
+        // Opened + 9 pesan muat, sisanya dibuang dan dihitung.
+        assert_eq!(state.log.len(), 11);
+        assert_eq!(state.dropped, 1_000 - 9);
+        assert!(matches!(
+            state.log.front(),
+            Some(StreamEvent::Opened { .. })
+        ));
+        assert!(matches!(state.log.back(), Some(StreamEvent::Closed { .. })));
+        assert_eq!(
+            state.status,
+            StreamStatus::Closed("Server closed the stream".into())
+        );
+        assert!(state.handle.is_none());
     }
 
     #[test]
     fn log_is_capped_and_counts_dropped() {
         let (tx, h) = fake_handle();
-        for i in 0..2_600 {
-            tx.send(StreamEvent::Message {
-                dir: Direction::Received,
-                text: i.to_string(),
-                binary_len: None,
-                event: None,
-                id: None,
-                at_ms: 0,
-            })
-            .unwrap();
+        // Dua gelombang supaya channel (berkapasitas) tidak pernah penuh.
+        for i in 0..1_300 {
+            tx.send(text_message(i.to_string())).unwrap();
         }
         let mut state = StreamUiState {
             handle: Some(h),
@@ -1141,6 +1275,10 @@ pub(crate) mod tests {
             ..Default::default()
         };
         assert_eq!(drain(&mut state), MAX_DRAIN_PER_FRAME);
+        while drain(&mut state) > 0 {}
+        for i in 1_300..2_600 {
+            tx.send(text_message(i.to_string())).unwrap();
+        }
         while drain(&mut state) > 0 {}
         assert_eq!(state.log.len(), MAX_LOG);
         assert_eq!(state.dropped, 600);

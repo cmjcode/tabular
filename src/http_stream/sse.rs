@@ -12,7 +12,13 @@ pub struct SseEvent {
     pub id: Option<String>,
     /// `retry:` (milidetik) di blok event ini.
     pub retry: Option<u64>,
+    /// Data atau baris melebihi `MAX_MESSAGE_TEXT` dan dipotong.
+    pub truncated: bool,
 }
+
+/// Batas byte satu baris dan data satu event; sisanya dibuang supaya server
+/// yang tidak pernah mengirim baris baru/baris kosong tidak menghabiskan memori.
+const MAX_BUFFER: usize = super::MAX_MESSAGE_TEXT;
 
 const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
@@ -29,6 +35,10 @@ pub struct SseParser {
     retry: Option<u64>,
     /// Last event ID yang bertahan antar event (untuk `Last-Event-ID`).
     last_id: Option<String>,
+    /// Baris yang sedang dibaca sudah dipotong.
+    line_truncated: bool,
+    /// Data event yang sedang dikumpulkan sudah dipotong.
+    truncated: bool,
 }
 
 impl SseParser {
@@ -49,6 +59,11 @@ impl SseParser {
                     self.pending_cr = true;
                 }
                 _ => {
+                    if self.line.len() >= MAX_BUFFER {
+                        // Baris kepanjangan: byte sisanya dibuang sampai baris baru.
+                        self.line_truncated = true;
+                        continue;
+                    }
                     self.line.push(b);
                     if !self.bom_checked && self.line.len() >= BOM.len() {
                         self.check_bom();
@@ -77,6 +92,7 @@ impl SseParser {
             self.check_bom();
         }
         let raw = std::mem::take(&mut self.line);
+        let line_cut = std::mem::take(&mut self.line_truncated);
         let line = String::from_utf8_lossy(&raw);
         if line.is_empty() {
             if let Some(ev) = self.dispatch() {
@@ -94,8 +110,22 @@ impl SseParser {
         match field {
             "event" => self.event = value.to_string(),
             "data" => {
-                self.data.push_str(value);
-                self.data.push('\n');
+                if line_cut {
+                    self.truncated = true;
+                }
+                let room = MAX_BUFFER.saturating_sub(self.data.len());
+                if value.len() < room {
+                    self.data.push_str(value);
+                    self.data.push('\n');
+                } else {
+                    // Potong di batas karakter; data berikutnya diabaikan.
+                    let mut cut = room.min(value.len());
+                    while cut > 0 && !value.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    self.data.push_str(&value[..cut]);
+                    self.truncated = true;
+                }
             }
             "id" => {
                 if !value.contains('\0') {
@@ -114,6 +144,7 @@ impl SseParser {
         let event = std::mem::take(&mut self.event);
         let id = self.id.take();
         let retry = self.retry.take();
+        let truncated = std::mem::take(&mut self.truncated);
         if self.data.is_empty() {
             return None;
         }
@@ -126,6 +157,7 @@ impl SseParser {
             data,
             id,
             retry,
+            truncated,
         })
     }
 }
@@ -224,6 +256,43 @@ mod tests {
         later.extend_from_slice(b"data: b\n\n");
         let (ev, _) = parse(&[&later]);
         assert_eq!(data_of(&ev), vec!["a"]);
+    }
+
+    #[test]
+    fn endless_line_and_data_are_capped() {
+        // Baris tanpa baris baru: buffer tidak tumbuh melewati batas.
+        let mut p = SseParser::default();
+        let chunk = vec![b'x'; 64 * 1024];
+        let mut line = b"data: ".to_vec();
+        line.extend_from_slice(&chunk);
+        assert!(p.push(&line).is_empty());
+        for _ in 0..40 {
+            assert!(p.push(&chunk).is_empty());
+        }
+        assert!(p.line.len() <= MAX_BUFFER);
+        let ev = p.push(b"\n\n");
+        assert_eq!(ev.len(), 1);
+        assert!(ev[0].truncated);
+        assert!(ev[0].data.len() <= MAX_BUFFER);
+
+        // Banyak baris data tanpa baris kosong: data dibatasi.
+        let mut p = SseParser::default();
+        let mut row = b"data: ".to_vec();
+        row.extend_from_slice(&vec![b'y'; 1000]);
+        row.push(b'\n');
+        for _ in 0..3_000 {
+            assert!(p.push(&row).is_empty());
+        }
+        assert!(p.data.len() <= MAX_BUFFER);
+        let ev = p.push(b"\n");
+        assert_eq!(ev.len(), 1);
+        assert!(ev[0].truncated);
+        assert!(ev[0].data.len() <= MAX_BUFFER);
+
+        // Event berikutnya normal lagi.
+        let ev = p.push(b"data: ok\n\n");
+        assert_eq!(data_of(&ev), vec!["ok"]);
+        assert!(!ev[0].truncated);
     }
 
     #[test]

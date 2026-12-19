@@ -555,6 +555,10 @@ pub(crate) fn close_tab(tabular: &mut window_egui::Tabular, tab_index: usize) {
             let tab_id = tabular.query_tabs[tab_index].id;
             window_egui::git_jobs::on_tab_closed(tabular, tab_id);
         }
+        // Sign-in OAuth tab ini tidak boleh terus memegang port callback.
+        window_egui::http_oauth_jobs::on_tab_closed(
+            tabular.query_tabs[tab_index].http_client_state.as_ref(),
+        );
         tabular.query_tabs.remove(tab_index);
 
         // Adjust active tab index
@@ -838,6 +842,9 @@ pub(crate) fn close_other_tabs(tabular: &mut window_egui::Tabular, keep_index: u
             }
             let mock = tabular.query_tabs[i].mock_server_state.take();
             window_egui::mock_server_ui::on_tab_closed(tabular, mock.as_ref());
+            window_egui::http_oauth_jobs::on_tab_closed(
+                tabular.query_tabs[i].http_client_state.as_ref(),
+            );
             tabular.query_tabs.remove(i);
             if tabular.active_tab_index > i {
                 tabular.active_tab_index -= 1;
@@ -873,6 +880,9 @@ pub(crate) fn close_tabs_to_the_right(tabular: &mut window_egui::Tabular, tab_in
             }
             let mock = tabular.query_tabs[i].mock_server_state.take();
             window_egui::mock_server_ui::on_tab_closed(tabular, mock.as_ref());
+            window_egui::http_oauth_jobs::on_tab_closed(
+                tabular.query_tabs[i].http_client_state.as_ref(),
+            );
             tabular.query_tabs.remove(i);
             if tabular.active_tab_index > i {
                 tabular.active_tab_index -= 1;

@@ -360,6 +360,10 @@ pub struct HttpClientState {
     /// Transient flag: show the "Save Request" dialog.
     #[serde(skip)]
     pub show_save_dialog: bool,
+    /// Collection untuk dialog Save sudah dimuat sekali saat dialog dibuka
+    /// (bukan tiap frame); direset saat dialog tertutup.
+    #[serde(skip)]
+    pub save_dialog_loaded: bool,
 
     /// Name typed in the save-request dialog.
     #[serde(skip)]
@@ -452,6 +456,10 @@ pub struct HttpClientState {
     /// Pratinjau gambar/SVG/HTML respons terakhir.
     #[serde(skip)]
     pub preview: crate::http_preview::PreviewState,
+    /// Ukuran file upload (body Binary, file multipart), dibaca di thread
+    /// latar supaya render tidak menyentuh disk.
+    #[serde(skip)]
+    pub upload_sizes: crate::http_client::UploadSizes,
     /// Sign-in browser / refresh manual OAuth 2.0 yang sedang berjalan.
     #[serde(skip)]
     pub(crate) oauth_flow: Option<crate::window_egui::http_oauth_jobs::OAuthFlowJob>,
@@ -541,6 +549,7 @@ impl Default for HttpClientState {
             saved_workspace_id: None,
             saved_folder_id: None,
             show_save_dialog: false,
+            save_dialog_loaded: false,
             save_dialog_name: String::new(),
             save_example_dialog: None,
             save_example_default: false,
@@ -566,6 +575,7 @@ impl Default for HttpClientState {
             json_tree: Default::default(),
             response_json: None,
             preview: Default::default(),
+            upload_sizes: Default::default(),
             oauth_flow: None,
             pending_oauth_update: None,
             oauth_action: None,

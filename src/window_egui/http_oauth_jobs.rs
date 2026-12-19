@@ -16,6 +16,9 @@ use crate::models::structs::{HttpAuthType, HttpClientState};
 pub(crate) const SIGN_IN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// Satu sign-in atau refresh yang sedang (atau baru saja) berjalan.
+/// Salinan (`clone`) berbagi job yang sama; job dibatalkan saat salinan
+/// terakhir di-drop (tab ditutup, dialog/flow dibuang) supaya listener
+/// callback loopback tidak tertinggal memegang port sampai batas waktu.
 #[derive(Clone)]
 pub(crate) struct OAuthFlowJob {
     pub rx: Arc<Mutex<mpsc::Receiver<Result<TokenSet, String>>>>,
@@ -23,6 +26,17 @@ pub(crate) struct OAuthFlowJob {
     /// Galat terakhir untuk ditampilkan editor; job selesai bila `done`.
     pub last_error: Option<String>,
     pub done: bool,
+    /// Pemilik bersama; `Drop` pemilik terakhir menyalakan `cancel`.
+    _owner: Arc<CancelOnDrop>,
+}
+
+/// Menyalakan flag batal saat di-drop.
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 impl std::fmt::Debug for OAuthFlowJob {
@@ -46,6 +60,7 @@ impl OAuthFlowJob {
             });
         let mut job = Self {
             rx: Arc::new(Mutex::new(rx)),
+            _owner: Arc::new(CancelOnDrop(cancel.clone())),
             cancel,
             last_error: None,
             done: false,
@@ -86,6 +101,14 @@ impl OAuthFlowJob {
 
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Dipanggil sebelum tab dibuang: sign-in tab itu dibatalkan meski masih
+/// ada salinan state-nya di tempat lain.
+pub(crate) fn on_tab_closed(state: Option<&HttpClientState>) {
+    if let Some(job) = state.and_then(|s| s.oauth_flow.as_ref()) {
+        job.cancel();
     }
 }
 
@@ -374,6 +397,7 @@ pub(crate) fn dialog_action(
         .is_some_and(|(_, _, j)| j.running());
     match action {
         AuthEditorAction::GetToken if !running => {
+            cancel_folder_flow(t);
             t.folder_oauth_flow = Some((
                 ws_id.to_string(),
                 folder_id.map(str::to_string),
@@ -381,6 +405,7 @@ pub(crate) fn dialog_action(
             ));
         }
         AuthEditorAction::RefreshNow if !running => {
+            cancel_folder_flow(t);
             t.folder_oauth_flow = Some((
                 ws_id.to_string(),
                 folder_id.map(str::to_string),
@@ -393,6 +418,14 @@ pub(crate) fn dialog_action(
             }
         }
         _ => {}
+    }
+}
+
+/// Batalkan flow folder lama sebelum diganti/dibuang (salinan di dialog
+/// tidak boleh membuatnya tetap hidup).
+pub(crate) fn cancel_folder_flow(t: &mut Tabular) {
+    if let Some((_, _, job)) = t.folder_oauth_flow.take() {
+        job.cancel();
     }
 }
 
@@ -473,6 +506,52 @@ pub(crate) fn get_token_command(t: &mut Tabular) {
 mod tests {
     use super::*;
     use crate::http_collection::{HttpFolder, ParentAuth, SavedRequest};
+
+    fn blocking_job() -> (OAuthFlowJob, mpsc::Receiver<()>) {
+        // Job yang menunggu sampai dibatalkan, seperti listener callback.
+        let (stopped_tx, stopped_rx) = mpsc::channel();
+        let job = OAuthFlowJob::spawn(move |cancel| {
+            let started = std::time::Instant::now();
+            while !cancel.load(Ordering::Relaxed) {
+                if started.elapsed() > std::time::Duration::from_secs(10) {
+                    return Err("timed out".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let _ = stopped_tx.send(());
+            Err("Sign-in cancelled".into())
+        });
+        (job, stopped_rx)
+    }
+
+    #[test]
+    fn dropping_last_job_owner_cancels_the_flow() {
+        let wait = std::time::Duration::from_secs(5);
+        let (job, stopped) = blocking_job();
+        let copy = job.clone();
+        // Salinan (mis. dibuat dialog tiap frame) tidak membatalkan.
+        drop(copy);
+        assert!(!job.cancel.load(Ordering::Relaxed));
+        assert!(stopped.try_recv().is_err());
+        // Pemilik terakhir hilang (tab ditutup): job berhenti.
+        drop(job);
+        stopped
+            .recv_timeout(wait)
+            .expect("flow stops after the last owner drops");
+
+        // Tab ditutup saat masih ada salinan state lain: tetap dibatalkan.
+        let (job, stopped) = blocking_job();
+        let state = HttpClientState {
+            oauth_flow: Some(job),
+            ..Default::default()
+        };
+        let tab_state = state.clone();
+        on_tab_closed(Some(&tab_state));
+        stopped
+            .recv_timeout(wait)
+            .expect("closing the tab cancels the flow");
+        drop((state, tab_state));
+    }
 
     fn oauth_parent() -> ParentAuth {
         ParentAuth {
