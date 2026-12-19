@@ -224,6 +224,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Clear HTTP Session Variables", "HTTP: Clear Session Variables", None),
         Item("Compare Last Two Responses", "HTTP: Compare Last Two Responses", None),
         Item("Get OAuth 2.0 Token", "HTTP: Get OAuth 2.0 Token", None),
+        Item("Fetch GraphQL Schema", "HTTP: Fetch GraphQL Schema", None),
         Separator,
         Item("Install 'tabular' Command in PATH", "Shell Command: Install 'tabular' Command in PATH", None),
         Item("Uninstall 'tabular' Command from PATH", "Shell Command: Uninstall 'tabular' Command from PATH", None),
@@ -634,6 +635,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "HTTP: Get OAuth 2.0 Token",
         "Sign in with the browser for the active request's OAuth 2.0 authorization code auth",
+    ),
+    (
+        "HTTP: Fetch GraphQL Schema",
+        "Run the introspection query for the active GraphQL request (autocomplete and Schema Explorer)",
     ),
     (
         "Tests: Run Suite",
@@ -1138,6 +1143,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         }
         "HTTP: Compare Last Two Responses" => super::http_diff_ui::compare_last_two(t),
         "HTTP: Get OAuth 2.0 Token" => super::http_oauth_jobs::get_token_command(t),
+        "HTTP: Fetch GraphQL Schema" => super::graphql_ui::fetch_schema_command(t),
         "HTTP: Clear Session Variables" => {
             let idx = super::split_view::focused_tab_index(t);
             let scope = t
@@ -1612,6 +1618,27 @@ mod tests {
     }
 
     #[test]
+    fn fetch_schema_command_requires_graphql_tab() {
+        let mut t = fresh();
+        let idx = add(&mut t, Kind::Http);
+        crate::editor::switch_to_tab(&mut t, idx);
+        assert!(run_extra_command(&mut t, "HTTP: Fetch GraphQL Schema"));
+        assert!(
+            t.toasts
+                .messages()
+                .contains(&"Open a GraphQL request first")
+        );
+        let state = t.query_tabs[idx].http_client_state.as_mut().unwrap();
+        assert!(!state.graphql_ui.fetch_requested);
+        state.body_type = crate::models::structs::HttpBodyType::GraphQL;
+        assert!(run_extra_command(&mut t, "HTTP: Fetch GraphQL Schema"));
+        // Perintah hanya mengantre; pengambilan dimulai oleh tick tab.
+        let state = t.query_tabs[idx].http_client_state.as_ref().unwrap();
+        assert!(state.graphql_ui.fetch_requested);
+        assert!(state.graphql_ui.fetching.is_none());
+    }
+
+    #[test]
     fn compare_last_two_needs_two_responses() {
         use crate::window_egui::split_view::tests::{Kind, add, fresh};
         let mut t = fresh();
@@ -1655,6 +1682,7 @@ mod tests {
     const NEW_COMMANDS: &[&str] = &[
         "HTTP: Compare Last Two Responses",
         "HTTP: Get OAuth 2.0 Token",
+        "HTTP: Fetch GraphQL Schema",
         "HTTP: Import Collection",
         "HTTP: Show Variables",
         "HTTP: Clear Session Variables",

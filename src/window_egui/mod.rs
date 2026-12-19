@@ -61,6 +61,7 @@ pub mod git_review_insights;
 pub mod git_review_view;
 pub mod git_sidebar;
 pub mod git_view;
+pub(crate) mod graphql_ui;
 pub mod history_harness_ui;
 pub mod history_panel;
 pub(crate) mod http_client_prefs;

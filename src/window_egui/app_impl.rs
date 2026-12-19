@@ -1702,6 +1702,7 @@ impl Tabular {
             super::http_history_jobs::tick(self, idx);
             super::http_preview_ui::tick(self, idx);
             super::http_oauth_jobs::tick(self, idx);
+            super::graphql_ui::tick(self, ui.ctx(), idx);
             rendered = true;
         }
         rendered

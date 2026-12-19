@@ -246,6 +246,27 @@ pub fn render_code_view_scrolled(
     opts: CodeView<'_>,
     scroll_to_char: Option<usize>,
 ) -> egui::Response {
+    code_view_output(ui, text, opts, scroll_to_char)
+        .response
+        .response
+}
+
+/// Seperti [`render_code_view`], tetapi mengembalikan `TextEditOutput` utuh
+/// (kursor dan galley), mis. untuk menaruh popup completion di kursor.
+pub fn render_code_view_output(
+    ui: &mut egui::Ui,
+    text: &mut dyn egui::TextBuffer,
+    opts: CodeView<'_>,
+) -> egui::text_edit::TextEditOutput {
+    code_view_output(ui, text, opts, None)
+}
+
+fn code_view_output(
+    ui: &mut egui::Ui,
+    text: &mut dyn egui::TextBuffer,
+    opts: CodeView<'_>,
+    scroll_to_char: Option<usize>,
+) -> egui::text_edit::TextEditOutput {
     let ctx = ui.ctx().clone();
     let dark = ui.visuals().dark_mode;
     let font_size = ui
@@ -326,7 +347,7 @@ pub fn render_code_view_scrolled(
                             .translate(out.galley_pos.to_vec2());
                         ui.scroll_to_rect(rect, Some(egui::Align::Center));
                     }
-                    out.response.response
+                    out
                 })
                 .inner
         })

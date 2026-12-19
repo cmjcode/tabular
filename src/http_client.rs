@@ -2495,7 +2495,7 @@ fn body_mime_label(body_type: &HttpBodyType) -> &'static str {
 
 /// Pesan error parse JSON (dengan baris/kolom), `None` bila valid atau kosong.
 /// Body di atas 512 KB tidak divalidasi supaya UI tetap ringan.
-fn json_error(text: &str) -> Option<String> {
+pub(crate) fn json_error(text: &str) -> Option<String> {
     let trimmed = text.trim();
     if trimmed.is_empty() || trimmed.len() > 512 * 1024 {
         return None;
@@ -2583,16 +2583,12 @@ fn render_body_panel(
                 });
         }
         HttpBodyType::BinaryFile => render_binary_file(ui, &mut state.body_file),
-        HttpBodyType::Json
-        | HttpBodyType::GraphQL
-        | HttpBodyType::Xml
-        | HttpBodyType::OtherText => {
+        HttpBodyType::GraphQL => {
+            crate::window_egui::graphql_ui::render_graphql_body(ui, state, toasts)
+        }
+        HttpBodyType::Json | HttpBodyType::Xml | HttpBodyType::OtherText => {
             let (syntax, hint) = match state.body_type {
                 HttpBodyType::Json => (Syntax::Json, "{\n  \"key\": \"value\"\n}"),
-                HttpBodyType::GraphQL => (
-                    Syntax::GraphQl,
-                    "{\n  \"query\": \"{ users { id name } }\"\n}",
-                ),
                 HttpBodyType::Xml => (Syntax::Xml, "<root>\n  <item>value</item>\n</root>"),
                 _ => (Syntax::Plain, "Raw request body"),
             };

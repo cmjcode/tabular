@@ -405,6 +405,44 @@ pub fn parse_introspection(body: &str) -> Result<GqlSchema, String> {
     Ok(out)
 }
 
+// ─── State editor per tab ───────────────────────────────────────────────────
+
+/// Hasil pengambilan skema dari thread latar.
+pub type SchemaReceiver =
+    std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<Result<GqlSchema, String>>>>;
+
+/// State editor GraphQL satu tab. Hanya di memori: skema tidak pernah
+/// ditulis ke disk, ke sync, atau dikirim ke AI.
+#[derive(Clone, Debug, Default)]
+pub struct GraphqlUiState {
+    pub schema: Option<std::sync::Arc<GqlSchema>>,
+    /// URL tab saat pengambilan dimulai; hasil untuk URL lain dibuang.
+    pub schema_url: String,
+    pub schema_error: Option<String>,
+    pub fetching: Option<SchemaReceiver>,
+    /// Tombol/perintah "Fetch Schema" diklik; dimulai oleh tick tab.
+    pub fetch_requested: bool,
+    pub explorer_open: bool,
+    pub explorer_filter: String,
+    pub popup: Option<CompletionPopup>,
+    /// Porsi tinggi editor Variables (0 = bawaan 0.3).
+    pub variables_ratio: f32,
+    /// Body lama di `body_text` sudah dimigrasi untuk tab ini.
+    pub migrated: bool,
+    /// Pointer berada di atas popup pada frame terakhir (klik item tidak
+    /// dianggap kehilangan fokus).
+    pub popup_hovered: bool,
+}
+
+/// Popup completion yang sedang terbuka di editor query.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompletionPopup {
+    pub items: Vec<complete::CompletionItem>,
+    /// Rentang byte awalan yang diganti.
+    pub replace: std::ops::Range<usize>,
+    pub selected: usize,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
