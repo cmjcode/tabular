@@ -1184,6 +1184,7 @@ fn render_history(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
     let graph_w = Geometry::width(max_lanes, lane_w);
     let mut open = None;
     let mut more = false;
+    let mut rebase_from: Option<String> = None;
     egui::ScrollArea::vertical()
         .id_salt(("git_history_scroll", key))
         .max_height(LIST_MAX_H + 60.0)
@@ -1277,6 +1278,14 @@ fn render_history(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
                         super::git_graph_jobs::open_graph(t, key);
                         ui.close();
                     }
+                    // Commit teratas adalah HEAD: tidak ada yang bisa di-rebase.
+                    if ui
+                        .add_enabled(idx > 0, egui::Button::new("Interactive Rebase from Here…"))
+                        .clicked()
+                    {
+                        rebase_from = Some(c.hash.clone());
+                        ui.close();
+                    }
                     if ui.button("Copy hash").clicked() {
                         ui.ctx().copy_text(c.hash.clone());
                         ui.close();
@@ -1301,6 +1310,9 @@ fn render_history(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
     }
     if more {
         git_jobs::refresh_log(t, key, false);
+    }
+    if let Some(hash) = rebase_from {
+        git_jobs::open_rebase(t, key, hash);
     }
 }
 

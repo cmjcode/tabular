@@ -133,6 +133,13 @@ pub(super) fn commit_menu(
     );
     item_if(
         ui,
+        on_branch && !is_head,
+        "Interactive Rebase from Here…",
+        acts,
+        || Act::InteractiveRebase(h.clone()),
+    );
+    item_if(
+        ui,
         on_branch,
         "Reset current branch to this Commit…",
         acts,

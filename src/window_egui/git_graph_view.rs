@@ -54,11 +54,15 @@ pub(super) enum Act {
     Checkout(String),
     OpenChanges,
     OpenRepo(String),
-    SaveSettings { reload: bool },
+    SaveSettings {
+        reload: bool,
+    },
     ContinueOp,
     AbortOp(RepoState),
     Cancel,
     CreatePr(String),
+    /// Rebase interaktif branch aktif di atas commit ini.
+    InteractiveRebase(String),
 }
 
 fn muted(ctx: &egui::Context) -> egui::Color32 {
@@ -1735,6 +1739,7 @@ fn handle(t: &mut Tabular, ctx: &egui::Context, tab_id: usize, key: &str, a: Act
             t.git.confirm = Some((key.to_string(), SidebarConfirm::AbortOperation(st)));
         }
         Act::Cancel => git_jobs::cancel_op(t, key),
+        Act::InteractiveRebase(hash) => git_jobs::open_rebase(t, key, hash),
         Act::CreatePr(branch) => match gj::pull_request_url(t, key, &branch) {
             Some(u) => {
                 if let Err(e) = crate::url_opener::open_url(&u) {

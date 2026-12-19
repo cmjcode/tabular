@@ -335,6 +335,13 @@
   select lines (click, Shift-click, Cmd-click) and stage, unstage or discard
   just those.
 
+### Git: interactive rebase
+
+- Reorder, squash, fix up, reword or drop commits in a list: right-click a
+  commit in Git Graph and choose Interactive Rebase from Here, or run
+  Git: Interactive Rebase. No editor opens, and conflicts go to the conflict
+  editor with Continue and Abort.
+
 ### Git: blame and file history
 
 - The File Viewer shows who last changed each line (Blame) for files in a git

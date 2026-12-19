@@ -210,6 +210,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         ),
         Item("Git: Toggle Blame", "Git: Toggle Blame", None),
         Item("Git: File History of Current File", "Git: File History of Current File", None),
+        Item("Git: Interactive Rebase…", "Git: Interactive Rebase…", None),
         Item("Git: Toggle Syntax Highlighting in Diffs", "Git: Toggle Syntax Highlighting in Diffs", None),
         Item("Git: Toggle Changed-Word Highlighting", "Git: Toggle Changed-Word Highlighting", None),
         Separator,
@@ -517,6 +518,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Git: File History of Current File",
         "Commits that changed the current file, following renames",
+    ),
+    (
+        "Git: Interactive Rebase…",
+        "Reorder, squash, reword or drop the commits not yet on the upstream",
     ),
     (
         "Git: Toggle Syntax Highlighting in Diffs",
@@ -1245,6 +1250,23 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                     .error("Open a source file in the File Viewer first"),
             }
         }
+        "Git: Interactive Rebase…" => match super::git_jobs::command_target(t, true) {
+            Ok(repo) => {
+                let upstream = t
+                    .git
+                    .ui(&repo)
+                    .and_then(|u| u.status.as_ref())
+                    .and_then(|s| s.upstream.clone());
+                if upstream.is_some() {
+                    super::git_jobs::open_rebase(t, &repo, "@{upstream}".to_string());
+                } else {
+                    t.toasts.error(
+                        "Right-click a commit in Git Graph and choose Interactive Rebase from Here",
+                    );
+                }
+            }
+            Err(e) => t.toasts.error(e),
+        },
         "Git: File History of Current File" => {
             let idx = super::split_view::focused_tab_index(t);
             let tab = t.query_tabs.get(idx);
@@ -1692,6 +1714,7 @@ mod tests {
         "Git: Toggle Changed-Word Highlighting",
         "Git: Toggle Blame",
         "Git: File History of Current File",
+        "Git: Interactive Rebase…",
     ];
 
     #[test]

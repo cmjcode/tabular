@@ -159,6 +159,35 @@ When no conflicts are left, the sidebar and the conflict tab show **Continue mer
 rebase, cherry-pick, revert). The command **Git: Open Next Conflict** opens the first
 conflicted file of the current repository.
 
+### Interactive rebase
+
+Right-click a commit in Git Graph (or in the sidebar **History**) and choose
+**Interactive Rebase from Here…**, or run **Git: Interactive Rebase…** to rebase the
+commits that are not on the upstream yet. A tab lists the commits after the chosen one,
+oldest at the top. Drag a row by its handle (or use the arrows) to reorder, and pick an
+action per commit:
+
+- **Pick** keeps the commit, **Drop** removes it.
+- **Reword** keeps the changes and opens the message for editing.
+- **Squash** and **Fixup** join the commit into the one above it. The last commit of a
+  squash group has an optional **Combined message**; left empty, git combines the
+  messages (Squash) or keeps the first one (Fixup).
+
+**Start rebase** stays disabled while the plan cannot run (for example the first commit
+is a squash, or a reworded message is empty) or changes nothing. The confirmation says
+how many commits are rewritten, how many are dropped, and how many are already on the
+upstream (those need a force push afterwards); it turns red when commits are dropped or
+already pushed. Local changes are stashed and put back afterwards (`--autostash`); if
+they conflict when they come back, Tabular warns you and the stash keeps them.
+
+Tabular hands git a prepared todo list, so no editor opens. New messages are written to
+files in the repository's git folder and applied with `git commit --amend -F <file>`, so
+quotes, `$`, backticks and non-ASCII text arrive exactly as typed. These amends run with
+`--no-verify`: commit hooks run for the original commits but not for the message change.
+When a commit stops on a conflict, the conflict editor opens; resolve it and use
+**Continue** or **Abort** as for any rebase. A range that contains merge commits is
+refused, because a flat list cannot show them (`--rebase-merges` is not supported).
+
 ## Blame and file history
 
 **Blame** shows who last changed each line of a file, when, and in which commit. Open a
@@ -206,7 +235,7 @@ Right-click for actions:
 
 | Where | Actions |
 |---|---|
-| Commit | Add Tag, Create Branch, Checkout, Cherry Pick, Revert, Drop, Merge into current branch, Rebase current branch on this commit, Reset current branch to this commit (soft, mixed, hard), Compare, Copy hash or subject, Create Archive |
+| Commit | Add Tag, Create Branch, Checkout, Cherry Pick, Revert, Drop, Merge into current branch, Rebase current branch on this commit, Interactive Rebase from Here, Reset current branch to this commit (soft, mixed, hard), Compare, Copy hash or subject, Create Archive |
 | Local branch | Checkout, Rename, Delete (optionally on the remote too), Merge, Rebase, Push (normal, force with lease, force), Create Pull Request, Create Archive, Select in filter, Copy name |
 | Remote branch | Checkout as a local tracking branch, Delete on remote, Fetch into a local branch, Merge, Pull into current branch, Create Pull Request |
 | Tag | View details, Delete (optionally on the remote too), Push, Create Archive |
@@ -301,7 +330,8 @@ Preferences > Git.
 
 ## Not included yet
 
-Blame of an older revision, line history (`git log -L`), interactive rebase, syntax
+Blame of an older revision, line history (`git log -L`), the `edit` and `break` steps
+and `--rebase-merges` in interactive rebase, syntax
 highlighting inside conflict blocks, image diffs in
 Merge Review and the Git Graph detail panel (open the file in a tab to see them),
 resolving the conflicts of a merge request in Merge Review,
