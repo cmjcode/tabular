@@ -42,10 +42,13 @@ pub fn send_text(req: reqwest::blocking::RequestBuilder) -> Result<String, GitEr
     })
 }
 
-/// Ambil `message` dari body JSON error bila ada, dipotong.
+/// Ambil `message` dari body JSON error bila ada, dipotong. Rincian
+/// `errors[]` GitHub (field + message) ditambahkan di belakang, karena
+/// "Validation Failed" saja tidak menjelaskan field mana yang ditolak.
 fn error_message(body: &str) -> String {
-    let msg = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
+    let parsed = serde_json::from_str::<serde_json::Value>(body).ok();
+    let mut msg = parsed
+        .as_ref()
         .and_then(|v| {
             v.get("message").or_else(|| v.get("error")).map(|m| {
                 m.as_str()
@@ -54,6 +57,36 @@ fn error_message(body: &str) -> String {
             })
         })
         .unwrap_or_else(|| body.trim().to_string());
+    let details: Vec<String> = parsed
+        .as_ref()
+        .and_then(|v| v.get("errors"))
+        .and_then(|e| e.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|it| match it {
+                    serde_json::Value::String(s) => Some(s.clone()),
+                    serde_json::Value::Object(o) => {
+                        let field = o.get("field").and_then(|f| f.as_str());
+                        let text = o
+                            .get("message")
+                            .and_then(|m| m.as_str())
+                            .or_else(|| o.get("code").and_then(|c| c.as_str()));
+                        match (field, text) {
+                            (Some(f), Some(t)) => Some(format!("{f}: {t}")),
+                            (Some(f), None) => Some(f.to_string()),
+                            (None, Some(t)) => Some(t.to_string()),
+                            (None, None) => None,
+                        }
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if !details.is_empty() {
+        msg = format!("{msg} ({})", details.join("; "));
+    }
     let mut end = msg.len().min(MAX_ERROR_BODY);
     while !msg.is_char_boundary(end) {
         end -= 1;
@@ -89,6 +122,12 @@ mod tests {
         );
         assert_eq!(error_message(r#"{"message":["x"]}"#), r#"["x"]"#);
         assert_eq!(error_message("plain"), "plain");
+        assert_eq!(
+            error_message(
+                r#"{"message":"Validation Failed","errors":[{"field":"pull_request_review_thread.line","code":"invalid"}]}"#
+            ),
+            "Validation Failed (pull_request_review_thread.line: invalid)"
+        );
         assert_eq!(error_message(&"é".repeat(400)).len(), 300);
     }
 

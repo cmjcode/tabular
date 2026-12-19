@@ -6,13 +6,22 @@ use serde::Deserialize;
 
 use super::http::{client, send_json, send_text};
 use super::types::{
-    ChangedFile, FileStatus, MergeMethod, MergeRequest, MrState, Provider, Verdict,
+    ChangedFile, CiCheck, CiState, CiStatus, DiffSide, FileStatus, LineAnchor, MergeMethod,
+    MergeRequest, MrState, NewRequest, Provider, ReviewComment, Verdict,
 };
 use crate::git::GitError;
 
 const BASE: &str = "https://api.github.com";
 /// Batas halaman file per PR (100 file per halaman).
 const MAX_FILE_PAGES: usize = 30;
+/// Batas halaman komentar review (100 per halaman).
+const MAX_COMMENT_PAGES: usize = 10;
+/// Batas halaman check run (100 per halaman); monorepo bisa punya ratusan.
+const MAX_CHECK_PAGES: usize = 3;
+
+/// Pesan saat GitHub menolak komentar karena head PR sudah bergeser.
+pub const STALE_HEAD: &str =
+    "The pull request changed since it was loaded. It was reloaded; try the comment again.";
 
 #[derive(Deserialize)]
 struct GhUser {
@@ -319,6 +328,267 @@ pub fn submit_review(
     send_text(with_headers(client()?.post(url), token).json(&payload)).map(|_| ())
 }
 
+#[derive(Deserialize)]
+struct GhRepo {
+    #[serde(default)]
+    default_branch: String,
+}
+
+#[derive(Deserialize)]
+struct GhReviewComment {
+    id: u64,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    line: Option<u32>,
+    #[serde(default)]
+    original_line: Option<u32>,
+    #[serde(default)]
+    side: Option<String>,
+    #[serde(default)]
+    user: Option<GhUser>,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    in_reply_to_id: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct GhCheckRuns {
+    #[serde(default)]
+    check_runs: Vec<GhCheckRun>,
+}
+
+#[derive(Deserialize)]
+struct GhCheckRun {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GhCombinedStatus {
+    #[serde(default)]
+    statuses: Vec<GhStatus>,
+}
+
+#[derive(Deserialize)]
+struct GhStatus {
+    #[serde(default)]
+    context: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    target_url: Option<String>,
+}
+
+/// Body `POST /repos/{p}/pulls`.
+pub fn create_body(n: &NewRequest) -> serde_json::Value {
+    serde_json::json!({
+        "title": n.title,
+        "body": n.body,
+        "head": n.source_branch,
+        "base": n.target_branch,
+        "draft": n.draft,
+    })
+}
+
+/// Buat pull request baru; hasilnya dipetakan seperti [`pr_details`].
+pub fn create_pr(token: &str, full_name: &str, n: &NewRequest) -> Result<MergeRequest, GitError> {
+    let url = format!("{BASE}/repos/{}/pulls", repo_path(full_name));
+    let pr: GhPullRequest =
+        send_json(with_headers(client()?.post(url), token).json(&create_body(n)))?;
+    Ok(map_pr(pr, full_name))
+}
+
+/// Branch default repository (target awal dialog Create Pull Request).
+pub fn default_branch(token: &str, full_name: &str) -> Result<String, GitError> {
+    let url = format!("{BASE}/repos/{}", repo_path(full_name));
+    let repo: GhRepo = send_json(get(token, &url)?)?;
+    Ok(repo.default_branch)
+}
+
+/// Komentar baris PR (review comments), paling banyak [`MAX_COMMENT_PAGES`] halaman.
+pub fn review_comments(token: &str, mr: &MergeRequest) -> Result<Vec<ReviewComment>, GitError> {
+    let mut out = Vec::new();
+    for page in 1..=MAX_COMMENT_PAGES {
+        let url = format!(
+            "{BASE}/repos/{}/pulls/{}/comments?per_page=100&page={page}",
+            repo_path(&mr.repo_full_name),
+            mr.number
+        );
+        let raw: Vec<GhReviewComment> = send_json(get(token, &url)?)?;
+        let n = raw.len();
+        out.extend(raw.into_iter().map(map_review_comment));
+        if n < 100 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn map_review_comment(c: GhReviewComment) -> ReviewComment {
+    // `line` null = baris sudah tidak ada di head terbaru; posisi asli dari
+    // `original_line`. Sisi LEFT berarti nomor baris lama.
+    let line = c.line.or(c.original_line);
+    let left = c.side.as_deref() == Some("LEFT");
+    ReviewComment {
+        id: c.id.to_string(),
+        thread_id: None,
+        path: c.path,
+        old_line: if left { line } else { None },
+        new_line: if left { None } else { line },
+        author: c.user.map(|u| u.login).unwrap_or_default(),
+        body: c.body,
+        created_at: c.created_at,
+        reply_to: c.in_reply_to_id.map(|id| id.to_string()),
+        outdated: c.line.is_none(),
+    }
+}
+
+/// Body `POST /repos/{p}/pulls/{n}/comments` untuk satu baris.
+pub fn line_comment_body(a: &LineAnchor, commit_id: &str, body: &str) -> serde_json::Value {
+    let (line, side) = match a.side {
+        DiffSide::Left => (a.old_line, "LEFT"),
+        DiffSide::Right => (a.new_line, "RIGHT"),
+    };
+    serde_json::json!({
+        "body": body,
+        "commit_id": commit_id,
+        "path": a.path,
+        "line": line,
+        "side": side,
+    })
+}
+
+/// 422 karena `commit_id` atau baris tidak cocok dengan head terbaru →
+/// pesan [`STALE_HEAD`]; error lain diteruskan apa adanya.
+pub fn map_comment_error(e: GitError) -> GitError {
+    match e {
+        GitError::Http { status: 422, body }
+            if body.contains("commit_id") || body.contains("pull_request_review_thread.line") =>
+        {
+            GitError::Command {
+                action: "comment".to_string(),
+                detail: STALE_HEAD.to_string(),
+            }
+        }
+        other => other,
+    }
+}
+
+/// Apakah error ini berarti head PR bergeser (tab perlu memuat ulang detail).
+pub fn is_stale_head(e: &GitError) -> bool {
+    matches!(e, GitError::Command { detail, .. } if detail == STALE_HEAD)
+}
+
+pub fn post_line_comment(
+    token: &str,
+    mr: &MergeRequest,
+    head_sha: &str,
+    a: &LineAnchor,
+    body: &str,
+) -> Result<(), GitError> {
+    let url = format!(
+        "{BASE}/repos/{}/pulls/{}/comments",
+        repo_path(&mr.repo_full_name),
+        mr.number
+    );
+    let payload = line_comment_body(a, head_sha, body);
+    send_text(with_headers(client()?.post(url), token).json(&payload))
+        .map(|_| ())
+        .map_err(map_comment_error)
+}
+
+/// Balas komentar review yang sudah ada.
+pub fn reply(token: &str, mr: &MergeRequest, comment_id: &str, body: &str) -> Result<(), GitError> {
+    let url = format!(
+        "{BASE}/repos/{}/pulls/{}/comments/{}/replies",
+        repo_path(&mr.repo_full_name),
+        mr.number,
+        super::http::encode_segment(comment_id)
+    );
+    let payload = serde_json::json!({ "body": body });
+    send_text(with_headers(client()?.post(url), token).json(&payload)).map(|_| ())
+}
+
+/// Check run (≤ [`MAX_CHECK_PAGES`] halaman) + commit status lama, digabung.
+pub fn ci_status(token: &str, full_name: &str, sha: &str) -> Result<CiStatus, GitError> {
+    let repo = repo_path(full_name);
+    let sha_seg = super::http::encode_segment(sha);
+    let mut runs = Vec::new();
+    for page in 1..=MAX_CHECK_PAGES {
+        let url =
+            format!("{BASE}/repos/{repo}/commits/{sha_seg}/check-runs?per_page=100&page={page}");
+        let res: GhCheckRuns = send_json(get(token, &url)?)?;
+        let n = res.check_runs.len();
+        runs.extend(res.check_runs);
+        if n < 100 {
+            break;
+        }
+    }
+    let url = format!("{BASE}/repos/{repo}/commits/{sha_seg}/status");
+    let statuses: GhCombinedStatus = send_json(get(token, &url)?)?;
+    Ok(merge_ci(
+        runs,
+        statuses,
+        format!("https://github.com/{full_name}/commit/{sha}/checks"),
+    ))
+}
+
+fn merge_ci(runs: Vec<GhCheckRun>, statuses: GhCombinedStatus, url: String) -> CiStatus {
+    let mut checks: Vec<CiCheck> = runs
+        .into_iter()
+        .map(|r| CiCheck {
+            state: check_run_state(&r.status, r.conclusion.as_deref()),
+            name: r.name,
+            url: r.html_url,
+        })
+        .collect();
+    checks.extend(statuses.statuses.into_iter().map(|s| CiCheck {
+        state: commit_status_state(&s.state),
+        name: s.context,
+        url: s.target_url,
+    }));
+    // Gagal lebih dulu, lalu nama.
+    checks.sort_by(|a, b| a.state.cmp(&b.state).then_with(|| a.name.cmp(&b.name)));
+    CiStatus {
+        checks,
+        url: Some(url),
+    }
+}
+
+fn check_run_state(status: &str, conclusion: Option<&str>) -> CiState {
+    match status {
+        "queued" | "requested" | "waiting" | "pending" => return CiState::Pending,
+        "in_progress" => return CiState::Running,
+        _ => {}
+    }
+    match conclusion {
+        Some("success") => CiState::Success,
+        Some("failure" | "timed_out" | "action_required" | "startup_failure") => CiState::Failure,
+        Some("cancelled") => CiState::Cancelled,
+        Some("skipped" | "neutral" | "stale") => CiState::Skipped,
+        _ => CiState::Unknown,
+    }
+}
+
+fn commit_status_state(state: &str) -> CiState {
+    match state {
+        "success" => CiState::Success,
+        "failure" | "error" => CiState::Failure,
+        "pending" => CiState::Pending,
+        _ => CiState::Unknown,
+    }
+}
+
 fn map_issue(issue: GhIssue) -> MergeRequest {
     // repository_url: https://api.github.com/repos/owner/name
     let full = issue
@@ -438,6 +708,109 @@ mod tests {
         assert!(prs[0].is_draft);
         assert_eq!(prs[0].description, "");
         assert_eq!(prs[0].display_number(), "#7");
+    }
+
+    #[test]
+    fn create_body_fields() {
+        let n = NewRequest {
+            title: "Add x".into(),
+            body: "- a".into(),
+            source_branch: "feat".into(),
+            target_branch: "main".into(),
+            draft: true,
+        };
+        assert_eq!(
+            create_body(&n),
+            serde_json::json!({"title":"Add x","body":"- a","head":"feat","base":"main","draft":true})
+        );
+    }
+
+    #[test]
+    fn line_comment_body_left_and_right() {
+        let left = LineAnchor {
+            path: "a.rs".into(),
+            old_path: None,
+            old_line: Some(10),
+            new_line: None,
+            side: DiffSide::Left,
+        };
+        assert_eq!(
+            line_comment_body(&left, "sha1", "why?"),
+            serde_json::json!({"body":"why?","commit_id":"sha1","path":"a.rs","line":10,"side":"LEFT"})
+        );
+        let right = LineAnchor {
+            old_line: Some(4),
+            new_line: Some(5),
+            side: DiffSide::Right,
+            ..left
+        };
+        assert_eq!(line_comment_body(&right, "sha1", "ok")["line"], 5);
+        assert_eq!(line_comment_body(&right, "sha1", "ok")["side"], "RIGHT");
+    }
+
+    #[test]
+    fn maps_review_comments() {
+        let json = r#"[
+            {"id":11,"path":"a.rs","line":3,"original_line":3,"side":"RIGHT","user":{"login":"ann"},
+             "body":"nit","created_at":"2026-01-01T00:00:00Z"},
+            {"id":12,"path":"a.rs","line":null,"original_line":8,"side":"LEFT","user":{"login":"bob"},
+             "body":"old","created_at":"2026-01-02T00:00:00Z","in_reply_to_id":11}
+        ]"#;
+        let raw: Vec<GhReviewComment> = serde_json::from_str(json).expect("parse");
+        let c: Vec<ReviewComment> = raw.into_iter().map(map_review_comment).collect();
+        assert_eq!(c[0].new_line, Some(3));
+        assert!(!c[0].outdated);
+        assert_eq!(c[1].old_line, Some(8));
+        assert_eq!(c[1].new_line, None);
+        assert!(c[1].outdated);
+        assert_eq!(c[1].reply_to.as_deref(), Some("11"));
+    }
+
+    #[test]
+    fn maps_check_runs_and_statuses() {
+        let runs: GhCheckRuns = serde_json::from_str(
+            r#"{"total_count":2,"check_runs":[
+                {"name":"build","status":"completed","conclusion":"success","html_url":"u1"},
+                {"name":"lint","status":"in_progress","conclusion":null}]}"#,
+        )
+        .expect("runs");
+        let statuses: GhCombinedStatus = serde_json::from_str(
+            r#"{"state":"failure","statuses":[{"context":"ci/legacy","state":"error","target_url":"u2"}]}"#,
+        )
+        .expect("statuses");
+        let ci = merge_ci(runs.check_runs, statuses, "page".into());
+        assert_eq!(ci.checks.len(), 3);
+        assert_eq!(ci.checks[0].name, "ci/legacy");
+        assert_eq!(ci.checks[0].state, CiState::Failure);
+        assert_eq!(ci.summary(), CiState::Failure);
+        assert_eq!(ci.label(), "1 failing, 1 running, 1 passed");
+        assert_eq!(check_run_state("queued", None), CiState::Pending);
+        assert_eq!(
+            check_run_state("completed", Some("timed_out")),
+            CiState::Failure
+        );
+        assert_eq!(ci.url.as_deref(), Some("page"));
+    }
+
+    #[test]
+    fn stale_head_error_is_explained() {
+        let e = map_comment_error(GitError::Http {
+            status: 422,
+            body: "Validation Failed (pull_request_review_thread.line: must be part of the diff)"
+                .into(),
+        });
+        assert!(is_stale_head(&e));
+        assert!(e.to_string().contains(STALE_HEAD));
+        let e = map_comment_error(GitError::Http {
+            status: 422,
+            body: "Validation Failed (commit_id: invalid)".into(),
+        });
+        assert!(is_stale_head(&e));
+        let other = map_comment_error(GitError::Http {
+            status: 403,
+            body: "Resource not accessible".into(),
+        });
+        assert!(matches!(other, GitError::Http { status: 403, .. }));
     }
 
     #[test]
