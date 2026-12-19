@@ -694,6 +694,16 @@ pub enum JobResult {
         key: String,
         update: super::git_extras_ui::ExtrasUpdate,
     },
+    /// Nilai awal dialog Create Pull Request.
+    PrDefaults {
+        key: String,
+        res: Result<super::git_review_create::PrDefaults, GitError>,
+    },
+    /// Pull/merge request baru dibuat (atau gagal, termasuk push yang gagal).
+    PrCreated {
+        key: String,
+        res: Result<MergeRequest, GitError>,
+    },
 }
 
 pub struct GitUiState {
@@ -740,6 +750,8 @@ pub struct GitUiState {
     pub confirmed_close_conflict: Option<usize>,
     /// Tab yang minta ditutup dari render (ditutup di [`poll`]).
     pub close_tabs: Vec<usize>,
+    /// Dialog Create Pull Request yang terbuka.
+    pub create_pr: Option<super::git_review_create::CreatePrDialog>,
 }
 
 impl Default for GitUiState {
@@ -788,6 +800,7 @@ impl GitUiState {
             was_focused: true,
             confirmed_close_conflict: None,
             close_tabs: Vec::new(),
+            create_pr: None,
         }
     }
 
@@ -827,6 +840,12 @@ impl GitUiState {
 
     pub fn has_pending(&self) -> bool {
         self.pending > 0 || self.reviews.values().any(ReviewRun::is_running)
+    }
+
+    /// Job yang mengirim satu hasil tambahan lewat `tx` (mis. push lalu
+    /// create pull request): hitung supaya repaint tetap berjalan.
+    pub(crate) fn expect_extra_result(&mut self) {
+        self.pending += 1;
     }
 
     pub(crate) fn spawn(&mut self, job: impl FnOnce() -> JobResult + Send + 'static) {
@@ -3851,6 +3870,13 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
             }
         }
         JobResult::Graph(job) => git_graph_jobs::apply(t, job, ctx),
+        JobResult::PrDefaults { key, res } => {
+            super::git_review_create::apply_defaults(t, &key, res)
+        }
+        JobResult::PrCreated { key, res } => {
+            super::git_review_create::apply_created(t, &key, res);
+            ctx.request_repaint();
+        }
     }
 }
 

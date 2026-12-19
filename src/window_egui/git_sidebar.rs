@@ -494,6 +494,22 @@ fn repo_context_menu(
             git_jobs::push(t, &key);
             ui.close();
         }
+        let branch = status.and_then(|s| s.branch.clone());
+        if ui
+            .add_enabled(
+                branch.is_some(),
+                egui::Button::new(format!(
+                    "{} Create Pull Request…",
+                    i::ICON_SOURCE_PULL.codepoint
+                )),
+            )
+            .on_disabled_hover_text("Check out a branch first")
+            .clicked()
+            && let Some(b) = branch
+        {
+            super::git_review_create::open_create_pr(t, &key, &b);
+            ui.close();
+        }
         ui.separator();
         let set_up = t.repo_setup.is_set_up(&key);
         let syncing = t.repo_setup.is_running(&key);
@@ -1535,6 +1551,7 @@ fn mr_row(ui: &mut egui::Ui, m: &MergeRequest) -> egui::Response {
 pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
     super::git_askpass_dialog::render(t, ctx);
     super::git_extras_ui::render_dialogs(t, ctx);
+    super::git_review_create::render(t, ctx);
     if let Some((key, c)) = t.git.confirm.clone() {
         let repo = t
             .git

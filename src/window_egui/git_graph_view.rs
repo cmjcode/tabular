@@ -1740,15 +1740,7 @@ fn handle(t: &mut Tabular, ctx: &egui::Context, tab_id: usize, key: &str, a: Act
         }
         Act::Cancel => git_jobs::cancel_op(t, key),
         Act::InteractiveRebase(hash) => git_jobs::open_rebase(t, key, hash),
-        Act::CreatePr(branch) => match gj::pull_request_url(t, key, &branch) {
-            Some(u) => {
-                if let Err(e) = crate::url_opener::open_url(&u) {
-                    t.toasts.error(e);
-                }
-            }
-            None => t
-                .toasts
-                .info("Pull requests need a GitHub or GitLab remote"),
-        },
+        // Dialog di Tabular; tautan browser tetap ada sebagai "Open in browser instead".
+        Act::CreatePr(branch) => super::git_review_create::open_create_pr(t, key, &branch),
     }
 }
