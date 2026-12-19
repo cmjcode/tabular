@@ -113,6 +113,9 @@ pub struct RepoStatus {
     pub conflicted: Vec<FileChange>,
     /// Jenis konflik per path di `conflicted`.
     pub conflict_kinds: std::collections::BTreeMap<String, ConflictKind>,
+    /// Path entri yang merupakan submodule (field `sub` porcelain v2 diawali
+    /// `S`); diff-nya hanya "Subproject commit a → b".
+    pub submodules: std::collections::BTreeSet<String>,
 }
 
 impl RepoStatus {
@@ -173,6 +176,7 @@ pub fn parse(raw: &str) -> RepoStatus {
                 // 1 XY sub mH mI mW hH hI path
                 let parts: Vec<&str> = entry.splitn(9, ' ').collect();
                 if parts.len() == 9 {
+                    mark_submodule(&mut st, parts[2], parts[8]);
                     push_xy(&mut st, parts[1], parts[8], None);
                 }
             }
@@ -181,6 +185,7 @@ pub fn parse(raw: &str) -> RepoStatus {
                 let parts: Vec<&str> = entry.splitn(10, ' ').collect();
                 let orig = fields.next().map(str::to_string);
                 if parts.len() == 10 {
+                    mark_submodule(&mut st, parts[2], parts[9]);
                     push_xy(&mut st, parts[1], parts[9], orig);
                 }
             }
@@ -228,6 +233,14 @@ fn parse_header(st: &mut RepoStatus, header: &str) {
                 st.behind = n.parse().unwrap_or(0);
             }
         }
+    }
+}
+
+/// Catat `path` sebagai submodule bila field `sub` diawali `S`
+/// (`S<c><m><u>`; file biasa `N...`).
+fn mark_submodule(st: &mut RepoStatus, sub: &str, path: &str) {
+    if sub.starts_with('S') {
+        st.submodules.insert(path.to_string());
     }
 }
 
@@ -279,6 +292,17 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict.rs\0\
         assert_eq!(st.conflicted[0].path, "conflict.rs");
         assert_eq!(st.untracked[0].path, "new file.txt");
         assert_eq!(st.change_count(), 7);
+    }
+
+    #[test]
+    fn status_marks_submodule_entries() {
+        let st = parse(
+            "1 .M SC.. 160000 160000 160000 a b lib\0\
+1 .M N... 100644 100644 100644 a b src/x.rs\0",
+        );
+        assert!(st.submodules.contains("lib"));
+        assert!(!st.submodules.contains("src/x.rs"));
+        assert_eq!(st.unstaged.len(), 2);
     }
 
     #[test]
