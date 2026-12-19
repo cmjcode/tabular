@@ -9,6 +9,7 @@
 //! dalam satu transaksi lewat `connection_safety::assess`.
 
 pub mod plan;
+pub mod sql;
 pub mod values;
 pub mod words;
 
