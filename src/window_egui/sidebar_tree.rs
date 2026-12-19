@@ -1984,7 +1984,7 @@ impl super::Tabular {
                 .cloned()
             {
                 conn_clone.folder = Some(target_folder);
-                if sidebar_database::update_connection_in_database(self, &conn_clone) {
+                if crate::connection::update_connection_in_database(self, &conn_clone) {
                     if let Some(conn) = self
                         .connections
                         .iter_mut()

@@ -15,7 +15,10 @@ pub fn literal(db: &DatabaseType, value: &Lit) -> String {
     match value {
         Lit::Null => "NULL".into(),
         Lit::Int(n) => n.to_string(),
-        Lit::Num(s) => s.clone(),
+        // Teks angka bisa berasal dari server (kunci induk sampel): hanya
+        // disisipkan tanpa kutip bila benar-benar angka berhingga.
+        Lit::Num(s) if is_numeric_literal(s) => s.clone(),
+        Lit::Num(s) => sql_literal(db, s),
         Lit::Bool(b) => match db {
             DatabaseType::PostgreSQL => (if *b { "TRUE" } else { "FALSE" }).into(),
             _ => (if *b { "1" } else { "0" }).into(),
@@ -38,6 +41,15 @@ pub fn literal(db: &DatabaseType, value: &Lit) -> String {
             }
         }
     }
+}
+
+/// True bila `s` aman ditulis sebagai literal angka tanpa kutip: hanya digit,
+/// tanda, titik dan eksponen, dan terbaca sebagai angka berhingga.
+pub fn is_numeric_literal(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E'))
+        && s.parse::<f64>().is_ok_and(f64::is_finite)
 }
 
 /// `INSERT` berkelompok, `batch` baris per statement (MsSQL maksimal 1000).
@@ -153,6 +165,32 @@ mod tests {
         (0..n)
             .map(|i| vec![Lit::Int(i as i64), Lit::Text(format!("o'neil {i}"))])
             .collect()
+    }
+
+    #[test]
+    fn num_literal_from_server_text_is_quoted_unless_numeric() {
+        let evil = Lit::Num("1); DELETE FROM t; --".to_string());
+        for db in [
+            DatabaseType::MySQL,
+            DatabaseType::PostgreSQL,
+            DatabaseType::SQLite,
+            DatabaseType::MsSQL,
+        ] {
+            let out = literal(&db, &evil);
+            assert!(out.starts_with('\'') || out.starts_with("N'"), "{out}");
+            assert!(out.ends_with('\''), "{out}");
+        }
+        assert_eq!(
+            literal(&DatabaseType::MySQL, &Lit::Num("12.50".into())),
+            "12.50"
+        );
+        assert_eq!(
+            literal(&DatabaseType::MySQL, &Lit::Num("-1e3".into())),
+            "-1e3"
+        );
+        for bad in ["NaN", "inf", "", "1 OR 1=1", "0x10"] {
+            assert!(!is_numeric_literal(bad), "{bad}");
+        }
     }
 
     fn cols() -> Vec<String> {

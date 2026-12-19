@@ -10,127 +10,80 @@ use std::sync::Arc;
 use super::metadata::fetch_and_cache_all_data;
 use super::pool::{create_database_pool, resolve_connection_target};
 
+/// Satu-satunya jalur simpan untuk edit koneksi (dialog Edit Connection,
+/// tree, repo setup): rahasia milik profil dibuang dulu, id profil SSH dan
+/// kredensial ikut ditulis, lalu pool lama dibuang bila endpoint berubah.
 pub(crate) fn update_connection_in_database(
     tabular: &mut window_egui::Tabular,
     connection: &models::structs::ConnectionConfig,
 ) -> bool {
-    if let Some(ref pool) = tabular.db_pool {
-        if let Some(id) = connection.id {
-            let pool_clone = pool.clone();
-            let connection = connection.clone();
-            let with_options = connection.clone();
-            // Runtime aplikasi; tidak membuat runtime baru di setiap simpan.
-            let rt = tabular.get_runtime();
-            // Bandingkan dengan konfigurasi yang masih ada di memori (belum
-            // dimuat ulang): ganti nama/folder saja tidak perlu memutus pool.
-            let endpoint_changed = tabular
-                .connections
-                .iter()
-                .find(|c| c.id == Some(id))
-                .is_none_or(|previous| connection_endpoint_changed(previous, &with_options));
-
-            // Externalize credentials to the secret store; columns get the
-            // sentinel (or plaintext when no backend is available).
-            let password_stored = crate::secrets::store_or_keep(
-                &crate::secrets::connection_secret_name(id, "password"),
-                &connection.password,
-            );
-            let ssh_key_stored = crate::secrets::store_or_keep(
-                &crate::secrets::connection_secret_name(id, "ssh_private_key"),
-                &connection.ssh_private_key,
-            );
-            let ssh_password_stored = crate::secrets::store_or_keep(
-                &crate::secrets::connection_secret_name(id, "ssh_password"),
-                &connection.ssh_password,
-            );
-
-            let result = rt.block_on(async {
-                sqlx::query(
-                    "UPDATE connections SET name = ?, host = ?, port = ?, username = ?, password = ?, database_name = ?, connection_type = ?, folder = ?, ssh_enabled = ?, ssh_host = ?, ssh_port = ?, ssh_username = ?, ssh_auth_method = ?, ssh_private_key = ?, ssh_password = ?, ssh_accept_unknown_host_keys = ?, ssh_jump_host = ?, ssl_enabled = ?, ssl_ca_cert = ?, ssl_client_cert = ?, ssl_client_key = ?, ssl_key_passphrase = ?, ssl_verify_server = ? WHERE id = ?"
-                )
-                .bind(connection.name)
-                .bind(connection.host)
-                .bind(connection.port)
-                .bind(connection.username)
-                .bind(password_stored)
-                .bind(connection.database)
-                .bind(connection.connection_type.as_db_str().into_owned())
-                .bind(connection.folder)
-                .bind(if connection.ssh_enabled { 1 } else { 0 })
-                .bind(connection.ssh_host)
-                .bind(connection.ssh_port)
-                .bind(connection.ssh_username)
-                .bind(connection.ssh_auth_method.as_db_value())
-                .bind(ssh_key_stored)
-                .bind(ssh_password_stored)
-                .bind(if connection.ssh_accept_unknown_host_keys { 1 } else { 0 })
-                .bind(connection.ssh_jump_host)
-                .bind(if connection.ssl_enabled { 1 } else { 0 })
-                .bind(connection.ssl_ca_cert)
-                .bind(connection.ssl_client_cert)
-                .bind(connection.ssl_client_key)
-                .bind(connection.ssl_key_passphrase)
-                .bind(if connection.ssl_verify_server { 1 } else { 0 })
-                .bind(id)
-                .execute(pool_clone.as_ref())
-                .await
-            });
-
-            match &result {
-                Ok(query_result) => {
-                    debug!(
-                        "Update successful: {} rows affected",
-                        query_result.rows_affected()
-                    );
-                    if let Err(e) = rt.block_on(crate::driver_api::connect::save_plugin_options(
-                        pool_clone.as_ref(),
-                        &with_options,
-                        id,
-                    )) {
-                        warn!("[DRIVER-PLUGIN] Failed to save plugin options: {e}");
-                    }
-                }
-                Err(e) => {
-                    log::error!("[CONN] failed to update connection {id}: {e}");
-                    tabular.toasts.error(format!(
-                        "Could not update connection \"{}\": {e}",
-                        with_options.name
-                    ));
-                }
-            }
-
-            if result.is_ok() && endpoint_changed {
-                // Pool lama dibangun dari host/kredensial/SSL sebelum diedit.
-                // Buang (cache lokal, cache bersama, tunnel) supaya pemakaian
-                // berikutnya konek dengan pengaturan baru. Tunnel SSH lama
-                // ikut dimatikan di sini.
-                super::pool::cleanup_connection_pool(tabular, id);
-                // Daftar database/tabel lama berasal dari pengaturan sebelumnya
-                // (bisa juga daftar dari percobaan yang gagal): muat ulang.
-                rt.block_on(clear_connection_cache_sqlite(id, pool_clone.as_ref()));
-                tabular.database_cache.remove(&id);
-                tabular.database_cache_time.remove(&id);
-            }
-
-            result.is_ok()
-        } else {
-            log::error!(
-                "[CONN] cannot update connection '{}': no ID",
-                connection.name
-            );
-            tabular
-                .toasts
-                .error("Could not update connection: it has no saved ID.");
-            false
-        }
-    } else {
-        log::error!("[CONN] cannot update connection: local database not open");
+    let Some(pool) = tabular.db_pool.clone() else {
+        log::error!(
+            "[CONN] cannot update connection '{}': local database not open",
+            connection.name
+        );
         tabular.toasts.error(format!(
             "Could not update connection \"{}\": the local database is not available.",
             connection.name
         ));
-        false
+        return false;
+    };
+    let Some(id) = connection.id else {
+        log::error!(
+            "[CONN] cannot update connection '{}': no ID",
+            connection.name
+        );
+        tabular
+            .toasts
+            .error("Could not update connection: it has no saved ID.");
+        return false;
+    };
+    // Runtime aplikasi; tidak membuat runtime baru di setiap simpan.
+    let rt = tabular.get_runtime();
+    // Bandingkan dengan konfigurasi yang masih ada di memori (belum
+    // dimuat ulang): ganti nama/folder saja tidak perlu memutus pool.
+    let endpoint_changed = tabular
+        .connections
+        .iter()
+        .find(|c| c.id == Some(id))
+        .is_none_or(|previous| connection_endpoint_changed(previous, connection));
+
+    // Rahasia ke secret store; kolom berisi sentinel (atau plaintext bila tidak
+    // ada backend). Rahasia milik profil tidak ikut disimpan.
+    let (password_stored, ssh_key_stored, ssh_password_stored) =
+        crate::sidebar_database::externalize_credentials_for_update(connection);
+
+    let result = rt.block_on(crate::sidebar_database::exec_update_connection(
+        pool.as_ref(),
+        connection.clone(),
+        password_stored,
+        ssh_key_stored,
+        ssh_password_stored,
+    ));
+
+    if let Err(e) = &result {
+        log::error!("[CONN] failed to update connection {id}: {e}");
+        tabular.toasts.error(format!(
+            "Could not update connection \"{}\": {e}",
+            connection.name
+        ));
+        return false;
     }
+    debug!("[CONN] connection {id} updated");
+
+    if endpoint_changed {
+        // Pool lama dibangun dari host/kredensial/SSL sebelum diedit.
+        // Buang (cache lokal, cache bersama, tunnel) supaya pemakaian
+        // berikutnya konek dengan pengaturan baru. Tunnel SSH lama
+        // ikut dimatikan di sini.
+        super::pool::cleanup_connection_pool(tabular, id);
+        // Daftar database/tabel lama berasal dari pengaturan sebelumnya
+        // (bisa juga daftar dari percobaan yang gagal): muat ulang.
+        rt.block_on(clear_connection_cache_sqlite(id, pool.as_ref()));
+        tabular.database_cache.remove(&id);
+        tabular.database_cache_time.remove(&id);
+    }
+    true
 }
 
 /// True jika perubahan konfigurasi membuat pool yang sudah ada tidak valid lagi
@@ -161,6 +114,8 @@ fn connection_endpoint_changed(
         || previous.ssl_key_passphrase != updated.ssl_key_passphrase
         || previous.ssl_verify_server != updated.ssl_verify_server
         || previous.plugin_options != updated.plugin_options
+        || previous.ssh_profile_id != updated.ssh_profile_id
+        || previous.credential_profile_id != updated.credential_profile_id
 }
 
 /// Gagal menghapus baris cache metadata: tree bisa menampilkan objek basi,

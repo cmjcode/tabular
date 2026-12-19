@@ -28,6 +28,20 @@ pub(crate) fn editor_widget_id(tabular: &window_egui::Tabular) -> egui::Id {
     egui::Id::new(("sql_editor", tab_id))
 }
 
+/// True bila event input bisa mengubah teks `TextEdit` (ketik, tempel,
+/// potong, IME, atau tombol yang ditekan seperti Backspace/Enter/Cmd+Z).
+/// Frame tanpa event seperti ini tidak bisa mengedit teks.
+fn input_may_edit_text(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Text(_)
+            | egui::Event::Paste(_)
+            | egui::Event::Cut
+            | egui::Event::Ime(_)
+            | egui::Event::Key { pressed: true, .. }
+    )
+}
+
 pub(crate) fn stash_active_tab_filter(tabular: &mut window_egui::Tabular) {
     let sql_filter = std::mem::take(&mut tabular.sql_filter_text);
     let visual_filter = std::mem::take(&mut tabular.visual_filter);
@@ -3785,19 +3799,26 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
         tabular.advanced_editor.font_size
     };
     let editor_font = egui::FontId::monospace(effective_font_size);
-    // Lipatan: region dihitung ulang hanya bila teks berubah (hash).
+    // Lipatan: region dihitung ulang hanya bila teks berubah (revisi buffer +
+    // sidik jari O(1)), bukan hash seluruh teks tiap frame.
     let fold_hash_comment = tabular
         .current_connection_id
         .and_then(|id| tabular.connections.iter().find(|c| c.id == Some(id)))
         .is_some_and(|c| matches!(c.connection_type, models::enums::DatabaseType::MySQL));
-    tabular
-        .editor_folds
-        .refresh(&tabular.editor.text, fold_hash_comment);
-    let hidden_bytes = crate::editor_folding::hidden_byte_ranges(
+    tabular.editor_folds.refresh(
         &tabular.editor.text,
-        &tabular.editor_folds.hidden_lines(),
+        tabular.editor.revision,
+        fold_hash_comment,
     );
-    let fold_text_len = tabular.editor.text.len();
+    // Kosong tanpa kerja bila tidak ada lipatan.
+    let hidden_bytes = tabular.editor_folds.hidden_bytes(&tabular.editor.text);
+    // Sidik jari teks awal frame; hanya dihitung bila ada yang dilipat.
+    let fold_text_stamp = (!hidden_bytes.is_empty()).then(|| {
+        (
+            tabular.editor.text.len(),
+            crate::editor_folding::text_fingerprint(&tabular.editor.text),
+        )
+    });
     // Capture a mutable handle to the highlight cache for this frame to avoid recomputing
     let cache = &mut tabular.highlight_cache;
     let mut layouter = move |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
@@ -3805,7 +3826,11 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
         crate::syntax_ts::apply_font(&mut job, &editor_font);
         // Rentang tersembunyi dihitung dari teks awal frame; bila teks
         // berubah di frame ini, lipatan diterapkan lagi di frame berikutnya.
-        if text.as_str().len() == fold_text_len {
+        // `collapse_job` juga membuang rentang yang tidak di batas karakter.
+        if let Some((len, fingerprint)) = fold_text_stamp
+            && text.as_str().len() == len
+            && crate::editor_folding::text_fingerprint(text.as_str()) == fingerprint
+        {
             window_egui::editor_folds_ui::collapse_job(&mut job, &hidden_bytes);
         }
         job.wrap.max_width = if word_wrap { wrap_width } else { f32::INFINITY };
@@ -3859,9 +3884,12 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
         ui.data_mut(|d| d.insert_temp::<egui::Rect>(egui::Id::new("gutter_rect"), gutter_rect));
     }
 
-    // Salinan teks sebelum edit, hanya bila ada bookmark/lipatan yang perlu digeser.
-    let marks_pre_text = (!tabular.editor_bookmarks.is_empty()
+    // Salinan teks sebelum edit, hanya bila ada bookmark/lipatan yang perlu
+    // digeser DAN frame ini membawa input yang bisa mengubah teks. Frame diam
+    // (hover, repaint, scroll) tidak menyalin seluruh teks.
+    let marks_pre_text = ((!tabular.editor_bookmarks.is_empty()
         || !tabular.editor_folds.folded.is_empty())
+        && ui.input(|i| i.events.iter().any(input_may_edit_text)))
     .then(|| tabular.editor.text.clone());
 
     // Build TextEdit widget directly and capture full output (galley, clip rect, etc.)
@@ -3899,6 +3927,7 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
 
     // Edit di TextEdit menggeser bookmark dan baris awal lipatan.
     if let Some(old) = marks_pre_text
+        && response.changed()
         && old != tabular.editor.text
     {
         crate::editor_bookmarks::shift_for_text_change(

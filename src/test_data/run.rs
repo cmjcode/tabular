@@ -135,7 +135,10 @@ fn key_lit(value: &str, fam: Family) -> Lit {
             .parse()
             .map(Lit::Int)
             .unwrap_or_else(|_| Lit::Text(value.to_string())),
-        Family::Decimal { .. } | Family::Float => Lit::Num(value.trim().to_string()),
+        Family::Decimal { .. } | Family::Float if super::sql::is_numeric_literal(value.trim()) => {
+            Lit::Num(value.trim().to_string())
+        }
+        Family::Decimal { .. } | Family::Float => Lit::Text(value.to_string()),
         Family::Bool => Lit::Bool(value == "1" || value.eq_ignore_ascii_case("true")),
         _ => Lit::Text(value.to_string()),
     }

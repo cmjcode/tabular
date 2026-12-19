@@ -17,7 +17,7 @@ src/agent/cli.rs 2
 src/agent/query_cli.rs 4
 src/ai_assistant.rs 2
 src/cache_data.rs 14
-src/connection/crud.rs 5
+src/connection/crud.rs 4
 src/connection/metadata/columns.rs 1
 src/connection/metadata/databases.rs 1
 src/connection/metadata/ddl.rs 3
@@ -45,7 +45,7 @@ src/quick_open.rs 2
 src/runtime.rs 3
 src/security_audit/api.rs 1
 src/security_audit/run.rs 2
-src/sidebar_database.rs 40
+src/sidebar_database.rs 39
 src/sidebar_history.rs 3
 src/spreadsheet.rs 2
 src/window_egui/agent_access_ui.rs 5

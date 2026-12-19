@@ -1350,7 +1350,7 @@ fn update_connection(t: &mut Tabular, id: i64, c: &PlannedConnection) -> bool {
     if same {
         return false;
     }
-    if !crate::sidebar_database::update_connection_in_database(t, &cfg) {
+    if !crate::connection::update_connection_in_database(t, &cfg) {
         log::warn!("[REPO_SETUP] could not update connection {id}");
         return false;
     }
