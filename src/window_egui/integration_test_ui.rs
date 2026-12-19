@@ -112,6 +112,11 @@ pub struct IntegrationTestTabState {
     /// Hasil validasi kontrak terakhir ("12 operations (OpenAPI 3.0)" atau galat).
     pub(crate) contract_info: Option<Result<String, String>>,
     pub(crate) contract_loading: bool,
+    /// "Run load test" menunggu konfirmasi: group yang dipilih (kosong = semua).
+    confirm_load: Option<Vec<String>>,
+    /// Perintah "Tests: Run Load Test" meminta run load; render tab membuka
+    /// konfirmasinya.
+    load_requested: bool,
 }
 
 impl IntegrationTestTabState {
@@ -238,6 +243,21 @@ pub(crate) fn open_contract_window(t: &mut Tabular) -> Result<(), String> {
         .and_then(|tab| tab.integration_test_state.as_mut())
         .ok_or_else(|| "Open an integration test suite first".to_string())?;
     st.contract_window = true;
+    Ok(())
+}
+
+/// Perintah "Tests: Run Load Test": minta konfirmasi run load di tab aktif.
+pub(crate) fn run_active_load(t: &mut Tabular) -> Result<(), String> {
+    let idx = super::split_view::focused_tab_index(t);
+    let st = t
+        .query_tabs
+        .get_mut(idx)
+        .and_then(|tab| tab.integration_test_state.as_mut())
+        .ok_or_else(|| "Open an integration test suite first".to_string())?;
+    if !crate::http_test_load::has_load_steps(&st.suite) {
+        return Err("This suite has no load steps; add a load profile to a GET step first".into());
+    }
+    st.load_requested = true;
     Ok(())
 }
 
@@ -368,6 +388,8 @@ struct Live {
     project_read_only: bool,
     /// Cakupan kontrak run terakhir (dihitung di job latar saat run selesai).
     contract: Option<crate::http_test_contract::ContractCoverage>,
+    /// Bucket per detik langkah load yang sedang berjalan (grafik live).
+    load_ticks: HashMap<usize, Vec<crate::http_test_load::SecondBucket>>,
 }
 
 impl Default for Live {
@@ -403,6 +425,7 @@ impl Default for Live {
             project_shared: false,
             project_read_only: false,
             contract: None,
+            load_ticks: HashMap::new(),
         }
     }
 }
@@ -418,6 +441,7 @@ fn snapshot(t: &mut Tabular, st: &IntegrationTestTabState, need_catalog: bool) -
         live.progress = job.progress_text();
         live.results = job.live.results.clone();
         live.run_scope = job.scope.include.clone();
+        live.load_ticks = job.live.load_ticks.clone();
     } else if let Some(run) = &st.last_run {
         live.results = http_tests::worst_by_step(&run.results);
     }
@@ -516,6 +540,8 @@ fn snapshot(t: &mut Tabular, st: &IntegrationTestTabState, need_catalog: bool) -
 enum Act {
     /// Group terpilih, dan apakah user mengizinkan Production.
     Run(Vec<String>, bool),
+    /// Run dengan langkah load (group terpilih); tidak pernah di Production.
+    RunLoad(Vec<String>),
     Stop,
     Abort,
     OpenStep(String),
@@ -615,7 +641,11 @@ pub fn render_tab(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     if std::mem::take(&mut st.run_requested) && st.confirm_run.is_none() {
         ask_run(&mut st, &live, Vec::new(), &mut acts);
     }
+    if std::mem::take(&mut st.load_requested) && st.confirm_load.is_none() && !live.running {
+        st.confirm_load = Some(Vec::new());
+    }
     confirm_run_modal(ui.ctx(), &mut st, &live, &mut acts);
+    confirm_load_modal(ui.ctx(), &mut st, &live, &mut acts);
     variables_window(ui.ctx(), &mut st, &live);
     if let Some(a) = extras::data_set_window(ui.ctx(), &mut st) {
         acts.push(Act::Data(a));
@@ -1827,6 +1857,7 @@ fn run_buttons(
         return;
     }
     let enabled = st.suite.steps.iter().any(|s| s.enabled);
+    load_button(ui, st, live);
     if let GroupFilter::Group(g) = &st.filter {
         let g = g.clone();
         let label = format!("{} Run {}", ic::ICON_PLAY_ARROW.codepoint, group_label(&g));
@@ -1858,6 +1889,111 @@ fn run_buttons(
         .clicked()
     {
         ask_run(st, live, Vec::new(), acts);
+    }
+}
+
+/// Group yang dipilih filter (kosong = semua group).
+fn filter_groups(st: &IntegrationTestTabState) -> Vec<String> {
+    match &st.filter {
+        GroupFilter::Group(g) => vec![g.clone()],
+        _ => Vec::new(),
+    }
+}
+
+/// Langkah load aktif yang ikut run untuk `groups`.
+fn load_steps_in(suite: &HttpTestSuite, groups: &[String]) -> Vec<usize> {
+    let scope = RunScope::groups(suite, groups.to_vec());
+    (0..suite.steps.len())
+        .filter(|&i| scope.includes(i) && crate::http_test_load::is_load_step(&suite.steps[i]))
+        .collect()
+}
+
+/// Tombol "Run load test" bila group/suite terpilih punya langkah load.
+fn load_button(ui: &mut egui::Ui, st: &mut IntegrationTestTabState, live: &Live) {
+    let groups = filter_groups(st);
+    if load_steps_in(&st.suite, &groups).is_empty() {
+        return;
+    }
+    if ui
+        .add_enabled(
+            !live.env_production,
+            egui::Button::new(format!("{} Run load test", ic::ICON_SPEED.codepoint)),
+        )
+        .on_hover_text("Run the steps with a load profile and chart throughput, errors and latency")
+        .on_disabled_hover_text("Load tests never run on a Production environment")
+        .clicked()
+    {
+        st.confirm_load = Some(groups);
+    }
+}
+
+/// `scheme://host[:port]` dari URL langkah (variabel dibiarkan apa adanya).
+fn url_origin(url: &str) -> String {
+    let rest = url.trim();
+    let start = rest.find("://").map(|p| p + 3).unwrap_or(0);
+    let end = rest[start..]
+        .find(['/', '?', '#'])
+        .map(|p| start + p)
+        .unwrap_or(rest.len());
+    rest[..end].to_string()
+}
+
+/// Konfirmasi "Run load test": perkiraan jumlah request, origin, durasi.
+fn confirm_load_modal(
+    ctx: &egui::Context,
+    st: &mut IntegrationTestTabState,
+    live: &Live,
+    acts: &mut Vec<Act>,
+) {
+    let Some(groups) = st.confirm_load.clone() else {
+        return;
+    };
+    let steps = load_steps_in(&st.suite, &groups);
+    if steps.is_empty() || live.running {
+        st.confirm_load = None;
+        return;
+    }
+    let mut origins: Vec<String> = steps
+        .iter()
+        .map(|&i| url_origin(&st.suite.steps[i].request.url))
+        .collect();
+    origins.sort();
+    origins.dedup();
+    let requests: u64 = steps
+        .iter()
+        .filter_map(|&i| st.suite.steps[i].load)
+        .map(|p| p.estimated_requests())
+        .sum();
+    let seconds: u32 = steps
+        .iter()
+        .filter_map(|&i| st.suite.steps[i].load)
+        .map(|p| p.clamped().duration_s)
+        .sum();
+    let body = if live.env_production {
+        "Load tests never run on a Production environment.".to_string()
+    } else {
+        format!(
+            "Sends about {} requests to {} over {seconds} seconds.",
+            crate::http_test_load::group_thousands(requests),
+            origins.join(", ")
+        )
+    };
+    let spec = style::ConfirmSpec {
+        title: "Run load test?",
+        body: &body,
+        action_label: "Run load test",
+        tone: style::ConfirmTone::Neutral,
+        irreversible: false,
+    };
+    match style::confirm_dialog_with(ctx, "it_confirm_load", &spec) {
+        style::ConfirmChoice::Pending => {}
+        style::ConfirmChoice::Cancelled => st.confirm_load = None,
+        style::ConfirmChoice::Confirmed => {
+            st.confirm_load = None;
+            if !live.env_production {
+                acts.push(Act::RunLoad(groups));
+            }
+        }
     }
 }
 
@@ -3363,7 +3499,11 @@ fn right_panel(
         }
     }
 
-    if let Some(r) = &result {
+    if live.running && live.current == Some(i) && st.suite.steps[i].load.is_some() {
+        ui.add_space(style::tokens::SPACE_XS);
+        let buckets = live.load_ticks.get(&i).map(Vec::as_slice).unwrap_or(&[]);
+        extras::load_chart(ui, &format!("live_{}", st.suite.steps[i].id), buckets);
+    } else if let Some(r) = &result {
         if last_result_section(ui, r, live) {
             st.codefix_dialog = Some((vec![r.step_id.clone()], String::new()));
         }
@@ -3373,6 +3513,7 @@ fn right_panel(
     changed |= extract_section(ui, &mut st.suite.steps[i]);
     if st.suite.steps[i].kind.is_http() {
         changed |= concurrency_section(ui, &mut st.suite.steps[i]);
+        changed |= extras::load_section(ui, &mut st.suite.steps[i]);
     }
     let other_ids: Vec<String> = st
         .suite
@@ -3679,6 +3820,11 @@ fn concurrency_section(ui: &mut egui::Ui, step: &mut HttpTestStep) -> bool {
 
 /// Hasil langkah DB / concurrent di bagian "Last run".
 fn result_evidence(ui: &mut egui::Ui, r: &StepResult) {
+    if let Some(l) = &r.load {
+        ui.add_space(style::tokens::SPACE_XS);
+        extras::load_summary_line(ui, l);
+        extras::load_chart(ui, &r.step_id, &l.seconds);
+    }
     if let Some(db) = &r.db {
         ui.add_space(4.0);
         weak(
@@ -5657,6 +5803,16 @@ fn apply(
             }
             let mut scope = RunScope::groups(suite, groups);
             scope.allow_production = allow_production;
+            if let Err(e) = jobs::start_run(t, suite.clone(), scope) {
+                t.toasts.error(e);
+            }
+        }
+        Act::RunLoad(groups) => {
+            if let Err(e) = http_tests::save_suite(suite) {
+                t.toasts.error(e);
+            }
+            let mut scope = RunScope::groups(suite, groups);
+            scope.include_load = true;
             if let Err(e) = jobs::start_run(t, suite.clone(), scope) {
                 t.toasts.error(e);
             }

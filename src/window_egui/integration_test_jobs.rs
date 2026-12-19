@@ -389,6 +389,11 @@ pub fn start_run(t: &mut Tabular, mut suite: HttpTestSuite, scope: RunScope) -> 
     {
         return Err("This suite is already running".into());
     }
+    // Satu keputusan untuk GUI, CLI dan MCP: load tidak pernah ke Production
+    // dan hanya pada request baca.
+    if scope.include_load {
+        crate::http_test_load::load_allowed(&suite, is_production(t, &suite))?;
+    }
     let env_vars = project_vars(t, &suite);
     let vars = http_tests::initial_vars_with(&suite, &env_vars);
     let run_id = vars.get("run_id").cloned().unwrap_or_default();

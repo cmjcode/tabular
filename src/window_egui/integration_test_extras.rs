@@ -704,6 +704,198 @@ pub(crate) fn contract_coverage_card(
 /// Batas baris daftar di kartu cakupan.
 const COVERAGE_LIST_MAX: usize = 100;
 
+// ─── Load test ──────────────────────────────────────────────────────────────
+
+/// Editor "Load profile" langkah HTTP: aktif/nonaktif, durasi, ramp-up,
+/// virtual user, target RPS opsional, dan perkiraan jumlah request.
+pub(crate) fn load_section(ui: &mut egui::Ui, step: &mut HttpTestStep) -> bool {
+    use crate::http_test_load::{LoadProfile, MAX_DURATION_S, MAX_RPS, MAX_VUS};
+    let mut changed = false;
+    egui::CollapsingHeader::new(format!("{} Load profile", ic::ICON_SPEED.codepoint))
+        .id_salt(("it_load", step.id.as_str()))
+        .default_open(step.load.is_some())
+        .show(ui, |ui| {
+            let writes = step.mutates();
+            let mut on = step.load.is_some();
+            let toggle = ui
+                .add_enabled(
+                    !writes || on,
+                    egui::Checkbox::new(&mut on, "Run this step as a load test"),
+                )
+                .on_hover_text(
+                    "Send this request repeatedly from several virtual users. Load steps run only with Run load test, never on Production.",
+                )
+                .on_disabled_hover_text(
+                    "Load profiles run only on GET, HEAD and OPTIONS requests; test data could not be cleaned up",
+                );
+            if toggle.changed() {
+                step.load = on.then(LoadProfile::default);
+                if on {
+                    // Target lama (status, body) tidak berlaku untuk langkah load.
+                    step.assertions
+                        .retain(|a| crate::http_test_load::is_load_target(&a.target));
+                    if step.assertions.is_empty() {
+                        step.assertions.push(Assertion {
+                            target: "load:error_rate".into(),
+                            op: AssertOp::LessThan,
+                            value: "1".into(),
+                        });
+                    }
+                    step.concurrency = None;
+                }
+                changed = true;
+            }
+            if writes && step.load.is_some() {
+                ui.colored_label(
+                    style::tone_color(ui.ctx(), style::Tone::Danger),
+                    "This step changes data; a load profile is refused for it.",
+                );
+            }
+            let Some(p) = step.load.as_mut() else {
+                return;
+            };
+            egui::Grid::new(("it_load_grid", step.id.as_str()))
+                .num_columns(2)
+                .spacing([tokens::SPACE_LG, tokens::SPACE_SM])
+                .show(ui, |ui| {
+                    ui.label("Duration (s)");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut p.duration_s).range(1..=MAX_DURATION_S))
+                        .changed();
+                    ui.end_row();
+                    ui.label("Ramp-up (s)")
+                        .on_hover_text("Virtual users start one after another over this time");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut p.ramp_up_s).range(0..=p.duration_s))
+                        .changed();
+                    ui.end_row();
+                    ui.label("Virtual users");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut p.vus).range(1..=MAX_VUS))
+                        .changed();
+                    ui.end_row();
+                    let mut paced = p.target_rps.is_some();
+                    if ui
+                        .checkbox(&mut paced, "Target RPS")
+                        .on_hover_text(
+                            "Limit the total requests per second; without it every virtual user sends as fast as the server answers",
+                        )
+                        .changed()
+                    {
+                        p.target_rps = paced.then_some(10);
+                        changed = true;
+                    }
+                    if let Some(rps) = p.target_rps.as_mut() {
+                        changed |= ui
+                            .add(egui::DragValue::new(rps).range(1..=MAX_RPS))
+                            .changed();
+                    } else {
+                        ui.label("");
+                    }
+                    ui.end_row();
+                });
+            *p = p.clamped();
+            let estimate = crate::http_test_load::group_thousands(p.estimated_requests());
+            let hint = if p.target_rps.is_some() {
+                format!("About {estimate} requests.")
+            } else {
+                format!(
+                    "About {estimate} requests if the server answers in 100 ms; a faster server gets more."
+                )
+            };
+            ui.label(
+                egui::RichText::new(hint)
+                    .size(tokens::TEXT_SMALL)
+                    .color(style::tone_color(ui.ctx(), style::Tone::Muted)),
+            );
+            ui.label(
+                egui::RichText::new(
+                    "Assertions use load:requests, load:rps, load:error_rate, load:p50_ms, load:p95_ms, load:p99_ms or load:max_ms.",
+                )
+                .size(tokens::TEXT_SMALL)
+                .color(style::tone_color(ui.ctx(), style::Tone::Muted)),
+            );
+        });
+    changed
+}
+
+/// Grafik load per detik: request/s dan gagal/s, lalu p95 ms di bawahnya.
+/// Dipakai saat run (bucket dari `LoadTick`) dan sesudahnya (`seconds`).
+pub(crate) fn load_chart(
+    ui: &mut egui::Ui,
+    id: &str,
+    buckets: &[crate::http_test_load::SecondBucket],
+) {
+    use egui_plot::{Legend, Line, Plot, PlotPoints};
+    if buckets.is_empty() {
+        ui.label(
+            egui::RichText::new("Waiting for the first second of results…")
+                .size(tokens::TEXT_SMALL)
+                .color(style::tone_color(ui.ctx(), style::Tone::Muted)),
+        );
+        return;
+    }
+    let x = |b: &crate::http_test_load::SecondBucket| b.second as f64 + 1.0;
+    let sent: Vec<[f64; 2]> = buckets.iter().map(|b| [x(b), b.sent as f64]).collect();
+    let failed: Vec<[f64; 2]> = buckets.iter().map(|b| [x(b), b.failed as f64]).collect();
+    let p95: Vec<[f64; 2]> = buckets.iter().map(|b| [x(b), b.p95_ms as f64]).collect();
+    let ctx = ui.ctx().clone();
+    ui.label(
+        egui::RichText::new("Throughput and errors per second")
+            .strong()
+            .size(tokens::TEXT_SMALL),
+    );
+    Plot::new(("it_load_rate", id))
+        .height(160.0)
+        .allow_zoom(false)
+        .allow_drag(false)
+        .allow_scroll(false)
+        .include_y(0.0)
+        .legend(Legend::default())
+        .show(ui, |p| {
+            p.line(
+                Line::new("Requests/s", PlotPoints::from(sent))
+                    .color(style::tone_color(&ctx, style::Tone::Info)),
+            );
+            p.line(
+                Line::new("Failed/s", PlotPoints::from(failed))
+                    .color(style::tone_color(&ctx, style::Tone::Danger)),
+            );
+        });
+    ui.add_space(tokens::SPACE_XS);
+    ui.label(
+        egui::RichText::new("p95 latency (ms)")
+            .strong()
+            .size(tokens::TEXT_SMALL),
+    );
+    Plot::new(("it_load_p95", id))
+        .height(120.0)
+        .allow_zoom(false)
+        .allow_drag(false)
+        .allow_scroll(false)
+        .include_y(0.0)
+        .show(ui, |p| {
+            p.line(
+                Line::new("p95 ms", PlotPoints::from(p95))
+                    .color(style::tone_color(&ctx, style::Tone::Warning)),
+            );
+        });
+}
+
+/// Ringkasan angka hasil load di bawah grafik.
+pub(crate) fn load_summary_line(ui: &mut egui::Ui, l: &crate::http_test_load::LoadSummary) {
+    let tone = if l.failed > 0 {
+        style::Tone::Warning
+    } else {
+        style::Tone::Muted
+    };
+    ui.label(
+        egui::RichText::new(l.one_line())
+            .size(tokens::TEXT_SMALL)
+            .color(style::tone_color(ui.ctx(), tone)),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
