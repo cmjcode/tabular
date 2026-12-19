@@ -219,6 +219,19 @@ any Redis command.
   When the connection drops the tab says **Disconnected** and offers
   **Reconnect**; closing the tab ends the subscription.
 
+## Users and sessions
+
+**Database > Users and Privileges** lists the users, roles and grants of the selected
+connection. On SQL Server it shows logins and database users with their type
+instead of a host; Create User asks for the principal type (SQL login, Windows
+login or contained user) and the database. Server roles and database roles are
+listed separately. Every change passes the connection's Safety mode, so a
+Read-only connection refuses it and "Confirm all writes" asks first.
+
+**Database > Lock Tree** shows which session blocks which, on PostgreSQL, MySQL,
+MariaDB and SQL Server. Select a session and click **Locks** to see the locks it
+holds or waits for. Your own monitoring session is marked and cannot be killed.
+
 ## Guides
 
 - **Projects**: group connections, repositories, HTTP folders and tests into a

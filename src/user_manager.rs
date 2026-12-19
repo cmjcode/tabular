@@ -2056,6 +2056,24 @@ async fn fetch_mssql_user_data(
     })
 }
 
+/// Kolom yang tampil di daftar user per engine. SQL Server tidak punya host
+/// (login berlaku untuk semua host), tetapi punya jenis principal.
+pub fn user_columns_for(db_type: Option<&DatabaseType>) -> &'static [&'static str] {
+    match db_type {
+        Some(DatabaseType::MsSQL) => &["Name", "Type", "Status"],
+        Some(DatabaseType::MySQL) => &["Name", "Host", "Status"],
+        _ => &["Name", "Status"],
+    }
+}
+
+/// Atribut "Type" user (SQL Server), bila ada.
+fn user_type_label(user: &UserInfo) -> Option<&str> {
+    user.attributes
+        .iter()
+        .find(|(k, _)| k == "Type")
+        .map(|(_, v)| v.as_str())
+}
+
 /// Validasi form Create User sebelum SQL dibuat.
 pub fn validate_new_user_form(form: &NewUserForm, db_type: &DatabaseType) -> Result<(), String> {
     if form.username.trim().is_empty() {
@@ -2809,11 +2827,19 @@ fn render_users_and_roles_tab(
                                     if !user.can_login {
                                         render_badge(ui, "ROLE/NOLOGIN", egui::Color32::from_rgb(70, 70, 120));
                                     }
-                                    ui.label(
-                                        egui::RichText::new(format!("@{}", user.host))
-                                            .size(11.0)
-                                            .weak(),
-                                    );
+                                    let columns = user_columns_for(db_type);
+                                    if columns.contains(&"Host") {
+                                        ui.label(
+                                            egui::RichText::new(format!("@{}", user.host))
+                                                .size(11.0)
+                                                .weak(),
+                                        );
+                                    }
+                                    if columns.contains(&"Type")
+                                        && let Some(kind) = user_type_label(user)
+                                    {
+                                        ui.label(egui::RichText::new(kind).size(11.0).weak());
+                                    }
                                 });
                             });
                         });
@@ -2842,9 +2868,20 @@ fn render_users_and_roles_tab(
                             .filter(|r| user_filter.is_empty() || user_filter.matches(&r.role_name))
                             .collect();
 
+                        // SQL Server: role server dan role database dalam dua grup.
+                        let groups: Vec<(&str, Vec<&RoleInfo>)> = if db_type == Some(&DatabaseType::MsSQL) {
+                            let (server, database): (Vec<&RoleInfo>, Vec<&RoleInfo>) = matching_roles
+                                .iter()
+                                .copied()
+                                .partition(|r| r.role_name.starts_with("server: "));
+                            vec![("Server Roles", server), ("Database Roles", database)]
+                        } else {
+                            vec![("Database Roles / Groups", matching_roles)]
+                        };
+                        for (title, matching_roles) in groups {
                         if !matching_roles.is_empty() {
                             ui.add_space(12.0);
-                            ui.label(egui::RichText::new("Database Roles / Groups").strong().size(13.0));
+                            ui.label(egui::RichText::new(title).strong().size(13.0));
                             ui.separator();
 
                             for role in matching_roles {
@@ -2860,6 +2897,7 @@ fn render_users_and_roles_tab(
                                     });
                                 });
                             }
+                        }
                         }
                     }
                 });
@@ -2886,11 +2924,15 @@ fn render_users_and_roles_tab(
                         ui.label(egui::RichText::new(icon).size(20.0));
                         ui.vertical(|ui| {
                             ui.label(egui::RichText::new(&user.username).strong().size(16.0));
-                            ui.label(
-                                egui::RichText::new(format!("Host Scope: {}", user.host))
-                                    .size(11.0)
-                                    .weak(),
-                            );
+                            if user_columns_for(db_type).contains(&"Host") {
+                                ui.label(
+                                    egui::RichText::new(format!("Host Scope: {}", user.host))
+                                        .size(11.0)
+                                        .weak(),
+                                );
+                            } else if let Some(kind) = user_type_label(&user) {
+                                ui.label(egui::RichText::new(kind).size(11.0).weak());
+                            }
                         });
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3202,6 +3244,31 @@ fn render_create_user_tab(
                         None,
                     );
                     ui.end_row();
+
+                    if active_db_type == DatabaseType::MsSQL {
+                        ui.label("Principal Type:");
+                        egui::ComboBox::from_id_salt("mssql_principal_kind")
+                            .selected_text(state.new_user_form.mssql_kind.label())
+                            .show_ui(ui, |ui| {
+                                for kind in MssqlPrincipalKind::ALL {
+                                    ui.selectable_value(
+                                        &mut state.new_user_form.mssql_kind,
+                                        kind,
+                                        kind.label(),
+                                    );
+                                }
+                            });
+                        ui.end_row();
+                        ui.label("Database:");
+                        crate::window_egui::style::render_text_field(
+                            ui,
+                            egui::TextEdit::singleline(&mut state.new_user_form.mssql_database)
+                                .hint_text("current database"),
+                            220.0,
+                            None,
+                        );
+                        ui.end_row();
+                    }
 
                     if active_db_type == DatabaseType::MySQL {
                         ui.label("Host Scope:");
@@ -4276,6 +4343,15 @@ pub fn is_user_entry_visible(user: &UserInfo, search_text: &str) -> bool {
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mssql_user_columns_have_type_not_host() {
+        let ms = user_columns_for(Some(&DatabaseType::MsSQL));
+        assert!(ms.contains(&"Type"));
+        assert!(!ms.contains(&"Host"));
+        assert!(user_columns_for(Some(&DatabaseType::MySQL)).contains(&"Host"));
+        assert!(!user_columns_for(Some(&DatabaseType::PostgreSQL)).contains(&"Type"));
+    }
 
     fn mssql_form(kind: MssqlPrincipalKind, name: &str, password: &str) -> NewUserForm {
         NewUserForm {

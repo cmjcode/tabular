@@ -70,6 +70,16 @@
 - **Database > Redis Pub/Sub Monitor** subscribes to channels and patterns,
   keeps the last 2000 messages and can publish a message.
 
+### SQL Server users and blocking sessions
+
+- **Database > Users and Privileges** now works on SQL Server: logins, database users, roles
+  and grants. Create SQL logins, Windows logins and contained users; server
+  and database roles are listed separately.
+- **Database > Lock Tree** shows blocking chains on MySQL and MariaDB, and a **Locks**
+  button lists the locks held or awaited by a session on PostgreSQL, MySQL
+  and SQL Server. Tabular's own session cannot be killed by mistake.
+- User commands follow the connection's Safety mode.
+
 ### Response history, compare and preview
 
 - **History tab** in the REST client response: the last 20 responses of each
