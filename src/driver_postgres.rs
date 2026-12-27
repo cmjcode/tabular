@@ -202,7 +202,7 @@ pub(crate) fn load_postgresql_structure(
     let mut dba_children = Vec::new();
 
     for (name, node_type, query) in
-        crate::sidebar_database::get_default_dba_views(&models::enums::DatabaseType::PostgreSQL)
+        crate::connections_db::get_default_dba_views(&models::enums::DatabaseType::PostgreSQL)
     {
         let mut dba_node = models::structs::TreeNode::new(name.to_string(), node_type);
         dba_node.connection_id = Some(connection_id);

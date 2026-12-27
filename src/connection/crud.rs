@@ -294,7 +294,7 @@ pub(crate) fn test_database_connection(
 /// Returns true if the error is a SQLite database corruption error (SQLITE_CORRUPT, code 11).
 fn is_sqlite_corrupt(e: &sqlx::Error) -> bool {
     // Satu penggolong untuk seluruh aplikasi (termasuk SQLITE_NOTADB dan kode extended).
-    crate::sidebar_database::is_sqlite_corrupt(e)
+    crate::connections_db::is_sqlite_corrupt(e)
 }
 
 /// When the SQLite cache is corrupt, attempts recovery by recreating only the cache tables

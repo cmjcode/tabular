@@ -181,7 +181,7 @@ pub async fn fetch_schema_snapshot(req: SchemaFetchRequest) -> Result<SchemaSnap
     };
 
     let group_config = if let Some(cache) = &req.cache_pool {
-        crate::sidebar_database::get_table_group_config_async(cache, conn_id, db).await
+        crate::connections_db::get_table_group_config_async(cache, conn_id, db).await
     } else {
         None
     };

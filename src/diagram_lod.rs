@@ -553,7 +553,8 @@ pub fn synthetic_state(tables: usize, groups: usize, fks: usize, virtuals: usize
         state.groups.push(DiagramGroup {
             id: format!("g{g}"),
             title: format!("Group {g}"),
-            color: crate::diagram_view::GROUP_COLORS[g % crate::diagram_view::GROUP_COLORS.len()],
+            color: crate::diagram_arrange::GROUP_COLORS
+                [g % crate::diagram_arrange::GROUP_COLORS.len()],
             manual_pos: None,
             repo_url: None,
         });

@@ -534,7 +534,7 @@ pub fn add_tables_to_group(
         state.nodes[i].add_to_group(gid.to_string());
     }
     if arrange && state.prevent_overlap {
-        crate::diagram_view::resolve_all_overlaps(&mut state.nodes, 20.0, Some(gid));
+        crate::diagram_arrange::resolve_all_overlaps(&mut state.nodes, 20.0, Some(gid));
     }
     state.save_requested = true;
     log::info!("[DIAGRAM] added {} table(s) to group {gid}", new_idx.len());
@@ -660,7 +660,7 @@ mod tests {
                 .iter()
                 .all(|n| n.pos.x.is_finite() && n.pos.y.is_finite())
         );
-        assert!(!crate::diagram_view::check_nodes_overlap(&nodes, 0.0));
+        assert!(!crate::diagram_arrange::check_nodes_overlap(&nodes, 0.0));
     }
 
     #[test]
@@ -697,9 +697,9 @@ mod tests {
             ("t09", "t08"),
         ]);
         hierarchical_layout(&mut nodes, &rels, None, LayoutDirection::TopDown);
-        assert!(!crate::diagram_view::check_nodes_overlap(&nodes, 0.0));
+        assert!(!crate::diagram_arrange::check_nodes_overlap(&nodes, 0.0));
         hierarchical_layout(&mut nodes, &rels, None, LayoutDirection::LeftRight);
-        assert!(!crate::diagram_view::check_nodes_overlap(&nodes, 0.0));
+        assert!(!crate::diagram_arrange::check_nodes_overlap(&nodes, 0.0));
     }
 
     #[test]

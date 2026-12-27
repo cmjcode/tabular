@@ -1082,7 +1082,7 @@ async fn mysql_blocking_is_detected() {
     let mut found = false;
     for _ in 0..20 {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        let snapshot = crate::dba_monitor::fetch_dba_snapshot(&db_pool, &DatabaseType::MySQL)
+        let snapshot = crate::dba_queries::fetch_dba_snapshot(&db_pool, &DatabaseType::MySQL)
             .await
             .expect("processlist loads");
         if snapshot.processes.iter().any(|p| p.blocked_by.is_some()) {

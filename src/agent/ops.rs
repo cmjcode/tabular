@@ -586,7 +586,7 @@ impl HeadlessSession {
                 kind_label(&conn.connection_type).to_string(),
             ));
         }
-        let procs = crate::dba_monitor::fetch_dba_processes(&pool, &conn.connection_type)
+        let procs = crate::dba_queries::fetch_dba_processes(&pool, &conn.connection_type)
             .await
             .map_err(AgentError::Query)?;
         Ok(procs
@@ -615,9 +615,9 @@ impl HeadlessSession {
     ) -> Result<String, AgentError> {
         let conn = self.load_connection(id).await?;
         let sql = if terminate {
-            crate::dba_monitor::get_kill_query(&conn.connection_type, pid)
+            crate::dba_queries::get_kill_query(&conn.connection_type, pid)
         } else {
-            crate::dba_monitor::get_cancel_query(&conn.connection_type, pid)
+            crate::dba_queries::get_cancel_query(&conn.connection_type, pid)
         };
         sql.ok_or_else(|| {
             AgentError::Unsupported(id, kind_label(&conn.connection_type).to_string())

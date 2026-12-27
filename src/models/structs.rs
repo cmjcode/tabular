@@ -2486,7 +2486,7 @@ pub struct DbaMonitorState {
     /// Sesi Tabular sendiri (SQL Server `@@SPID`); KILL ditolak untuknya.
     pub own_pid: Option<i64>,
     /// Lock milik sesi yang dipilih di Lock Tree: (pid, hasil).
-    pub lock_details: Option<(i64, Result<Vec<crate::dba_monitor::LockDetail>, String>)>,
+    pub lock_details: Option<(i64, Result<Vec<crate::dba_queries::LockDetail>, String>)>,
     /// Lock details sedang dimuat.
     pub lock_details_loading: bool,
 }
