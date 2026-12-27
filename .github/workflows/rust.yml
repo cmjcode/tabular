@@ -52,12 +52,17 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      # `--workspace` mencakup paket root `tabular` dan setiap crate di
+      # `crates/` (tanpa workspace sama dengan paket root saja). Fitur `collab`
+      # hanya milik paket root: dengan `--workspace` ia ditulis
+      # `tabular/collab`, karena `--features collab` tanpa nama paket ambigu
+      # bila beberapa paket dipilih.
       - name: Clippy (default features)
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Clippy (collab feature)
-        run: cargo clippy --all-targets --features collab -- -D warnings
+        run: cargo clippy --workspace --all-targets --features tabular/collab -- -D warnings
       - name: Tests
-        run: cargo test
+        run: cargo test --workspace
 
   # iOS/iPadOS: crate dibangun sebagai staticlib dengan banyak modul di-gate
   # `cfg(not(target_os = "ios"))`; gate yang salah tempat hanya ketahuan di sini.
@@ -73,10 +78,14 @@ jobs:
           components: clippy
           targets: aarch64-apple-ios
       - uses: Swatinem/rust-cache@v2
+      # Per paket (`-p tabular`): paket root yang dikirim ke iOS sebagai
+      # staticlib; crate anggota tetap ikut diperiksa sebagai dependensinya
+      # (lint penuh -D warnings untuk crate itu ada di job `check`).
       - name: Clippy (aarch64-apple-ios)
-        run: cargo clippy --target aarch64-apple-ios -- -D warnings
+        run: cargo clippy -p tabular --target aarch64-apple-ios -- -D warnings
 
-  # Tes terhadap PostgreSQL dan MySQL sungguhan (src/connection/live_db_tests.rs):
+  # Tes terhadap PostgreSQL dan MySQL sungguhan (`connection/live_db_tests.rs`, di
+  # `src/` atau, setelah pemecahan workspace, di `crates/tabular-core/src/`):
   # simpan grid atomik dan daftar tabel sidebar. Tanpa env, tes ini lulus kosong.
   drivers:
     name: live database tests
@@ -117,7 +126,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Live database tests
-        run: cargo test --lib connection::live_db_tests -- --test-threads=1
+        # `--workspace --lib`: filter dijalankan di lib setiap paket, jadi
+        # tetap ketemu di crate mana pun modul `connection` berada.
+        run: cargo test --workspace --lib connection::live_db_tests -- --test-threads=1
 
   # Advisory keamanan (RustSec) diperiksa di setiap PR, bukan hanya oleh cron
   # bulanan di dependency-audit.yml.
@@ -146,3 +157,5 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check advisories bans sources
+          # Semua anggota workspace jadi akar graf dependensi.
+          arguments: --workspace

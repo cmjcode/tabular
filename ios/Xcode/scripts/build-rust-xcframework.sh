@@ -11,7 +11,9 @@ ios_sim_targets=(aarch64-apple-ios-sim)
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
 
 echo "[Rust][iOS] Building device staticlib"
-cargo build --release --target $IOS_DEVICE --lib
+# `-p tabular`: hanya paket root yang jadi staticlib; crate anggota workspace
+# ikut dibangun sebagai dependensinya (rlib), tidak sebagai target sendiri.
+cargo build -p tabular --release --target $IOS_DEVICE --lib
 
 device_lib=target/$IOS_DEVICE/release/lib${CRATE_NAME}.a
 if [ ! -f "$device_lib" ]; then echo "Missing device lib"; exit 1; fi
@@ -20,7 +22,7 @@ SIM_LIBS=()
 for T in "${ios_sim_targets[@]}"; do
   echo "[Rust][iOS] Building sim target $T"
   rustup target add "$T" >/dev/null 2>&1 || true
-  cargo build --release --target "$T" --lib
+  cargo build -p tabular --release --target "$T" --lib
   sim_lib=target/$T/release/lib${CRATE_NAME}.a
   if [ ! -f "$sim_lib" ]; then echo "Missing sim lib for $T"; exit 1; fi
   SIM_LIBS+=("$sim_lib")

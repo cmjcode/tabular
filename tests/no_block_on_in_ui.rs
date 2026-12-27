@@ -6,6 +6,8 @@
 //! beserta alasannya. Kerja baru memakai `Tabular::spawn_then` atau job latar.
 //! Bila sebuah file berkurang, turunkan baseline-nya (ratchet).
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -54,26 +56,15 @@ fn block_on_calls(line: &str) -> usize {
     n
 }
 
-fn scan(dir: &Path, root: &Path, out: &mut BTreeMap<String, usize>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            scan(&path, root, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            let n = count_file(&path);
-            if n > 0 {
-                let rel = path
-                    .strip_prefix(root)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                out.insert(rel, n);
-            }
-        }
-    }
+/// Jumlah per file di `src/` dan setiap `crates/*/src/`, path relatif root repo.
+fn scan(root: &Path) -> BTreeMap<String, usize> {
+    common::rust_files_in(root)
+        .into_iter()
+        .filter_map(|f| {
+            let n = count_file(&f.path);
+            (n > 0).then_some((f.rel, n))
+        })
+        .collect()
 }
 
 fn baseline(root: &Path) -> BTreeMap<String, usize> {
@@ -91,10 +82,9 @@ fn baseline(root: &Path) -> BTreeMap<String, usize> {
 
 #[test]
 fn block_on_calls_do_not_grow() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut found = BTreeMap::new();
-    scan(&root.join("src"), root, &mut found);
-    let base = baseline(root);
+    let root = common::repo_root();
+    let found = scan(&root);
+    let base = baseline(&root);
     let mut problems = Vec::new();
     for (path, n) in &found {
         match base.get(path) {
@@ -125,4 +115,41 @@ fn scan_continues_past_single_cfg_test_items() {
     let text = "fn a() {}\n#[cfg(test)]\nfn helper() {}\nfn b() { rt.block_on(f); }\n\
                 #[cfg(test)]\nmod tests {\n    fn t() { rt.block_on(g); }\n}\n";
     assert_eq!(count_text(text), 1);
+}
+
+#[test]
+fn scan_covers_member_crates_with_repo_relative_paths() {
+    let tmp = std::env::temp_dir().join(format!("tabular-src-roots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let write = |rel: &str, text: &str| {
+        let p = tmp.join(rel);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, text).expect("write");
+    };
+    write("src/a.rs", "fn a() { rt.block_on(f); }\n");
+    write(
+        "crates/tabular-core/src/conn/b.rs",
+        "fn b() { block_on(f); block_on_x(g); }\n",
+    );
+    // Bukan akar sumber: tidak dipindai.
+    write(
+        "crates/tabular-core/tests/t.rs",
+        "fn t() { block_on(f); }\n",
+    );
+    write("crates/no-src/lib.rs", "fn c() { block_on(f); }\n");
+
+    let roots = common::source_roots_in(&tmp);
+    assert_eq!(
+        roots,
+        vec![tmp.join("src"), tmp.join("crates/tabular-core/src")]
+    );
+    let found = scan(&tmp);
+    let got: Vec<(&str, usize)> = found.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    assert_eq!(
+        got,
+        vec![("crates/tabular-core/src/conn/b.rs", 2), ("src/a.rs", 1)]
+    );
+    let files = common::rust_files_in(&tmp);
+    assert!(files.iter().any(|f| f.in_crate == "conn/b.rs"));
+    let _ = std::fs::remove_dir_all(&tmp);
 }

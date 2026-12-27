@@ -34,12 +34,17 @@ except ModuleNotFoundError:
 cargo_toml = pathlib.Path("Cargo.toml")
 if cargo_toml.exists():
     data = tomllib.loads(cargo_toml.read_text())
-    print(data.get("package", {}).get("version", ""))
+    # Workspace: versi di [workspace.package]; [package] berisi
+    # `version.workspace = true` (tabel, bukan string).
+    ver = data.get("workspace", {}).get("package", {}).get("version")
+    if not isinstance(ver, str):
+        ver = data.get("package", {}).get("version", "")
+    print(ver if isinstance(ver, str) else "")
 PY
 )"
   fi
   if [[ -z "${ver}" ]]; then
-    ver="$(grep -m1 '^version\s*=' "${ROOT_DIR}/Cargo.toml" | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+    ver="$(bash "${ROOT_DIR}/scripts/cargo-version.sh" "${ROOT_DIR}/Cargo.toml" || true)"
   fi
   echo "${ver}"
 }

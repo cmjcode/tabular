@@ -1869,7 +1869,17 @@ mod tests {
     fn runner_without_ai_scans_this_crate() {
         let absent = ["zz", "absent", "tbl"].join("_");
         let input = ScanInput {
-            repo_path: Some(env!("CARGO_MANIFEST_DIR").to_string()),
+            // Root repo (bukan direktori crate): setelah pemecahan workspace
+            // modul ini bisa tinggal di `crates/<nama>/`; root = leluhur yang
+            // memuat `Cargo.lock`.
+            repo_path: Some(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .ancestors()
+                    .find(|p| p.join("Cargo.lock").is_file())
+                    .unwrap_or(Path::new(env!("CARGO_MANIFEST_DIR")))
+                    .to_string_lossy()
+                    .to_string(),
+            ),
             repo_url: None,
             group_title: "Local cache".into(),
             members: vec![],

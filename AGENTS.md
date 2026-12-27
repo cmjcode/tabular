@@ -12,10 +12,10 @@ MCP server for agents (`tabular mcp`, see `docs/MCP.md`).
 
 ```bash
 cargo check                                     # fast compile check
-cargo clippy --all-targets -- -D warnings       # CI gate, must be clean
-cargo clippy --all-targets --features collab -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings   # CI gate, must be clean
+cargo clippy --workspace --all-targets --features tabular/collab -- -D warnings
 cargo fmt --all --check                         # CI gate (whole tree is formatted)
-cargo test                                      # unit + integration tests
+cargo test --workspace                          # unit + integration tests, all crates
 cargo test --lib agent::                        # only the agent / MCP layer
 cargo run -- mcp --print-config                 # MCP config snippet
 ```

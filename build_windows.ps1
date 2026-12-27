@@ -59,13 +59,23 @@ Examples:
 if ($Help) { Show-Help; exit 0 }
 
 # --- Version dari Cargo.toml supaya sinkron -------------------------------
+# [workspace.package] version bila ada, selain itu [package] version
+# (`version.workspace = true` dan versi di tabel dependensi diabaikan).
 $cargoToml = Join-Path $RepoRoot 'Cargo.toml'
-$versionLine = Select-String -Path $cargoToml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
-if (-not $versionLine) {
+$section = ''
+$found = @{}
+foreach ($line in Get-Content -Path $cargoToml) {
+    $t = $line.Trim()
+    if ($t -match '^\[([^\]]+)\]') { $section = $Matches[1] -replace '\s', ''; continue }
+    if ($t -match '^version\s*=\s*"([^"]+)"' -and ($section -eq 'workspace.package' -or $section -eq 'package')) {
+        if (-not $found.ContainsKey($section)) { $found[$section] = $Matches[1] }
+    }
+}
+$Version = if ($found.ContainsKey('workspace.package')) { $found['workspace.package'] } else { $found['package'] }
+if (-not $Version) {
     Write-Err "Tidak bisa membaca version dari Cargo.toml"
     exit 1
 }
-$Version = $versionLine.Matches[0].Groups[1].Value
 
 # --- Dependency check ------------------------------------------------------
 Write-Info "Checking dependencies..."

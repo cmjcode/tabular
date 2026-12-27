@@ -14,7 +14,8 @@ jobs:
       - name: Install cargo-outdated
         run: cargo install cargo-outdated --locked
       - name: Check for outdated dependencies (direct + transitive)
-        run: cargo outdated --exit-code 0
+        # `--workspace`: semua anggota workspace, bukan hanya paket root.
+        run: cargo outdated --workspace --exit-code 0
 
   audit:
     runs-on: ubuntu-latest

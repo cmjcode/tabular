@@ -8,7 +8,7 @@ APP_NAME="Tabular"
 CARGO_BIN="tabular"
 UNIVERSAL_DIR="target/universal-apple-darwin/release"
 
-VERSION=$(grep '^version' Cargo.toml | head -n1 | cut -d '"' -f2)
+VERSION=$(bash scripts/cargo-version.sh Cargo.toml)
 
 echo "[Rust] Building universal binary for $APP_NAME v$VERSION"
 for TARGET in "${ARCHS[@]}"; do

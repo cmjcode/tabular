@@ -9,7 +9,9 @@
 #
 # Versi diambil dari file VERSION (mis. "1.5.1"). Sinkronisasi file dilakukan oleh
 # scripts/sync-version.sh (Cargo.toml, ketiga project Xcode: MARKETING_VERSION dan
-# CURRENT_PROJECT_VERSION, plus metadata paket lain).
+# CURRENT_PROJECT_VERSION, plus metadata paket lain). Di workspace, versi ada di
+# `[workspace.package]` Cargo.toml root dan crate di crates/ mewarisinya lewat
+# `version.workspace = true`, jadi Cargo.toml anggota tidak ikut diubah.
 # ==============================================================================
 
 set -euo pipefail
@@ -76,6 +78,8 @@ fi
 ./scripts/sync-version.sh "$VERSION"
 
 # Cargo.lock ikut diperbarui agar versi crate tabular cocok dengan Cargo.toml.
+# Resolusi ini juga membaca ulang versi crate anggota workspace (dependensi path),
+# jadi entri tabular-core/tabular-base di Cargo.lock ikut naik.
 if command -v cargo >/dev/null 2>&1; then
     if ! cargo update -p tabular --offline >/dev/null 2>&1; then
         cargo update -p tabular >/dev/null 2>&1 || print_warning "Could not refresh Cargo.lock; run 'cargo check' manually"

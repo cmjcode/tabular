@@ -1,10 +1,11 @@
 //! Penjaga regresi: teks UI ditulis dalam bahasa Inggris (konvensi AGENTS.md);
-//! terjemahan lewat `src/i18n/`. Test ini memindai string literal di `src/`
+//! terjemahan lewat `src/i18n/`. Test ini memindai string literal di `src/` dan
+//! `crates/*/src/`
 //! (di luar komentar, pesan log, dan modul test) untuk kata Bahasa Indonesia
 //! yang lazim. Komentar dan doc-comment memang Bahasa Indonesia, jadi tidak
 //! diperiksa.
 
-use std::path::Path;
+mod common;
 
 /// Kata yang hampir pasti Bahasa Indonesia (tidak ada padanan Inggris yang sama).
 const WORDS: &[&str] = &[
@@ -95,21 +96,14 @@ fn has_indonesian_word(text: &str) -> Option<&'static str> {
     WORDS.iter().copied().find(|w| words.contains(w))
 }
 
-fn scan(dir: &Path, hits: &mut Vec<String>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            scan(&path, hits);
-            continue;
-        }
+fn scan(hits: &mut Vec<String>) {
+    for file in common::rust_files() {
+        let path = &file.path;
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !name.ends_with(".rs") || ALLOWED_FILES.contains(&name) {
+        if ALLOWED_FILES.contains(&name) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = std::fs::read_to_string(path) else {
             continue;
         };
         for (no, line) in text.lines().enumerate() {
@@ -125,11 +119,7 @@ fn scan(dir: &Path, hits: &mut Vec<String>) {
                     continue;
                 }
                 if let Some(word) = has_indonesian_word(lit) {
-                    hits.push(format!(
-                        "{}:{}: \"{word}\" in {lit:?}",
-                        path.display(),
-                        no + 1
-                    ));
+                    hits.push(format!("{}:{}: \"{word}\" in {lit:?}", file.rel, no + 1));
                 }
             }
         }
@@ -139,10 +129,7 @@ fn scan(dir: &Path, hits: &mut Vec<String>) {
 #[test]
 fn ui_string_literals_are_english() {
     let mut hits = Vec::new();
-    scan(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut hits,
-    );
+    scan(&mut hits);
     assert!(
         hits.is_empty(),
         "UI strings must be English (translate via src/i18n):\n{}",
