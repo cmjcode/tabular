@@ -336,7 +336,7 @@ impl super::Tabular {
             // itself — a slow server froze the whole app on connection select.
             // `ensure_background_pool_creation` is a no-op when a pool already
             // exists or one is already being created.
-            crate::connection::ensure_background_pool_creation(self, cid);
+            crate::gui_glue::connection::ensure_background_pool_creation(self, cid);
         }
     }
     /// Menyimpan hasil query yang selesai ke tab yang sedang tidak ditampilkan.
@@ -540,7 +540,7 @@ impl super::Tabular {
             return;
         };
         if !self.connection_pool_ready(connection_id) {
-            connection::ensure_background_pool_creation(self, connection_id);
+            crate::gui_glue::connection::ensure_background_pool_creation(self, connection_id);
             self.pool_wait_in_progress = true;
             self.pool_wait_connection_id = Some(connection_id);
             self.pool_wait_query = sql;
@@ -551,10 +551,19 @@ impl super::Tabular {
         }
 
         let job_id = self.jobs.allocate_id();
-        let result = connection::prepare_query_job(self, connection_id, sql.clone(), job_id)
-            .and_then(|job| {
-                connection::spawn_query_job(self, job, self.query_result_sender.clone())
-            });
+        let result = crate::gui_glue::connection::prepare_query_job(
+            self,
+            connection_id,
+            sql.clone(),
+            job_id,
+        )
+        .and_then(|job| {
+            crate::gui_glue::connection::spawn_query_job(
+                self,
+                job,
+                self.query_result_sender.clone(),
+            )
+        });
         match result {
             Ok(handle) => {
                 self.jobs.active.insert(
@@ -595,7 +604,7 @@ impl super::Tabular {
         if self.connection_pool_ready(connection_id) {
             self.spawn_callback_job(connection_id, sql, callback);
         } else {
-            connection::ensure_background_pool_creation(self, connection_id);
+            crate::gui_glue::connection::ensure_background_pool_creation(self, connection_id);
             self.jobs
                 .deferred_callbacks
                 .push(super::DeferredCallbackQuery {
@@ -647,7 +656,7 @@ impl super::Tabular {
         let Some(pool) = pool else {
             // Pool belum siap: jangan turun ke eksekusi per statement (tidak atomik,
             // tanpa cek jumlah baris). Edit tetap di antrean; user menyimpan ulang.
-            connection::ensure_background_pool_creation(self, connection_id);
+            crate::gui_glue::connection::ensure_background_pool_creation(self, connection_id);
             self.toasts.warning(
                 "Still connecting to the database. Nothing was saved; press Save again in a moment.",
             );
@@ -766,7 +775,8 @@ impl super::Tabular {
                 old.close();
                 tab.tx_active = false;
             }
-            let session = connection::session::spawn_session(self, connection_id, database_name);
+            let session =
+                crate::gui_glue::connection::spawn_session(self, connection_id, database_name);
             if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index) {
                 tab.session = session;
             }
@@ -776,7 +786,7 @@ impl super::Tabular {
             .get(self.active_tab_index)
             .and_then(|t| t.session.clone().map(|s| (t.id, s)))
         else {
-            connection::ensure_background_pool_creation(self, connection_id);
+            crate::gui_glue::connection::ensure_background_pool_creation(self, connection_id);
             self.toasts.warning(
                 "Still connecting to the database. Nothing was saved; press Save again in a moment.",
             );
@@ -817,12 +827,21 @@ impl super::Tabular {
         callback: super::QueryCallback,
     ) {
         let job_id = self.jobs.allocate_id();
-        let result = connection::prepare_query_job(self, connection_id, sql.clone(), job_id)
-            .and_then(|mut job| {
-                job.options.save_to_history = false;
-                job.options.split_result_sets = false;
-                connection::spawn_query_job(self, job, self.query_result_sender.clone())
-            });
+        let result = crate::gui_glue::connection::prepare_query_job(
+            self,
+            connection_id,
+            sql.clone(),
+            job_id,
+        )
+        .and_then(|mut job| {
+            job.options.save_to_history = false;
+            job.options.split_result_sets = false;
+            crate::gui_glue::connection::spawn_query_job(
+                self,
+                job,
+                self.query_result_sender.clone(),
+            )
+        });
         match result {
             Ok(handle) => {
                 self.jobs.active.insert(

@@ -555,9 +555,14 @@ impl super::Tabular {
 
             if pool_ready {
                 let job_id = self.jobs.allocate_id();
-                match connection::prepare_query_job(self, conn_id, query.clone(), job_id) {
+                match crate::gui_glue::connection::prepare_query_job(
+                    self,
+                    conn_id,
+                    query.clone(),
+                    job_id,
+                ) {
                     Ok(job) => {
-                        match connection::spawn_query_job(
+                        match crate::gui_glue::connection::spawn_query_job(
                             self,
                             job,
                             self.query_result_sender.clone(),
@@ -586,7 +591,7 @@ impl super::Tabular {
                     }
                 }
             } else {
-                crate::connection::ensure_background_pool_creation(self, conn_id);
+                crate::gui_glue::connection::ensure_background_pool_creation(self, conn_id);
                 self.pool_wait_in_progress = true;
                 self.pool_wait_connection_id = Some(conn_id);
                 self.pool_wait_query = query.clone();
@@ -841,7 +846,7 @@ impl super::Tabular {
         if !pools_to_create.is_empty() {
             for cid in pools_to_create {
                 if !self.connection_pools.contains_key(&cid) {
-                    crate::connection::start_background_pool_creation(self, cid);
+                    crate::gui_glue::connection::start_background_pool_creation(self, cid);
                 }
             }
         }
@@ -1533,7 +1538,7 @@ impl super::Tabular {
                                             .contains_key(&connection_id);
 
                                     if !pool_ready {
-                                        crate::connection::ensure_background_pool_creation(
+                                        crate::gui_glue::connection::ensure_background_pool_creation(
                                             self,
                                             connection_id,
                                         );
@@ -1597,7 +1602,7 @@ impl super::Tabular {
                                             .contains_key(&connection_id);
 
                                     if !pool_ready {
-                                        crate::connection::ensure_background_pool_creation(
+                                        crate::gui_glue::connection::ensure_background_pool_creation(
                                             self,
                                             connection_id,
                                         );
@@ -1609,12 +1614,14 @@ impl super::Tabular {
                                             "Connecting… waiting for pool".to_string();
                                     } else {
                                         let job_id = self.jobs.allocate_id();
-                                        if let Ok(mut job) = connection::prepare_query_job(
-                                            self,
-                                            connection_id,
-                                            safe_query.clone(),
-                                            job_id,
-                                        ) {
+                                        if let Ok(mut job) =
+                                            crate::gui_glue::connection::prepare_query_job(
+                                                self,
+                                                connection_id,
+                                                safe_query.clone(),
+                                                job_id,
+                                            )
+                                        {
                                             job.options.save_to_history = false;
                                             let status = connection::QueryJobStatus {
                                                 job_id,
@@ -1640,7 +1647,7 @@ impl super::Tabular {
                                                 active_tab.result_table_name =
                                                     self.current_table_name.clone();
                                             }
-                                            let _ = connection::spawn_query_job(
+                                            let _ = crate::gui_glue::connection::spawn_query_job(
                                                 self,
                                                 job,
                                                 self.query_result_sender.clone(),
@@ -1894,7 +1901,7 @@ impl super::Tabular {
                 // ID 4000-4999 means cancel an in-flight connect
                 let connection_id = context_id - 4000;
                 debug!("Cancel connect for connection: {}", connection_id);
-                connection::cancel_connection_attempt(self, connection_id);
+                crate::gui_glue::connection::cancel_connection_attempt(self, connection_id);
                 // Mark for repaint so status updates immediately
                 ui.ctx().request_repaint();
             } else if (3000..4000).contains(&context_id) {
@@ -1984,7 +1991,7 @@ impl super::Tabular {
                 .cloned()
             {
                 conn_clone.folder = Some(target_folder);
-                if crate::connection::update_connection_in_database(self, &conn_clone) {
+                if crate::gui_glue::connection::update_connection_in_database(self, &conn_clone) {
                     if let Some(conn) = self
                         .connections
                         .iter_mut()

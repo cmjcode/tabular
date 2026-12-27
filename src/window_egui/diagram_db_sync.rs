@@ -156,7 +156,9 @@ impl super::Tabular {
         };
         // Tidak pernah dial di UI thread: pool yang belum siap hanya dipicu
         // pembuatannya lalu ditunggu di task background.
-        let pool = rt.block_on(crate::connection::pool_if_connected_or_start(self, conn_id));
+        let pool = rt.block_on(crate::gui_glue::connection::pool_if_connected_or_start(
+            self, conn_id,
+        ));
         let shared = self.shared_connection_pools.clone();
         let (tx, rx) = mpsc::channel();
         let (db, to_save, who) = (db_name.to_string(), state.clone(), updated_by.clone());

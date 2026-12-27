@@ -1,7 +1,7 @@
 use crate::window_egui::Tabular;
 use eframe::egui;
 
-use crate::connection::pool::ensure_background_pool_creation;
+use crate::gui_glue::connection::ensure_background_pool_creation;
 
 // Render a connection selector popup when the user tries to execute a query without a connection.
 // Shows a simple modal listing available connections; selecting one assigns it to the active tab

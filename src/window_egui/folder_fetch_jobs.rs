@@ -255,7 +255,7 @@ impl Tabular {
             return FolderFetchStatus::Unavailable;
         };
         if !matches!(plan, FolderFetchPlan::Postgres { .. }) {
-            crate::connection::ensure_background_pool_creation(self, connection_id);
+            crate::gui_glue::connection::ensure_background_pool_creation(self, connection_id);
         }
         let direct_pool = self.connection_pools.get(&connection_id).cloned();
         let shared_pools = self.shared_connection_pools.clone();

@@ -281,7 +281,7 @@ pub(crate) fn open_dba_monitor_tab(
 
     let tab_id = create_new_tab_with_connection(tabular, title, String::new(), Some(conn_id));
 
-    crate::connection::ensure_background_pool_creation(tabular, conn_id);
+    crate::gui_glue::connection::ensure_background_pool_creation(tabular, conn_id);
 
     if let Some(tab) = tabular.query_tabs.get_mut(tabular.active_tab_index) {
         tab.dba_monitor_state = Some(monitor_state);
@@ -322,7 +322,7 @@ pub(crate) fn open_user_manager_tab(
 
     let tab_id = create_new_tab_with_connection(tabular, title, String::new(), Some(conn_id));
 
-    crate::connection::ensure_background_pool_creation(tabular, conn_id);
+    crate::gui_glue::connection::ensure_background_pool_creation(tabular, conn_id);
 
     if let Some(tab) = tabular.query_tabs.get_mut(tabular.active_tab_index) {
         tab.user_manager_state = Some(user_mgr_state);
@@ -597,7 +597,7 @@ pub(crate) fn close_tab(tabular: &mut window_egui::Tabular, tab_index: usize) {
         // hasilnya jatuh ke tab lain.
         tabular.cancel_jobs_of_closed_tabs();
         if let Some(conn_id) = need_connect {
-            crate::connection::ensure_background_pool_creation(tabular, conn_id);
+            crate::gui_glue::connection::ensure_background_pool_creation(tabular, conn_id);
         }
     }
 }
@@ -1021,7 +1021,7 @@ pub(crate) fn switch_to_tab(tabular: &mut window_egui::Tabular, tab_index: usize
             "Triggering background connection pool creation for {}",
             conn_id
         );
-        crate::connection::ensure_background_pool_creation(tabular, conn_id);
+        crate::gui_glue::connection::ensure_background_pool_creation(tabular, conn_id);
         // Optionally, we can set a friendly status indicator here if needed.
     }
 }
@@ -10782,7 +10782,7 @@ pub(crate) fn execute_bound_bypass_checks(
         return;
     };
     if !tabular.connection_pool_ready(connection_id) {
-        connection::ensure_background_pool_creation(tabular, connection_id);
+        crate::gui_glue::connection::ensure_background_pool_creation(tabular, connection_id);
         tabular
             .toasts
             .info("Connecting… run the query again when the connection is open".to_string());
@@ -10807,7 +10807,7 @@ pub(crate) fn execute_bound_bypass_checks(
         let job_id = tabular.jobs.allocate_id();
         let shown = history.get(idx).unwrap_or(&statement.sql);
         let preview: String = shown.chars().take(72).collect();
-        let mut job = match connection::prepare_query_job(
+        let mut job = match crate::gui_glue::connection::prepare_query_job(
             tabular,
             connection_id,
             statement.sql.clone(),
@@ -10851,7 +10851,11 @@ pub(crate) fn execute_bound_bypass_checks(
     if jobs.len() == 1 {
         let job = jobs.remove(0);
         let job_id = job_ids[0];
-        match connection::spawn_query_job(tabular, job, tabular.query_result_sender.clone()) {
+        match crate::gui_glue::connection::spawn_query_job(
+            tabular,
+            job,
+            tabular.query_result_sender.clone(),
+        ) {
             Ok(handle) => {
                 tabular.jobs.handles.insert(job_id, handle);
                 tabular.current_table_name = "Running query…".to_string();
@@ -10863,7 +10867,11 @@ pub(crate) fn execute_bound_bypass_checks(
         }
         return;
     }
-    match connection::spawn_query_job_batch(tabular, jobs, tabular.query_result_sender.clone()) {
+    match crate::gui_glue::connection::spawn_query_job_batch(
+        tabular,
+        jobs,
+        tabular.query_result_sender.clone(),
+    ) {
         Ok(handle) => {
             let last_id = *job_ids.last().expect("jobs not empty");
             tabular.jobs.batches.push((job_ids, handle.abort_handle()));
@@ -11095,7 +11103,7 @@ pub(crate) fn execute_query_bypass_checks(tabular: &mut window_egui::Tabular, qu
             );
 
             // Trigger creation (safe to call multiple times, handles dedup)
-            crate::connection::ensure_background_pool_creation(tabular, connection_id);
+            crate::gui_glue::connection::ensure_background_pool_creation(tabular, connection_id);
 
             // Set wait state so the UI shows a spinner and we retry later
             tabular.pool_wait_in_progress = true;
@@ -11162,7 +11170,12 @@ pub(crate) fn execute_query_bypass_checks(tabular: &mut window_egui::Tabular, qu
 
             let job_id = tabular.jobs.allocate_id();
 
-            match connection::prepare_query_job(tabular, connection_id, stmt.clone(), job_id) {
+            match crate::gui_glue::connection::prepare_query_job(
+                tabular,
+                connection_id,
+                stmt.clone(),
+                job_id,
+            ) {
                 Ok(job) => {
                     let status = connection::QueryJobStatus {
                         job_id,
@@ -11173,7 +11186,7 @@ pub(crate) fn execute_query_bypass_checks(tabular: &mut window_egui::Tabular, qu
                     };
                     tabular.jobs.active.insert(job_id, status);
 
-                    match connection::spawn_query_job(
+                    match crate::gui_glue::connection::spawn_query_job(
                         tabular,
                         job,
                         tabular.query_result_sender.clone(),
@@ -11205,7 +11218,12 @@ pub(crate) fn execute_query_bypass_checks(tabular: &mut window_egui::Tabular, qu
                 debug!("Preparing statement {}/{}: {}", idx + 1, total, stmt);
                 let job_id = tabular.jobs.allocate_id();
 
-                match connection::prepare_query_job(tabular, connection_id, stmt.clone(), job_id) {
+                match crate::gui_glue::connection::prepare_query_job(
+                    tabular,
+                    connection_id,
+                    stmt.clone(),
+                    job_id,
+                ) {
                     Ok(job) => {
                         let preview: String = stmt.chars().take(72).collect();
                         let status = connection::QueryJobStatus {
@@ -11242,7 +11260,7 @@ pub(crate) fn execute_query_bypass_checks(tabular: &mut window_egui::Tabular, qu
                 return;
             }
 
-            match connection::spawn_query_job_batch(
+            match crate::gui_glue::connection::spawn_query_job_batch(
                 tabular,
                 jobs,
                 tabular.query_result_sender.clone(),
@@ -11320,7 +11338,7 @@ fn execute_statements_in_session(
             tab.tx_active = false;
         }
         let new_session =
-            crate::connection::session::spawn_session(tabular, connection_id, database_name);
+            crate::gui_glue::connection::spawn_session(tabular, connection_id, database_name);
         if let Some(tab) = tabular.query_tabs.get_mut(tabular.active_tab_index) {
             tab.session = new_session;
         }

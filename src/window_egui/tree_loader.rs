@@ -191,7 +191,7 @@ impl super::Tabular {
         );
 
         // Ensure background pool creation is initiated asynchronously
-        crate::connection::ensure_background_pool_creation(self, connection_id);
+        crate::gui_glue::connection::ensure_background_pool_creation(self, connection_id);
 
         // Try using cached databases from memory/disk first to render immediately
         let cached_dbs = self.get_databases_cached(connection_id);
@@ -926,7 +926,7 @@ impl super::Tabular {
         // Keep is_loaded = false so the tree knows it is still pending
 
         // Dispatch background task — ensure connection pool is being created asynchronously.
-        crate::connection::ensure_background_pool_creation(self, connection_id);
+        crate::gui_glue::connection::ensure_background_pool_creation(self, connection_id);
 
         if let Some(sender) = &self.background_sender {
             let _ = sender.send(models::enums::BackgroundTask::FetchRedisKeys {
@@ -2434,7 +2434,7 @@ impl super::Tabular {
             models::enums::DatabaseType::MySQL => {
                 let rt = self.get_runtime();
                 rt.block_on(with_metadata_timeout(async {
-                    if let Some(models::enums::DatabasePool::MySQL(mysql_pool)) = connection::pool_if_connected_or_start(self, connection_id).await {
+                    if let Some(models::enums::DatabasePool::MySQL(mysql_pool)) = crate::gui_glue::connection::pool_if_connected_or_start(self, connection_id).await {
                         let q = "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND CONSTRAINT_NAME = 'PRIMARY' ORDER BY ORDINAL_POSITION";
                         match sqlx::query_as::<_, (String,)>(q)
                             .bind(database_name)
@@ -2450,7 +2450,7 @@ impl super::Tabular {
             models::enums::DatabaseType::PostgreSQL => {
                 let rt = self.get_runtime();
                 rt.block_on(with_metadata_timeout(async {
-                    if let Some(models::enums::DatabasePool::PostgreSQL(pg_pool)) = connection::pool_if_connected_or_start(self, connection_id).await {
+                    if let Some(models::enums::DatabasePool::PostgreSQL(pg_pool)) = crate::gui_glue::connection::pool_if_connected_or_start(self, connection_id).await {
                         // Nama database PostgreSQL bukan schema. Tanpa schema
                         // eksplisit, cari tabel yang terlihat lewat search_path.
                         let (schema_opt, tbl_only) = if let Some((s, t)) = table_name.split_once('.') {
@@ -2489,7 +2489,8 @@ impl super::Tabular {
                 let rt = self.get_runtime();
                 rt.block_on(with_metadata_timeout(async {
                     if let Some(models::enums::DatabasePool::SQLite(sqlite_pool)) =
-                        connection::pool_if_connected_or_start(self, connection_id).await
+                        crate::gui_glue::connection::pool_if_connected_or_start(self, connection_id)
+                            .await
                     {
                         let escaped = table_name.replace("'", "''");
                         let q = format!("PRAGMA table_info('{}')", escaped);

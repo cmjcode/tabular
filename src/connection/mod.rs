@@ -35,27 +35,20 @@ pub(crate) use sql::{
 };
 
 // Pool management
-pub(crate) use pool::{
-    cancel_all_connection_attempts, cancel_connection_attempt, cleanup_connection_pool,
-    ensure_background_pool_creation, get_or_create_connection_pool, pool_if_connected_or_start,
-    start_background_pool_creation,
-};
 
 // Query execution
-pub(crate) use execute::{prepare_query_job, spawn_query_job, spawn_query_job_batch};
 
 // Metadata / schema discovery
 pub use metadata::fetch_databases_background_task; // fully pub in original
 #[allow(deprecated)]
 pub(crate) use metadata::{
-    fetch_columns_from_database, fetch_databases_from_connection_blocking,
-    fetch_procedure_definition, fetch_table_definition, fetch_view_definition,
+    fetch_columns_from_database, fetch_procedure_definition, fetch_table_definition,
+    fetch_view_definition,
 };
 
 // Connection CRUD + testing
 pub(crate) use crud::{
-    note_cache_clear_failure, refresh_connection_background_async, remove_connection,
-    test_database_connection, update_connection_in_database,
+    note_cache_clear_failure, refresh_connection_background_async, test_database_connection,
 };
 pub(crate) use pool::create_connection_pool_by_id;
 

@@ -16,7 +16,6 @@ use super::execute::{
 };
 use super::types::{QueryResultMessage, StopFlag};
 use crate::models;
-use crate::window_egui::Tabular;
 
 #[derive(Debug)]
 pub enum SessionCommand {
@@ -93,9 +92,9 @@ pub fn supports_transactions(db: &models::enums::DatabaseType) -> bool {
 /// Batas yang sama dengan job query biasa: jumlah baris maksimum per result set
 /// dan batas waktu per statement.
 #[derive(Clone, Copy, Debug)]
-struct SessionLimits {
-    max_rows: usize,
-    timeout: Option<std::time::Duration>,
+pub(crate) struct SessionLimits {
+    pub(crate) max_rows: usize,
+    pub(crate) timeout: Option<std::time::Duration>,
 }
 
 enum SessionConn {
@@ -105,78 +104,7 @@ enum SessionConn {
     MsSQL(Box<mssql_driver_pool::PooledConnection>),
 }
 
-/// Spawn a session task for the active tab's connection. Returns `None`
-/// when the engine is unsupported, the pool is missing, or no runtime.
-pub fn spawn_session(
-    tabular: &mut Tabular,
-    connection_id: i64,
-    database_name: Option<String>,
-) -> Option<SessionHandle> {
-    let connection_type = tabular
-        .connections
-        .iter()
-        .find(|c| c.id == Some(connection_id))
-        .map(|c| c.connection_type.clone())?;
-    if !supports_transactions(&connection_type) {
-        return None;
-    }
-
-    // Pool yang tunnel SSH-nya mati tidak bisa membuka koneksi sesi; buang
-    // supaya connect berikutnya membangun ulang tunnel + pool.
-    if super::pool::evict_unusable_pool(tabular, connection_id) {
-        super::pool::ensure_background_pool_creation(tabular, connection_id);
-        return None;
-    }
-
-    let pool = if let Some(p) = tabular.connection_pools.get(&connection_id) {
-        p.clone()
-    } else {
-        super::pool::lock_or_recover(&tabular.shared_connection_pools)
-            .get(&connection_id)
-            .cloned()?
-    };
-
-    let tab_id = tabular
-        .query_tabs
-        .get(tabular.active_tab_index)
-        .map(|t| t.id);
-    let runtime = tabular.runtime.clone()?;
-    let result_sender = tabular.query_result_sender.clone();
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    // Sama dengan `prepare_query_job`: tanpa ini mode manual-commit membaca
-    // seluruh result set ke memori dan tidak pernah timeout.
-    let limits = SessionLimits {
-        max_rows: tabular.max_result_rows.max(1) as usize,
-        timeout: (tabular.query_timeout_secs > 0)
-            .then(|| std::time::Duration::from_secs(tabular.query_timeout_secs as u64)),
-    };
-
-    let backend_pid = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let tx_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let handle = runtime.spawn(run_session(
-        pool,
-        connection_type,
-        tab_id,
-        connection_id,
-        database_name,
-        limits,
-        rx,
-        result_sender,
-        tabular.result_wake_hook(),
-        backend_pid.clone(),
-        tx_flag.clone(),
-    ));
-
-    Some(SessionHandle {
-        connection_id,
-        sender: tx,
-        abort: handle.abort_handle(),
-        backend_pid,
-        tx_open: tx_flag,
-    })
-}
-
-async fn run_session(
+pub(crate) async fn run_session(
     pool: models::enums::DatabasePool,
     connection_type: models::enums::DatabaseType,
     tab_id: Option<usize>,

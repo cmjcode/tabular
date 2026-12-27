@@ -4,7 +4,7 @@ use eframe::{App, Frame, egui};
 use log::debug;
 
 use crate::{
-    cache_data, connection, data_table, dialog, editor, models, sidebar_database, sidebar_query,
+    cache_data, data_table, dialog, editor, models, sidebar_database, sidebar_query,
     spreadsheet::SpreadsheetOperations,
 };
 
@@ -142,7 +142,7 @@ impl Tabular {
                 // Cancel waiting and query execution
                 self.pool_wait_in_progress = false;
                 if let Some(conn_id) = self.pool_wait_connection_id {
-                    crate::connection::cancel_connection_attempt(self, conn_id);
+                    crate::gui_glue::connection::cancel_connection_attempt(self, conn_id);
                 }
                 self.pool_wait_connection_id = None;
                 self.pool_wait_query.clear();
@@ -2261,7 +2261,7 @@ impl Tabular {
                     .get(active_tab)
                     .map(|t| t.id)
                     .unwrap_or(usize::MAX);
-                crate::connection::ensure_background_pool_creation(self, conn_id);
+                crate::gui_glue::connection::ensure_background_pool_creation(self, conn_id);
                 let direct_pool = self.connection_pools.get(&conn_id).cloned().or_else(|| {
                     crate::connection::pool::lock_or_recover(&self.shared_connection_pools)
                         .get(&conn_id)
@@ -2550,7 +2550,7 @@ impl Tabular {
                         conn_id,
                         db_type
                     );
-                    crate::connection::ensure_background_pool_creation(self, conn_id);
+                    crate::gui_glue::connection::ensure_background_pool_creation(self, conn_id);
                     let sender = self.user_manager_result_sender.clone();
                     let ctx = ui.ctx().clone();
                     let direct_pool = self.connection_pools.get(&conn_id).cloned().or_else(|| {
@@ -4462,7 +4462,7 @@ impl Tabular {
     ) {
         let direct_pool = self.connection_pools.get(&conn_id).cloned();
         if direct_pool.is_none() {
-            crate::connection::ensure_background_pool_creation(self, conn_id);
+            crate::gui_glue::connection::ensure_background_pool_creation(self, conn_id);
         }
         let shared_pools = self.shared_connection_pools.clone();
         let sender = self.drop_collection_channel.0.clone();
@@ -4870,8 +4870,8 @@ impl App for Tabular {
         // are released. The previous rule dropped *all* pending ids once more
         // than ten piled up, which also cancelled connections that were still
         // legitimately in flight.
-        crate::connection::pool::cleanup_completed_background_pools(self);
-        crate::connection::pool::cleanup_stuck_pending_connections(self);
+        crate::gui_glue::connection::cleanup_completed_background_pools(self);
+        crate::gui_glue::connection::cleanup_stuck_pending_connections(self);
 
         // egui only repaints on input, so without this the "Connecting… (Ns)"
         // counter would sit frozen and look exactly like the hang it is meant to
@@ -5110,14 +5110,14 @@ impl App for Tabular {
                     // Execute asynchronously to avoid freezing if connection is still slow
                     let job_id = self.jobs.allocate_id();
 
-                    match crate::connection::prepare_query_job(
+                    match crate::gui_glue::connection::prepare_query_job(
                         self,
                         conn_id,
                         queued.clone(),
                         job_id,
                     ) {
                         Ok(job) => {
-                            match crate::connection::spawn_query_job(
+                            match crate::gui_glue::connection::spawn_query_job(
                                 self,
                                 job.clone(),
                                 self.query_result_sender.clone(),
@@ -5182,7 +5182,7 @@ impl App for Tabular {
                 } else if elapsed.as_secs() >= 30 {
                     self.pool_wait_in_progress = false;
                     if let Some(cid) = self.pool_wait_connection_id {
-                        crate::connection::cancel_connection_attempt(self, cid);
+                        crate::gui_glue::connection::cancel_connection_attempt(self, cid);
                     }
                     self.pool_wait_connection_id = None;
                     self.pool_wait_query.clear();
@@ -5228,7 +5228,7 @@ impl App for Tabular {
             }
 
             for connection_id in connections_to_refresh {
-                connection::cleanup_connection_pool(self, connection_id);
+                crate::gui_glue::connection::cleanup_connection_pool(self, connection_id);
             }
 
             self.last_cleanup_time = std::time::Instant::now();
@@ -6034,11 +6034,12 @@ impl App for Tabular {
                             .cloned()
                         {
                             conn.replication_master_id = Some(source_id);
-                            if crate::connection::update_connection_in_database(self, &conn)
-                                && let Some(existing) = self
-                                    .connections
-                                    .iter_mut()
-                                    .find(|c| c.id == Some(target_id))
+                            if crate::gui_glue::connection::update_connection_in_database(
+                                self, &conn,
+                            ) && let Some(existing) = self
+                                .connections
+                                .iter_mut()
+                                .find(|c| c.id == Some(target_id))
                             {
                                 *existing = conn;
                             }
@@ -6226,7 +6227,7 @@ impl Tabular {
         self.persist_prefs(true);
         // Unwind connects that are still mid-handshake so their SSH child
         // processes are killed rather than orphaned when the app goes away.
-        crate::connection::cancel_all_connection_attempts(self);
+        crate::gui_glue::connection::cancel_all_connection_attempts(self);
         // Matikan semua proses `ssh` tunnel secara sinkron; thread detached
         // tidak dijamin sempat berjalan setelah proses mulai keluar.
         // Proses git jaringan (beserta ssh dan klien askpass-nya) ikut dimatikan.

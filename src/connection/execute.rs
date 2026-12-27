@@ -1,9 +1,8 @@
-use crate::{driver_mssql, driver_mysql, driver_sqlite, models, window_egui::Tabular};
+use crate::{driver_mssql, driver_mysql, driver_sqlite, models};
 use log::debug;
 use sqlx::mysql::MySqlConnection;
 use sqlx::pool::PoolConnection;
 use sqlx::{Column, Row, TypeInfo};
-use std::time::Instant;
 
 use super::sql::{
     infer_column_origins, infer_select_headers, is_comment_only_statement,
@@ -12,7 +11,7 @@ use super::sql::{
 };
 use super::types::{
     BackendPidGuard, QueryExecutionError, QueryExecutionOptions, QueryJob, QueryJobOutput,
-    QueryPreparationError, QueryResultMessage,
+    QueryResultMessage,
 };
 use futures_util::TryStreamExt;
 
@@ -628,183 +627,6 @@ pub(crate) async fn cancel_backend_query(pool: models::enums::DatabasePool, pid:
     }
 }
 
-pub(crate) fn prepare_query_job(
-    tabular: &mut Tabular,
-    connection_id: i64,
-    query: String,
-    job_id: u64,
-) -> Result<QueryJob, QueryPreparationError> {
-    let connection = tabular
-        .connections
-        .iter()
-        .find(|c| c.id == Some(connection_id))
-        .cloned()
-        .ok_or(QueryPreparationError::ConnectionNotFound)?;
-
-    // `{{KEY}}` sudah diganti pemanggil (`editor::resolve_env_vars`) sebelum
-    // dinilai mode keamanan; mengganti lagi di sini akan mengubah nilai yang
-    // kebetulan berisi `{{`.
-
-    let selected_database = tabular
-        .query_tabs
-        .get(tabular.active_tab_index)
-        .and_then(|t| t.database_name.clone())
-        .filter(|s| !s.trim().is_empty());
-
-    let dba_special_mode = tabular
-        .query_tabs
-        .get(tabular.active_tab_index)
-        .and_then(|t| t.dba_special_mode.clone());
-
-    // Pool yang tunnel SSH-nya sudah mati (atau yang sudah ditutup) tidak akan
-    // pernah berhasil lagi: buang dan mulai connect ulang di latar belakang,
-    // supaya "try again in a moment" benar-benar berhasil pada percobaan
-    // berikutnya.
-    if super::pool::evict_unusable_pool(tabular, connection_id) {
-        super::pool::ensure_background_pool_creation(tabular, connection_id);
-        return Err(QueryPreparationError::PoolUnavailable);
-    }
-
-    let connection_pool = if let Some(pool) = tabular.connection_pools.get(&connection_id) {
-        pool.clone()
-    } else {
-        super::pool::lock_or_recover(&tabular.shared_connection_pools)
-            .get(&connection_id)
-            .cloned()
-            .ok_or(QueryPreparationError::PoolUnavailable)?
-    };
-
-    let base_query = if tabular.current_base_query.trim().is_empty() {
-        None
-    } else {
-        Some(tabular.current_base_query.clone())
-    };
-
-    let options = QueryExecutionOptions {
-        connection_id,
-        connection,
-        query,
-        selected_database,
-        schema_name: tabular
-            .query_tabs
-            .get(tabular.active_tab_index)
-            .and_then(|t| t.schema_name.clone())
-            .filter(|s| !s.trim().is_empty()),
-        use_server_pagination: tabular.use_server_pagination,
-        current_page: tabular.current_page,
-        page_size: tabular.page_size,
-        base_query,
-        dba_special_mode,
-        save_to_history: true,
-        split_result_sets: true,
-        ast_enabled: cfg!(feature = "query_ast"),
-        job_id,
-        query_timeout: (tabular.query_timeout_secs > 0)
-            .then(|| std::time::Duration::from_secs(tabular.query_timeout_secs as u64)),
-        max_rows: tabular.max_result_rows.max(1) as usize,
-        backend_pids: tabular.jobs.backend_pids.clone(),
-        read_only: false,
-        stop: Default::default(),
-        early_rows: None,
-        params: Vec::new(),
-    };
-
-    let tab_id = tabular
-        .query_tabs
-        .get(tabular.active_tab_index)
-        .map(|t| t.id);
-
-    Ok(QueryJob {
-        job_id,
-        tab_id,
-        options,
-        connection_pool,
-        started_at: Instant::now(),
-        on_result: tabular.result_wake_hook(),
-    })
-}
-
-pub(crate) fn spawn_query_job(
-    tabular: &mut Tabular,
-    mut job: QueryJob,
-    sender: std::sync::mpsc::Sender<QueryResultMessage>,
-) -> Result<tokio::task::JoinHandle<()>, QueryPreparationError> {
-    let runtime = tabular
-        .runtime
-        .clone()
-        .ok_or(QueryPreparationError::RuntimeUnavailable)?;
-    register_stop_and_early_rows(tabular, &mut job, &sender);
-
-    let wake = job.on_result.clone();
-    let handle = runtime.spawn(async move {
-        for result in execute_query_job_all(job).await {
-            send_and_wake(&sender, result, wake.as_ref());
-        }
-    });
-
-    Ok(handle)
-}
-
-/// Run a batch of statements **sequentially** on one task so script-like
-/// input (`CREATE …; INSERT …; SELECT …`) executes in order instead of
-/// racing on separate pool connections. Each statement reports its own
-/// `QueryResultMessage`; after the first failure the remaining statements
-/// are skipped (reported as errors) rather than executed.
-pub(crate) fn spawn_query_job_batch(
-    tabular: &mut Tabular,
-    jobs: Vec<QueryJob>,
-    sender: std::sync::mpsc::Sender<QueryResultMessage>,
-) -> Result<tokio::task::JoinHandle<()>, QueryPreparationError> {
-    let runtime = tabular
-        .runtime
-        .clone()
-        .ok_or(QueryPreparationError::RuntimeUnavailable)?;
-    let mut jobs = jobs;
-    for job in &mut jobs {
-        register_stop_and_early_rows(tabular, job, &sender);
-    }
-
-    let handle = runtime.spawn(async move {
-        let mut previous_failed = false;
-        // Satu koneksi untuk seluruh batch: transaksi, `USE`/`SET` dan tabel
-        // temporer berlaku sampai statement terakhir.
-        let mut batch_connection = BatchConnection::default();
-        for mut job in jobs {
-            let wake = job.on_result.clone();
-            if previous_failed {
-                send_and_wake(&sender, skipped_statement_message(&job), wake.as_ref());
-                continue;
-            }
-            // Reset the clock so each statement reports its own duration,
-            // not the time spent waiting behind earlier statements.
-            job.started_at = Instant::now();
-            for result in execute_query_job_all_in(job, &mut batch_connection).await {
-                previous_failed |= !result.success;
-                send_and_wake(&sender, result, wake.as_ref());
-            }
-        }
-    });
-
-    Ok(handle)
-}
-
-/// Catat `StopFlag` job (tombol Stop) dan arahkan baris pertamanya ke UI.
-fn register_stop_and_early_rows(
-    tabular: &mut Tabular,
-    job: &mut QueryJob,
-    sender: &std::sync::mpsc::Sender<QueryResultMessage>,
-) {
-    tabular
-        .jobs
-        .stop_flags
-        .insert(job.job_id, job.options.stop.clone());
-    job.options.early_rows = Some(super::types::EarlyRows {
-        sender: sender.clone(),
-        wake: job.on_result.clone(),
-        tab_id: job.tab_id,
-    });
-}
-
 /// Kirim satu hasil ke UI lalu bangunkan UI-nya. egui hanya repaint saat ada
 /// input, jadi tanpa hook ini hasil menunggu di channel sampai frame berikutnya.
 pub(crate) fn send_and_wake(
@@ -819,7 +641,7 @@ pub(crate) fn send_and_wake(
     }
 }
 
-fn skipped_statement_message(job: &QueryJob) -> QueryResultMessage {
+pub(crate) fn skipped_statement_message(job: &QueryJob) -> QueryResultMessage {
     let message = "Skipped: a previous statement in this batch failed".to_string();
     QueryResultMessage {
         partial: false,
@@ -854,7 +676,7 @@ pub(crate) async fn execute_query_job_all(job: QueryJob) -> Vec<QueryResultMessa
 }
 
 /// [`execute_query_job_all`] dengan koneksi batch yang dibagi antar statement.
-async fn execute_query_job_all_in(
+pub(crate) async fn execute_query_job_all_in(
     job: QueryJob,
     batch_connection: &mut BatchConnection,
 ) -> Vec<QueryResultMessage> {
@@ -2914,6 +2736,7 @@ mod tests {
     use super::super::types::StopFlag;
     use super::*;
     use std::sync::Arc;
+    use std::time::Instant;
 
     async fn sqlite_job(query: &str, max_rows: usize) -> QueryResultMessage {
         sqlite_job_with_stop(query, max_rows, StopFlag::default()).await

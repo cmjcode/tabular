@@ -580,7 +580,8 @@ pub(crate) fn fetch_tables_from_mssql_connection(
     rt.block_on(async {
         // Get or create pool
         let pool_enum =
-            crate::connection::get_or_create_connection_pool(tabular, connection_id).await?;
+            crate::gui_glue::connection::get_or_create_connection_pool(tabular, connection_id)
+                .await?;
         let pool = match pool_enum {
             crate::models::enums::DatabasePool::MsSQL(p) => p,
             _ => return None,
@@ -676,7 +677,8 @@ pub(crate) fn fetch_objects_from_mssql_connection(
     rt.block_on(async {
         // Get or create pool
         let pool_enum =
-            crate::connection::get_or_create_connection_pool(tabular, connection_id).await?;
+            crate::gui_glue::connection::get_or_create_connection_pool(tabular, connection_id)
+                .await?;
         let pool = match pool_enum {
             crate::models::enums::DatabasePool::MsSQL(p) => p,
             _ => return None,

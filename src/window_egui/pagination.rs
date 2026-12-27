@@ -41,7 +41,7 @@ impl super::Tabular {
 
             let job_id = self.jobs.allocate_id();
 
-            match connection::prepare_query_job(
+            match crate::gui_glue::connection::prepare_query_job(
                 self,
                 connection_id,
                 paginated_query.clone(),
@@ -59,7 +59,11 @@ impl super::Tabular {
                     self.jobs.active.insert(job_id, status);
                     self.jobs.paginated.insert(job_id);
 
-                    match connection::spawn_query_job(self, job, self.query_result_sender.clone()) {
+                    match crate::gui_glue::connection::spawn_query_job(
+                        self,
+                        job,
+                        self.query_result_sender.clone(),
+                    ) {
                         Ok(handle) => {
                             self.jobs.handles.insert(job_id, handle);
                             self.current_table_name =

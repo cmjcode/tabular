@@ -7,7 +7,7 @@ use mongodb::{
     bson::{Bson, doc},
 };
 
-use crate::{connection, models, window_egui::Tabular};
+use crate::{models, window_egui::Tabular};
 
 // fn bson_type_name(v: &Bson) -> String {
 //     match v {
@@ -111,7 +111,7 @@ pub fn fetch_collections_from_mongodb_connection(
     let rt = tabular.get_runtime();
     rt.block_on(async {
         if let Some(models::enums::DatabasePool::MongoDB(client)) =
-            connection::get_or_create_connection_pool(tabular, connection_id).await
+            crate::gui_glue::connection::get_or_create_connection_pool(tabular, connection_id).await
         {
             match tokio::time::timeout(
                 std::time::Duration::from_secs(10),
@@ -197,7 +197,7 @@ pub async fn drop_collection(
     collection_name: &str,
 ) -> bool {
     if let Some(models::enums::DatabasePool::MongoDB(client)) =
-        connection::get_or_create_connection_pool(tabular, connection_id).await
+        crate::gui_glue::connection::get_or_create_connection_pool(tabular, connection_id).await
     {
         let coll = client
             .database(database_name)

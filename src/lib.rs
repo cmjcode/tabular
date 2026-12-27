@@ -110,6 +110,7 @@ pub mod flexurio_import;
 pub mod geo_map;
 pub mod git;
 pub mod graphql;
+pub mod gui_glue;
 pub mod history_harness;
 pub mod http_ai;
 pub mod http_auth;

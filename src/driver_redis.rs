@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use sqlx::Row;
 use sqlx::SqlitePool;
 
-use crate::{cache_data, connection, models, window_egui};
+use crate::{cache_data, models, window_egui};
 
 pub(crate) const REDIS_CLUSTER_KEYSPACE: &str = "__redis_cluster__";
 
@@ -1610,9 +1610,10 @@ pub(crate) fn load_redis_structure(
     // may have been cached from a previous standalone session.
     debug!("🔄 Fetching fresh Redis database list (cluster detection)...");
     #[allow(deprecated)]
-    if let Some(databases) =
-        connection::fetch_databases_from_connection_blocking(tabular, connection_id)
-    {
+    if let Some(databases) = crate::gui_glue::connection::fetch_databases_from_connection_blocking(
+        tabular,
+        connection_id,
+    ) {
         cache_data::save_databases_to_cache(tabular, connection_id, &databases);
         if !databases.is_empty() {
             cache_data::build_redis_structure_from_cache(tabular, connection_id, node, &databases);
@@ -1666,7 +1667,9 @@ pub(crate) fn fetch_tables_from_redis_connection(
 
     rt.block_on(async {
         // Get or create connection pool
-        let pool = connection::get_or_create_connection_pool(tabular, connection_id).await?;
+        let pool =
+            crate::gui_glue::connection::get_or_create_connection_pool(tabular, connection_id)
+                .await?;
 
         match pool {
             models::enums::DatabasePool::Redis(redis_manager) => {

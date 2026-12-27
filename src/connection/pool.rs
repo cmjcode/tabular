@@ -1,4 +1,4 @@
-use crate::{models, ssh_tunnel, window_egui::Tabular};
+use crate::{models, ssh_tunnel};
 use log::debug;
 use mongodb::Client as MongoClient;
 use once_cell::sync::Lazy;
@@ -36,7 +36,7 @@ pub(crate) fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, 
 /// A pending pool creation older than this is treated as dead and released.
 /// Deliberately a little past [`CONNECT_TIMEOUT`] so an attempt that is about to
 /// report back on its own still gets the chance to.
-const PENDING_POOL_MAX_AGE: Duration = Duration::from_secs(20);
+pub(crate) const PENDING_POOL_MAX_AGE: Duration = Duration::from_secs(20);
 
 /// How often an in-flight connect re-checks whether it has been cancelled. This
 /// is the worst-case latency between the user asking to cancel and the attempt
@@ -107,7 +107,7 @@ pub(crate) fn connect_was_cancelled(connection_id: i64) -> bool {
 }
 
 /// Forget a connection's flag once no attempt is outstanding.
-fn end_connect_attempt(connection_id: i64) {
+pub(crate) fn end_connect_attempt(connection_id: i64) {
     lock_or_recover(&CANCEL_FLAGS).remove(&connection_id);
 }
 
@@ -159,95 +159,6 @@ pub(crate) async fn resolve_connection_target_async(
         Ok(Ok(local_port)) => Ok(("127.0.0.1".to_string(), local_port.to_string())),
         Ok(Err(e)) => Err(e),
         Err(e) => Err(format!("SSH tunnel task failed: {e}")),
-    }
-}
-
-// Helper function to clean up completed background pools
-pub(crate) fn cleanup_completed_background_pools(tabular: &mut Tabular) {
-    let settled: Vec<i64> = {
-        let succeeded = lock_or_recover(&tabular.shared_connection_pools)
-            .keys()
-            .copied()
-            .collect::<Vec<_>>();
-        let failed = tabular.connection_errors.keys().copied();
-        succeeded.into_iter().chain(failed).collect()
-    };
-
-    for connection_id in settled {
-        // The attempt reported back one way or the other, so its cancellation
-        // flag has nothing left to cancel.
-        clear_pending_state(tabular, connection_id);
-        end_connect_attempt(connection_id);
-        tabular.refreshing_connections.remove(&connection_id);
-    }
-}
-
-/// Drop every trace of a connection's pending status.
-fn clear_pending_state(tabular: &mut Tabular, connection_id: i64) {
-    tabular.pending_connection_pools.remove(&connection_id);
-    tabular.pending_started_at.remove(&connection_id);
-    tabular.pending_pool_log_last.remove(&connection_id);
-}
-
-// Force cleanup of stuck pending connections (safety net)
-pub(crate) fn cleanup_stuck_pending_connections(tabular: &mut Tabular) {
-    // Forget timestamps for connections that are no longer pending.
-    tabular
-        .pending_started_at
-        .retain(|id, _| tabular.pending_connection_pools.contains(id));
-
-    if tabular.pending_connection_pools.is_empty() {
-        return;
-    }
-
-    let now = std::time::Instant::now();
-    let stuck_connections: Vec<i64> = tabular.pending_connection_pools.iter().copied().collect();
-
-    for connection_id in stuck_connections {
-        let has_pool = tabular.connection_pools.contains_key(&connection_id)
-            || lock_or_recover(&tabular.shared_connection_pools).contains_key(&connection_id);
-
-        if has_pool {
-            debug!(
-                "Removing stuck pending status for connection {} (pool exists)",
-                connection_id
-            );
-            clear_pending_state(tabular, connection_id);
-            continue;
-        }
-
-        // Watchdog. A pool creation can die without ever reporting back: a
-        // panicking worker thread, an aborted task, or a driver that outlives
-        // its own timeout. The id would then sit in `pending_connection_pools`
-        // forever, and because `get_or_create_connection_pool` short-circuits on
-        // pending ids, the connection would stay dead until the app restarts.
-        //
-        // The start time is recorded lazily rather than at every insertion site,
-        // so an id added through any path — now or in future code — is covered.
-        let started = *tabular
-            .pending_started_at
-            .entry(connection_id)
-            .or_insert(now);
-
-        if now.duration_since(started) > PENDING_POOL_MAX_AGE {
-            debug!(
-                "⏰ Pool creation for connection {} exceeded {}s without reporting — releasing it",
-                connection_id,
-                PENDING_POOL_MAX_AGE.as_secs()
-            );
-            clear_pending_state(tabular, connection_id);
-            tabular.refreshing_connections.remove(&connection_id);
-            // Don't mask a more specific error the background task already reported.
-            tabular
-                .connection_errors
-                .entry(connection_id)
-                .or_insert_with(|| {
-                    format!(
-                        "The connection did not respond within {} seconds and was stopped. Please try connecting again.",
-                        PENDING_POOL_MAX_AGE.as_secs()
-                    )
-                });
-        }
     }
 }
 
@@ -974,12 +885,12 @@ pub(crate) async fn redis_manager_for_db(
 }
 
 /// Buang semua manager Redis per-db milik sebuah koneksi.
-fn evict_redis_db_managers(connection_id: i64) {
+pub(crate) fn evict_redis_db_managers(connection_id: i64) {
     lock_or_recover(&REDIS_DB_MANAGERS).retain(|(id, _), _| *id != connection_id);
 }
 
 /// True jika pool sudah ditutup dan tidak bisa membuka koneksi baru.
-fn pool_is_closed(pool: &models::enums::DatabasePool) -> bool {
+pub(crate) fn pool_is_closed(pool: &models::enums::DatabasePool) -> bool {
     match pool {
         models::enums::DatabasePool::MySQL(p) => p.is_closed(),
         models::enums::DatabasePool::PostgreSQL(p) => p.is_closed(),
@@ -989,117 +900,11 @@ fn pool_is_closed(pool: &models::enums::DatabasePool) -> bool {
     }
 }
 
-/// Buang pool yang sudah tidak bisa dipakai supaya pemakaian berikutnya
-/// membangun ulang tunnel + pool, alih-alih terus gagal sampai aplikasi
-/// di-restart. Pool dianggap tidak bisa dipakai bila:
-///
-/// - pool-nya sudah ditutup, atau
-/// - koneksinya lewat tunnel SSH dan proses `ssh`-nya sudah mati/hilang: pool
-///   masih menunjuk ke port lokal lama yang tidak lagi didengarkan siapa pun.
-///
-/// Mengembalikan `true` bila ada pool yang dibuang. Tidak pernah memblokir,
-/// jadi aman dipanggil dari thread UI.
-pub(crate) fn evict_unusable_pool(tabular: &mut Tabular, connection_id: i64) -> bool {
-    // Selama connect masih berjalan belum ada pool untuk dinilai, dan tunnel
-    // barunya tidak boleh ikut dimatikan.
-    if tabular.pending_connection_pools.contains(&connection_id) {
-        return false;
-    }
-    let pool = tabular
-        .connection_pools
-        .get(&connection_id)
-        .cloned()
-        .or_else(|| {
-            lock_or_recover(&tabular.shared_connection_pools)
-                .get(&connection_id)
-                .cloned()
-        });
-    let Some(pool) = pool else {
-        return false;
-    };
-
-    let reason = if pool_is_closed(&pool) {
-        Some("the pool is closed")
-    } else if pool_uses_ssh_tunnel(tabular, connection_id)
-        && matches!(
-            ssh_tunnel::tunnel_state_by_id(connection_id),
-            ssh_tunnel::TunnelState::Dead | ssh_tunnel::TunnelState::Missing
-        )
-    {
-        Some("its SSH tunnel is no longer running")
-    } else {
-        None
-    };
-    let Some(reason) = reason else {
-        return false;
-    };
-
-    log::warn!(
-        "[POOL] Dropping the pool of connection {} because {}; it will be rebuilt on next use",
-        connection_id,
-        reason
-    );
-    tabular.connection_pools.remove(&connection_id);
-    lock_or_recover(&tabular.shared_connection_pools).remove(&connection_id);
-    evict_redis_db_managers(connection_id);
-    ssh_tunnel::shutdown_by_id(connection_id);
-    true
-}
-
-/// True jika pool koneksi ini dibangun di atas tunnel SSH milik aplikasi
-/// (engine builtin yang lewat `resolve_connection_target*`).
-fn pool_uses_ssh_tunnel(tabular: &Tabular, connection_id: i64) -> bool {
-    tabular
-        .connections
-        .iter()
-        .find(|c| c.id == Some(connection_id))
-        .is_some_and(|c| {
-            c.ssh_enabled
-                && matches!(
-                    c.connection_type,
-                    models::enums::DatabaseType::MySQL
-                        | models::enums::DatabaseType::PostgreSQL
-                        | models::enums::DatabaseType::Redis
-                        | models::enums::DatabaseType::MongoDB
-                        | models::enums::DatabaseType::MsSQL
-                )
-        })
-}
-
 /// Create a database pool (legacy / refresh path). Delegates to create_connection_pool_for_config.
 pub(crate) async fn create_database_pool(
     connection: &models::structs::ConnectionConfig,
 ) -> Option<models::enums::DatabasePool> {
     create_connection_pool_for_config(connection).await.ok()
-}
-
-/// Try to create pool quickly (with short timeout); returns None if it times out.
-async fn try_quick_pool_creation(
-    tabular: &mut Tabular,
-    connection_id: i64,
-) -> Option<models::enums::DatabasePool> {
-    let connection = tabular
-        .connections
-        .iter()
-        .find(|c| c.id == Some(connection_id))?
-        .clone();
-
-    let result = tokio::time::timeout(
-        std::time::Duration::from_millis(500),
-        create_connection_pool_for_config(&connection),
-    )
-    .await;
-
-    match result {
-        Ok(res) => res.ok(),
-        Err(_) => {
-            debug!(
-                "⚡ Quick creation timed out for connection {}, will try in background",
-                connection_id
-            );
-            None
-        }
-    }
 }
 
 pub(crate) async fn load_connection_by_id(
@@ -1415,294 +1220,6 @@ pub(crate) async fn create_connection_pool_by_id(
                 Err(err)
             }
         }
-    }
-}
-
-/// Start background pool creation without blocking the UI thread.
-pub(crate) fn start_background_pool_creation(tabular: &mut Tabular, connection_id: i64) {
-    tabular.pending_connection_pools.insert(connection_id);
-    tabular
-        .pending_started_at
-        .insert(connection_id, std::time::Instant::now());
-    // Arm cancellation before dispatch, so a cancel arriving while the task is
-    // still queued is still seen by it.
-    let cancel_flag = begin_connect_attempt(connection_id);
-
-    if let Some(sender) = &tabular.background_sender {
-        let _ = sender.send(models::enums::BackgroundTask::EnsureConnectionPool { connection_id });
-        return;
-    }
-
-    let connection = match tabular
-        .connections
-        .iter()
-        .find(|c| c.id == Some(connection_id))
-    {
-        Some(conn) => conn.clone(),
-        None => {
-            debug!(
-                "❌ Connection {} not found for background creation",
-                connection_id
-            );
-            tabular.pending_connection_pools.remove(&connection_id);
-            return;
-        }
-    };
-
-    if let Some(runtime) = &tabular.runtime {
-        let rt = runtime.clone();
-        let shared_pools = tabular.shared_connection_pools.clone();
-
-        rt.spawn(async move {
-            debug!(
-                "🔄 Background: Creating pool for connection {}",
-                connection_id
-            );
-
-            match create_connection_pool_for_config(&connection).await {
-                Ok(pool) => {
-                    // Flag milik attempt INI (bukan flag terbaru di registry):
-                    // disconnect saat connect berjalan tidak boleh berakhir
-                    // dengan pool yang dimasukkan kembali.
-                    if cancel_flag.load(Ordering::SeqCst) {
-                        debug!(
-                            "🚫 Background: discarding pool for connection {} (attempt cancelled)",
-                            connection_id
-                        );
-                        drop(pool);
-                        ssh_tunnel::shutdown_by_id(connection_id);
-                        return;
-                    }
-                    debug!(
-                        "✅ Background: Successfully created pool for connection {}",
-                        connection_id
-                    );
-                    lock_or_recover(&shared_pools).insert(connection_id, pool);
-                }
-                Err(err) => {
-                    debug!(
-                        "❌ Background: Failed to create pool for connection {}: {}",
-                        connection_id, err
-                    );
-                }
-            }
-        });
-    }
-}
-
-/// Ensure a background pool creation is in progress. No-op if pool already exists or pending.
-pub(crate) fn ensure_background_pool_creation(tabular: &mut Tabular, connection_id: i64) {
-    let has_pool = tabular.connection_pools.contains_key(&connection_id)
-        || lock_or_recover(&tabular.shared_connection_pools).contains_key(&connection_id);
-    if has_pool {
-        return;
-    }
-    if tabular.pending_connection_pools.contains(&connection_id) {
-        return;
-    }
-    tabular.pending_connection_pools.insert(connection_id);
-    start_background_pool_creation(tabular, connection_id);
-}
-
-/// Get or create a connection pool, using cache, background tasks, or quick creation.
-pub(crate) async fn get_or_create_connection_pool(
-    tabular: &mut Tabular,
-    connection_id: i64,
-) -> Option<models::enums::DatabasePool> {
-    cleanup_completed_background_pools(tabular);
-    cleanup_stuck_pending_connections(tabular);
-    evict_unusable_pool(tabular, connection_id);
-
-    if let Some(cached_pool) = tabular.connection_pools.get(&connection_id) {
-        debug!(
-            "✅ Using cached connection pool for connection {}",
-            connection_id
-        );
-        return Some(cached_pool.clone());
-    }
-
-    let shared_pool = lock_or_recover(&tabular.shared_connection_pools)
-        .get(&connection_id)
-        .cloned();
-    if let Some(pool) = shared_pool {
-        debug!(
-            "✅ Using background-created connection pool for connection {}",
-            connection_id
-        );
-        tabular.connection_pools.insert(connection_id, pool.clone());
-        tabular.pending_connection_pools.remove(&connection_id);
-        return Some(pool);
-    }
-
-    if tabular.pending_connection_pools.contains(&connection_id) {
-        let now = std::time::Instant::now();
-        let should_log = match tabular.pending_pool_log_last.get(&connection_id) {
-            Some(last) => now.duration_since(*last) > std::time::Duration::from_secs(1),
-            None => true,
-        };
-        if should_log {
-            debug!(
-                "⏳ Connection pool creation already in progress for connection {}",
-                connection_id
-            );
-            tabular.pending_pool_log_last.insert(connection_id, now);
-        }
-        return None;
-    }
-
-    debug!(
-        "🔄 Creating new connection pool for connection {}",
-        connection_id
-    );
-
-    tabular.pending_connection_pools.insert(connection_id);
-    tabular
-        .pending_started_at
-        .insert(connection_id, std::time::Instant::now());
-    begin_connect_attempt(connection_id);
-
-    match try_quick_pool_creation(tabular, connection_id).await {
-        Some(pool) => {
-            tabular.connection_pools.insert(connection_id, pool.clone());
-            clear_pending_state(tabular, connection_id);
-            end_connect_attempt(connection_id);
-            debug!(
-                "✅ Quickly created connection pool for connection {}",
-                connection_id
-            );
-            Some(pool)
-        }
-        // A cancel that landed during the quick attempt must not be undone by
-        // immediately queueing the same connect in the background.
-        None if connect_was_cancelled(connection_id) => {
-            debug!(
-                "🚫 Quick attempt for connection {} was cancelled; not escalating to background",
-                connection_id
-            );
-            clear_pending_state(tabular, connection_id);
-            None
-        }
-        None => {
-            start_background_pool_creation(tabular, connection_id);
-            None
-        }
-    }
-}
-
-/// Pool lookup for callers running on the UI thread.
-///
-/// Returns a pool only if one is already established. It never performs a
-/// connect itself — unlike [`get_or_create_connection_pool`], which can spend up
-/// to the quick-attempt budget dialling the server — so it is safe to call while
-/// painting a frame. When no pool is ready it starts background creation and
-/// returns `None`; the caller should render a placeholder and pick the data up
-/// on a later frame.
-///
-/// Declared `async` purely so it drops into the existing `block_on` call sites
-/// unchanged; it never awaits.
-pub(crate) async fn pool_if_connected_or_start(
-    tabular: &mut Tabular,
-    connection_id: i64,
-) -> Option<models::enums::DatabasePool> {
-    cleanup_completed_background_pools(tabular);
-    cleanup_stuck_pending_connections(tabular);
-    evict_unusable_pool(tabular, connection_id);
-
-    if let Some(pool) = tabular.connection_pools.get(&connection_id) {
-        return Some(pool.clone());
-    }
-
-    let shared = lock_or_recover(&tabular.shared_connection_pools)
-        .get(&connection_id)
-        .cloned();
-
-    if let Some(pool) = shared {
-        debug!(
-            "✅ Promoting background-created pool for connection {}",
-            connection_id
-        );
-        tabular.connection_pools.insert(connection_id, pool.clone());
-        clear_pending_state(tabular, connection_id);
-        end_connect_attempt(connection_id);
-        return Some(pool);
-    }
-
-    // Don't re-dial a connection that already failed. Callers here are render
-    // paths, so without this a dead server would be retried on every frame. The
-    // error is cleared by an explicit Reconnect, which is what re-arms this.
-    if tabular.connection_errors.contains_key(&connection_id) {
-        return None;
-    }
-
-    ensure_background_pool_creation(tabular, connection_id);
-    None
-}
-
-/// Remove and clean up a connection pool (local cache, shared cache, SSH tunnels).
-pub(crate) fn cleanup_connection_pool(tabular: &mut Tabular, connection_id: i64) {
-    debug!(
-        "Cleaning up connection pool for connection {}",
-        connection_id
-    );
-    // Batalkan dulu connect yang masih berjalan. Tanpa sinyal ini attempt
-    // tersebut tetap selesai dan memasukkan pool-nya ke
-    // `shared_connection_pools`, sehingga koneksi yang baru diputus hidup lagi.
-    let attempt_outstanding = tabular.pending_connection_pools.contains(&connection_id);
-    signal_connect_cancel(connection_id);
-
-    tabular.connection_pools.remove(&connection_id);
-    clear_pending_state(tabular, connection_id);
-    if !attempt_outstanding {
-        // Tidak ada attempt yang perlu melihat flag batal. Bila ADA, flag
-        // dibiarkan: attempt yang masih antre di worker harus tetap bisa
-        // membacanya (lihat `create_connection_pool_by_id`), dan flag itu
-        // kedaluwarsa sendiri (lihat `CancelEntry`).
-        end_connect_attempt(connection_id);
-    }
-
-    lock_or_recover(&tabular.shared_connection_pools).remove(&connection_id);
-    evict_redis_db_managers(connection_id);
-
-    ssh_tunnel::shutdown_by_id(connection_id);
-}
-
-/// Cancel an in-flight connect attempt for `connection_id`.
-///
-/// Returns `true` if there was something to cancel. The UI state is released
-/// immediately; the background task itself unwinds within
-/// [`CANCEL_POLL_INTERVAL`], when the cancel watcher wins its race and the
-/// half-open connect future is dropped.
-pub(crate) fn cancel_connection_attempt(tabular: &mut Tabular, connection_id: i64) -> bool {
-    let was_pending = tabular.pending_connection_pools.contains(&connection_id);
-    if !was_pending {
-        return false;
-    }
-
-    debug!(
-        "🚫 Cancelling connect attempt for connection {}",
-        connection_id
-    );
-
-    signal_connect_cancel(connection_id);
-    clear_pending_state(tabular, connection_id);
-    tabular.refreshing_connections.remove(&connection_id);
-    tabular.connection_errors.insert(
-        connection_id,
-        "Connection attempt cancelled by the user.".to_string(),
-    );
-
-    // Tear down a tunnel the attempt may already have opened. Non-blocking, so
-    // this is safe to call from the UI thread.
-    ssh_tunnel::shutdown_by_id(connection_id);
-
-    true
-}
-
-/// Cancel every in-flight connect attempt, e.g. on shutdown.
-pub(crate) fn cancel_all_connection_attempts(tabular: &mut Tabular) {
-    let pending: Vec<i64> = tabular.pending_connection_pools.iter().copied().collect();
-    for connection_id in pending {
-        cancel_connection_attempt(tabular, connection_id);
     }
 }
 

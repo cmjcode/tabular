@@ -1769,7 +1769,7 @@ impl super::Tabular {
         ) {
             super::style::ConfirmChoice::Pending => {}
             super::style::ConfirmChoice::Confirmed => {
-                connection::remove_connection(self, conn_id);
+                crate::gui_glue::connection::remove_connection(self, conn_id);
                 self.toasts
                     .success(format!("Deleted connection: {}", conn_name));
                 self.pending_delete_connection = None;

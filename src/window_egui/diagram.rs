@@ -731,7 +731,9 @@ impl super::Tabular {
         };
         // Tidak pernah dial di UI thread: pool yang belum siap hanya dipicu
         // pembuatannya, lalu ditunggu oleh task background.
-        let pool = rt.block_on(crate::connection::pool_if_connected_or_start(self, conn_id));
+        let pool = rt.block_on(crate::gui_glue::connection::pool_if_connected_or_start(
+            self, conn_id,
+        ));
         if pool.is_none()
             && let Some(err) = self.connection_errors.get(&conn_id)
         {

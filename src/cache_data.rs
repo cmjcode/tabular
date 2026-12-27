@@ -580,8 +580,10 @@ pub(crate) fn fetch_and_cache_connection_data(
 
     // Fetch databases from server
     #[allow(deprecated)]
-    let databases_result =
-        connection::fetch_databases_from_connection_blocking(tabular, connection_id);
+    let databases_result = crate::gui_glue::connection::fetch_databases_from_connection_blocking(
+        tabular,
+        connection_id,
+    );
 
     if let Some(databases) = databases_result {
         // Save databases to cache

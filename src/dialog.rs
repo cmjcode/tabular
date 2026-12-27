@@ -1787,8 +1787,9 @@ fn spawn_legacy_import_jobs(
     let mut jobs = Vec::new();
     for (i, sql) in batches.into_iter().enumerate() {
         let job_id = tabular.jobs.allocate_id();
-        let job = crate::connection::prepare_query_job(tabular, connection_id, sql, job_id)
-            .map_err(|e| format!("Failed to prepare batch: {:?}", e))?;
+        let job =
+            crate::gui_glue::connection::prepare_query_job(tabular, connection_id, sql, job_id)
+                .map_err(|e| format!("Failed to prepare batch: {:?}", e))?;
         tabular.jobs.active.insert(
             job_id,
             crate::connection::QueryJobStatus {
@@ -1802,7 +1803,7 @@ fn spawn_legacy_import_jobs(
         jobs.push(job);
     }
     let sender = tabular.query_result_sender.clone();
-    crate::connection::spawn_query_job_batch(tabular, jobs, sender)
+    crate::gui_glue::connection::spawn_query_job_batch(tabular, jobs, sender)
         .map_err(|e| format!("Failed to start import: {:?}", e))?;
     Ok(format!(
         "Importing {} rows in {} batch(es) (not transactional on this engine)...",

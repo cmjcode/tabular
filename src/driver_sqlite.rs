@@ -1,7 +1,7 @@
 use log::debug;
 use sqlx::{Row, SqlitePool};
 
-use crate::{connection, models, window_egui};
+use crate::{models, window_egui};
 
 pub async fn fetch_data(connection_id: i64, pool: &SqlitePool, cache_pool: &SqlitePool) -> bool {
     use crate::connection::metadata::staging::{
@@ -363,7 +363,9 @@ pub(crate) fn fetch_tables_from_sqlite_connection(
 
     rt.block_on(async {
         // Get or create connection pool
-        let pool = connection::get_or_create_connection_pool(tabular, connection_id).await?;
+        let pool =
+            crate::gui_glue::connection::get_or_create_connection_pool(tabular, connection_id)
+                .await?;
 
         match pool {
             models::enums::DatabasePool::SQLite(sqlite_pool) => {

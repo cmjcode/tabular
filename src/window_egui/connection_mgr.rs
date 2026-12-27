@@ -697,7 +697,7 @@ impl super::Tabular {
         // 3. Cancel any in-flight connect. Previously this only dropped the
         // pending marker, leaving the attempt running: it could still land a
         // pool afterwards and resurrect the connection the user just closed.
-        if crate::connection::cancel_connection_attempt(self, connection_id) {
+        if crate::gui_glue::connection::cancel_connection_attempt(self, connection_id) {
             debug!("✅ Cancelled in-flight connection attempt");
             // Disconnecting is not a failure worth surfacing in the sidebar.
             self.connection_errors.remove(&connection_id);

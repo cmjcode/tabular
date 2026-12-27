@@ -9,7 +9,6 @@ use std::sync::mpsc::{Receiver, Sender};
 use crate::{connection, models, query_tools};
 
 mod account_button;
-pub(crate) mod connection_selector;
 mod activity_bar;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod agent_access_ui;
@@ -25,6 +24,7 @@ pub mod background_dock;
 pub mod background_tasks;
 pub mod blame_view;
 pub mod connection_mgr;
+pub(crate) mod connection_selector;
 pub mod data_health_ui;
 pub mod db_context_bar;
 pub mod db_jobs;

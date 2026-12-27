@@ -674,7 +674,7 @@ pub(crate) fn render_connection_dialog(
                                 // Gagal simpan: dialog tetap terbuka dan error sudah
                                 // ditampilkan oleh fungsi update. Tidak ada fallback ke
                                 // memori, karena perubahan itu akan hilang saat restart.
-                                if connection::update_connection_in_database(
+                                if crate::gui_glue::connection::update_connection_in_database(
                                     tabular,
                                     &connection_data,
                                 ) {
@@ -1491,7 +1491,7 @@ pub(crate) async fn exec_update_connection(
     Ok(())
 }
 
-/// Non-blocking variant of [`crate::connection::update_connection_in_database`]: the UPDATE runs
+/// Non-blocking variant of [`crate::gui_glue::connection::update_connection_in_database`]: the UPDATE runs
 /// on the shared runtime and its result arrives via
 /// `custom_view_save_receiver`, so the UI thread never waits on the pool.
 pub(crate) fn update_connection_in_database_background(

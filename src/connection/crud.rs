@@ -1,4 +1,4 @@
-use crate::{models, window_egui};
+use crate::models;
 use log::{debug, warn};
 use mongodb::Client as MongoClient;
 use redis::Client;
@@ -10,85 +10,9 @@ use std::sync::Arc;
 use super::metadata::fetch_and_cache_all_data;
 use super::pool::{create_database_pool, resolve_connection_target};
 
-/// Satu-satunya jalur simpan untuk edit koneksi (dialog Edit Connection,
-/// tree, repo setup): rahasia milik profil dibuang dulu, id profil SSH dan
-/// kredensial ikut ditulis, lalu pool lama dibuang bila endpoint berubah.
-pub(crate) fn update_connection_in_database(
-    tabular: &mut window_egui::Tabular,
-    connection: &models::structs::ConnectionConfig,
-) -> bool {
-    let Some(pool) = tabular.db_pool.clone() else {
-        log::error!(
-            "[CONN] cannot update connection '{}': local database not open",
-            connection.name
-        );
-        tabular.toasts.error(format!(
-            "Could not update connection \"{}\": the local database is not available.",
-            connection.name
-        ));
-        return false;
-    };
-    let Some(id) = connection.id else {
-        log::error!(
-            "[CONN] cannot update connection '{}': no ID",
-            connection.name
-        );
-        tabular
-            .toasts
-            .error("Could not update connection: it has no saved ID.");
-        return false;
-    };
-    // Runtime aplikasi; tidak membuat runtime baru di setiap simpan.
-    let rt = tabular.get_runtime();
-    // Bandingkan dengan konfigurasi yang masih ada di memori (belum
-    // dimuat ulang): ganti nama/folder saja tidak perlu memutus pool.
-    let endpoint_changed = tabular
-        .connections
-        .iter()
-        .find(|c| c.id == Some(id))
-        .is_none_or(|previous| connection_endpoint_changed(previous, connection));
-
-    // Rahasia ke secret store; kolom berisi sentinel (atau plaintext bila tidak
-    // ada backend). Rahasia milik profil tidak ikut disimpan.
-    let (password_stored, ssh_key_stored, ssh_password_stored) =
-        crate::sidebar_database::externalize_credentials_for_update(connection);
-
-    let result = rt.block_on(crate::sidebar_database::exec_update_connection(
-        pool.as_ref(),
-        connection.clone(),
-        password_stored,
-        ssh_key_stored,
-        ssh_password_stored,
-    ));
-
-    if let Err(e) = &result {
-        log::error!("[CONN] failed to update connection {id}: {e}");
-        tabular.toasts.error(format!(
-            "Could not update connection \"{}\": {e}",
-            connection.name
-        ));
-        return false;
-    }
-    debug!("[CONN] connection {id} updated");
-
-    if endpoint_changed {
-        // Pool lama dibangun dari host/kredensial/SSL sebelum diedit.
-        // Buang (cache lokal, cache bersama, tunnel) supaya pemakaian
-        // berikutnya konek dengan pengaturan baru. Tunnel SSH lama
-        // ikut dimatikan di sini.
-        super::pool::cleanup_connection_pool(tabular, id);
-        // Daftar database/tabel lama berasal dari pengaturan sebelumnya
-        // (bisa juga daftar dari percobaan yang gagal): muat ulang.
-        rt.block_on(clear_connection_cache_sqlite(id, pool.as_ref()));
-        tabular.database_cache.remove(&id);
-        tabular.database_cache_time.remove(&id);
-    }
-    true
-}
-
 /// True jika perubahan konfigurasi membuat pool yang sudah ada tidak valid lagi
 /// (alamat, kredensial, database, SSH, SSL, atau opsi plugin).
-fn connection_endpoint_changed(
+pub(crate) fn connection_endpoint_changed(
     previous: &models::structs::ConnectionConfig,
     updated: &models::structs::ConnectionConfig,
 ) -> bool {
@@ -129,83 +53,6 @@ pub(crate) fn note_cache_clear_failure(table: &str, connection_id: i64, error: &
             "Part of the metadata cache could not be cleared ({table}: {error}). The sidebar may show outdated tables until you refresh again."
         ),
     );
-}
-
-pub(crate) fn remove_connection(tabular: &mut window_egui::Tabular, connection_id: i64) {
-    if let Some(ref pool) = tabular.db_pool {
-        let pool_clone = pool.clone();
-        let rt = tabular.get_runtime();
-
-        let result: Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error> = rt.block_on(async {
-            let mut tx = pool_clone.begin().await?;
-
-            if let Err(e) = sqlx::query("DELETE FROM database_cache WHERE connection_id = ?")
-                .bind(connection_id)
-                .execute(&mut *tx)
-                .await
-            {
-                crate::connection::note_cache_clear_failure("database_cache", connection_id, &e);
-            }
-
-            if let Err(e) = sqlx::query("DELETE FROM table_cache WHERE connection_id = ?")
-                .bind(connection_id)
-                .execute(&mut *tx)
-                .await
-            {
-                crate::connection::note_cache_clear_failure("table_cache", connection_id, &e);
-            }
-
-            if let Err(e) = sqlx::query("DELETE FROM column_cache WHERE connection_id = ?")
-                .bind(connection_id)
-                .execute(&mut *tx)
-                .await
-            {
-                crate::connection::note_cache_clear_failure("column_cache", connection_id, &e);
-            }
-
-            let delete_result = sqlx::query("DELETE FROM connections WHERE id = ?")
-                .bind(connection_id)
-                .execute(&mut *tx)
-                .await?;
-
-            tx.commit().await?;
-
-            Ok(delete_result)
-        });
-
-        match result {
-            Ok(delete_result) => {
-                if delete_result.rows_affected() == 0 {
-                    debug!("Warning: No rows were deleted from database!");
-                    return;
-                }
-            }
-            Err(e) => {
-                debug!("Failed to delete from database: {}", e);
-                return;
-            }
-        }
-    }
-
-    crate::secrets::delete_connection_secrets(connection_id);
-    if let Some(conn) = tabular
-        .connections
-        .iter()
-        .find(|c| c.id == Some(connection_id))
-    {
-        crate::driver_api::connect::delete_secret_options(connection_id, &conn.plugin_options);
-        tabular.engram_connection("Deleted", conn);
-    }
-
-    tabular.connections.retain(|c| c.id != Some(connection_id));
-    // Membuang pool di cache lokal DAN cache bersama, membatalkan connect yang
-    // masih berjalan, dan mematikan tunnel. Versi lama meninggalkan pool di
-    // `shared_connection_pools`, sehingga koneksi yang sudah dihapus tetap hidup.
-    super::pool::cleanup_connection_pool(tabular, connection_id);
-
-    crate::sidebar_database::remove_connection_from_tree(tabular, connection_id);
-
-    tabular.needs_refresh = true;
 }
 
 pub(crate) fn test_database_connection(

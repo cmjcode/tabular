@@ -17,7 +17,7 @@ impl Tabular {
     ) {
         self.current_table_name = format!("Loading {collection_name}…");
         let source = self.pool_source(connection_id);
-        crate::connection::ensure_background_pool_creation(self, connection_id);
+        crate::gui_glue::connection::ensure_background_pool_creation(self, connection_id);
         let collection = collection_name.clone();
         self.spawn_then(
             async move {
