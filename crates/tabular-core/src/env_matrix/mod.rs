@@ -71,6 +71,8 @@ pub struct TestDir(std::path::PathBuf);
 
 #[cfg(test)]
 impl TestDir {
+    // Sengaja tanpa `Default`: `new` membuat folder di disk.
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static N: AtomicUsize = AtomicUsize::new(0);

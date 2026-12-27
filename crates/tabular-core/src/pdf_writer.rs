@@ -266,6 +266,12 @@ pub struct Layout {
     pub y: f32,
 }
 
+impl Default for Layout {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Layout {
     pub fn new() -> Self {
         Self {

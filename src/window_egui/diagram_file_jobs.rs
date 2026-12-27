@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use super::Tabular;
 use crate::diagram_view::{DiagramImageFormat, DiagramImportFormat, write_atomic};
 use crate::models::structs::DiagramState;
+use crate::rfd;
 
 /// Opsi data dictionary dari koneksi tab: hanya nama koneksi dan nama
 /// database, tidak pernah host, user, password atau field lain.
