@@ -70,7 +70,7 @@ require_tool cargo
 require_tool dpkg-deb
 require_tool install
 
-VERSION=$(grep '^version' Cargo.toml | head -n1 | cut -d '"' -f2)
+VERSION=$(bash scripts/cargo-version.sh Cargo.toml || true)
 if [[ -z "$VERSION" ]]; then
     echo "Error: unable to detect version from Cargo.toml." >&2
     exit 1

@@ -10,7 +10,8 @@
 #   ./scripts/sync-version.sh 0.16.3     # Bumps Cargo.toml to 0.16.3 and syncs all files
 #
 # Synchronized targets:
-#   1. Cargo.toml (package.version)
+#   1. Cargo.toml ([workspace.package] version if present, else [package] version;
+#      member crates under crates/ inherit it via `version.workspace = true`)
 #   2. id.tabular.database.metainfo.xml (AppStream release history & date)
 #   3. flatpak/id.tabular.database.flathub.yml (git tag)
 #   4. PKGBUILD (root Arch package)
@@ -74,12 +75,32 @@ if not cargo_toml.exists():
     sys.exit(1)
 
 cargo_content = cargo_toml.read_text(encoding="utf-8")
-current_version_match = re.search(r'^version\s*=\s*"([^"]+)"', cargo_content, re.MULTILINE)
-if not current_version_match:
+
+def version_span(text):
+    """Span string versi: [workspace.package] dulu, lalu [package].
+
+    `version.workspace = true` (paket yang mewarisi versi) dan `version` di
+    tabel dependensi tidak cocok, karena hanya `version = "..."` di dalam
+    tabel itu sendiri yang dicari.
+    """
+    headers = list(re.finditer(r'^[ \t]*\[([^\]\n]+)\][ \t]*(?:#.*)?$', text, re.MULTILINE))
+    version_re = re.compile(r'^[ \t]*version[ \t]*=[ \t]*"([^"]+)"', re.MULTILINE)
+    for wanted in ("workspace.package", "package"):
+        for i, h in enumerate(headers):
+            if h.group(1).replace(" ", "") != wanted:
+                continue
+            end = headers[i + 1].start() if i + 1 < len(headers) else len(text)
+            m = version_re.search(text, h.end(), end)
+            if m:
+                return m.span(1)
+    return None
+
+version_at = version_span(cargo_content)
+if not version_at:
     print("Error: Could not extract current version from Cargo.toml", file=sys.stderr)
     sys.exit(1)
 
-current_version = current_version_match.group(1)
+current_version = cargo_content[version_at[0]:version_at[1]]
 requested_version = sys.argv[1].strip() if len(sys.argv) > 1 and sys.argv[1].strip() else None
 
 target_version = requested_version if requested_version else current_version
@@ -107,7 +128,7 @@ updated_files = []
 
 # 1. Cargo.toml
 if requested_version and requested_version != current_version:
-    new_cargo = re.sub(r'^version\s*=\s*"[^"]+"', f'version = "{target_version}"', cargo_content, count=1, flags=re.MULTILINE)
+    new_cargo = cargo_content[:version_at[0]] + target_version + cargo_content[version_at[1]:]
     cargo_toml.write_text(new_cargo, encoding="utf-8")
     updated_files.append("Cargo.toml")
 

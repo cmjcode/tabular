@@ -11,11 +11,21 @@ import sys
 def get_version(client_dir):
     cargo_toml = os.path.join(client_dir, "Cargo.toml")
     if os.path.exists(cargo_toml):
+        # [workspace.package] version bila ada, selain itu [package] version.
+        found = {}
+        section = None
         with open(cargo_toml, "r", encoding="utf-8") as f:
             for line in f:
-                m = re.match(r'^version\s*=\s*"([^"]+)"', line.strip())
-                if m:
-                    return m.group(1)
+                s = line.strip()
+                h = re.match(r'^\[([^\]]+)\]', s)
+                if h:
+                    section = h.group(1).replace(" ", "")
+                    continue
+                m = re.match(r'^version\s*=\s*"([^"]+)"', s)
+                if m and section in ("workspace.package", "package"):
+                    found.setdefault(section, m.group(1))
+        if found:
+            return found.get("workspace.package") or found["package"]
     return "0.14.3"
 
 def main():
