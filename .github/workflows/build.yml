@@ -43,7 +43,8 @@ jobs:
     - name: Check tag matches Cargo.toml version
       id: version
       run: |
-        ver=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
+        # [workspace.package] version bila ada, selain itu [package] version.
+        ver=$(bash scripts/cargo-version.sh Cargo.toml)
         if [[ "$RELEASE_TAG" != "v$ver" ]]; then
           echo "::error::Tag $RELEASE_TAG tidak sama dengan versi Cargo.toml (v$ver)"
           exit 1

@@ -12,7 +12,8 @@
 all: help
 
 APP_NAME = Tabular
-VERSION  = $(shell grep '^version' Cargo.toml | head -n1 | cut -d'"' -f2)
+# Versi dari [workspace.package] bila ada, selain itu [package] (lihat skripnya).
+VERSION  = $(shell bash scripts/cargo-version.sh)
 RUST_VERSION = stable
 export APPLE_BUNDLE_ID ?= id.tabular.database
 
@@ -285,15 +286,16 @@ run:
 dev:
 	cargo build
 
+# `--workspace`: paket root dan semua crate di crates/ (bila ada).
 test:
-	cargo test
+	cargo test --workspace
 
 check:
-	cargo fmt --check
-	cargo clippy -- -D warnings
+	cargo fmt --all --check
+	cargo clippy --workspace -- -D warnings
 
 fmt:
-	cargo fmt
+	cargo fmt --all
 
 info:
 	@echo "Name: $(APP_NAME)"
