@@ -11,11 +11,11 @@ use eframe::egui;
 use super::Tabular;
 use crate::models::enums::DatabaseType;
 use crate::query_diagram::layout::{QueryLayout, build_layout};
-use crate::query_diagram::render::{
+use crate::query_diagram::{self, QueryDiagramModel, prompt};
+use crate::query_diagram_view::{
     ColumnIssue, QueryDiagramView, floating_bar, floating_window, floating_window_at_bottom,
     render_query_diagram,
 };
-use crate::query_diagram::{self, QueryDiagramModel, prompt};
 
 /// Lebar minimum panel kanan.
 const MIN_PANEL_W: f32 = 320.0;

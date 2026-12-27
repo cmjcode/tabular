@@ -10,9 +10,11 @@ use eframe::egui::{
     vec2,
 };
 
-use super::StatementKind;
-use super::clip;
-use super::layout::{CARD_PAD, CardRole, FlowKind, HEADER_H, QueryLayout, ROW_H, RowState};
+use crate::query_diagram::StatementKind;
+use crate::query_diagram::clip;
+use crate::query_diagram::layout::{
+    CARD_PAD, CardRole, FlowKind, HEADER_H, QueryLayout, ROW_H, RowState,
+};
 
 const MIN_ZOOM: f32 = 0.3;
 const MAX_ZOOM: f32 = 2.0;
@@ -231,10 +233,11 @@ type Endpoint = (usize, Option<usize>);
 fn flow_curve(layout: &QueryLayout, from: Endpoint, to: Endpoint) -> [Pos2; 4] {
     let a = &layout.cards[from.0];
     let b = &layout.cards[to.0];
-    if super::layout::stacked(a.rect, b.rect) {
+    if crate::query_diagram::layout::stacked(a.rect, b.rect) {
         let s = a.anchor(from.1, false);
         let e = b.anchor(to.1, false);
-        let bend = ((e.y - s.y).abs() * 0.25).clamp(30.0, super::layout::SAME_LANE_BEND);
+        let bend =
+            ((e.y - s.y).abs() * 0.25).clamp(30.0, crate::query_diagram::layout::SAME_LANE_BEND);
         let x = s.x.min(e.x) - bend;
         [s, pos2(x, s.y), pos2(x, e.y), e]
     } else if b.rect.min.x >= a.rect.max.x {

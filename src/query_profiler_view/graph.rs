@@ -1,5 +1,7 @@
-use super::history::PlanSnapshot;
-use super::{ExplainNode, ExplainSummary, PlanMetric, ProfilerWarning, parse_explain};
+use crate::query_profiler::history::PlanSnapshot;
+use crate::query_profiler::{
+    ExplainNode, ExplainSummary, PlanMetric, ProfilerWarning, parse_explain,
+};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use std::collections::HashSet;
 

@@ -1,7 +1,8 @@
 //! View alternatif panel hasil: Chart (C1), Map (C4), dan Explain dengan riwayat plan (C2/C3).
 
 use crate::models::structs::TableBottomView;
-use crate::query_profiler::{self, CompareAction, CompareContext};
+use crate::query_profiler;
+use crate::query_profiler_view::{self, CompareAction, CompareContext};
 use crate::window_egui;
 use eframe::egui;
 use log::warn;
@@ -146,9 +147,9 @@ fn render_explain_with_history(tabular: &mut window_egui::Tabular, ui: &mut egui
             snapshots: &tabular.explain_history.snapshots,
             current_id: tabular.explain_history.current_id(raw),
         };
-        query_profiler::render_query_profiler_with_history(ui, raw, Some(ctx))
+        query_profiler_view::render_query_profiler_with_history(ui, raw, Some(ctx))
     } else {
-        query_profiler::render_query_profiler_with_history(ui, raw, None)
+        query_profiler_view::render_query_profiler_with_history(ui, raw, None)
     };
 
     if let Some(CompareAction::SetPinned { id, pinned }) = action

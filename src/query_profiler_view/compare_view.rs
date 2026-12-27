@@ -1,11 +1,11 @@
 //! View Metrics (C2) dan Compare (C3) untuk Visual Execution Profiler.
 
-use super::compare::{DeltaStatus, PlanDiff, diff_plans};
 use super::graph::{
     CompareAction, CompareContext, ProfilerViewMode, QueryProfilerState, get_cost_color,
 };
-use super::history::default_baseline;
-use super::{ExplainNode, PlanMetric, metric_rows, parse_explain};
+use crate::query_profiler::compare::{DeltaStatus, PlanDiff, diff_plans};
+use crate::query_profiler::history::default_baseline;
+use crate::query_profiler::{ExplainNode, PlanMetric, metric_rows, parse_explain};
 use eframe::egui::{self, Color32};
 
 const GOOD: Color32 = Color32::from_rgb(76, 175, 80);
@@ -216,7 +216,7 @@ pub(super) fn render_compare_view(
         }
 
         ui.label(egui::RichText::new("Baseline").strong());
-        let describe = |s: &super::history::PlanSnapshot| {
+        let describe = |s: &crate::query_profiler::history::PlanSnapshot| {
             let dur = s
                 .duration_ms
                 .map(|d| format!(" · {d:.2} ms"))

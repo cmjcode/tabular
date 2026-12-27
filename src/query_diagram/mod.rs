@@ -7,7 +7,6 @@ pub mod layout;
 #[cfg(feature = "query_ast")]
 mod parse;
 pub mod prompt;
-pub mod render;
 
 use crate::models::enums::DatabaseType;
 

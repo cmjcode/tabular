@@ -2,7 +2,7 @@
 //! egui painter). Kiri ke kanan sesuai urutan eksekusi SQL: sumber → WHERE →
 //! GROUP BY → HAVING → ORDER BY/LIMIT → hasil/SET → target.
 
-use eframe::egui::{Pos2, Rect, Vec2, pos2, vec2};
+use emath::{Pos2, Rect, Vec2, pos2, vec2};
 
 use super::{QueryDiagramModel, SourceKind, StatementKind, clip};
 

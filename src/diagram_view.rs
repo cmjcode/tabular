@@ -8161,7 +8161,7 @@ impl ExplainPlanNode {
 }
 
 pub fn render_explain_plan_viewer(ui: &mut egui::Ui, raw_plan: &str) {
-    crate::query_profiler::render_query_profiler(ui, raw_plan);
+    crate::query_profiler_view::render_query_profiler(ui, raw_plan);
 }
 
 #[cfg(test)]

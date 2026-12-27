@@ -2,15 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub mod compare;
-mod compare_view;
-pub mod graph;
 pub mod history;
 pub mod parser;
 pub mod warnings;
 
-pub use graph::{
-    CompareAction, CompareContext, render_query_profiler, render_query_profiler_with_history,
-};
 pub use warnings::{ProfilerWarning, WarningCategory, WarningSeverity};
 
 /// Database engine detected for the EXPLAIN output
