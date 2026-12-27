@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use eframe::egui::Color32;
+use ecolor::Color32;
 use serde::{Deserialize, Serialize};
 
 use crate::connection_env::{self, Environment};

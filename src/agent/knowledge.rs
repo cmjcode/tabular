@@ -1322,14 +1322,13 @@ mod tests {
         DiagramGroup, DiagramNote, EndpointLink, FlowCard, FlowMeta, FlowStep, FlowTrigger,
         VirtualRelation,
     };
-    use eframe::egui;
 
     fn node(id: &str, cols: &[&str], group: Option<&str>) -> DiagramNode {
         DiagramNode {
             id: id.into(),
             title: id.into(),
-            pos: egui::pos2(0.0, 0.0),
-            size: egui::vec2(200.0, 120.0),
+            pos: emath::pos2(0.0, 0.0),
+            size: emath::vec2(200.0, 120.0),
             columns: cols.iter().map(|c| c.to_string()).collect(),
             foreign_keys: Vec::new(),
             group_ids: group.map(|g| vec![g.to_string()]).unwrap_or_default(),
@@ -1371,7 +1370,7 @@ mod tests {
             groups: vec![DiagramGroup {
                 id: "g1".into(),
                 title: "Billing".into(),
-                color: egui::Color32::WHITE,
+                color: ecolor::Color32::WHITE,
                 manual_pos: None,
                 repo_url: Some("https://user:secret@example.com/acme/billing.git".into()),
             }],

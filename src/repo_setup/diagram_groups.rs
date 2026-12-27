@@ -46,7 +46,7 @@ pub struct GroupPatch {
 #[derive(Debug, Clone)]
 pub struct NodePatch {
     pub id: String,
-    pub pos: eframe::egui::Pos2,
+    pub pos: emath::Pos2,
     pub group_id: Option<String>,
     pub group_ids: Vec<String>,
 }
@@ -63,7 +63,7 @@ impl GroupPatch {
         repo_url: Option<&str>,
         services: &[ServiceTables],
     ) -> (GroupSync, GroupPatch) {
-        let before: HashMap<String, (eframe::egui::Pos2, Option<String>, Vec<String>)> = state
+        let before: HashMap<String, (emath::Pos2, Option<String>, Vec<String>)> = state
             .nodes
             .iter()
             .map(|n| {
@@ -210,7 +210,7 @@ pub fn sync_groups(
                 state.groups.push(DiagramGroup {
                     id: id.clone(),
                     title: svc.service.clone(),
-                    color: eframe::egui::Color32::from_rgb(r, g, b),
+                    color: ecolor::Color32::from_rgb(r, g, b),
                     manual_pos: None,
                     repo_url: repo_url.map(str::to_string),
                 });
@@ -241,7 +241,7 @@ pub fn sync_groups(
 mod tests {
     use super::*;
     use crate::models::structs::DiagramNode;
-    use eframe::egui::{pos2, vec2};
+    use emath::{pos2, vec2};
 
     fn node(id: &str, x: f32) -> DiagramNode {
         DiagramNode {

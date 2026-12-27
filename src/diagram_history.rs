@@ -146,7 +146,7 @@ fn snapshot(state: &DiagramState) -> Option<Snapshot> {
 fn snapshot_without_sizes(state: &DiagramState) -> Option<Snapshot> {
     let mut doc = DiagramDoc::capture(state);
     for n in &mut doc.nodes {
-        n.size = eframe::egui::Vec2::ZERO;
+        n.size = emath::Vec2::ZERO;
     }
     serde_json::to_vec(&doc).ok().map(Into::into)
 }
@@ -359,7 +359,7 @@ fn restore(snap: &[u8], state: &mut DiagramState) -> bool {
 mod tests {
     use super::*;
     use crate::models::structs::{DiagramNode, DiagramState};
-    use eframe::egui::{pos2, vec2};
+    use emath::{pos2, vec2};
 
     fn fixture() -> DiagramState {
         let mut s = DiagramState::default();
@@ -373,7 +373,7 @@ mod tests {
         s
     }
 
-    fn pos_of(s: &DiagramState, id: &str) -> eframe::egui::Pos2 {
+    fn pos_of(s: &DiagramState, id: &str) -> emath::Pos2 {
         s.nodes.iter().find(|n| n.id == id).map(|n| n.pos).unwrap()
     }
 
@@ -531,7 +531,7 @@ mod tests {
         s.nodes[0].pos = pos2(50.0, 0.0);
         h.observe(&s, true, false);
         assert!(h.undo(&mut s));
-        s.nodes[0].size = eframe::egui::vec2(123.0, 45.0);
+        s.nodes[0].size = emath::vec2(123.0, 45.0);
         h.observe(&s, true, false);
         assert!(h.can_redo(), "redo survives the frame after an undo");
         assert!(!h.can_undo());

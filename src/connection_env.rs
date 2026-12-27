@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use eframe::egui::Color32;
+use ecolor::Color32;
 use sqlx::SqlitePool;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

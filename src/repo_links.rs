@@ -393,8 +393,8 @@ mod tests {
         DiagramNode {
             id: id.to_string(),
             title: id.to_string(),
-            pos: eframe::egui::pos2(0.0, 0.0),
-            size: eframe::egui::vec2(100.0, 100.0),
+            pos: emath::pos2(0.0, 0.0),
+            size: emath::vec2(100.0, 100.0),
             columns: vec!["id".into()],
             foreign_keys: Vec::new(),
             group_ids: Vec::new(),
@@ -421,7 +421,7 @@ mod tests {
         DiagramGroup {
             id: id.to_string(),
             title: format!("Group {id}"),
-            color: eframe::egui::Color32::WHITE,
+            color: ecolor::Color32::WHITE,
             manual_pos: None,
             repo_url: url.map(str::to_string),
         }

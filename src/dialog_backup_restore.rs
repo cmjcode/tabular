@@ -1,3 +1,4 @@
+use crate::gui_glue::icons::DatabaseTypeIcon;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

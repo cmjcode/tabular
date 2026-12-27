@@ -2074,6 +2074,7 @@ checksum = "0656a7530b9e2841ee7a5f983965bdd9840c32f4012f759cfd44b912cced6b34"
 dependencies = [
  "bytemuck",
  "emath",
+ "serde",
 ]
 
 [[package]]
@@ -2265,6 +2266,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "52c8d4141cf0f60fb2f7aefaf352d3ffa5171ef0ab09731c64391801e95e48f1"
 dependencies = [
  "bytemuck",
+ "serde",
 ]
 
 [[package]]
@@ -7781,11 +7783,13 @@ dependencies = [
  "csv",
  "dirs",
  "dotenvy",
+ "ecolor",
  "eframe",
  "egui_commonmark",
  "egui_extras",
  "egui_icons",
  "egui_plot",
+ "emath",
  "encoding_rs",
  "env_logger",
  "flate2",

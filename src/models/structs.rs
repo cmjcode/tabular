@@ -977,10 +977,10 @@ pub struct DiagramGroup {
     pub id: String,
     pub title: String,
     #[serde(with = "serde_color")]
-    pub color: eframe::egui::Color32,
+    pub color: ecolor::Color32,
     #[serde(default)]
     #[serde(with = "serde_option_pos2")]
-    pub manual_pos: Option<eframe::egui::Pos2>, // For empty groups or manual overriding
+    pub manual_pos: Option<emath::Pos2>, // For empty groups or manual overriding
     // nodes are linked by group_id in DiagramNode
     /// URL repository git berisi kode yang memakai tabel-tabel group ini.
     /// Ikut disimpan dan disinkron bersama diagram, jadi berlaku untuk semua
@@ -1021,9 +1021,9 @@ pub struct DiagramNode {
     pub id: String, // usually table name
     pub title: String,
     #[serde(with = "serde_pos2")]
-    pub pos: eframe::egui::Pos2,
+    pub pos: emath::Pos2,
     #[serde(with = "serde_vec2")]
-    pub size: eframe::egui::Vec2,
+    pub size: emath::Vec2,
     pub columns: Vec<String>,
     pub foreign_keys: Vec<ForeignKey>, // FKs originating from this table
     #[serde(default)]
@@ -1066,8 +1066,8 @@ impl Default for DiagramNode {
         Self {
             id: String::new(),
             title: String::new(),
-            pos: eframe::egui::pos2(0.0, 0.0),
-            size: eframe::egui::vec2(150.0, 100.0),
+            pos: emath::pos2(0.0, 0.0),
+            size: emath::vec2(150.0, 100.0),
             columns: Vec::new(),
             foreign_keys: Vec::new(),
             group_ids: Vec::new(),
@@ -1315,9 +1315,9 @@ pub struct LinkedDatabase {
     pub database_name: String,
     /// Posisi pojok kiri atas kontainer di kanvas host.
     #[serde(with = "serde_pos2")]
-    pub offset: eframe::egui::Pos2,
+    pub offset: emath::Pos2,
     #[serde(with = "serde_color")]
-    pub color: eframe::egui::Color32,
+    pub color: ecolor::Color32,
     #[serde(skip)]
     pub status: LinkStatus,
 }
@@ -1332,14 +1332,14 @@ pub struct DiagramState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted_group_ids: Vec<String>,
     #[serde(with = "serde_vec2")]
-    pub pan: eframe::egui::Vec2,
+    pub pan: emath::Vec2,
     pub zoom: f32,
     #[serde(skip)]
     pub dragging_node: Option<String>,
     #[serde(skip)]
-    pub dragging_offset: eframe::egui::Vec2,
+    pub dragging_offset: emath::Vec2,
     #[serde(skip)]
-    pub last_mouse_pos: Option<eframe::egui::Pos2>,
+    pub last_mouse_pos: Option<emath::Pos2>,
     pub is_centered: bool,
     #[serde(skip)]
     pub save_requested: bool,
@@ -1358,7 +1358,7 @@ pub struct DiagramState {
     #[serde(skip)]
     pub selected_column: Option<(String, String)>, // (table_name, column_name)
     #[serde(skip)]
-    pub add_group_popup: Option<eframe::egui::Pos2>, // Popup for adding group
+    pub add_group_popup: Option<emath::Pos2>, // Popup for adding group
     #[serde(skip)]
     pub new_group_buffer: String,
     #[serde(skip)]
@@ -1593,7 +1593,7 @@ pub struct DiagramState {
     /// Posisi card (koordinat diagram) yang digeser pengguna, per id card.
     /// Card tanpa entri ditata otomatis di samping tabelnya.
     #[serde(skip)]
-    pub flow_card_pos: std::collections::HashMap<String, eframe::egui::Pos2>,
+    pub flow_card_pos: std::collections::HashMap<String, emath::Pos2>,
     /// Flow card yang sedang difokuskan (meredupkan lainnya). Tidak pernah
     /// aktif bersamaan dengan `focus_table` atau `focus_group`.
     #[serde(skip)]
@@ -1621,7 +1621,7 @@ pub struct DiagramState {
     /// Persegi marquee (awal, ujung) dalam koordinat diagram selama Shift+drag
     /// di latar kosong.
     #[serde(skip)]
-    pub marquee: Option<(eframe::egui::Pos2, eframe::egui::Pos2)>,
+    pub marquee: Option<(emath::Pos2, emath::Pos2)>,
 }
 
 /// Endpoint HTTP API yang membaca/menulis sebuah tabel diagram.
@@ -1980,7 +1980,7 @@ pub struct DiagramNote {
     #[serde(default)]
     pub body: String,
     #[serde(with = "serde_color")]
-    pub color: eframe::egui::Color32,
+    pub color: ecolor::Color32,
     /// Posisi kartu relatif ke pojok kiri atas anchor (koordinat diagram).
     /// `None` = belum ditata; ditata otomatis saat pertama tampil.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2012,7 +2012,7 @@ pub struct NoteDraft {
     pub anchor: NoteAnchor,
     pub title: String,
     pub body: String,
-    pub color: eframe::egui::Color32,
+    pub color: ecolor::Color32,
     pub pinned: bool,
     /// Tampilkan pratinjau Markdown di samping editor.
     pub preview: bool,
@@ -2079,8 +2079,8 @@ pub struct GroupTableSuggestions {
 /// Tween viewport diagram dari (pan, zoom) awal ke tujuan.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DiagramViewAnimation {
-    pub from_pan: eframe::egui::Vec2,
-    pub to_pan: eframe::egui::Vec2,
+    pub from_pan: emath::Vec2,
+    pub to_pan: emath::Vec2,
     pub from_zoom: f32,
     pub to_zoom: f32,
     /// Waktu mulai (detik, dari `egui::InputState::time`).
@@ -2102,10 +2102,10 @@ impl Default for DiagramState {
             nodes: Vec::new(),
             edges: Vec::new(),
             groups: Vec::new(),
-            pan: eframe::egui::Vec2::ZERO,
+            pan: emath::Vec2::ZERO,
             zoom: 1.0,
             dragging_node: None,
-            dragging_offset: eframe::egui::Vec2::ZERO,
+            dragging_offset: emath::Vec2::ZERO,
             last_mouse_pos: None,
             is_centered: false,
             save_requested: false,
@@ -3254,7 +3254,7 @@ pub struct CsvImportState {
 }
 
 mod serde_color {
-    use eframe::egui::Color32;
+    use ecolor::Color32;
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn serialize<S>(color: &Color32, serializer: S) -> Result<S::Ok, S::Error>
@@ -3283,7 +3283,7 @@ mod serde_color {
 }
 
 mod serde_pos2 {
-    use eframe::egui::Pos2;
+    use emath::Pos2;
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn serialize<S>(pos: &Pos2, serializer: S) -> Result<S::Ok, S::Error>
@@ -3307,7 +3307,7 @@ mod serde_pos2 {
 }
 
 mod serde_vec2 {
-    use eframe::egui::Vec2;
+    use emath::Vec2;
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn serialize<S>(vec: &Vec2, serializer: S) -> Result<S::Ok, S::Error>
@@ -3331,7 +3331,7 @@ mod serde_vec2 {
 }
 
 mod serde_option_pos2 {
-    use eframe::egui::Pos2;
+    use emath::Pos2;
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn serialize<S>(pos: &Option<Pos2>, serializer: S) -> Result<S::Ok, S::Error>

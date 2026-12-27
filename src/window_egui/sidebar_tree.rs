@@ -1,4 +1,5 @@
 use super::Tabular;
+use crate::gui_glue::icons::DatabaseTypeIcon;
 use crate::spreadsheet::SpreadsheetOperations;
 use crate::{
     connection, data_table, directory, driver_mssql, editor, models, sidebar_database,

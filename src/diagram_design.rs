@@ -11,8 +11,6 @@
 
 use std::collections::HashMap;
 
-use eframe::egui;
-
 use crate::models::enums::DatabaseType;
 use crate::models::structs::{
     DesignForeignKey, DiagramColumn, DiagramNode, DiagramState, ForeignKey, TableDesign,
@@ -162,7 +160,7 @@ fn find<'a>(state: &'a DiagramState, id: &str) -> Option<&'a DiagramNode> {
 pub fn new_table(
     state: &mut DiagramState,
     name: &str,
-    pos: egui::Pos2,
+    pos: emath::Pos2,
     id_type: &str,
 ) -> Result<(), DesignError> {
     let name = name.trim();
@@ -547,11 +545,11 @@ mod tests {
     #[test]
     fn new_table_is_detached_with_id_column() {
         let mut s = shop();
-        new_table(&mut s, " invoices ", egui::pos2(10.0, 20.0), "bigint").expect("new");
+        new_table(&mut s, " invoices ", emath::pos2(10.0, 20.0), "bigint").expect("new");
         let n = s.nodes.last().expect("node");
         assert_eq!(n.id, "invoices");
         assert!(n.detached);
-        assert_eq!(n.pos, egui::pos2(10.0, 20.0));
+        assert_eq!(n.pos, emath::pos2(10.0, 20.0));
         let d = n.design.as_ref().expect("design");
         assert_eq!(d.columns, [col("id", "bigint", true, false)]);
         assert_eq!(n.columns, ["id"]);
@@ -563,11 +561,11 @@ mod tests {
     fn new_table_rejects_duplicate_and_empty_name() {
         let mut s = shop();
         assert_eq!(
-            new_table(&mut s, "  ", egui::Pos2::ZERO, "int"),
+            new_table(&mut s, "  ", emath::Pos2::ZERO, "int"),
             Err(DesignError::EmptyName)
         );
         assert_eq!(
-            new_table(&mut s, "Users", egui::Pos2::ZERO, "int"),
+            new_table(&mut s, "Users", emath::Pos2::ZERO, "int"),
             Err(DesignError::DuplicateTable("Users".into()))
         );
         assert_eq!(s.nodes.len(), 2);
@@ -640,7 +638,7 @@ mod tests {
     #[test]
     fn set_design_mirrors_columns_for_new_tables() {
         let mut s = shop();
-        new_table(&mut s, "invoices", egui::Pos2::ZERO, "integer").expect("new");
+        new_table(&mut s, "invoices", emath::Pos2::ZERO, "integer").expect("new");
         let design = TableDesign {
             columns: vec![
                 col("id", "integer", true, false),
@@ -668,7 +666,7 @@ mod tests {
     #[test]
     fn discard_removes_new_table_and_its_relations() {
         let mut s = shop();
-        new_table(&mut s, "invoices", egui::Pos2::ZERO, "integer").expect("new");
+        new_table(&mut s, "invoices", emath::Pos2::ZERO, "integer").expect("new");
         s.virtual_relations.push(VirtualRelation {
             child: "invoices".into(),
             child_column: "id".into(),
@@ -730,7 +728,7 @@ mod tests {
     #[test]
     fn created_here_survives_editor_save_and_old_files_load() {
         let mut s = shop();
-        new_table(&mut s, "invoices", egui::Pos2::ZERO, "integer").expect("new");
+        new_table(&mut s, "invoices", emath::Pos2::ZERO, "integer").expect("new");
         let draft = TableDesign {
             columns: vec![col("id", "integer", true, false)],
             foreign_keys: Vec::new(),
@@ -869,7 +867,7 @@ mod tests {
     #[test]
     fn new_table_becomes_live_and_design_clears() {
         let mut s = shop();
-        new_table(&mut s, "invoices", egui::Pos2::ZERO, "integer").expect("new");
+        new_table(&mut s, "invoices", emath::Pos2::ZERO, "integer").expect("new");
         assert_eq!(reconcile(&mut s, &pg()), 0, "still detached");
         let mut live_db = shop();
         live_db
