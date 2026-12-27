@@ -331,7 +331,7 @@ fn start_ai(tabular: &mut Tabular, tab_id: usize) {
         return;
     };
     let target = tabular.ai_chat_target;
-    if let Err(msg) = crate::ai_assistant::backend_ready_for(tabular, target) {
+    if let Err(msg) = crate::gui_glue::ai::backend_ready_for(tabular, target) {
         if let Some(i) = tabular.query_insights.get_mut(&tab_id) {
             i.ai = AiStatus::Unavailable(msg);
             i.ai_rx = None;
@@ -339,7 +339,7 @@ fn start_ai(tabular: &mut Tabular, tab_id: usize) {
         return;
     }
     let schema = schema_context(tabular, &model);
-    let cfg = crate::ai_assistant::chat_backend_for(tabular, target);
+    let cfg = crate::gui_glue::ai::chat_backend_for(tabular, target);
     let rx = crate::ai_assistant::request_text(
         &cfg,
         prompt::optimize_system_prompt(&db),
@@ -452,7 +452,7 @@ fn render_panel(tabular: &mut Tabular, ui: &mut egui::Ui) {
     else {
         return;
     };
-    let backend = crate::ai_assistant::backend_label_for(tabular, tabular.ai_chat_target);
+    let backend = crate::gui_glue::ai::backend_label_for(tabular, tabular.ai_chat_target);
     let bg = super::style::ai_panel_bg(ui.ctx());
     let Some(ins) = tabular.query_insights.get_mut(&tab_id) else {
         return;

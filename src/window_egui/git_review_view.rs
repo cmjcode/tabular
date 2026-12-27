@@ -531,7 +531,7 @@ pub(crate) fn review_target_combo(
         Some(git_jobs::review_target(t))
     };
     let label_of = |t: &Tabular, target: Option<crate::config::ChatTarget>| match target {
-        Some(target) => crate::ai_assistant::backend_label_for(t, target),
+        Some(target) => crate::gui_glue::ai::backend_label_for(t, target),
         None => "Same as AI Assistant".to_string(),
     };
     let selected = label_of(t, current);
@@ -746,8 +746,8 @@ fn render_ai_panel(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut G
         });
     });
     let target = git_jobs::review_target(t);
-    let label = crate::ai_assistant::backend_label_for(t, target);
-    let ready = crate::ai_assistant::backend_ready_for(t, target);
+    let label = crate::gui_glue::ai::backend_label_for(t, target);
+    let ready = crate::gui_glue::ai::backend_ready_for(t, target);
     ui.label(
         egui::RichText::new(format!(
             "Backend: {label} · language: {}",

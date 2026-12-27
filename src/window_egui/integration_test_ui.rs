@@ -456,8 +456,8 @@ fn snapshot(t: &mut Tabular, st: &IntegrationTestTabState, need_catalog: bool) -
         .as_ref()
         .map(|g| format!("{} ({}s)", g.status, g.started.elapsed().as_secs()));
     let target = t.effective_chat_target();
-    live.ai_ready = crate::ai_assistant::backend_ready_for(t, target)
-        .map(|()| crate::ai_assistant::backend_label_for(t, target));
+    live.ai_ready = crate::gui_glue::ai::backend_ready_for(t, target)
+        .map(|()| crate::gui_glue::ai::backend_label_for(t, target));
     if let Some(p) = jobs::suite_project(t, &st.suite) {
         live.project_name = Some(p.name.clone());
         if let Some(env) = p.active_environment() {

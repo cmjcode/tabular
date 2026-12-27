@@ -519,11 +519,11 @@ fn ready_api_backend(tabular: &Tabular) -> Option<crate::ai_assistant::ChatBacke
     if target != crate::config::ChatTarget::Api {
         return None;
     }
-    crate::ai_assistant::backend_ready_for(tabular, target).ok()?;
+    crate::gui_glue::ai::backend_ready_for(tabular, target).ok()?;
     if !crate::privacy::allowed(crate::privacy::NetCategory::Ai) {
         return None;
     }
-    Some(crate::ai_assistant::chat_backend_for(tabular, target))
+    Some(crate::gui_glue::ai::chat_backend_for(tabular, target))
 }
 
 fn engine_label(tabular: &Tabular) -> String {
@@ -836,7 +836,7 @@ impl Tabular {
                         ui,
                         "Inactive: the default AI target is a CLI agent. Inline suggestions only use the API provider.",
                     );
-                } else if let Err(e) = crate::ai_assistant::backend_ready_for(self, target) {
+                } else if let Err(e) = crate::gui_glue::ai::backend_ready_for(self, target) {
                     hint(ui, format!("Inactive: {e}"));
                 } else if !crate::privacy::allowed(crate::privacy::NetCategory::Ai) {
                     hint(

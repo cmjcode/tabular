@@ -26,6 +26,7 @@ pub mod autocomplete;
 pub mod backup_restore;
 pub mod business_flows;
 pub mod cache_data;
+pub mod cache_store;
 pub mod code_font;
 pub mod config;
 pub mod connection;

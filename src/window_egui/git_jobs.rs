@@ -2048,11 +2048,11 @@ pub fn generate_commit_message(t: &mut Tabular, key: &str) {
         return;
     };
     let target = t.effective_default_target();
-    if let Err(e) = crate::ai_assistant::backend_ready_for(t, target) {
+    if let Err(e) = crate::gui_glue::ai::backend_ready_for(t, target) {
         t.toasts.error(format!("AI is not configured: {e}"));
         return;
     }
-    let cfg = crate::ai_assistant::chat_backend_for(t, target);
+    let cfg = crate::gui_glue::ai::chat_backend_for(t, target);
     let ui = t.git.ui_mut(key);
     let branch = ui.status.as_ref().and_then(|s| s.branch.clone());
     ui.commit_ai_busy = true;
@@ -3156,12 +3156,12 @@ pub fn start_review(t: &mut Tabular, tab_id: usize, st: &mut GitTabState) {
     }
     let mr = mr.clone();
     let target = review_target(t);
-    if let Err(e) = crate::ai_assistant::backend_ready_for(t, target) {
+    if let Err(e) = crate::gui_glue::ai::backend_ready_for(t, target) {
         t.toasts.error(format!("AI is not configured: {e}"));
         return;
     }
-    let cfg = crate::ai_assistant::chat_backend_for(t, target);
-    let backend_label = crate::ai_assistant::backend_label_for(t, target);
+    let cfg = crate::gui_glue::ai::chat_backend_for(t, target);
+    let backend_label = crate::gui_glue::ai::backend_label_for(t, target);
     let language = t.git.store.settings.review_language.clone();
     // Worktree hanya untuk agen CLI yang benar-benar dibatasi baca saja.
     let head = st

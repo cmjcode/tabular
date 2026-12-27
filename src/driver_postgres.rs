@@ -1,7 +1,7 @@
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row, SqlitePool};
 
-use crate::{models, window_egui};
+use crate::models;
 
 // Daftar objek PostgreSQL mencakup semua schema pengguna, bukan hanya `public`.
 // Nama objek di `public` ditulis polos, di schema lain `schema.nama` (konvensi
@@ -319,24 +319,6 @@ pub(crate) async fn fetch_postgres_columns(
     Ok(map)
 }
 
-// Fetch tables/views from a PostgreSQL database (schema: public)
-pub(crate) fn fetch_tables_from_postgres_connection(
-    tabular: &mut window_egui::Tabular,
-    connection_id: i64,
-    database_name: &str,
-    table_type: &str,
-) -> Option<Vec<String>> {
-    // Runtime aplikasi yang berumur panjang: pool yang dibuat lalu di-cache di
-    // dalam runtime sekali pakai rusak begitu runtime itu di-drop.
-    let rt = tabular.get_runtime();
-    let conn = tabular
-        .connections
-        .iter()
-        .find(|c| c.id == Some(connection_id))?
-        .clone();
-    rt.block_on(list_postgres_tables(&conn, database_name, table_type))
-}
-
 /// Daftar tabel / view semua schema pengguna satu database PostgreSQL. Memakai
 /// koneksi sekali pakai ke database tersebut karena pool koneksi utama terikat
 /// ke database default. Aman dipanggil dari task async.
@@ -388,27 +370,6 @@ pub(crate) async fn list_postgres_tables(
             None
         }
     }
-}
-
-pub(crate) fn fetch_tables_with_comments_from_postgres_connection(
-    tabular: &mut window_egui::Tabular,
-    connection_id: i64,
-    database_name: &str,
-    table_type: &str,
-) -> Option<Vec<(String, Option<String>)>> {
-    // Runtime aplikasi yang berumur panjang: pool yang dibuat lalu di-cache di
-    // dalam runtime sekali pakai rusak begitu runtime itu di-drop.
-    let rt = tabular.get_runtime();
-    let conn = tabular
-        .connections
-        .iter()
-        .find(|c| c.id == Some(connection_id))?
-        .clone();
-    rt.block_on(list_postgres_tables_with_comments(
-        &conn,
-        database_name,
-        table_type,
-    ))
 }
 
 pub(crate) async fn list_postgres_tables_with_comments(

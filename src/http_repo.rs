@@ -578,10 +578,10 @@ type BackendChoice = (
 
 fn chat_backend(app: &Tabular) -> BackendChoice {
     let target = app.effective_chat_target();
-    match crate::ai_assistant::backend_ready_for(app, target) {
+    match crate::gui_glue::ai::backend_ready_for(app, target) {
         Ok(()) => (
-            Some(crate::ai_assistant::chat_backend_for(app, target)),
-            crate::ai_assistant::backend_label_for(app, target),
+            Some(crate::gui_glue::ai::chat_backend_for(app, target)),
+            crate::gui_glue::ai::backend_label_for(app, target),
             None,
         ),
         Err(e) => (None, String::new(), Some(e)),

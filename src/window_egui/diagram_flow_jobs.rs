@@ -285,15 +285,15 @@ impl super::Tabular {
         });
 
         let target = self.effective_chat_target();
-        if let Err(e) = crate::ai_assistant::backend_ready_for(self, target) {
+        if let Err(e) = crate::gui_glue::ai::backend_ready_for(self, target) {
             self.toasts.error(format!(
                 "Generating a business process needs an AI backend: {e}"
             ));
             return;
         }
         let shared = JobShared {
-            backend: crate::ai_assistant::chat_backend_for(self, target),
-            backend_label: crate::ai_assistant::backend_label_for(self, target),
+            backend: crate::gui_glue::ai::chat_backend_for(self, target),
+            backend_label: crate::gui_glue::ai::backend_label_for(self, target),
             parallel: crate::repo_endpoints::DEFAULT_PARALLEL_BATCHES,
             force,
         };

@@ -815,11 +815,11 @@ fn apply(t: &mut Tabular, st: &mut State, project: &crate::project::Project, a: 
 /// variabel koneksi check pertama) di environment terpilih.
 fn start_ai(t: &mut Tabular, st: &mut State, project: &crate::project::Project) {
     let target = t.effective_chat_target();
-    if let Err(e) = crate::ai_assistant::backend_ready_for(t, target) {
+    if let Err(e) = crate::gui_glue::ai::backend_ready_for(t, target) {
         t.toasts.error(e);
         return;
     }
-    let backend = crate::ai_assistant::chat_backend_for(t, target);
+    let backend = crate::gui_glue::ai::chat_backend_for(t, target);
     let var = st
         .set
         .checks

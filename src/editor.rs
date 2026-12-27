@@ -4013,7 +4013,7 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
         let is_sql = tabular
             .query_tabs
             .get(tabular.active_tab_index)
-            .is_none_or(crate::ai_assistant::is_sql_tab);
+            .is_none_or(crate::gui_glue::ai::is_sql_tab);
         if is_sql {
             ui.separator();
             let label = format!(
@@ -5245,12 +5245,12 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
         let default_target = tabular.effective_default_target();
         if just_inserted_newline
             && tabular.ai_inline_receiver.is_none()
-            && crate::ai_assistant::backend_ready_for(tabular, default_target).is_ok()
+            && crate::gui_glue::ai::backend_ready_for(tabular, default_target).is_ok()
             && let Some((block_hash, prompt)) = detect_ai_block_closed_by_enter(tabular)
         {
-            let backend = crate::ai_assistant::chat_backend_for(tabular, default_target);
+            let backend = crate::gui_glue::ai::chat_backend_for(tabular, default_target);
             let schema_context =
-                crate::ai_assistant::build_schema_context_for_prompt(tabular, &prompt, 30);
+                crate::gui_glue::ai::build_schema_context_for_prompt(tabular, &prompt, 30);
             let system = crate::ai_assistant::sql_system_prompt_with_schema(&schema_context);
 
             // Insert a loading placeholder at the current cursor position (new empty line after --)
@@ -5835,7 +5835,7 @@ fn ai_handle_live_edit_event(
     match ev {
         LiveEditEvent::Begin { tab_id, mode } => {
             let idx = ai_tab_index_by_id(tabular, tab_id)
-                .filter(|&i| crate::ai_assistant::is_sql_tab(&tabular.query_tabs[i]));
+                .filter(|&i| crate::gui_glue::ai::is_sql_tab(&tabular.query_tabs[i]));
             let active = match idx {
                 Some(i) => {
                     let is_active = i == tabular.active_tab_index;
@@ -6148,17 +6148,17 @@ fn ai_send_message(tabular: &mut window_egui::Tabular) {
         return;
     }
     let target = tabular.effective_chat_target();
-    if let Err(e) = crate::ai_assistant::backend_ready_for(tabular, target) {
+    if let Err(e) = crate::gui_glue::ai::backend_ready_for(tabular, target) {
         tabular.ai_error = Some(e);
         return;
     }
     tabular.ai_obsidian_save_message = None;
-    let cfg = crate::ai_assistant::chat_backend_for(tabular, target);
+    let cfg = crate::gui_glue::ai::chat_backend_for(tabular, target);
     let native_session = crate::ai_assistant::session_for(tabular.ai_session.as_ref(), target);
     let has_native_session = native_session.is_some();
     let parts =
-        crate::ai_assistant::build_chat_prompt_parts(tabular, &cfg, &text, has_native_session);
-    let agent_label = crate::ai_assistant::backend_label_for(tabular, target);
+        crate::gui_glue::ai::build_chat_prompt_parts(tabular, &cfg, &text, has_native_session);
+    let agent_label = crate::gui_glue::ai::backend_label_for(tabular, target);
 
     let initial_step = match cfg.backend {
         crate::config::AiBackend::Api => crate::agent::harness::ProgressStep {
@@ -6912,7 +6912,7 @@ fn ai_schema_badge(tabular: &mut window_egui::Tabular) -> (usize, String) {
         .as_ref()
         .is_some_and(|b| b.key == key && b.computed_at.elapsed() < AI_SCHEMA_BADGE_TTL);
     if !fresh {
-        let schema = crate::ai_assistant::build_schema_context(tabular, 30);
+        let schema = crate::gui_glue::ai::build_schema_context(tabular, 30);
         tabular.ai_schema_badge = Some(crate::models::structs::AiSchemaBadge {
             key,
             table_count: ai_count_schema_tables(&schema),
@@ -6958,7 +6958,7 @@ fn ai_export_chat(tabular: &mut window_egui::Tabular) {
         ),
         (
             "Backend",
-            crate::ai_assistant::backend_label_for(tabular, target),
+            crate::gui_glue::ai::backend_label_for(tabular, target),
         ),
     ];
     if let Some(conn) = tabular
@@ -7079,7 +7079,7 @@ fn ai_render_header(tabular: &mut window_egui::Tabular, ui: &mut egui::Ui, busy:
     let (table_count, schema_preview) = ai_schema_badge(tabular);
     let enabled_targets = tabular.enabled_chat_targets();
     let current_target = tabular.effective_chat_target();
-    let backend = crate::ai_assistant::backend_label_for(tabular, current_target);
+    let backend = crate::gui_glue::ai::backend_label_for(tabular, current_target);
     let (backend_icon, backend_tip) = match current_target {
         crate::config::ChatTarget::Api => {
             (icons::ICON_CLOUD.codepoint, "Backend: HTTP API".to_string())
@@ -7110,7 +7110,7 @@ fn ai_render_header(tabular: &mut window_egui::Tabular, ui: &mut egui::Ui, busy:
                                 crate::config::ChatTarget::Api => icons::ICON_CLOUD.codepoint,
                                 crate::config::ChatTarget::Cli(_) => icons::ICON_TERMINAL.codepoint,
                             };
-                            let label = crate::ai_assistant::backend_label_for(tabular, *target);
+                            let label = crate::gui_glue::ai::backend_label_for(tabular, *target);
                             ui.selectable_value(&mut selected, *target, format!("{icon} {label}"));
                         }
                     });
@@ -7691,7 +7691,7 @@ fn ai_render_context_row(tabular: &mut window_egui::Tabular, ui: &mut egui::Ui) 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
         match tabular.query_tabs.get(tabular.active_tab_index) {
-            Some(active) if crate::ai_assistant::is_sql_tab(active) => {
+            Some(active) if crate::gui_glue::ai::is_sql_tab(active) => {
                 style::ai_chip(
                     ui,
                     egui::RichText::new(format!(
@@ -7746,7 +7746,7 @@ fn ai_render_context_row(tabular: &mut window_egui::Tabular, ui: &mut egui::Ui) 
             |ui| {
                 let mut any = false;
                 for tab in tabular.query_tabs.iter() {
-                    if Some(tab.id) == active_id || !crate::ai_assistant::is_sql_tab(tab) {
+                    if Some(tab.id) == active_id || !crate::gui_glue::ai::is_sql_tab(tab) {
                         continue;
                     }
                     any = true;
@@ -7953,7 +7953,7 @@ pub(crate) fn render_ai_panel(tabular: &mut window_egui::Tabular, ui: &mut egui:
     }
     tabular.poll_ai_cli_background(ui.ctx());
 
-    let ready = crate::ai_assistant::backend_ready_for(tabular, target);
+    let ready = crate::gui_glue::ai::backend_ready_for(tabular, target);
     let busy = tabular.ai_stream_receiver.is_some() || tabular.ai_context_job.is_some();
     let mut actions: Vec<AiPanelAction> = Vec::new();
 

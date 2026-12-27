@@ -1,7 +1,7 @@
 // MsSQL driver module now built unconditionally (feature flag removed)
 use crate::connection::types::StopFlag;
 use crate::models;
-use crate::window_egui; // for Tabular type
+// for Tabular type
 
 use mssql_client::{Client, Config, Credentials, Ready, SqlValue};
 
@@ -512,7 +512,7 @@ pub(crate) async fn fetch_mssql_data(
         "[MSSQL] connection {connection_id}: cached {} databases",
         databases.len()
     );
-    match crate::cache_data::write_databases_cache(cache_pool, connection_id, &databases).await {
+    match crate::cache_store::write_databases_cache(cache_pool, connection_id, &databases).await {
         Ok(()) => true,
         Err(e) => {
             log::warn!("[MSSQL] connection {connection_id}: failed to save database list: {e}");
@@ -565,29 +565,6 @@ pub(crate) fn load_mssql_structure(
     main_children.push(dba_folder);
 
     node.children = main_children;
-}
-
-/// Fetch MsSQL tables or views for a specific database (synchronous wrapper like other drivers)
-pub(crate) fn fetch_tables_from_mssql_connection(
-    tabular: &mut window_egui::Tabular,
-    connection_id: i64,
-    database_name: &str,
-    table_type: &str,
-) -> Option<Vec<String>> {
-    // Pakai runtime aplikasi yang berumur panjang: pool yang dibuat (dan
-    // di-cache) di dalam runtime sekali pakai rusak begitu runtime itu di-drop.
-    let rt = tabular.get_runtime();
-    rt.block_on(async {
-        // Get or create pool
-        let pool_enum =
-            crate::gui_glue::connection::get_or_create_connection_pool(tabular, connection_id)
-                .await?;
-        let pool = match pool_enum {
-            crate::models::enums::DatabasePool::MsSQL(p) => p,
-            _ => return None,
-        };
-        list_mssql_tables(&pool, database_name, table_type).await
-    })
 }
 
 /// Daftar tabel / view MsSQL (`[schema].[name]`) lewat pool yang sudah ada.
@@ -663,28 +640,6 @@ fn mssql_db_prefix(database_name: &str) -> String {
     } else {
         format!("[{}].", db.replace(']', "]]"))
     }
-}
-
-/// Fetch MsSQL objects for a specific database by type: procedure | function | trigger
-pub(crate) fn fetch_objects_from_mssql_connection(
-    tabular: &mut window_egui::Tabular,
-    connection_id: i64,
-    database_name: &str,
-    object_type: &str,
-) -> Option<Vec<String>> {
-    // Runtime aplikasi, bukan runtime sekali pakai (lihat fungsi di atas).
-    let rt = tabular.get_runtime();
-    rt.block_on(async {
-        // Get or create pool
-        let pool_enum =
-            crate::gui_glue::connection::get_or_create_connection_pool(tabular, connection_id)
-                .await?;
-        let pool = match pool_enum {
-            crate::models::enums::DatabasePool::MsSQL(p) => p,
-            _ => return None,
-        };
-        list_mssql_objects(&pool, database_name, object_type).await
-    })
 }
 
 /// Daftar procedure/function/trigger MsSQL lewat pool yang sudah ada. Aman

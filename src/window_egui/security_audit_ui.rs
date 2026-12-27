@@ -573,8 +573,8 @@ fn ai_availability(t: &Tabular) -> Result<String, String> {
     {
         return Err("AI network access is turned off in Privacy settings".to_string());
     }
-    crate::ai_assistant::backend_ready_for(t, target)?;
-    Ok(crate::ai_assistant::backend_label_for(t, target))
+    crate::gui_glue::ai::backend_ready_for(t, target)?;
+    Ok(crate::gui_glue::ai::backend_label_for(t, target))
 }
 
 /// Ambil hasil job yang sudah selesai (muat, audit, ekspor).
@@ -2154,7 +2154,7 @@ fn start_run(t: &mut Tabular, st: &mut State, project: &crate::project::Project,
         ai_availability(t).ok().map(|label| {
             (
                 label,
-                crate::ai_assistant::chat_backend_for(t, t.effective_chat_target()),
+                crate::gui_glue::ai::chat_backend_for(t, t.effective_chat_target()),
             )
         })
     } else {

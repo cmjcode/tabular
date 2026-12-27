@@ -450,10 +450,10 @@ pub fn abort_run(t: &mut Tabular, suite_id: &str) {
 /// Backend AI aktif, atau pesan kenapa belum siap.
 fn backend(t: &Tabular) -> Result<(crate::ai_assistant::ChatBackend, String), String> {
     let target = t.effective_chat_target();
-    crate::ai_assistant::backend_ready_for(t, target)?;
+    crate::gui_glue::ai::backend_ready_for(t, target)?;
     Ok((
-        crate::ai_assistant::chat_backend_for(t, target),
-        crate::ai_assistant::backend_label_for(t, target),
+        crate::gui_glue::ai::chat_backend_for(t, target),
+        crate::gui_glue::ai::backend_label_for(t, target),
     ))
 }
 

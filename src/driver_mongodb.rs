@@ -7,7 +7,7 @@ use mongodb::{
     bson::{Bson, doc},
 };
 
-use crate::{models, window_egui::Tabular};
+use crate::models;
 
 // fn bson_type_name(v: &Bson) -> String {
 //     match v {
@@ -101,43 +101,6 @@ pub fn load_mongodb_structure(
     node.children = vec![databases_folder];
 }
 
-pub fn fetch_collections_from_mongodb_connection(
-    tabular: &mut Tabular,
-    connection_id: i64,
-    database_name: &str,
-) -> Option<Vec<String>> {
-    // Runtime aplikasi yang berumur panjang: pool yang dibuat lalu di-cache di
-    // dalam runtime sekali pakai rusak begitu runtime itu di-drop.
-    let rt = tabular.get_runtime();
-    rt.block_on(async {
-        if let Some(models::enums::DatabasePool::MongoDB(client)) =
-            crate::gui_glue::connection::get_or_create_connection_pool(tabular, connection_id).await
-        {
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                client.database(database_name).list_collection_names(),
-            )
-            .await
-            .map_err(|_| {
-                mongodb::error::Error::from(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "timeout",
-                ))
-            })
-            .and_then(|r| r)
-            {
-                Ok(cols) => Some(cols),
-                Err(e) => {
-                    debug!("MongoDB list_collection_names error: {}", e);
-                    None
-                }
-            }
-        } else {
-            None
-        }
-    })
-}
-
 // Sample documents from a collection and present as headers + rows (flatten to JSON column for simplicity)
 // Async dan tanpa `Tabular`: dijalankan di task latar dengan pool yang sudah didapat.
 pub async fn sample_collection_documents_with_pool(
@@ -186,43 +149,6 @@ pub async fn sample_collection_documents_with_pool(
         } else {
             None
         }
-    }
-}
-
-// Drop a MongoDB collection, returning true on success
-pub async fn drop_collection(
-    tabular: &mut Tabular,
-    connection_id: i64,
-    database_name: &str,
-    collection_name: &str,
-) -> bool {
-    if let Some(models::enums::DatabasePool::MongoDB(client)) =
-        crate::gui_glue::connection::get_or_create_connection_pool(tabular, connection_id).await
-    {
-        let coll = client
-            .database(database_name)
-            .collection::<mongodb::bson::Document>(collection_name);
-        match tokio::time::timeout(std::time::Duration::from_secs(10), coll.drop())
-            .await
-            .map_err(|_| {
-                mongodb::error::Error::from(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "timeout",
-                ))
-            })
-            .and_then(|r| r)
-        {
-            Ok(_) => true,
-            Err(e) => {
-                debug!(
-                    "MongoDB drop_collection error for {}.{}: {}",
-                    database_name, collection_name, e
-                );
-                false
-            }
-        }
-    } else {
-        false
     }
 }
 

@@ -127,7 +127,7 @@ impl super::Tabular {
 
             if is_redis {
                 let cached_state =
-                    crate::driver_redis::load_cached_redis_browser_state(self, connection_id);
+                    crate::gui_glue::drivers::load_cached_redis_browser_state(self, connection_id);
                 if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index) {
                     let mut redis_state = cached_state
                         .or_else(|| {

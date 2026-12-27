@@ -84,7 +84,7 @@ pub fn can_fix(tabular: &Tabular) -> bool {
         && tabular
             .query_tabs
             .get(tabular.active_tab_index)
-            .is_some_and(crate::ai_assistant::is_sql_tab)
+            .is_some_and(crate::gui_glue::ai::is_sql_tab)
         && !failing_sql(tabular).is_empty()
 }
 
@@ -121,14 +121,14 @@ pub fn start_fix(tabular: &mut Tabular) {
     };
 
     let target = tabular.effective_chat_target();
-    if let Err(msg) = crate::ai_assistant::backend_ready_for(tabular, target) {
+    if let Err(msg) = crate::gui_glue::ai::backend_ready_for(tabular, target) {
         state.status = FixStatus::Failed(msg);
         tabular.ai_fix = Some(state);
         return;
     }
     let schema =
-        crate::ai_assistant::build_schema_context_for_prompt(tabular, &original, MAX_SCHEMA_TABLES);
-    let cfg = crate::ai_assistant::chat_backend_for(tabular, target);
+        crate::gui_glue::ai::build_schema_context_for_prompt(tabular, &original, MAX_SCHEMA_TABLES);
+    let cfg = crate::gui_glue::ai::chat_backend_for(tabular, target);
     let rx = crate::ai_assistant::request_text(
         &cfg,
         ai_query_fix::fix_system_prompt(&engine),

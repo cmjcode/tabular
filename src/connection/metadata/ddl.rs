@@ -520,7 +520,7 @@ pub(crate) async fn write_foreign_key_cache(
     }
     // Memo proses di `cache_data` harus ikut dibuang agar grid/autocomplete
     // langsung melihat FK baru, tidak menunggu TTL.
-    crate::cache_data::invalidate_foreign_key_memo(connection_id);
+    crate::cache_store::invalidate_foreign_key_memo(connection_id);
 }
 
 pub(crate) async fn fetch_mssql_foreign_keys(

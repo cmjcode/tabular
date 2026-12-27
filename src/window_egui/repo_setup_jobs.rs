@@ -1517,7 +1517,7 @@ fn apply_services(
     // dibuat, supaya hasil setup langsung bisa dipakai.
     if t.repo_setup.store.settings.ai_enrich && !fresh_folders.is_empty() {
         let target = t.effective_chat_target();
-        match crate::ai_assistant::backend_ready_for(t, target) {
+        match crate::gui_glue::ai::backend_ready_for(t, target) {
             Ok(()) => {
                 for folder_id in fresh_folders {
                     crate::http_repo::perform(

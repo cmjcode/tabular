@@ -491,11 +491,11 @@ fn start_generate(t: &mut Tabular, with_ai: bool) {
     }
     let cfg: Option<ChatBackend> = if with_ai {
         let target = t.effective_chat_target();
-        if let Err(msg) = crate::ai_assistant::backend_ready_for(t, target) {
+        if let Err(msg) = crate::gui_glue::ai::backend_ready_for(t, target) {
             t.toasts.error(msg);
             return;
         }
-        Some(crate::ai_assistant::chat_backend_for(t, target))
+        Some(crate::gui_glue::ai::chat_backend_for(t, target))
     } else {
         None
     };
@@ -647,11 +647,11 @@ fn start_recommend(t: &mut Tabular) {
         return;
     }
     let target_kind = t.effective_chat_target();
-    if let Err(msg) = crate::ai_assistant::backend_ready_for(t, target_kind) {
+    if let Err(msg) = crate::gui_glue::ai::backend_ready_for(t, target_kind) {
         t.toasts.error(msg);
         return;
     }
-    let cfg = crate::ai_assistant::chat_backend_for(t, target_kind);
+    let cfg = crate::gui_glue::ai::chat_backend_for(t, target_kind);
     let database = if rec_database.is_empty() {
         conn.database.clone()
     } else {
@@ -977,7 +977,7 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
     if !sync_background_task(t) {
         return;
     }
-    let backend = crate::ai_assistant::backend_label_for(t, t.effective_chat_target());
+    let backend = crate::gui_glue::ai::backend_label_for(t, t.effective_chat_target());
     let active_project_id = t
         .history_harness
         .as_ref()

@@ -704,11 +704,11 @@ impl Tabular {
                     let current = self.effective_default_target();
                     let mut selected = current;
                     egui::ComboBox::from_id_salt("ai_default_target_select")
-                        .selected_text(crate::ai_assistant::backend_label_for(self, current))
+                        .selected_text(crate::gui_glue::ai::backend_label_for(self, current))
                         .width(220.0)
                         .show_ui(ui, |ui| {
                             for t in targets {
-                                let label = crate::ai_assistant::backend_label_for(self, t);
+                                let label = crate::gui_glue::ai::backend_label_for(self, t);
                                 ui.selectable_value(&mut selected, t, label);
                             }
                         });

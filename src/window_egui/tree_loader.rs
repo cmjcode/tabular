@@ -1,7 +1,5 @@
 use super::Tabular;
-use crate::{
-    cache_data, connection, driver_mysql, driver_postgres, driver_redis, driver_sqlite, models,
-};
+use crate::{cache_data, connection, driver_mysql, driver_postgres, driver_sqlite, models};
 use log::debug;
 use std::time::Duration;
 
@@ -220,7 +218,12 @@ impl super::Tabular {
                     driver_sqlite::load_sqlite_structure(connection_id, &connection, node);
                 }
                 models::enums::DatabaseType::Redis => {
-                    driver_redis::load_redis_structure(self, connection_id, &connection, node);
+                    crate::gui_glue::drivers::load_redis_structure(
+                        self,
+                        connection_id,
+                        &connection,
+                        node,
+                    );
                 }
                 models::enums::DatabaseType::MsSQL => {
                     crate::driver_mssql::load_mssql_structure(connection_id, &connection, node);
@@ -1085,7 +1088,7 @@ impl super::Tabular {
                         return;
                     }
                     if let Some(cols) =
-                        crate::driver_mongodb::fetch_collections_from_mongodb_connection(
+                        crate::gui_glue::drivers::fetch_collections_from_mongodb_connection(
                             self,
                             connection_id,
                             &database_name,
@@ -1299,12 +1302,14 @@ impl super::Tabular {
                 node.children = children;
                 return;
             }
-            if let Some(real_items) = driver_mysql::fetch_tables_with_comments_from_mysql_connection(
-                self,
-                connection_id,
-                database_name,
-                table_type,
-            ) {
+            if let Some(real_items) =
+                crate::gui_glue::drivers::fetch_tables_with_comments_from_mysql_connection(
+                    self,
+                    connection_id,
+                    database_name,
+                    table_type,
+                )
+            {
                 debug!(
                     "[TREE-LOADER] MySQL load_folder: LIVE FETCH (with comments) conn={} db={:?} count={}",
                     connection_id,
@@ -1389,7 +1394,7 @@ impl super::Tabular {
             node.children = children;
             return;
         }
-        if let Some(real_items) = driver_mysql::fetch_tables_from_mysql_connection(
+        if let Some(real_items) = crate::gui_glue::drivers::fetch_tables_from_mysql_connection(
             self,
             connection_id,
             database_name,
@@ -1552,7 +1557,7 @@ impl super::Tabular {
                 return;
             }
             if let Some(real_items) =
-                crate::driver_postgres::fetch_tables_with_comments_from_postgres_connection(
+                crate::gui_glue::drivers::fetch_tables_with_comments_from_postgres_connection(
                     self,
                     connection_id,
                     database_name,
@@ -1642,7 +1647,7 @@ impl super::Tabular {
                 .ok()
                 .map(|sets| sets.first().map(|s| s.first_column()).unwrap_or_default())
             }
-            None => crate::driver_postgres::fetch_tables_from_postgres_connection(
+            None => crate::gui_glue::drivers::fetch_tables_from_postgres_connection(
                 self,
                 connection_id,
                 database_name,
@@ -1743,8 +1748,11 @@ impl super::Tabular {
             table_type
         );
 
-        let fetched =
-            driver_sqlite::fetch_tables_from_sqlite_connection(self, connection_id, table_type);
+        let fetched = crate::gui_glue::drivers::fetch_tables_from_sqlite_connection(
+            self,
+            connection_id,
+            table_type,
+        );
         match &fetched {
             Some(real_items) => {
                 // Save to cache for future use
@@ -1869,14 +1877,14 @@ impl super::Tabular {
             }
         }
         let fetched = match kind {
-            "table" | "view" => crate::driver_mssql::fetch_tables_from_mssql_connection(
+            "table" | "view" => crate::gui_glue::drivers::fetch_tables_from_mssql_connection(
                 self,
                 connection_id,
                 database_name,
                 kind,
             ),
             "procedure" | "function" | "trigger" => {
-                crate::driver_mssql::fetch_objects_from_mssql_connection(
+                crate::gui_glue::drivers::fetch_objects_from_mssql_connection(
                     self,
                     connection_id,
                     database_name,

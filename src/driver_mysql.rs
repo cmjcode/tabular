@@ -2,7 +2,7 @@ use log::{debug, error};
 use sqlx::MySqlPool;
 use sqlx::{Column, Row, SqlitePool};
 
-use crate::{models, window_egui};
+use crate::models;
 
 // Helper function for final fallback when all type-specific conversions fail
 fn get_value_as_string_fallback(
@@ -663,50 +663,6 @@ pub(crate) async fn fetch_mysql_data(
             false
         }
     }
-}
-
-pub(crate) fn fetch_tables_from_mysql_connection(
-    tabular: &mut window_egui::Tabular,
-    connection_id: i64,
-    database_name: &str,
-    table_type: &str,
-) -> Option<Vec<String>> {
-    // Runtime aplikasi yang berumur panjang: pool yang dibuat lalu di-cache di
-    // dalam runtime sekali pakai rusak begitu runtime itu di-drop.
-    let rt = tabular.get_runtime();
-    rt.block_on(async {
-        let pool =
-            crate::gui_glue::connection::get_or_create_connection_pool(tabular, connection_id)
-                .await?;
-        match pool {
-            models::enums::DatabasePool::MySQL(mysql_pool) => {
-                list_mysql_tables(&mysql_pool, database_name, table_type).await
-            }
-            _ => None,
-        }
-    })
-}
-
-pub(crate) fn fetch_tables_with_comments_from_mysql_connection(
-    tabular: &mut window_egui::Tabular,
-    connection_id: i64,
-    database_name: &str,
-    table_type: &str,
-) -> Option<Vec<(String, Option<String>)>> {
-    // Runtime aplikasi yang berumur panjang: pool yang dibuat lalu di-cache di
-    // dalam runtime sekali pakai rusak begitu runtime itu di-drop.
-    let rt = tabular.get_runtime();
-    rt.block_on(async {
-        let pool =
-            crate::gui_glue::connection::get_or_create_connection_pool(tabular, connection_id)
-                .await?;
-        match pool {
-            models::enums::DatabasePool::MySQL(mysql_pool) => {
-                list_mysql_tables_with_comments(&mysql_pool, database_name, table_type).await
-            }
-            _ => None,
-        }
-    })
 }
 
 /// Daftar objek (`table`, `view`, `procedure`, ...) satu database MySQL lewat

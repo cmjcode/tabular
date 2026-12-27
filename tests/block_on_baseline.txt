@@ -15,7 +15,6 @@
 # Format: <path relatif> <jumlah>
 src/agent/cli.rs 2
 src/agent/query_cli.rs 4
-src/ai_assistant.rs 2
 src/cache_data.rs 14
 src/connection/crud.rs 1
 src/connection/metadata/columns.rs 1
@@ -23,16 +22,12 @@ src/connection/metadata/ddl.rs 3
 src/data_table/grid_state.rs 8
 src/data_table/result_views.rs 3
 src/driver_api/sqlite_adapter.rs 4
-src/driver_mongodb.rs 1
-src/driver_mssql.rs 2
-src/driver_mysql.rs 2
-src/driver_postgres.rs 2
-src/driver_redis.rs 1
-src/driver_sqlite.rs 1
 src/editor_autocomplete_new.rs 1
 src/export_import_all.rs 11
 src/git/review/insights.rs 2
+src/gui_glue/ai.rs 2
 src/gui_glue/connection.rs 4
+src/gui_glue/drivers.rs 9
 src/http_auth/oauth2_code.rs 2
 src/http_collection.rs 2
 src/http_send.rs 2

@@ -394,10 +394,10 @@ impl super::Tabular {
 
         let target = self.effective_chat_target();
         let (backend, backend_label, backend_note) =
-            match crate::ai_assistant::backend_ready_for(self, target) {
+            match crate::gui_glue::ai::backend_ready_for(self, target) {
                 Ok(()) => (
-                    Some(crate::ai_assistant::chat_backend_for(self, target)),
-                    crate::ai_assistant::backend_label_for(self, target),
+                    Some(crate::gui_glue::ai::chat_backend_for(self, target)),
+                    crate::gui_glue::ai::backend_label_for(self, target),
                     None,
                 ),
                 Err(e) => (None, String::new(), Some(e)),

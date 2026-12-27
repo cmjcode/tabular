@@ -1,7 +1,7 @@
 use log::debug;
 use sqlx::{Row, SqlitePool};
 
-use crate::{models, window_egui};
+use crate::models;
 
 pub async fn fetch_data(connection_id: i64, pool: &SqlitePool, cache_pool: &SqlitePool) -> bool {
     use crate::connection::metadata::staging::{
@@ -350,33 +350,6 @@ pub(crate) async fn fetch_sqlite_columns(
         }
     }
     Ok(map)
-}
-
-pub(crate) fn fetch_tables_from_sqlite_connection(
-    tabular: &mut window_egui::Tabular,
-    connection_id: i64,
-    table_type: &str,
-) -> Option<Vec<String>> {
-    // Runtime aplikasi yang berumur panjang: pool yang dibuat lalu di-cache di
-    // dalam runtime sekali pakai rusak begitu runtime itu di-drop.
-    let rt = tabular.get_runtime();
-
-    rt.block_on(async {
-        // Get or create connection pool
-        let pool =
-            crate::gui_glue::connection::get_or_create_connection_pool(tabular, connection_id)
-                .await?;
-
-        match pool {
-            models::enums::DatabasePool::SQLite(sqlite_pool) => {
-                list_sqlite_tables(&sqlite_pool, table_type).await
-            }
-            _ => {
-                debug!("Wrong pool type for SQLite connection");
-                None
-            }
-        }
-    })
 }
 
 /// Daftar tabel / view SQLite lewat pool yang sudah ada. Aman dipanggil dari
