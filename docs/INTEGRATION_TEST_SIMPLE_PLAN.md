@@ -1,8 +1,8 @@
 # Rencana: Integration Test yang mudah dipakai
 
 > **Status (2026-12-09): diterapkan.** Catatan lokasi: helper headless Quick test ada di
-> `src/http_test_quick.rs` (bukan `http_tests.rs`), form di
-> `src/window_egui/integration_test_quick.rs`, temuan di `src/http_test_findings.rs`.
+> `crates/tabular-core/src/http_test_quick.rs` (bukan `http_tests.rs`), form di
+> `src/window_egui/integration_test_quick.rs`, temuan di `crates/tabular-core/src/http_test_findings.rs`.
 > Keputusan dicatat di `docs/adr/0012-integration-test-quick-mode.md`.
 
 
@@ -56,13 +56,13 @@ Keputusan yang sudah diambil (2026-12-09):
 
 | File | Baris | Isi |
 |---|---|---|
-| `src/http_tests.rs` | 5353 | Model suite, runner, lint, prompt AI, parser jawaban AI |
-| `src/http_test_db.rs` | 890 | Langkah database (`StepKind`, `DbQueryStep`) |
-| `src/http_test_validate.rs` | ~800 | Validasi: run nyata + perbaikan AI maksimal 3 putaran |
-| `src/http_test_codefix.rs` | ~700 | Usulan perbaikan kode API di git worktree |
-| `src/http_test_report.rs` | 1420 | Statistik, verdict, Markdown/HTML/JUnit/JSON |
-| `src/http_test_cli.rs` | 458 | `tabular test list|run` |
-| `src/agent/test_tools.rs` | 710 | Tool MCP: `list_test_suites`, `run_test_suite`, `get_test_run` |
+| `crates/tabular-core/src/http_tests.rs` | 5353 | Model suite, runner, lint, prompt AI, parser jawaban AI |
+| `crates/tabular-core/src/http_test_db.rs` | 890 | Langkah database (`StepKind`, `DbQueryStep`) |
+| `crates/tabular-core/src/http_test_validate.rs` | ~800 | Validasi: run nyata + perbaikan AI maksimal 3 putaran |
+| `crates/tabular-core/src/http_test_codefix.rs` | ~700 | Usulan perbaikan kode API di git worktree |
+| `crates/tabular-core/src/http_test_report.rs` | 1420 | Statistik, verdict, Markdown/HTML/JUnit/JSON |
+| `crates/tabular-core/src/http_test_cli.rs` | 458 | `tabular test list|run` |
+| `crates/tabular-core/src/agent/test_tools.rs` | 710 | Tool MCP: `list_test_suites`, `run_test_suite`, `get_test_run` |
 | `src/window_egui/integration_test_ui.rs` | 4962 | Seluruh UI tab |
 | `src/window_egui/integration_test_jobs.rs` | 1287 | Job background (run, generate, validasi, codefix) |
 | `src/http_repo.rs` | | Jendela lama "Generate Integration Tests" (`render_test_gen`) |
@@ -240,7 +240,7 @@ tidak akan ditimpa `fill_test_credentials`.
 
 ### 3.5 Field tambahan pada suite
 
-Di `HttpTestSuite` (`src/http_tests.rs`):
+Di `HttpTestSuite` (`crates/tabular-core/src/http_tests.rs`):
 
 ```rust
 /// Isian terakhir form Quick test, supaya bisa dijalankan ulang tanpa mengisi lagi.
@@ -276,7 +276,7 @@ validasi. Jangan mengubah `suite_fingerprint`.
 
 ### 3.6 Temuan: "apa yang harus diperbaiki"
 
-Modul headless baru `src/http_test_findings.rs`, tanpa ketergantungan ke `window_egui`.
+Modul headless baru `crates/tabular-core/src/http_test_findings.rs`, tanpa ketergantungan ke `window_egui`.
 
 ```rust
 /// Siapa yang harus memperbaiki.
@@ -466,7 +466,7 @@ edit → run → lihat hasil langkah tidak terganggu.
 Semua di bawah ini harus punya unit test inline `#[cfg(test)]` dan tidak boleh memakai
 `&mut Tabular`.
 
-### 4.1 `src/http_tests.rs`: deteksi login
+### 4.1 `crates/tabular-core/src/http_tests.rs`: deteksi login
 
 ```rust
 pub struct LoginCandidate {
@@ -509,7 +509,7 @@ pub fn find_token_target(resp: &HttpClientResponse) -> Option<String>;
   cari cookie di `Set-Cookie` yang namanya lolos `is_sensitive_var`. Pakai `json_lookup` /
   `read_target` yang ada untuk memverifikasi target yang dikembalikan.
 
-### 4.2 `src/http_tests.rs`: area endpoint dan smoke test
+### 4.2 `crates/tabular-core/src/http_tests.rs`: area endpoint dan smoke test
 
 ```rust
 pub struct EndpointArea {
@@ -574,7 +574,7 @@ pub fn start_login_check(t: &mut Tabular, suite: &HttpTestSuite, step: HttpTestS
 - Ditolak di Production dengan pesan yang sama seperti validasi.
 - Polling ditambahkan ke `tick`.
 
-### 4.4 `src/http_test_findings.rs` (baru)
+### 4.4 `crates/tabular-core/src/http_test_findings.rs` (baru)
 
 Isi sesuai 3.6. Daftarkan di `src/lib.rs` di samping `http_test_report`.
 
@@ -603,7 +603,7 @@ berfungsi di antaranya.
 
 ### Fase 1: Temuan (headless)
 
-1. Buat `src/http_test_findings.rs` (3.6, 4.4) dengan unit test untuk tiap baris tabel
+1. Buat `crates/tabular-core/src/http_test_findings.rs` (3.6, 4.4) dengan unit test untuk tiap baris tabel
    klasifikasi, pengelompokan Blocked, `MissingValue`, dan urutan keluaran.
 2. Tambah `http_tests::is_login_request` (dibutuhkan aturan 3).
 3. Sambungkan ke `to_markdown`, `to_json`, CLI, dan MCP (4.5). Perbarui tes laporan yang ada.
@@ -668,7 +668,7 @@ laporan.
    evidence".
 2. ADR baru `docs/adr/0012-integration-test-quick-mode.md` (Bahasa Indonesia, format ADR
    0006): keputusan bagian 1, klasifikasi temuan, penyimpanan kredensial, konfirmasi run.
-3. `AGENTS.md`: tambah `src/http_test_findings.rs` pada baris "Integration testing".
+3. `AGENTS.md`: tambah `crates/tabular-core/src/http_test_findings.rs` pada baris "Integration testing".
 4. `docs/MCP.md`: field `findings` pada `get_test_run`.
 
 ---
@@ -684,8 +684,8 @@ Dari `AGENTS.md`; pelanggaran menggagalkan CI atau review.
   menambah teks UI.
 - Tidak ada panggilan jaringan atau database dari jalur render. Pola job: lihat
   `integration_test_jobs.rs` sendiri (`RunJob`, `poll_runs`, `tick`).
-- Kode headless menerima data biasa, tidak pernah `&mut Tabular`. Modul di `src/agent/`
-  dan `src/http_test_*.rs` tidak boleh bergantung pada `window_egui`.
+- Kode headless menerima data biasa, tidak pernah `&mut Tabular`. Modul di `crates/tabular-core/src/agent/`
+  dan `crates/tabular-core/src/http_test_*.rs` tidak boleh bergantung pada `window_egui`.
 - Jangan melaporkan simpan yang gagal sebagai berhasil; pakai `t.toasts.error`.
 - Jangan `unwrap()` di jalur I/O atau jaringan.
 - Log dengan tag: `log::info!("[INTEGRATION_TEST] ...")`.

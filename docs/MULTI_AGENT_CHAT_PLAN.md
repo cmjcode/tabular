@@ -34,18 +34,18 @@ riwayat chat terpisah per agent, bertanya ke beberapa agent sekaligus secara par
 
 | Lapisan | File | Yang relevan |
 |---|---|---|
-| Tipe & persistensi prefs | `src/config.rs` | `AiBackend` (baris ~205), `CliAgentKind` (~240), `AppPreferences` field `ai_backend`, `ai_cli_kind`, `ai_cli_bin`, `ai_cli_model`, `ai_cli_effort`, `ai_cli_extra_args` (~346-359). Load: `match` key-value (~620-632). Save: daftar tuple `(key, value)` (~746-753). Prefs disimpan sebagai **baris key-value string** di SQLite, bukan JSON utuh. |
+| Tipe & persistensi prefs | `crates/tabular-core/src/config.rs` | `AiBackend` (baris ~205), `CliAgentKind` (~240), `AppPreferences` field `ai_backend`, `ai_cli_kind`, `ai_cli_bin`, `ai_cli_model`, `ai_cli_effort`, `ai_cli_extra_args` (~346-359). Load: `match` key-value (~620-632). Save: daftar tuple `(key, value)` (~746-753). Prefs disimpan sebagai **baris key-value string** di SQLite, bukan JSON utuh. |
 | State runtime | `src/window_egui/mod.rs` (~595-632) | Field `ai_*` di struct `Tabular`; `ai_session_id`, `ai_cli_mcp_registered`, `ai_cli_mcp_receiver`, `ai_cli_mcp_message`, buffer `ai_settings_cli_*_input`. |
 | Load prefs ke state | `src/window_egui/init.rs` (~83-95, ~600-626) | Penyalinan field prefs → `Tabular`. Ada test di ~1607-1633 yang meng-assert field lama. |
 | Simpan state ke prefs | `src/window_egui/app_impl.rs` (~4091-4096) | Membangun `AppPreferences` dari `Tabular`. |
 | Settings UI | `src/window_egui/ai_cli_settings.rs` | `ai_cli_config()`, `ensure_ai_mcp_check()`, `start_ai_mcp_register()`, `start_ai_cli_test()`, `poll_ai_cli_background()`, `render_ai_backend_settings()`, `render_ai_cli_agent_rows()` (radio Agent di ~219-245), `render_ai_cli_mcp_status()`, `render_ai_cli_test()`. Dipanggil dari `preferences.rs` ~1246-1250. |
-| Snapshot backend untuk thread | `src/ai_assistant.rs` | `ChatBackend` (~331), `chat_backend()` (~354), `backend_label()` (~383), `backend_ready()` (~407), `start_chat()` (~433), `request_text()` (~516), `build_chat_prompts()` (~833). |
+| Snapshot backend untuk thread | `crates/tabular-core/src/ai_assistant.rs` | `ChatBackend` (~331), `chat_backend()` (~354), `backend_label()` (~383), `backend_ready()` (~407), `start_chat()` (~433), `request_text()` (~516), `build_chat_prompts()` (~833). |
 | Panel chat | `src/editor.rs` | Kirim giliran (~5281-5345: `backend_ready` → `chat_backend` → `build_chat_prompts` → `start_chat`), handler event `AgentEvent::Session` (~5132), `ai_new_chat` (~5350), header/chip backend (~6165-6190), peringatan MCP (~6985), blok inline `--AI` (~4438-4463). |
-| Konsumen lain | `src/http_client.rs` (~192, 245, 344, 2037), `src/http_ai.rs` (~568), `src/window_egui/app_impl.rs` (~3032-3053) | Memakai `ChatBackend` untuk bantuan AI di HTTP client. |
-| Harness CLI | `src/agent/harness.rs` | `CliAgentConfig`, `AgentRequest`, `build_args`, `StreamParser`, `spawn_stream`, `check_mcp_registered`, `register_mcp`, `test_connection`. **Sudah stateless per request; tidak perlu diubah** kecuali satu `impl From`. |
-| Model pesan | `src/models/structs.rs` (~1190) | `AiChatMessage` (derive `Default`). |
+| Konsumen lain | `src/http_client.rs` (~192, 245, 344, 2037), `crates/tabular-core/src/http_ai.rs` (~568), `src/window_egui/app_impl.rs` (~3032-3053) | Memakai `ChatBackend` untuk bantuan AI di HTTP client. |
+| Harness CLI | `crates/tabular-core/src/agent/harness.rs` | `CliAgentConfig`, `AgentRequest`, `build_args`, `StreamParser`, `spawn_stream`, `check_mcp_registered`, `register_mcp`, `test_connection`. **Sudah stateless per request; tidak perlu diubah** kecuali satu `impl From`. |
+| Model pesan | `crates/tabular-core/src/models/structs.rs` (~1190) | `AiChatMessage` (derive `Default`). |
 
-Aturan penting dari `AGENTS.md`: `src/agent/` tidak boleh bergantung pada `window_egui`;
+Aturan penting dari `AGENTS.md`: `crates/tabular-core/src/agent/` tidak boleh bergantung pada `window_egui`;
 fungsi headless menerima data biasa, bukan `&mut Tabular`.
 
 ---
@@ -67,7 +67,7 @@ fungsi headless menerima data biasa, bukan `&mut Tabular`.
 
 ## 4. Desain detail
 
-### 4.1 `src/config.rs`
+### 4.1 `crates/tabular-core/src/config.rs`
 
 #### Tipe baru
 
@@ -212,7 +212,7 @@ Hapus enam tuple legacy. Tambah:
 `serde_json::to_string` pada `Vec<CliAgentProfile>` tidak bisa gagal untuk tipe ini; bila
 ingin tetap defensif, `unwrap_or_default()` dan `log::error!`.
 
-### 4.2 `src/agent/harness.rs` (satu tambahan kecil)
+### 4.2 `crates/tabular-core/src/agent/harness.rs` (satu tambahan kecil)
 
 ```rust
 impl From<&crate::config::CliAgentProfile> for CliAgentConfig {
@@ -224,7 +224,7 @@ impl From<&crate::config::CliAgentProfile> for CliAgentConfig {
 ```
 
 `harness.rs` sudah mengimpor `crate::config::CliAgentKind`, jadi arah dependensi tidak
-berubah. Tidak ada perubahan lain di `src/agent/`.
+berubah. Tidak ada perubahan lain di `crates/tabular-core/src/agent/`.
 
 ### 4.3 State runtime: `src/window_egui/mod.rs`, `init.rs`, `app_impl.rs`
 
@@ -388,7 +388,7 @@ Perubahan konkret:
    `enabled_chat_targets()`; label lewat `backend_label_for(self, t)` (4.6). Simpan saat
    berubah.
 
-### 4.6 `src/ai_assistant.rs`
+### 4.6 `crates/tabular-core/src/ai_assistant.rs`
 
 ```rust
 pub struct ChatBackend {
@@ -609,7 +609,7 @@ Jalankan juga `cargo clippy --all-targets --features collab -- -D warnings` di a
 - [ ] Tidak ada lagi referensi ke `ai_cli_kind`, `ai_cli_bin`, `ai_cli_model`,
       `ai_cli_effort`, `ai_cli_extra_args`, `ai_session_id`, `ai_cli_mcp_registered`,
       `chat_backend(`, `backend_label(`, `backend_ready(` di `src/` (cek dengan `grep`).
-- [ ] `src/agent/` tidak mengimpor apa pun dari `window_egui`.
+- [ ] `crates/tabular-core/src/agent/` tidak mengimpor apa pun dari `window_egui`.
 - [ ] Skenario manual 6.3 nomor 1, 3, 4, 6 lulus.
 - [ ] README dan `docs/MCP.md` diperbarui.
 

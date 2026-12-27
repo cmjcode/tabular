@@ -45,16 +45,16 @@ Label fitur: "SQL Notebook (.ipynb compatible)".
 
 | Temuan | Sumber | Dampak |
 |---|---|---|
-| Hasil query adalah `Vec<Vec<String>>`, semua string | `src/connection/types.rs:94-114`, `src/models/structs.rs:719-721` | **Hambatan terbesar untuk kecepatan.** Statistik, chart numerik, dan transfer ke Python butuh kolom bertipe |
+| Hasil query adalah `Vec<Vec<String>>`, semua string | `crates/tabular-core/src/connection/types.rs:94-114`, `crates/tabular-core/src/models/structs.rs:719-721` | **Hambatan terbesar untuk kecepatan.** Statistik, chart numerik, dan transfer ke Python butuh kolom bertipe |
 | Grid sudah memvirtualisasi baris (top spacer + `skip(first_row)`) | `src/data_table/render_data.rs:660-670` | Cocok dengan Arrow: hanya baris terlihat yang diformat ke string |
 | Query tersimpan berupa file `.sql` dengan metadata `-- tabular: connection_id=` | `src/sidebar_query.rs:14-37` | Notebook mengikuti pola sama: file di query dir, metadata koneksi di `metadata.tabular` |
-| `QueryTab` mengasumsikan satu editor dan satu result set | `src/models/structs.rs:704` | Perlu tipe tab baru `NotebookTab`, jangan dipaksakan ke `QueryTab` |
+| `QueryTab` mengasumsikan satu editor dan satu result set | `src/ui_models.rs` | Perlu tipe tab baru `NotebookTab`, jangan dipaksakan ke `QueryTab` |
 | `editor.rs` 10,5k baris, mengasumsikan satu instance | `src/editor.rs` | Risiko terbesar UI. Solusi: hanya sel aktif yang memakai editor hidup |
-| Bridge async ke UI sudah ada: `std::sync::mpsc` + `ctx.request_repaint()` | `src/connection/execute.rs:192`, `src/window_egui/app_impl.rs` | Bridge kernel meniru pola ini |
-| Eksekusi headless lewat `QueryJob` | `src/connection/execute.rs` | Eksekusi sel memakai pipeline ini, ditambah `cell_id` |
+| Bridge async ke UI sudah ada: `std::sync::mpsc` + `ctx.request_repaint()` | `crates/tabular-core/src/connection/execute.rs:192`, `src/window_egui/app_impl.rs` | Bridge kernel meniru pola ini |
+| Eksekusi headless lewat `QueryJob` | `crates/tabular-core/src/connection/execute.rs` | Eksekusi sel memakai pipeline ini, ditambah `cell_id` |
 | `egui_commonmark` sudah ada | `Cargo.toml` | Sel markdown tanpa dependency baru |
 | Belum ada library chart | grep `egui_plot` kosong | Perlu `egui_plot` yang cocok dengan egui 0.36 (terbaru di crates.io 0.37) |
-| Lapisan MCP headless | `src/agent/` | Tool notebook untuk agent AI |
+| Lapisan MCP headless | `crates/tabular-core/src/agent/` | Tool notebook untuk agent AI |
 | Plugin wasm via `wasmi` (interpreter) | `src/plugin_runtime/` | Pyodide/WASM Python tidak layak: terlalu lambat |
 | Build iPad sudah matang; metrik sentuh tersedia | `build_ipad.md`, `src/window_egui/device_profile.rs` | UI notebook bisa touch-first sejak awal |
 | **Build Android belum ada** (hanya beberapa baris `cfg(target_os = "android")`) | grep di `src/` | Prasyarat terpisah, bukan bagian pekerjaan notebook |
@@ -64,11 +64,11 @@ Label fitur: "SQL Notebook (.ipynb compatible)".
 
 | Kategori | Sumber | Pola |
 |---|---|---|
-| Penamaan | `src/obsidian.rs`, `src/sidebar_query.rs` | Modul headless `src/notebook/` (`model.rs`, `ipynb.rs`, `exec.rs`, `kernel/`); UI di `src/window_egui/notebook_view.rs` |
+| Penamaan | `crates/tabular-core/src/obsidian.rs`, `src/sidebar_query.rs` | Modul headless `src/notebook/` (`model.rs`, `ipynb.rs`, `exec.rs`, `kernel/`); UI di `src/window_egui/notebook_view.rs` |
 | Error | `QueryExecutionError`, `AgentError` | Enum `thiserror` baru `NotebookError`; tanpa `unwrap()` di jalur I/O |
 | Logging | `log::warn!("[AGENT] ...")` | Tag `[NOTEBOOK]`, `[KERNEL]` |
-| Akses data | `export_all_data_payload`, `src/agent/core.rs` | Fungsi headless menerima `&Path` / `&ConnectionConfig`, tidak pernah `&mut Tabular` |
-| Test | test di `src/connection/execute.rs` | Inline `#[cfg(test)]`, pool SQLite in-memory; fixture ipynb di `tests/fixtures/` |
+| Akses data | `export_all_data_payload`, `crates/tabular-core/src/agent/core.rs` | Fungsi headless menerima `&Path` / `&ConnectionConfig`, tidak pernah `&mut Tabular` |
+| Test | test di `crates/tabular-core/src/connection/execute.rs` | Inline `#[cfg(test)]`, pool SQLite in-memory; fixture ipynb di `tests/fixtures/` |
 | Komentar | `AGENTS.md` | Komentar kode Bahasa Indonesia, teks UI English |
 
 ---

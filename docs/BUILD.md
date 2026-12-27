@@ -134,6 +134,30 @@ make fmt
 make info
 ```
 
+### Cargo Workspace
+
+The repository is a Cargo workspace with three crates (see `docs/adr/0074-multi-crate-workspace.md`):
+
+| Crate | Path | Contents |
+|-------|------|----------|
+| `tabular` | repo root (`src/`) | GUI (eframe/egui), the binary that gets bundled |
+| `tabular-core` | `crates/tabular-core/` | Headless code: connections, drivers, agent/MCP, data transfer, HTTP and test engines, git, security audit; no egui/eframe |
+| `tabular-base` | `crates/tabular-base/` | Leaf modules with no other Tabular dependency (runtime, Dev Toolbox, log viewer, terminal, file viewer) |
+
+The version and edition are set once in `[workspace.package]` in the root `Cargo.toml`
+(the packaging scripts read it via `scripts/cargo-version.sh`); dependency versions live in
+`[workspace.dependencies]`. Bundling and packaging still build the root package `tabular`.
+
+```bash
+# Everything (what CI and `make test` run)
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --features tabular/collab -- -D warnings
+
+# Headless tests only, without compiling the GUI
+cargo test -p tabular-core
+```
+
 ## 🏗️ Build Architecture
 
 ### Target Platforms

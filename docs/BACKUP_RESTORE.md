@@ -17,7 +17,7 @@ Tabular provides a native database backup and restore engine designed for safe s
 ```
 
 ### Key Modules:
-- **`src/backup_restore.rs`**: Core engine handling process execution, stdin/stdout stream pipes, compression (`.sql.gz`, `.tar`, `.dump`), and byte count telemetry.
+- **`crates/tabular-core/src/backup_restore.rs`**: Core engine handling process execution, stdin/stdout stream pipes, compression (`.sql.gz`, `.tar`, `.dump`), and byte count telemetry.
 - **`src/dialog_backup_restore.rs`**: Interactive wizard UI for configuring dump/restore options, file destinations, and live console monitoring.
 
 ---

@@ -185,7 +185,7 @@ command is refused. HTTP connections are listed but cannot run queries.
 ## Safety model
 
 - **Read-only gate.** Every statement is classified before execution
-  (`src/agent/classify.rs`). `SELECT`, `WITH ... SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN` and
+  (`crates/tabular-core/src/agent/classify.rs`). `SELECT`, `WITH ... SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN` and
   read-only Redis commands pass `run_query`. `INSERT`/`UPDATE`/`DELETE`/`MERGE`/`TRUNCATE`/`CALL`,
   all DDL, and session or server commands (`SET`, `USE`, `BEGIN`, `COMMIT`, `KILL`, `PRAGMA`,
   ...) are refused there. `SELECT ... INTO`, CTEs that wrap DML, and `EXPLAIN ANALYZE <write>`
@@ -305,15 +305,15 @@ rejected with `-32602`.
 
 The `outputSchema` of each tool is generated for serialization (optional fields are not
 `required`) and contains no `description` or `format` keywords, so strict validators such as
-Ajv accept it. `cargo test --lib agent::mcp` runs a real MCP client against the server in
+Ajv accept it. `cargo test -p tabular-core --lib agent::mcp` runs a real MCP client against the server in
 process and validates real results against these schemas.
 
 ## How it works
 
 `tabular mcp` runs the same binary as the desktop app in headless mode
-(`src/agent/cli.rs`). It opens Tabular's local `connections.db`, reuses the driver pool,
-SSH tunnel and metadata cache code paths of the GUI (`src/agent/core.rs`), and serves MCP
-over stdin/stdout with the official Rust SDK (`src/agent/mcp.rs`). Logs go to stderr and to
+(`crates/tabular-core/src/agent/cli.rs`). It opens Tabular's local `connections.db`, reuses the driver pool,
+SSH tunnel and metadata cache code paths of the GUI (`crates/tabular-core/src/agent/core.rs`), and serves MCP
+over stdin/stdout with the official Rust SDK (`crates/tabular-core/src/agent/mcp.rs`). Logs go to stderr and to
 `<data dir>/logs/tabular.log`; stdout carries only protocol messages.
 
 Both the GUI and the MCP server may run at the same time. They share the SQLite cache in WAL

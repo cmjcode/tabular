@@ -124,13 +124,14 @@ If no AI backend is configured, the panel says so and still shows the quick chec
 ## Architecture
 
 ```
-src/query_diagram/          # headless, no window_egui dependency
+crates/tabular-core/src/query_diagram/   # headless, no window_egui dependency
 ├── mod.rs      # QueryDiagramModel, analyze_with_schema(), finalize(), errors
 ├── parse.rs    # sqlparser AST -> model (feature `query_ast`, on by default)
 ├── layout.rs   # stage cards, rows, flows, pipeline, step descriptions, warnings
-├── render.rs   # egui painter: animation, glow, lineage hover, pan/zoom, card drag,
-│               # floating window and button bar helpers
 └── prompt.rs   # quick checks, AI prompts, SQL block extraction
+
+src/query_diagram_view.rs   # egui painter: animation, glow, lineage hover, pan/zoom, card drag,
+                            # floating window and button bar helpers
 
 src/window_egui/query_insight.rs   # split view, schema lookup, AI request/poll, actions
 ```
@@ -147,4 +148,4 @@ src/window_egui/query_insight.rs   # split view, schema lookup, AI request/poll,
 - Panel state lives in `Tabular::query_insights`, keyed by the stable tab id, and is dropped
   when the tab closes.
 
-Tests: `cargo test --lib query_diagram::`.
+Tests: `cargo test -p tabular-core --lib query_diagram::`.
