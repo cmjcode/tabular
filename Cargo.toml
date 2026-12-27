@@ -1,26 +1,13 @@
-[package]
-name = "tabular"
+[workspace]
+members = ["crates/tabular-base", "crates/tabular-core"]
+
+# Versi dan edisi satu sumber untuk semua crate (dibaca scripts/cargo-version.sh).
+[workspace.package]
 version = "2.0.1"
 edition = "2024"
 
-[lib]
-name = "tabular"
-crate-type = ["rlib", "staticlib", "cdylib"]
-
-# Cargo.toml
-[package.metadata.bundle]
-name = "Tabular"
-identifier = "id.tabular.database"
-icon = ["assets/AppIcon.icns"]
-category = "Developer Tool"
-copyright = "Copyright © 2025 Y.N Pamungkas Jayuda"
-info = "Your SQL Editor, Forged with Rust: Fast, Safe, Efficient."
-# Deep link tabular:// (M1), kamus AppleScript (M4), tipe Handoff (M5).
-osx_url_schemes = ["tabular"]
-resources = ["apple/macos/Tabular.sdef"]
-osx_info_plist_exts = ["apple/macos/Info-bundle-extra.plist"]
-
-[dependencies]
+# Versi dependensi bersama; tiap crate memilih yang dipakai dengan `workspace = true`.
+[workspace.dependencies]
 # Fitur default eframe ditulis eksplisit tanpa `accesskit`: di Android dengan
 # `android-native-activity` accesskit menolak kompilasi (hanya untuk GameActivity),
 # dan fitur Cargo disatukan lintas target. `accesskit` dinyalakan kembali untuk
@@ -47,7 +34,7 @@ image = "0.25"
 # File viewer: rasterisasi SVG (versi sama dengan yang dibawa egui_extras).
 resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 # File viewer: render PDF pure-Rust (tanpa toolchain C), di balik fitur `pdf`.
-hayro = { version = "0.8", optional = true }
+hayro = { version = "0.8" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
 sqlx = { version = "0.9", default-features = false, features = [
        "runtime-tokio",
@@ -74,7 +61,7 @@ libsqlite3-sys = { version = "0.40", features = ["bundled"] }
 # Dikompilasi dengan SQLITE_CORE, jadi memakai SQLite bundled di atas — tanpa
 # library SQLite kedua; jalan di desktop, iOS, dan Android.
 sqlite-vec = "0.1.9"
-sqlparser = { version = "0.62", optional = true }
+sqlparser = { version = "0.62" }
 sqlformat = "0.5.0"
 redis = { version = "1.7.1", features = ["tokio-comp", "connection-manager"] }
 bson = { version = "3", features = ["uuid-1"] }
@@ -157,12 +144,12 @@ flate2 = "1.1"
 tar = "0.4"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
-tree-sitter = { version = "0.27.1", optional = true }
-tree-sitter-sequel = { version = "0.3.11", optional = true }
+tree-sitter = { version = "0.27.1" }
+tree-sitter-sequel = { version = "0.3.11" }
 tree-sitter-json = "0.24.8"
 tree-sitter-javascript = "0.25.0"
 # Tree-sitter highlighter engine for query-based syntax scopes
-anyhow = { version = "1", optional = true }
+anyhow = { version = "1" }
 once_cell = "1"
 thiserror = "2"
 # Parsing deep link `tabular://` dan DSN (M1/M2); sudah ada di tree lewat reqwest.
@@ -175,7 +162,7 @@ chacha20poly1305 = "0.11"
 # ─── Sync & Collaboration (optional, feature-gated) ─────────────────────────
 # CRDT engine (Yjs port for Rust) — only needed for realtime collaborative editing.
 # small-client keeps 32-bit ClientID for wire-compat with tabular-server until server is also on 0.27
-yrs = { version = "0.27", features = ["small-client"], optional = true }
+yrs = { version = "0.27", features = ["small-client"] }
 # WebSocket client: request WebSocket di REST client (src/http_stream/) dan
 # room collab. Tidak opsional lagi sejak Wave 2G.
 tokio-tungstenite = { version = "0.30", features = [
@@ -213,12 +200,82 @@ zeroize = { version = "1", features = [
        "derive",
 ] } # scrub key material from memory
 
-# OS keychain backends (see src/secrets.rs). Linux is opt-in via the
-# `linux-keyring` feature because Secret Service pulls a D-Bus build/runtime
-# dependency into the packaging chain (deb/flatpak/AUR); without it Linux
-# uses the encrypted-file store.
+
+[package]
+name = "tabular"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "tabular"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+# Cargo.toml
+[package.metadata.bundle]
+name = "Tabular"
+identifier = "id.tabular.database"
+icon = ["assets/AppIcon.icns"]
+category = "Developer Tool"
+copyright = "Copyright © 2025 Y.N Pamungkas Jayuda"
+info = "Your SQL Editor, Forged with Rust: Fast, Safe, Efficient."
+# Deep link tabular:// (M1), kamus AppleScript (M4), tipe Handoff (M5).
+osx_url_schemes = ["tabular"]
+resources = ["apple/macos/Tabular.sdef"]
+osx_info_plist_exts = ["apple/macos/Info-bundle-extra.plist"]
+
+[dependencies]
+# Kode headless (dan modul daun lewat core), di-ekspor ulang dari src/lib.rs.
+tabular-core = { path = "crates/tabular-core", default-features = false }
+eframe = { workspace = true }
+egui_icons = { workspace = true }
+skrifa = { workspace = true }
+image = { workspace = true }
+resvg = { workspace = true }
+tokio = { workspace = true }
+sqlx = { workspace = true }
+sqlformat = { workspace = true }
+redis = { workspace = true }
+mongodb = { workspace = true }
+chrono = { workspace = true }
+egui_extras = { workspace = true }
+egui_commonmark = { workspace = true }
+egui_plot = { workspace = true }
+walkers = { workspace = true }
+jiff = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+dirs = { workspace = true }
+regex = { workspace = true }
+unicode-segmentation = { workspace = true }
+csv = { workspace = true }
+rust_xlsxwriter = { workspace = true }
+bytes = { workspace = true }
+hex = { workspace = true }
+wasmi = { workspace = true }
+log = { workspace = true }
+dotenvy = { workspace = true }
+md5 = { workspace = true }
+mssql-driver-pool = { workspace = true }
+futures-util = { workspace = true }
+reqwest = { workspace = true }
+zip = { workspace = true }
+tree-sitter = { workspace = true, optional = true }
+tree-sitter-sequel = { workspace = true, optional = true }
+tree-sitter-json = { workspace = true }
+tree-sitter-javascript = { workspace = true }
+anyhow = { workspace = true, optional = true }
+once_cell = { workspace = true }
+thiserror = { workspace = true }
+url = { workspace = true }
+yrs = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true }
+aes-gcm = { workspace = true }
+sha2 = { workspace = true }
+base64 = { workspace = true }
+rand = { workspace = true }
+zeroize = { workspace = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = "4"
 # Integrasi macOS (src/platform_macos.rs): Apple Event `tabular://` + AppleScript,
 # Handoff (NSUserActivity), Touch ID (LocalAuthentication lewat runtime ObjC).
 # Versi mengikuti objc2 0.6 yang sudah ditarik eframe/rfd, jadi tidak ada tree kedua.
@@ -268,29 +325,9 @@ raw-window-handle = "0.6"
 # lengkap: `RequestDeviceError(Device(Lost))`. Lihat `select_renderer` di src/lib.rs.
 eframe = { version = "0.36", default-features = false, features = ["glow"] }
 rfd = "0.17"
-# Server MCP (`tabular mcp`) untuk harness agent AI — lihat src/agent/ dan docs/MCP.md.
-# Hanya transport stdio; tidak ada HTTP server. Dikunci minor karena SDK masih
-# sering mengubah API antar rilis. `elicitation`: konfirmasi statement tulis
-# lewat klien bila GUI tidak berjalan (K1). `client` + `transport-child-process`:
-# chat AI memanggil server MCP eksternal (K5).
-rmcp = { version = "3.6", features = [
-       "transport-io",
-       "elicitation",
-       "client",
-       "transport-child-process",
-] }
-# Terminal tersemat (Wave 7B): PTY lintas OS + parser VT; keduanya MIT.
-portable-pty = "0.9"
 vt100 = "0.16"
-# Mock server (Wave 7C): listener HTTP/1 di runtime bersama. Semua sudah ada
-# di Cargo.lock lewat reqwest; fitur `server` hanya menambah kode hyper sendiri.
-hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-http-body-util = "0.1"
 
 [target.'cfg(target_os = "ios")'.dependencies]
-apple-native-keyring-store = { version = "1", features = ["protected"] }
-keyring = "4"
 # UIKit bridge for `self_update::open_url` — iOS has no `open`/`xdg-open`, so the
 # OAuth sign-in URL has to go through -[UIApplication openURL:options:...].
 # Pinned to the versions winit already pulls in (see patches/winit/Cargo.toml) so
@@ -309,23 +346,6 @@ objc2-foundation = { version = "0.2.2", features = [
        "NSThread",
        "NSObject",
        "dispatch",
-] }
-# `block2` gates -[UIApplication openURL:options:completionHandler:]; without it
-# only the deprecated openURL: is generated.
-objc2-ui-kit = { version = "0.2.2", features = [
-       "UIApplication",
-       "block2",
-       "UIResponder",
-       "UIView",
-       "UIViewController",
-       "UIWindow",
-       "UIDocumentPickerViewController",
-       "UIAlertController",
-       "objc2-uniform-type-identifiers",
-] }
-objc2-uniform-type-identifiers = { version = "0.2.2", features = [
-       "UTType",
-       "UTCoreTypes",
 ] }
 
 # Android: eframe memakai winit backend NativeActivity (`android_main` di src/lib.rs),
@@ -351,48 +371,31 @@ winit = { version = "0.30", default-features = false, features = [
 ] }
 android_logger = "0.15"
 
-[target.'cfg(target_os = "windows")'.dependencies]
-keyring = "4"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "4", optional = true }
-
 [features]
 default = ["tree_sitter_sequel", "query_ast", "pdf"]
 
 # Linux only: store secrets in the freedesktop Secret Service instead of the
 # encrypted file (requires libdbus at build/run time).
-linux-keyring = ["dep:keyring"]
+linux-keyring = ["tabular-core/linux-keyring"]
 
 # Enable experimental tree-sitter SQL highlighting / structural parsing.
 tree_sitter_sequel = ["tree-sitter", "tree-sitter-sequel", "anyhow"]
 
 # Enable experimental logical query AST parsing + emission (phase 1: simple SELECT)
-query_ast = ["sqlparser"]
-sqlparser = ["dep:sqlparser"]
+query_ast = ["tabular-core/query_ast"]
+sqlparser = ["tabular-core/sqlparser"]
 
 # Render PDF di File Viewer (hayro, pure Rust).
-pdf = ["dep:hayro"]
+pdf = ["tabular-core/pdf"]
 
 # Enable realtime collaborative editing (CRDT rooms + WebSocket).
 # Vault/E2E crypto and REST sync are always compiled in — see the
 # "Vault crypto" dependency block above.
 collab = ["dep:yrs"]
 
-# removed lapce_core in egui-only mode
-
-
-# Tidak ada `openssl::` di src/: dependensi ini ada hanya untuk menyalakan
-# fitur `vendored`. Di Linux `sqlx` (tls-native-tls) -> native-tls -> openssl-sys,
-# dan lewat penyatuan fitur Cargo baris ini membuat OpenSSL dikompilasi dan
-# di-link statis, sehingga build tidak butuh libssl-dev dan binary tidak
-# bergantung pada versi libssl sistem. Periksa dengan
-# `cargo tree --target x86_64-unknown-linux-gnu -i openssl-sys -e features`
-# sebelum menghapusnya. (Di macOS native-tls memakai Security.framework.)
-[target.'cfg(unix)'.dependencies]
-# SIGHUP ke grup foreground PTY saat terminal tersemat ditutup.
-libc = "0.2"
-openssl = { version = "0.10", features = ["vendored"] }
+[dev-dependencies]
+# Helper tes core (fixture MCP, diagram sintetis, dll.) untuk tes GUI.
+tabular-core = { path = "crates/tabular-core", default-features = false, features = ["test-support"] }
 
 [package.metadata.deb]
 name = "tabular"

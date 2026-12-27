@@ -1,0 +1,174 @@
+[package]
+name = "tabular-core"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+tabular-base = { path = "../tabular-base", default-features = false }
+emath = { workspace = true }
+ecolor = { workspace = true }
+epaint = { workspace = true }
+image = { workspace = true }
+tokio = { workspace = true }
+sqlx = { workspace = true }
+libsqlite3-sys = { workspace = true }
+sqlite-vec = { workspace = true }
+sqlparser = { workspace = true, optional = true }
+sqlformat = { workspace = true }
+redis = { workspace = true }
+bson = { workspace = true }
+uuid = { workspace = true }
+mongodb = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+roxmltree = { workspace = true }
+schemars = { workspace = true }
+dirs = { workspace = true }
+regex = { workspace = true }
+csv = { workspace = true }
+rust_xlsxwriter = { workspace = true }
+calamine = { workspace = true }
+parquet = { workspace = true }
+encoding_rs = { workspace = true }
+zstd = { workspace = true }
+bytes = { workspace = true }
+hex = { workspace = true }
+rust_decimal = { workspace = true }
+wasmi = { workspace = true }
+log = { workspace = true }
+tracing = { workspace = true }
+env_logger = { workspace = true }
+dotenvy = { workspace = true }
+md5 = { workspace = true }
+mssql-client = { workspace = true }
+mssql-driver-pool = { workspace = true }
+futures-util = { workspace = true }
+reqwest = { workspace = true }
+cookie_store = { workspace = true }
+tower-layer = { workspace = true }
+tower-service = { workspace = true }
+semver = { workspace = true }
+flate2 = { workspace = true }
+tar = { workspace = true }
+zip = { workspace = true }
+once_cell = { workspace = true }
+thiserror = { workspace = true }
+url = { workspace = true }
+async-trait = { workspace = true }
+chacha20poly1305 = { workspace = true }
+tokio-tungstenite = { workspace = true }
+native-tls = { workspace = true }
+aes-gcm = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+sha1 = { workspace = true }
+md_5 = { workspace = true }
+percent-encoding = { workspace = true }
+base64 = { workspace = true }
+ring = { workspace = true }
+rand = { workspace = true }
+argon2 = { workspace = true }
+crypto_box = { workspace = true }
+zeroize = { workspace = true }
+
+# OS keychain backends (see src/secrets.rs di crate ini). Linux is opt-in via the
+# `linux-keyring` feature because Secret Service pulls a D-Bus build/runtime
+# dependency into the packaging chain (deb/flatpak/AUR); without it Linux
+# uses the encrypted-file store.
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = "4"
+# Integrasi macOS (src/platform_macos.rs): Apple Event `tabular://` + AppleScript,
+# Handoff (NSUserActivity), Touch ID (LocalAuthentication lewat runtime ObjC).
+# Versi mengikuti objc2 0.6 yang sudah ditarik eframe/rfd, jadi tidak ada tree kedua.
+objc2 = "0.6"
+block2 = "0.6"
+# Apple Event dipanggil lewat msg_send! mentah: API bertipenya butuh crate
+# objc2-core-services tambahan.
+objc2-foundation = { version = "0.3", features = [
+       "NSArray",
+       "NSDictionary",
+       "NSLocale",
+       "NSObject",
+       "NSDate",
+       "NSGeometry",
+       "NSObjCRuntime",
+       "NSRunLoop",
+       "NSString",
+       "NSUserActivity",
+       "NSUserDefaults",
+] }
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+# Server MCP (`tabular mcp`) untuk harness agent AI — lihat src/agent/ dan docs/MCP.md.
+# Hanya transport stdio; tidak ada HTTP server. Dikunci minor karena SDK masih
+# sering mengubah API antar rilis. `elicitation`: konfirmasi statement tulis
+# lewat klien bila GUI tidak berjalan (K1). `client` + `transport-child-process`:
+# chat AI memanggil server MCP eksternal (K5).
+rmcp = { version = "3.6", features = [
+       "transport-io",
+       "elicitation",
+       "client",
+       "transport-child-process",
+] }
+# Mock server (Wave 7C): listener HTTP/1 di runtime bersama. Semua sudah ada
+# di Cargo.lock lewat reqwest; fitur `server` hanya menambah kode hyper sendiri.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["protected"] }
+keyring = "4"
+# UIKit bridge for `self_update::open_url` — iOS has no `open`/`xdg-open`, so the
+# OAuth sign-in URL has to go through -[UIApplication openURL:options:...].
+# Pinned to the versions winit already pulls in (see patches/winit/Cargo.toml) so
+# the iOS build does not end up compiling two objc2 trees.
+objc2 = "0.5.3"
+# Fitur tambahan (NSRunLoop/NSDate/NSThread/dispatch, UIDocumentPicker, UIAlert,
+# UTType) dipakai src/platform_ios_dialogs.rs: pengganti `rfd` di iPadOS.
+objc2-foundation = { version = "0.2.2", features = [
+       "NSString",
+       "NSURL",
+       "NSDictionary",
+       "NSArray",
+       "NSEnumerator",
+       "NSDate",
+       "NSRunLoop",
+       "NSThread",
+       "NSObject",
+       "dispatch",
+] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = "4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "4", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+# SIGHUP ke grup foreground PTY saat terminal tersemat ditutup.
+libc = "0.2"
+# Tidak ada `openssl::` di kode: dependensi ini ada hanya untuk menyalakan
+# fitur `vendored`. Di Linux `sqlx` (tls-native-tls) -> native-tls -> openssl-sys,
+# dan lewat penyatuan fitur Cargo baris ini membuat OpenSSL dikompilasi dan
+# di-link statis, sehingga build tidak butuh libssl-dev dan binary tidak
+# bergantung pada versi libssl sistem. Ada di crate ini (pemilik sqlx) supaya
+# `cargo test -p tabular-core` juga tidak butuh libssl-dev. Periksa dengan
+# `cargo tree --target x86_64-unknown-linux-gnu -i openssl-sys -e features`
+# sebelum menghapusnya. (Di macOS native-tls memakai Security.framework.)
+openssl = { version = "0.10", features = ["vendored"] }
+
+[features]
+default = ["query_ast", "pdf"]
+# Linux only: simpan rahasia di freedesktop Secret Service (butuh libdbus).
+linux-keyring = ["dep:keyring"]
+# Parsing AST query logis (sqlparser).
+query_ast = ["sqlparser"]
+sqlparser = ["dep:sqlparser"]
+# Render PDF di File Viewer dan PDF Security Audit.
+pdf = ["tabular-base/pdf"]
+# Helper tes (fixture, data sintetis) untuk tes crate `tabular`.
+test-support = ["tabular-base/test-support"]

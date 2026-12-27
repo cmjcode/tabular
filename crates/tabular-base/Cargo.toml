@@ -1,0 +1,106 @@
+[package]
+name = "tabular-base"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+image = { workspace = true }
+resvg = { workspace = true }
+hayro = { workspace = true, optional = true }
+tokio = { workspace = true }
+uuid = { workspace = true }
+serde_norway = { workspace = true }
+chrono = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+regex = { workspace = true }
+encoding_rs = { workspace = true }
+bytes = { workspace = true }
+log = { workspace = true }
+semver = { workspace = true }
+flate2 = { workspace = true }
+thiserror = { workspace = true }
+url = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+sha1 = { workspace = true }
+md_5 = { workspace = true }
+percent-encoding = { workspace = true }
+base64 = { workspace = true }
+rand = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Integrasi macOS (src/platform_macos.rs): Apple Event `tabular://` + AppleScript,
+# Handoff (NSUserActivity), Touch ID (LocalAuthentication lewat runtime ObjC).
+# Versi mengikuti objc2 0.6 yang sudah ditarik eframe/rfd, jadi tidak ada tree kedua.
+objc2 = "0.6"
+# Apple Event dipanggil lewat msg_send! mentah: API bertipenya butuh crate
+# objc2-core-services tambahan.
+objc2-foundation = { version = "0.3", features = [
+       "NSArray",
+       "NSDictionary",
+       "NSLocale",
+       "NSObject",
+       "NSDate",
+       "NSGeometry",
+       "NSObjCRuntime",
+       "NSRunLoop",
+       "NSString",
+       "NSUserActivity",
+       "NSUserDefaults",
+] }
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+# Terminal tersemat (Wave 7B): PTY lintas OS + parser VT; keduanya MIT.
+portable-pty = "0.9"
+vt100 = "0.16"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# UIKit bridge for `self_update::open_url` — iOS has no `open`/`xdg-open`, so the
+# OAuth sign-in URL has to go through -[UIApplication openURL:options:...].
+# Pinned to the versions winit already pulls in (see patches/winit/Cargo.toml) so
+# the iOS build does not end up compiling two objc2 trees.
+objc2 = "0.5.3"
+# Fitur tambahan (NSRunLoop/NSDate/NSThread/dispatch, UIDocumentPicker, UIAlert,
+# UTType) dipakai src/platform_ios_dialogs.rs: pengganti `rfd` di iPadOS.
+objc2-foundation = { version = "0.2.2", features = [
+       "NSString",
+       "NSURL",
+       "NSDictionary",
+       "NSArray",
+       "NSEnumerator",
+       "NSDate",
+       "NSRunLoop",
+       "NSThread",
+       "NSObject",
+       "dispatch",
+] }
+# `block2` gates -[UIApplication openURL:options:completionHandler:]; without it
+# only the deprecated openURL: is generated.
+objc2-ui-kit = { version = "0.2.2", features = [
+       "UIApplication",
+       "block2",
+       "UIResponder",
+       "UIView",
+       "UIViewController",
+       "UIWindow",
+       "UIDocumentPickerViewController",
+       "UIAlertController",
+       "objc2-uniform-type-identifiers",
+] }
+objc2-uniform-type-identifiers = { version = "0.2.2", features = [
+       "UTType",
+       "UTCoreTypes",
+] }
+
+[target.'cfg(unix)'.dependencies]
+# SIGHUP ke grup foreground PTY saat terminal tersemat ditutup.
+libc = "0.2"
+
+[features]
+default = ["pdf"]
+# Render PDF di File Viewer (hayro, pure Rust).
+pdf = ["dep:hayro"]
+# Helper tes (mis. `terminal::test_lock`) untuk tes crate lain.
+test-support = []

@@ -7,8 +7,8 @@
 # sanitize_display_table_name (parser nama, bukan ikon).
 # Buat ulang: cargo test --test ui_glyph_coverage -- --ignored --nocapture
 # total 271 in 36 files
-src/backup_restore.rs 2
-src/connection/sql.rs 1
+crates/tabular-core/src/backup_restore.rs 2
+crates/tabular-core/src/connection/sql.rs 1
 src/diagram_repo.rs 2
 src/diagram_view.rs 10
 src/dialog.rs 13
@@ -23,7 +23,7 @@ src/plugin_runtime/ui.rs 1
 src/query_diagram_view.rs 2
 src/query_profiler_view/compare_view.rs 1
 src/query_profiler_view/graph.rs 25
-src/query_profiler/warnings.rs 3
+crates/tabular-core/src/query_profiler/warnings.rs 3
 src/sidebar_collection.rs 12
 src/sidebar_database.rs 3
 src/sidebar_query.rs 2
