@@ -5,8 +5,9 @@
 //!
 //! Daftar glyph diambil dari audit cakupan font (Proportional + Monospace).
 
+mod common;
+
 use std::collections::BTreeMap;
-use std::path::Path;
 
 /// Karakter yang terbukti tidak ada di font manapun yang dimuat Tabular.
 const MISSING_GLYPHS: &[char] = &[
@@ -33,6 +34,7 @@ const ALLOWED_FILES: &[&str] = &["keymap.rs"];
 
 /// File yang sengaja memetakan sesuatu ke emoji: `git_graph_text.rs` mengubah
 /// shortcode gitmoji di pesan commit menjadi emoji (lihat dokumen modulnya).
+/// Path relatif ke `src/` crate pemiliknya.
 const EMOJI_ALLOWED_FILES: &[&str] = &["keymap.rs", "window_egui/git_graph_text.rs"];
 
 const LOG_MACROS: &[&str] = &[
@@ -150,48 +152,21 @@ fn is_emoji_icon(c: char) -> bool {
         || (0x1F000..=0x1FAFF).contains(&u)
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
-
-fn rel(path: &Path, src: &Path) -> String {
-    path.strip_prefix(src)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
-}
-
-fn src_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
-}
-
 #[test]
 fn ui_strings_do_not_use_missing_glyphs() {
-    let src = src_dir();
-    let mut files = Vec::new();
-    rust_files(&src, &mut files);
     let mut hits = Vec::new();
-    for path in files {
+    for file in common::rust_files() {
+        let path = &file.path;
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if ALLOWED_FILES.contains(&name) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = std::fs::read_to_string(path) else {
             continue;
         };
         for (no, line) in production_lines(&text) {
             if let Some(c) = line.chars().find(|c| MISSING_GLYPHS.contains(c)) {
-                hits.push(format!("{}:{}: U+{:04X}", path.display(), no, c as u32));
+                hits.push(format!("{}:{}: U+{:04X}", file.rel, no, c as u32));
             }
         }
     }
@@ -202,18 +177,15 @@ fn ui_strings_do_not_use_missing_glyphs() {
     );
 }
 
-/// Jumlah emoji-sebagai-ikon per file (path relatif ke `src/`).
+/// Jumlah emoji-sebagai-ikon per file (path relatif ke root repo, mis.
+/// `src/foo.rs` atau `crates/tabular-core/src/foo.rs`).
 fn emoji_counts() -> BTreeMap<String, usize> {
-    let src = src_dir();
-    let mut files = Vec::new();
-    rust_files(&src, &mut files);
     let mut out = BTreeMap::new();
-    for path in files {
-        let r = rel(&path, &src);
-        if EMOJI_ALLOWED_FILES.contains(&r.as_str()) {
+    for file in common::rust_files() {
+        if EMOJI_ALLOWED_FILES.contains(&file.in_crate.as_str()) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = std::fs::read_to_string(&file.path) else {
             continue;
         };
         let n: usize = production_lines(&text)
@@ -222,14 +194,14 @@ fn emoji_counts() -> BTreeMap<String, usize> {
             .map(|s| s.chars().filter(|c| is_emoji_icon(*c)).count())
             .sum();
         if n > 0 {
-            out.insert(format!("src/{r}"), n);
+            out.insert(file.rel, n);
         }
     }
     out
 }
 
 fn emoji_baseline() -> BTreeMap<String, usize> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/emoji_icon_baseline.txt");
+    let path = common::repo_root().join("tests/emoji_icon_baseline.txt");
     let text = std::fs::read_to_string(path).expect("tests/emoji_icon_baseline.txt is missing");
     text.lines()
         .map(str::trim)

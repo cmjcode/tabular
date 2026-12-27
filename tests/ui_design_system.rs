@@ -1,35 +1,17 @@
 //! Penjaga design system: widget kit didefinisikan sekali di
 //! `src/window_egui/style.rs`, bukan disalin per file.
 
-use std::path::{Path, PathBuf};
+mod common;
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
-
-fn src_files() -> Vec<(String, String)> {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_files(&src, &mut files);
-    files
+/// `(path relatif ke src/ crate-nya, path relatif root repo, isi)` untuk `src/` dan `crates/*/src/`.
+/// Daftar di bawah memakai path relatif crate supaya tetap cocok bila file
+/// pindah ke crate anggota workspace; laporan memakai path relatif root repo.
+fn src_files() -> Vec<(String, String, String)> {
+    common::rust_files()
         .into_iter()
-        .filter_map(|p| {
-            let rel = p
-                .strip_prefix(&src)
-                .ok()?
-                .to_string_lossy()
-                .replace('\\', "/");
-            Some((rel, std::fs::read_to_string(&p).ok()?))
+        .filter_map(|f| {
+            let text = std::fs::read_to_string(&f.path).ok()?;
+            Some((f.in_crate, f.rel, text))
         })
         .collect()
 }
@@ -47,14 +29,14 @@ const KIT_EXCEPTIONS: &[(&str, &str)] = &[
 #[test]
 fn kit_widgets_are_defined_once() {
     let mut problems = Vec::new();
-    for (rel, text) in src_files() {
+    for (key, rel, text) in src_files() {
         for def in [
             "fn pill(",
             "fn icon_toggle(",
             "fn section_header(",
             "fn empty_state(",
         ] {
-            if rel == KIT || KIT_EXCEPTIONS.contains(&(rel.as_str(), def)) {
+            if key == KIT || KIT_EXCEPTIONS.contains(&(key.as_str(), def)) {
                 continue;
             }
             if text.contains(def) {
@@ -81,7 +63,7 @@ const ARE_YOU_SURE_ALLOWED: &[&str] = &[
 fn no_new_are_you_sure_dialogs() {
     let mut problems = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    for (rel, text) in src_files() {
+    for (key, rel, text) in src_files() {
         let prod = text.split("#[cfg(test)]\nmod ").next().unwrap_or(&text);
         let hit = prod
             .lines()
@@ -90,8 +72,8 @@ fn no_new_are_you_sure_dialogs() {
         if !hit {
             continue;
         }
-        if ARE_YOU_SURE_ALLOWED.contains(&rel.as_str()) {
-            seen.insert(rel);
+        if ARE_YOU_SURE_ALLOWED.contains(&key.as_str()) {
+            seen.insert(key);
         } else {
             problems.push(format!(
                 "{rel}: ad hoc \"Are you sure\" confirmation; use style::confirm_dialog_with"
