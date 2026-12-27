@@ -45,6 +45,7 @@ pub mod deeplink;
 pub mod dev_tools;
 pub mod diagram_api_rail;
 pub mod diagram_api_rail_view;
+pub mod diagram_arrange;
 pub mod diagram_commands;
 pub mod diagram_dbml;
 pub mod diagram_ddl_import;

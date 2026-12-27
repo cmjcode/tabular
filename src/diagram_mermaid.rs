@@ -893,7 +893,7 @@ pub fn merge_into_state(state: &mut DiagramState, model: &ErModel) -> MergeStats
     }
 
     if was_empty && !state.nodes.is_empty() {
-        crate::diagram_view::perform_auto_layout(state);
+        crate::diagram_arrange::perform_auto_layout(state);
         state.is_centered = false;
     }
     stats
@@ -935,8 +935,8 @@ fn ensure_group(state: &mut DiagramState, title: &str) -> String {
         return g.id.clone();
     }
     let id = format!("group_{}", sanitize_entity(&title.to_lowercase()));
-    let color = crate::diagram_view::GROUP_COLORS
-        [state.groups.len() % crate::diagram_view::GROUP_COLORS.len()];
+    let color = crate::diagram_arrange::GROUP_COLORS
+        [state.groups.len() % crate::diagram_arrange::GROUP_COLORS.len()];
     state.groups.push(DiagramGroup {
         id: id.clone(),
         title: title.to_string(),

@@ -4,127 +4,13 @@
 
 use eframe::egui;
 
-use crate::diagram_design::{self, ChangeKind};
+use crate::diagram_design::{self};
 use crate::models::enums::DatabaseType;
-use crate::models::structs::{DesignForeignKey, DiagramColumn, DiagramState, TableDesign};
+use crate::models::structs::{DesignForeignKey, DiagramColumn, DiagramState};
 use crate::window_egui::style::{self, tokens};
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct DesignDraft {
-    /// Id node; bisa diubah hanya untuk tabel baru.
-    pub table: String,
-    pub is_new: bool,
-    /// Posisi tabel baru (koordinat diagram).
-    pub pos: egui::Pos2,
-    pub columns: Vec<DiagramColumn>,
-    pub foreign_keys: Vec<DesignForeignKey>,
-    pub error: Option<String>,
-    pub confirm_discard: bool,
-}
-
-impl DesignDraft {
-    /// Draft tabel baru: nama "new_table" (unik), kolom id bertipe PK yang paling sering.
-    pub fn for_new(state: &DiagramState, pos: egui::Pos2) -> Self {
-        let mut table = "new_table".to_string();
-        let mut n = 2;
-        while state
-            .nodes
-            .iter()
-            .any(|x| x.id.eq_ignore_ascii_case(&table))
-        {
-            table = format!("new_table_{n}");
-            n += 1;
-        }
-        Self {
-            table,
-            is_new: true,
-            pos,
-            columns: vec![DiagramColumn {
-                name: "id".into(),
-                type_name: diagram_design::default_id_type(state),
-                is_pk: true,
-                nullable: Some(false),
-            }],
-            foreign_keys: Vec::new(),
-            error: None,
-            confirm_discard: false,
-        }
-    }
-
-    /// Draft tabel yang ada: dari design yang tersimpan atau kolom/FK live.
-    pub fn for_existing(state: &DiagramState, table: &str) -> Option<Self> {
-        let node = state.nodes.iter().find(|n| n.id == table)?;
-        if crate::diagram_links::is_linked_id(&node.id) {
-            return None;
-        }
-        let mut probe = node.clone();
-        let design = diagram_design::begin(&mut probe).ok()?.clone();
-        Some(Self {
-            table: node.id.clone(),
-            is_new: false,
-            pos: node.pos,
-            columns: design.columns,
-            foreign_keys: design.foreign_keys,
-            error: None,
-            confirm_discard: false,
-        })
-    }
-
-    fn design(&self) -> TableDesign {
-        TableDesign {
-            columns: self.columns.clone(),
-            foreign_keys: self
-                .foreign_keys
-                .iter()
-                .filter(|fk| !fk.column.is_empty() && !fk.ref_table.is_empty())
-                .cloned()
-                .collect(),
-            // Diisi `set_design` dari design yang tersimpan.
-            created_here: false,
-        }
-    }
-}
-
-/// Terapkan draft: new_table/set_design; error masuk ke `draft.error` dan modal tetap terbuka.
-pub fn commit(state: &mut DiagramState, draft: &mut DesignDraft) -> bool {
-    let design = draft.design();
-    if draft.is_new {
-        let name = draft.table.trim().to_string();
-        // Validasi dulu supaya tabel tidak tertinggal bila design ditolak.
-        if let Err(e) = diagram_design::new_table(state, &name, draft.pos, "integer") {
-            draft.error = Some(e.to_string());
-            return false;
-        }
-        if let Err(e) = diagram_design::set_design(state, &name, design) {
-            // Tabel baru yang ditolak dibuang lagi.
-            diagram_design::discard(state, &name);
-            draft.error = Some(e.to_string());
-            return false;
-        }
-        draft.table = name;
-        draft.is_new = false;
-    } else if let Err(e) = diagram_design::set_design(state, &draft.table, design) {
-        draft.error = Some(e.to_string());
-        return false;
-    }
-    draft.error = None;
-    state.save_requested = true;
-    true
-}
-
-fn change_summary(state: &DiagramState, table: &str, db: &DatabaseType) -> Vec<String> {
-    let Some(node) = state.nodes.iter().find(|n| n.id == table) else {
-        return Vec::new();
-    };
-    diagram_design::changes(node, db)
-        .into_iter()
-        .map(|c| match c.kind {
-            ChangeKind::Added => format!("+ {}", c.column),
-            ChangeKind::Removed => format!("- {} (dropped)", c.column),
-            ChangeKind::Changed(details) => format!("~ {}: {}", c.column, details.join(", ")),
-        })
-        .collect()
-}
+use crate::diagram_design::change_summary;
+pub use crate::diagram_design::{DesignDraft, commit};
 
 pub fn render_design_editor(ctx: &egui::Context, state: &mut DiagramState) {
     let Some(mut draft) = state.design_editor.take() else {

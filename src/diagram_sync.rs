@@ -548,7 +548,7 @@ pub fn write_base(path: &std::path::Path, base: &SyncBase) {
     };
     match serde_json::to_vec(&stored) {
         Ok(bytes) => {
-            if let Err(e) = crate::diagram_view::write_atomic(path, &bytes) {
+            if let Err(e) = crate::diagram_arrange::write_atomic(path, &bytes) {
                 log::error!("[DIAGRAM_SYNC] failed to write base {path:?}: {e}");
             }
         }

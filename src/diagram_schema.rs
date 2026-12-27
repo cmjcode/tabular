@@ -261,7 +261,8 @@ pub fn prepare_stored_state(state: &mut DiagramState, conn_id: i64, db_name: &st
     crate::diagram_links::strip_linked(state);
     let migrated =
         crate::diagram_links::migrate_legacy_foreign_nodes(state, conn_id, db_name, |i| {
-            crate::diagram_view::GROUP_COLORS[(i * 3 + 5) % crate::diagram_view::GROUP_COLORS.len()]
+            crate::diagram_arrange::GROUP_COLORS
+                [(i * 3 + 5) % crate::diagram_arrange::GROUP_COLORS.len()]
         });
     if migrated > 0 {
         // Simpan segera supaya `link_id` hasil migrasi stabil.
@@ -396,7 +397,7 @@ pub fn merge_schema(
 
     let mut existing_group_ids: HashSet<String> =
         state.groups.iter().map(|g| g.id.clone()).collect();
-    let colors = crate::diagram_view::GROUP_COLORS;
+    let colors = crate::diagram_arrange::GROUP_COLORS;
     let mut color_idx = 0;
 
     // Daftarkan group dari komentar tabel
@@ -552,7 +553,7 @@ pub fn merge_schema(
                     node.pos = layout[&node.id];
                 }
             }
-            None => crate::diagram_view::perform_auto_layout(state),
+            None => crate::diagram_arrange::perform_auto_layout(state),
         }
     }
 }
@@ -732,10 +733,10 @@ mod tests {
         let mut state = DiagramState::default();
         merge_schema(&mut state, &snap, 1, "shop", Some("local"));
         // Hapus sub group AUTH - USER dan seluruh group HR.
-        crate::diagram_view::delete_groups(&mut state, &["group_auth_user".to_string()]);
-        let hr = crate::diagram_view::group_with_sub_ids(&state, "group_hr");
+        crate::diagram_arrange::delete_groups(&mut state, &["group_auth_user".to_string()]);
+        let hr = crate::diagram_arrange::group_with_sub_ids(&state, "group_hr");
         assert_eq!(hr.len(), 2);
-        crate::diagram_view::delete_groups(&mut state, &hr);
+        crate::diagram_arrange::delete_groups(&mut state, &hr);
 
         merge_schema(&mut state, &snap, 1, "shop", Some("local"));
 

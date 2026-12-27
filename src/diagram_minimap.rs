@@ -59,7 +59,7 @@ impl MinimapGeom {
 
 /// Pan kanvas supaya titik dunia `world` ada di tengah viewport.
 pub fn pan_for(world: emath::Pos2, view_size: emath::Vec2, zoom: f32) -> emath::Vec2 {
-    crate::diagram_view::pan_to_center(world, view_size, zoom)
+    crate::diagram_arrange::pan_to_center(world, view_size, zoom)
 }
 
 #[cfg(test)]

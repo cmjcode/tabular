@@ -73,7 +73,7 @@ impl RepoPathStore {
             paths: self.paths.clone(),
         };
         let bytes = serde_json::to_vec_pretty(&body).map_err(std::io::Error::other)?;
-        crate::diagram_view::write_atomic(&self.file, &bytes)
+        crate::diagram_arrange::write_atomic(&self.file, &bytes)
     }
 
     pub fn file(&self) -> &Path {

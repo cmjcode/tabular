@@ -1523,7 +1523,7 @@ pub struct DiagramState {
     pub engine: Option<crate::models::enums::DatabaseType>,
     /// Modal editor design tabel yang sedang terbuka.
     #[serde(skip)]
-    pub design_editor: Option<crate::diagram_design_view::DesignDraft>,
+    pub design_editor: Option<crate::diagram_design::DesignDraft>,
     /// Tabel asal diagram fokus (tab "<tabel> + related"); digambar dengan
     /// glow agar mudah ditemukan di antara tabel yang berelasi.
     #[serde(skip)]

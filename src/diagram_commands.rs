@@ -7,9 +7,9 @@
 //! Modul ini headless: tidak mengimpor `window_egui` dan tidak menyentuh
 //! `Tabular`.
 
+use crate::diagram_arrange::{DiagramAction, DiagramImageFormat, DiagramImportFormat};
 use crate::diagram_layout::LayoutDirection;
 use crate::diagram_selection::{Align, Axis};
-use crate::diagram_view::{DiagramAction, DiagramImageFormat, DiagramImportFormat};
 use crate::models::structs::DiagramState;
 
 /// Perintah diagram. Gelombang 5B-5F menambah varian di sini.
@@ -177,14 +177,14 @@ pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, view_size: emath::Ve
         DiagramCommand::NewTable => {
             // Tengah tampilan dalam koordinat diagram.
             let centre = (view_size / 2.0 - state.pan) / state.zoom.max(0.01);
-            state.design_editor = Some(crate::diagram_design_view::DesignDraft::for_new(
+            state.design_editor = Some(crate::diagram_design::DesignDraft::for_new(
                 state,
                 emath::pos2(centre.x, centre.y),
             ));
             Applied::Done
         }
         DiagramCommand::EditDesign(table) => {
-            match crate::diagram_design_view::DesignDraft::for_existing(state, &table) {
+            match crate::diagram_design::DesignDraft::for_existing(state, &table) {
                 Some(draft) => {
                     state.design_editor = Some(draft);
                     Applied::Done
@@ -218,7 +218,7 @@ pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, view_size: emath::Ve
             if state.nodes.is_empty() {
                 Applied::NotApplicable("No tables to arrange")
             } else {
-                crate::diagram_view::auto_arrange(state);
+                crate::diagram_arrange::auto_arrange(state);
                 state.save_requested = true;
                 Applied::Done
             }
@@ -258,14 +258,14 @@ fn arrange_by_relations(
             &pairs,
             dir,
             (
-                crate::diagram_view::GROUP_SIDE_PAD,
-                crate::diagram_view::GROUP_TOP_PAD,
+                crate::diagram_arrange::GROUP_SIDE_PAD,
+                crate::diagram_arrange::GROUP_TOP_PAD,
             ),
         );
         if !state.linked_databases.is_empty() {
             crate::diagram_links::restack_links(state);
         }
-        crate::diagram_view::fit_diagram(state, view_size);
+        crate::diagram_arrange::fit_diagram(state, view_size);
     }
     state.save_requested = true;
     Applied::Done
@@ -494,7 +494,10 @@ mod tests {
             pos(&state, "items"),
         );
         assert!(u.x < o.x && o.x < i.x, "{u:?} {o:?} {i:?}");
-        assert!(!crate::diagram_view::check_nodes_overlap(&state.nodes, 0.0));
+        assert!(!crate::diagram_arrange::check_nodes_overlap(
+            &state.nodes,
+            0.0
+        ));
     }
 
     #[test]
@@ -592,11 +595,14 @@ mod tests {
             ),
             Applied::Done
         );
-        assert!(!crate::diagram_view::check_groups_overlap(
+        assert!(!crate::diagram_arrange::check_groups_overlap(
             &state.nodes,
             0.0
         ));
-        assert!(!crate::diagram_view::check_nodes_overlap(&state.nodes, 0.0));
+        assert!(!crate::diagram_arrange::check_nodes_overlap(
+            &state.nodes,
+            0.0
+        ));
     }
 
     #[test]
