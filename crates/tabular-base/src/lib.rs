@@ -1,5 +1,5 @@
 //! Modul daun Tabular tanpa ketergantungan ke modul Tabular lain: runtime tokio
-//! bersama, penulis PDF, Dev Toolbox, log viewer, terminal, file viewer, dan
+//! bersama, Dev Toolbox, log viewer, terminal, file viewer, dan
 //! utilitas kecil. Tidak boleh bergantung pada egui/eframe maupun `tabular-core`.
 // Lint yang sengaja diizinkan global (sama dengan crate `tabular`): perbaikannya
 // struktural atau menyentuh ratusan lokasi. Lint lain wajib lolos `clippy -D warnings`.
