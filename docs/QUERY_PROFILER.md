@@ -16,14 +16,21 @@ The **Visual Query Profiler** in Tabular transforms complex, text-heavy executio
 
 ## 🏗️ Architecture & Layout Algorithm
 
-The profiler is implemented across three core modules in `src/query_profiler/`:
+The profiler model is headless in `crates/tabular-core/src/query_profiler/`; the egui views are in
+`src/query_profiler_view/`:
 
 ```
-src/query_profiler/
-├── mod.rs        # Main state, ProfilerWindow, and public integration
+crates/tabular-core/src/query_profiler/
+├── mod.rs        # Main state and public integration
 ├── parser.rs     # Multi-engine JSON & XML plan parsers -> ExplainNode tree
-├── graph.rs      # Hierarchical Sugiyama layout & egui interactive canvas
+├── compare.rs    # Plan comparison
+├── history.rs    # Plan history in connections.db
 └── warnings.rs   # Automated heuristic bottleneck & scan detectors
+
+src/query_profiler_view/
+├── mod.rs           # Profiler view entry (graph, compare)
+├── graph.rs         # Hierarchical Sugiyama layout & egui interactive canvas
+└── compare_view.rs  # Plan comparison view
 ```
 
 ### 1. Hierarchical Sugiyama Layout

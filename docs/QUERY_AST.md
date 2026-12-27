@@ -20,7 +20,7 @@ Raw SQL → sqlparser → AST (generic) → Logical Plan
 - Not aware of any specific database
 - Output: `LogicalQueryPlan` (database‑agnostic IR)
 
-**File**: `src/query_ast/parser.rs`
+**File**: `crates/tabular-core/src/query_ast/parser.rs`
 
 ### Layer 2: Logical Plan (Agnostik DB)
 ```rust
@@ -35,7 +35,7 @@ pub enum LogicalQueryPlan {
 }
 ```
 
-**File**: `src/query_ast/logical.rs`
+**File**: `crates/tabular-core/src/query_ast/logical.rs`
 
 **Benefits**:
 - All databases share the same structure
@@ -55,7 +55,7 @@ Logical Plan → Apply Rules → Optimized Logical Plan
 - Auto‑limit injection
 - Pagination rewrite
 
-**File**: `src/query_ast/rewrite.rs`
+**File**: `crates/tabular-core/src/query_ast/rewrite.rs`
 
 **Example**:
 ```rust
@@ -89,8 +89,8 @@ pub trait SqlDialect {
 - `RedisDialect`: Very limited SQL
 
 **Files**:
-- `src/query_ast/emitter/mod.rs` (core emitter)
-- `src/query_ast/emitter/dialect.rs` (dialect trait + implementations)
+- `crates/tabular-core/src/query_ast/emitter/mod.rs` (core emitter)
+- `crates/tabular-core/src/query_ast/emitter/dialect.rs` (dialect trait + implementations)
 
 ### Layer 5: Executor (Database‑specific)
 ```
@@ -107,7 +107,7 @@ pub trait DatabaseExecutor {
 }
 ```
 
-**File**: `src/query_ast/executor.rs`
+**File**: `crates/tabular-core/src/query_ast/executor.rs`
 
 ## 📊 Performance Optimizations
 
@@ -275,7 +275,7 @@ println!("Plan hash: {:x}", hash);
 ### Key Files
 
 ```
-src/query_ast/
+crates/tabular-core/src/query_ast/
 ├── mod.rs              # Public API & main compilation pipeline
 ├── ast.rs              # Raw AST wrapper (thin layer over sqlparser)
 ├── logical.rs          # Logical plan IR (database-agnostic)
@@ -288,9 +288,9 @@ src/query_ast/
 ├── plan_cache.rs       # Multi-level caching
 └── errors.rs           # Error types
 
-src/driver_*.rs         # Database-specific drivers (legacy + AST integration)
-src/connection.rs       # Connection pool management
-src/cache_data.rs       # Metadata caching (tables, columns, etc)
+crates/tabular-core/src/driver_*.rs     # Database-specific drivers (legacy + AST integration)
+crates/tabular-core/src/connection/     # Connection pool management
+crates/tabular-core/src/cache_store.rs  # Metadata caching (tables, columns, etc; GUI side src/cache_data.rs)
 ```
 
 ### External Dependencies

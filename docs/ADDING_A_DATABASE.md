@@ -2,6 +2,11 @@
 > **Note:** since ADR 0002, new engines are added as **plugins** (see
 > [PLUGIN_DEVELOPMENT.md](PLUGIN_DEVELOPMENT.md) and `docs/adr/0002-engine-driver-plugins.md`).
 > This guide describes the older built-in driver route and is kept for reference.
+>
+> Since the workspace split (ADR 0074), drivers, `models`, `query_ast` and `connection` live in
+> the headless crate `crates/tabular-core/` and cannot use `window_egui::Tabular`; the samples
+> below that take `&Tabular` date from the single-crate layout. GUI glue (pool cache on
+> `Tabular`, icons) lives in the root crate under `src/gui_glue/`.
 
 # Adding a New Database to Tabular
 
@@ -21,7 +26,7 @@ Raw SQL → Parser → Logical Plan → Optimizer/Rewriter → Emitter → Execu
 
 ### 1. Define Database Type
 
-Add your database to `src/models/enums.rs`:
+Add your database to `crates/tabular-core/src/models/enums.rs`:
 
 ```rust
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
@@ -48,7 +53,7 @@ pub enum DatabasePool {
 
 ### 2. Implement SQL Dialect
 
-Create `src/query_ast/emitter/your_db_dialect.rs`:
+Create `crates/tabular-core/src/query_ast/emitter/your_db_dialect.rs`:
 
 ```rust
 use super::dialect::SqlDialect;
@@ -91,7 +96,7 @@ impl SqlDialect for YourDbDialect {
 }
 ```
 
-Update `src/query_ast/emitter/dialect.rs`:
+Update `crates/tabular-core/src/query_ast/emitter/dialect.rs`:
 
 ```rust
 pub fn get_dialect(db_type: &DatabaseType) -> Box<dyn SqlDialect> {
@@ -106,7 +111,7 @@ pub fn get_dialect(db_type: &DatabaseType) -> Box<dyn SqlDialect> {
 
 ### 3. Implement Database Executor
 
-Create `src/query_ast/executors/your_db_executor.rs`:
+Create `crates/tabular-core/src/query_ast/executors/your_db_executor.rs`:
 
 ```rust
 use async_trait::async_trait;
@@ -152,7 +157,7 @@ impl DatabaseExecutor for YourDbExecutor {
 }
 ```
 
-Register in `src/query_ast/executor.rs`:
+Register in `crates/tabular-core/src/query_ast/executor.rs`:
 
 ```rust
 impl ExecutorRegistry {
@@ -171,7 +176,7 @@ impl ExecutorRegistry {
 
 ### 4. Create Driver Module
 
-Create `src/driver_your_db.rs`:
+Create `crates/tabular-core/src/driver_your_db.rs`:
 
 ```rust
 use crate::models::enums::DatabaseType;
@@ -213,7 +218,9 @@ pub async fn fetch_columns_from_table(
 
 ### 5. Update Connection Module
 
-In `src/connection.rs`, add your database to the connection creation logic:
+Pools are built in `crates/tabular-core/src/connection/pool.rs`; the GUI wrapper
+`get_or_create_connection_pool` is in `src/gui_glue/connection.rs`. Add your database to the
+connection creation logic:
 
 ```rust
 pub async fn get_or_create_connection_pool(
@@ -262,7 +269,7 @@ pub fn create_database_folders_from_connections(connections: &[models::structs::
 }
 ```
 
-Add to `src/models/enums.rs`:
+Add to `crates/tabular-core/src/models/enums.rs`:
 
 ```rust
 pub enum NodeType {
@@ -300,6 +307,8 @@ mod tests {
 }
 ```
 
+Run the headless tests without building the GUI with `cargo test -p tabular-core`.
+
 ### Integration Testing
 
 1. Create a test connection in the UI
@@ -329,7 +338,8 @@ The AST layer automatically caches compiled plans. Ensure your SQL emission is d
 
 Add a feature flag for optional compilation:
 
-In `Cargo.toml`:
+In `crates/tabular-core/Cargo.toml` (shared dependency versions go in the root
+`[workspace.dependencies]`):
 
 ```toml
 [features]

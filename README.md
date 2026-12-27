@@ -115,7 +115,7 @@ Next-generation SQL editing ergonomics tailored for developer velocity and preci
   - **Visual Completion Iconography**: Distinct category icons for quick identification (⚡ Keywords, 📦 Tables, 🏷️ Columns, 🧩 Functions, 📄 Snippets, 🔧 Parameters).
 - **Smart Statement Boundary Parser & Cursor Execution**:
   - **Execute Current Statement (`Ctrl+Enter` / `Cmd+Enter`)**: Runs only the statement enclosing the cursor without requiring manual text selection.
-  - **Literal & Comment-Safe Parser**: Built with a dedicated state-machine (`src/query_tools/statement_parser.rs`) that safely ignores semicolons (`;`) inside string literals (`'...'`), quoted identifiers (`"..."`), line comments (`--`), and block comments (`/* ... */`).
+  - **Literal & Comment-Safe Parser**: Built with a dedicated state-machine (`crates/tabular-core/src/query_tools/statement_parser.rs`) that safely ignores semicolons (`;`) inside string literals (`'...'`), quoted identifiers (`"..."`), line comments (`--`), and block comments (`/* ... */`).
 - **Ergonomic Shortcuts & Line Actions**:
   - **Line & Block Comment Toggle (`Ctrl+/` / `Cmd+/`)**: Toggles `-- ` comments on cursor line or multi-line selections with exact indentation preservation.
   - **Fast Query Formatting (`Ctrl+Shift+F` / `Cmd+Shift+F`)**: Instantly prettifies SQL queries with standardized indentation and active keyword casing.
@@ -325,8 +325,11 @@ Contents of the data directory:
 
 ## 7. Development Guide
 ### Project Layout
+Cargo workspace with three crates: the GUI at the repo root, headless code in
+`crates/tabular-core`, and leaf modules in `crates/tabular-base`
+(see `docs/adr/0074-multi-crate-workspace.md`).
 ```
-src/
+src/                          # crate `tabular`: GUI (eframe/egui) and the binary
 ├── main.rs                   # App entrypoint
 ├── window_egui/              # Main UI / egui shell & sub-modules
 ├── data_table/               # High-performance data grid & inspector
@@ -335,20 +338,10 @@ src/
 │   ├── inspector.rs          # Multi-tab JSON, Hex, Image & Text inspector
 │   ├── render_data.rs        # Grid rendering, FK hyperlinks, column freeze
 │   └── pagination.rs         # Paginated streaming
-├── query_profiler/           # Visual EXPLAIN / EXPLAIN ANALYZE engine
-│   ├── mod.rs                # Public profiler API
-│   ├── parser.rs             # Multi-database JSON/XML EXPLAIN parser
-│   ├── graph.rs              # Hierarchical Sugiyama layout canvas
-│   └── warnings.rs           # Automated bottleneck & scan detector
-├── query_tools/              # SQL developer ergonomics & statement tools
-│   ├── mod.rs                # Formatter with keyword casing & snippet registry
-│   ├── statement_parser.rs   # Intelligent statement boundary & cursor finder
-│   └── text_actions.rs       # Line comment toggle, duplicate lines, move lines
-├── backup_restore.rs         # Native dump/restore runner (pg_dump, mysqldump, sqlite)
+├── query_profiler_view/      # Visual EXPLAIN graph & plan comparison views
 ├── dialog_backup_restore.rs  # Visual Backup & Restore wizard modal
 ├── dba_monitor.rs            # Real-time processlist & lock tree monitor
 ├── user_manager.rs           # User, role & permission management GUI
-├── ssh_tunnel.rs             # Multi-hop SSH bastion tunneling & mTLS
 ├── plugin_runtime/           # WebAssembly (wasmi) plugin execution engine
 │   ├── engine.rs             # Sandbox runtime & Host API bindings
 │   ├── manager.rs            # Plugin registry & lifecycle
@@ -358,10 +351,24 @@ src/
 ├── editor.rs                 # Custom editor widget, active line highlight, shortcuts
 ├── editor_autocomplete_new.rs # IntelliSense 2.0 (alias resolution, FK auto-joins, casing)
 ├── sync/                     # E2EE Cloud Sync & zero-knowledge vault
-├── driver_*.rs               # Database drivers (Postgres, MySQL, SQLite, MSSQL, Redis, Mongo)
 ├── http_client.rs            # Built-in REST/HTTP tester
 ├── redis_browser.rs          # Redis visual key browser
+└── gui_glue/                 # GUI glue for core types (pools, icons, fonts)
+
+crates/tabular-core/src/      # headless: no egui/eframe; used by the GUI, MCP agents and the CLI
+├── agent/                    # MCP server and agent tools
+├── connection/               # Pools (SSH/TLS) and query execution
+├── driver_*.rs               # Database drivers (Postgres, MySQL, SQLite, MSSQL, Redis, Mongo)
+├── query_profiler/           # EXPLAIN parsers, plan compare/history, bottleneck detector
+├── query_tools/              # SQL developer ergonomics & statement tools
+│   ├── mod.rs                # Formatter with keyword casing & snippet registry
+│   ├── statement_parser.rs   # Intelligent statement boundary & cursor finder
+│   └── text_actions.rs       # Line comment toggle, duplicate lines, move lines
+├── backup_restore.rs         # Native dump/restore runner (pg_dump, mysqldump, sqlite)
+├── ssh_tunnel.rs             # Multi-hop SSH bastion tunneling & mTLS
 └── query_ast/                # Database-agnostic AST query optimizer & emitter
+
+crates/tabular-base/src/      # leaf modules: tokio runtime, Dev Toolbox, log viewer, terminal, file viewer
 ```
 
 ### Quick Start (Dev)
@@ -376,8 +383,9 @@ cargo run
 |---------------|----------------------------------|
 | Build debug   | `cargo build`                    |
 | Run           | `cargo run`                      |
-| Test          | `cargo test`                     |
-| Lint (clippy) | `cargo clippy -- -D warnings`    |
+| Test          | `cargo test --workspace`         |
+| Test (headless only) | `cargo test -p tabular-core` |
+| Lint (clippy) | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Format        | `cargo fmt`                      |
 | Release build | `cargo build --release`          |
 | API Integration Test | `bash test_api.sh`        |
@@ -462,14 +470,14 @@ This project is dual‑licensed:
 
 ### v0.17.0 (Modern Developer SQL Editor & IntelliSense 2.0)
 - **Intelligent SQL Statement Parser & Cursor Execution**:
-  - Implemented boundary extractor state-machine (`src/query_tools/statement_parser.rs`) that safely handles semicolons (`;`) inside string quotes (`'...'`), quoted identifiers (`"..."`), line comments (`--`), and block comments (`/* ... */`).
+  - Implemented boundary extractor state-machine (`crates/tabular-core/src/query_tools/statement_parser.rs`) that safely handles semicolons (`;`) inside string quotes (`'...'`), quoted identifiers (`"..."`), line comments (`--`), and block comments (`/* ... */`).
   - Added `find_statement_at_cursor` enabling statement-level execution with `Ctrl+Enter` / `Cmd+Enter` without requiring manual block selection.
 - **IntelliSense 2.0 & Autocomplete Engine (`src/editor_autocomplete_new.rs`)**:
   - Multi-clause alias resolution: extracts aliases across `FROM`, `JOIN`, `UPDATE`, `INTO`, and comma-separated joins (e.g. `FROM users u, orders o`), enabling `u.` to suggest columns for `users`.
   - Automatic Foreign Key join completion: detects relational foreign key definitions on `JOIN ... ON` and surfaces recommended join predicates with highest priority.
   - Configurable SQL keyword casing: supports `UPPERCASE`, `lowercase`, or `Preserve` matching editor settings.
   - Visual icons for completion candidates: ⚡ Keyword, 📦 Table, 🏷️ Column, 🧩 Function, 📄 Snippet, 🔧 Parameter.
-- **Ergonomic Text Actions (`src/query_tools/text_actions.rs` & `src/editor.rs`)**:
+- **Ergonomic Text Actions (`crates/tabular-core/src/query_tools/text_actions.rs` & `src/editor.rs`)**:
   - Line & block comment toggle (`Ctrl+/` / `Cmd+/`): smart addition and removal of `-- ` with exact indentation retention.
   - Line duplication (`Shift+Alt+Down`): clones single or multi-line selections downwards.
   - Move lines (`Alt+Up` / `Alt+Down`): moves current line or multi-line selection up or down with automatic cursor position tracking.

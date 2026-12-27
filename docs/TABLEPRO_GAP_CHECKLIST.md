@@ -19,14 +19,14 @@ pencarian kode `src/` (bukan uji runtime).
 ## A. Keamanan eksekusi
 
 - [x] **A1. Safe Mode per koneksi** · P1 · M · Sebagian
-  Status 2026-12-17: ada di `src/connection_safety.rs` dengan tiga mode (Standard, Confirm all
+  Status 2026-12-17: ada di `crates/tabular-core/src/connection_safety.rs` dengan tiga mode (Standard, Confirm all
   writes, Read-only); Confirm all writes default untuk koneksi Production. Klasifikasi sama dengan
   agent MCP. Belum: level Silent/Alert Full TablePro dan konfirmasi ketik "I understand".
 - [ ] **A2. Execution log lokal hash-chained** · P4 · S · Sebagian
   Tabular baru mencatat query agent di history. Tambah digest per operasi (backup, drop, kill).
 - [ ] **A3. Managed Safe Mode via configuration profile (fleet)** · P5 · S · Sebagian
   Status 2026-12-17: fondasi kebijakan terkelola (MDM/plist/policy.json) ada di
-  `src/managed_policy.rs`; belum ada kunci yang memaksa mode Safety per koneksi.
+  `crates/tabular-base/src/managed_policy.rs`; belum ada kunci yang memaksa mode Safety per koneksi.
   Baca file kebijakan dari `TABULAR_DATA_DIR` atau MDM; nilai per koneksi tidak bisa diturunkan.
 
 ## B. Data grid & hasil query
@@ -69,11 +69,11 @@ Status 2026-09-29: diterapkan di `src/data_table/grid_{model,prefs,state,ui}.rs`
   Tab "Chart" di bar paginasi hasil, `egui_plot`; pilih X/Y (multi seri), agregasi
   None/Sum/Avg/Count/Min/Max, deteksi kolom numerik/tanggal/teks. `src/result_chart.rs`.
 - [x] **C2. EXPLAIN bar chart (self cost, time, rows)** · P3 · S · Selesai
-  View "Metrics" di profiler; klik bar membuka node di graph. `src/query_profiler/compare_view.rs`.
+  View "Metrics" di profiler; klik bar membuka node di graph. `src/query_profiler_view/compare_view.rs`.
 - [x] **C3. EXPLAIN Compare (diff dengan run sebelumnya, pin plan)** · P3 · M · Selesai
   Tabel `explain_plan_history` di `connections.db` per (koneksi, fingerprint query), 20 plan
   tak di-pin per query; view "Compare" dengan delta cost/time/rows per node dan deteksi
-  perubahan bentuk plan. `src/query_profiler/{compare,history}.rs`.
+  perubahan bentuk plan. `crates/tabular-core/src/query_profiler/{compare,history}.rs`.
 - [x] **C4. Map view untuk kolom geometry/PostGIS** · P5 · L · Selesai
   Tab "Map" muncul bila ada kolom geometry (EWKB PostGIS, WKB MySQL, WKT/EWKT, GeoJSON);
   `walkers` + basemap OpenStreetMap (bisa dimatikan, cache di `TABULAR_DATA_DIR/tile_cache`),
@@ -87,13 +87,13 @@ Status 2026-09-29: diterapkan di `src/data_table/grid_{model,prefs,state,ui}.rs`
 - [ ] **D2. Result chooser di status bar + Pin/Close result** · P2 · S · Sebagian
 - [ ] **D3. Run split-button: Run All / Run Without Limit / Stop** · P2 · S · Sebagian
 - [x] **D4. Statement navigation (Ctrl+Cmd+Left/Right) + run-and-advance** · P2 · S · Selesai (`next_statement`, `prev_statement`, `run_and_advance` di `src/keymap.rs`)
-  Memakai `src/query_tools/statement_parser.rs`.
+  Memakai `crates/tabular-core/src/query_tools/statement_parser.rs`.
 - [x] **D5. Code folding (statement, CTE, subquery, BEGIN)** · P3 · L · Selesai (+ bookmark baris)
   Region dari `src/editor_folding.rs` (statement, BEGIN/CASE/IF … END, kurung ≥ 3 baris, komentar); baris tersembunyi dikempiskan di layouter (`window_egui/editor_folds_ui.rs`); bookmark di `src/editor_bookmarks.rs`; disimpan per tab di sesi.
 - [ ] **D6. Vim mode** · P4 · XL · Belum
   Normal/Insert/Visual/Visual Line/Replace/Command, motions, text objects, register, marks, macro.
 - [ ] **D7. Query parameters sebagai prepared statement** · P4 · M · Sebagian
-  `src/query_params.rs` (2026-11-14): placeholder `:nama`/`$1`/`?` dipindai di luar string,
+  `crates/tabular-core/src/query_params.rs` (2026-11-14): placeholder `:nama`/`$1`/`?` dipindai di luar string,
   komentar, cast `::`, dollar-quote, dan operator jsonb `?|`/`?&`; tiap kemunculan diganti per
   posisi dengan literal ter-escape per dialek (pilihan tipe Auto/Text/Number/NULL/SQL expression).
   Mode keamanan koneksi kini menilai SQL final setelah substitusi (dulu konfirmasi "unsafe DML"
@@ -113,7 +113,7 @@ Status 2026-09-29: diterapkan di `src/data_table/grid_{model,prefs,state,ui}.rs`
 - [x] **E3. Split panes editor/hasil vertikal/horizontal** · P3 · M · Selesai (split view, `src/window_egui/split_view.rs`)
 - [ ] **E4. Tab rows (multi-baris tab strip)** · P4 · S · Belum
 - [x] **E5. Favorites: star database/tabel, pin di sidebar** · P2 · S · Selesai (tabel/view)
-  `src/favorites.rs` → `<data dir>/favorites.json`; menu konteks tabel/view, bagian "Favorites" di
+  `crates/tabular-core/src/favorites.rs` → `<data dir>/favorites.json`; menu konteks tabel/view, bagian "Favorites" di
   atas pohon koneksi, klik membuka data lewat jalur Quick Open. Database belum bisa di-star.
 - [ ] **E6. Recent connections + clear** · P3 · S · Belum
 - [ ] **E7. Focus navigation antar pane via keyboard (View > Focus)** · P4 · S · Belum
@@ -123,21 +123,21 @@ Status 2026-09-29: diterapkan di `src/data_table/grid_{model,prefs,state,ui}.rs`
 ## F. Koneksi, tunnel, kredensial
 
 - [x] **F1. Credential profiles (username/password reusable)** · P1 · M · Selesai (Wave 3H)
-  Tabel baru di `connections.db` (`src/sidebar_database.rs`), secret tetap di `src/secrets.rs`.
+  Tabel baru di `connections.db` (`src/sidebar_database.rs`), secret tetap di `crates/tabular-core/src/secrets.rs`.
 - [x] **F2. SSH profiles reusable** · P1 · S · Selesai (Wave 3H)
   Bergantung F1 untuk pola penyimpanan.
 - [ ] **F3. Import koneksi dari klien lain** · P1 · M · Sebagian
-  DBeaver selesai (`src/connection_import.rs`, Database > Import Connections from DBeaver…):
+  DBeaver selesai (`crates/tabular-core/src/connection_import/`, Database > Import Connections from DBeaver…):
   PostgreSQL/MySQL/SQLite/SQL Server/MongoDB/Redis + SSH tunnel, koneksi yang sama dipakai ulang,
   password tidak diimpor. DataGrip dan TablePlus juga selesai (Wave 3H). Belum: Sequel Ace,
   Beekeeper, Navicat.
   TablePlus (Keychain), Sequel Ace, DBeaver (`data-sources.json`), DataGrip, Beekeeper (`app.db`),
   Navicat `.ncx`. Password mungkin tidak bisa diambil tanpa entitlement; minta isi ulang.
 - [ ] **F4. Scan `.env` / `DATABASE_URL` / project folder jadi koneksi** · P2 · S · Belum
-  Bisa memakai `src/repo_scan.rs`.
+  Bisa memakai `crates/tabular-core/src/repo_scan.rs`.
 - [ ] **F5. SOCKS5 proxy dengan remote DNS** · P3 · M · Belum
 - [ ] **F6. Tunnel Command (kubectl port-forward, AWS SSM, custom)** · P3 · M · Belum
-  Tambah transport di `src/ssh_tunnel.rs`.
+  Tambah transport di `crates/tabular-core/src/ssh_tunnel.rs`.
 - [ ] **F7. Cloudflare Tunnel (cloudflared access)** · P4 · S · Belum
 - [ ] **F8. Cloud SQL Auth Proxy** · P4 · S · Belum
 - [ ] **F9. AWS IAM auth untuk RDS/Aurora + import instance dari AWS** · P3 · M · Belum
@@ -155,7 +155,7 @@ Status 2026-09-29: diterapkan di `src/data_table/grid_{model,prefs,state,ui}.rs`
 
 ## G. Skema & objek database
 
-Fondasi bersama: `src/schema_objects/` (builder SQL murni `sql.rs`, query katalog `catalog.rs`,
+Fondasi bersama: `crates/tabular-core/src/schema_objects/` (builder SQL murni `sql.rs`, query katalog `catalog.rs`,
 eksekutor headless `exec.rs` yang menjalankan SQL di database tertentu; PostgreSQL memakai pool
 sementara lewat konfigurasi koneksi sehingga SSH/TLS tetap berlaku). GUI: antrean aksi +
 dialog pratinjau SQL di `src/window_egui/schema_actions.rs`, item menu di `schema_menus.rs`.
@@ -202,7 +202,7 @@ Semua perubahan menampilkan SQL dulu (Execute / Open in Editor).
 
 ## H. Import, export, transfer
 
-Status 2026-10-02: logika headless di `src/data_transfer/` (format, encoding, enkripsi, pembaca
+Status 2026-10-02: logika headless di `crates/tabular-core/src/data_transfer/` (format, encoding, enkripsi, pembaca
 file, transfer, compare, ekspor objek, Data Files), GUI di `src/window_egui/transfer_ui.rs`,
 `transfer_dialogs.rs`, `transfer_compare_ui.rs`; panduan pengguna di `docs/DATA_TRANSFER.md`.
 Diverifikasi dengan unit test (termasuk transfer, compare, ekspor objek, dan Data Files di atas
@@ -220,7 +220,7 @@ dijalankan dengan binary `mongodump`/`sqlpackage`, dan belum di-build untuk iOS.
   seluruhnya ke memori. Parquet dibaca lewat crate `parquet` tanpa Arrow.
 - [x] **H2. Export file: Markdown, HTML, XML, NDJSON, Parquet native** · P2 · S · Selesai
   "Export with Options..." di menu grid: CSV, TSV, JSON, NDJSON, Markdown, HTML, XML, XLSX,
-  Parquet (Snappy, tanpa plugin Wasm), SQL INSERT. `src/data_transfer/formats.rs`.
+  Parquet (Snappy, tanpa plugin Wasm), SQL INSERT. `crates/tabular-core/src/data_transfer/formats.rs`.
 - [x] **H3. Encrypted export (AES-256-GCM)** · P3 · S · Selesai
   Passphrase -> Argon2id (`vault_crypto::derive_kek`) -> AES-256-GCM, file `.enc` dengan header
   terautentikasi. Berlaku untuk ekspor hasil dan ekspor objek; "Decrypt Exported File..." dan
@@ -244,7 +244,7 @@ dijalankan dengan binary `mongodump`/`sqlpackage`, dan belum di-build untuk iOS.
   "Transfer To..." (menu tabel/database): pilih tabel, filter WHERE, batas baris, kosongkan
   tujuan, buat tabel bila belum ada, progres + log, bisa dihentikan. Bukan satu transaksi.
 - [x] **H9. Copy To lintas engine dengan aproksimasi tipe** · P3 · L · Selesai (lewat Transfer Tables)
-  Tipe dipetakan lewat tipe logis (`src/data_transfer/types.rs`). Hanya kolom + primary key yang
+  Tipe dipetakan lewat tipe logis (`crates/tabular-core/src/data_transfer/types.rs`). Hanya kolom + primary key yang
   dibuat; default, auto-increment, index, dan foreign key tidak dibawa. `dialog_copy_database`
   (dump/restore) tetap satu engine.
 - [x] **H10. Backup/restore: mongodump, sqlpackage (MSSQL)** · P3 · M · Selesai (belum diuji dengan tool asli)
@@ -272,11 +272,11 @@ sungguhan maupun notifikasi OS di tiap platform.
   fingerprint dari SQL ternormalisasi (literal jadi `?`). Jendela "Query Insights" (menu
   Settings atau palet perintah): Most Run, Slowest (avg/p95/max), Getting Slower (median paruh
   baru >= 1.5x dan +20 ms, minimal 6 run), filter koneksi/rentang/teks, Open/Copy, Clear.
-  `src/query_stats.rs`, `src/window_egui/query_stats_ui.rs`.
+  `crates/tabular-core/src/query_stats.rs`, `src/window_egui/query_stats_ui.rs`.
 - [x] **I2. Table load history 7 hari + query time breakdown (server/first row/transfer)** · P3 · S · Selesai
   Halaman browse tabel dicatat sebagai `table_load`; tab "Table Loads" + jendela riwayat 7 hari
   (bar per hari, daftar load dengan breakdown). Breakdown tunggu koneksi / server sampai baris
-  pertama / transfer / proses klien lewat probe task-local (`src/connection/timing.rs`), tampil
+  pertama / transfer / proses klien lewat probe task-local (`crates/tabular-core/src/connection/timing.rs`), tampil
   di badge ⏱ bar hasil. Hanya statement yang mengembalikan baris di PostgreSQL, MySQL, SQLite;
   SQL Server, MongoDB, Redis, plugin: durasi total saja.
 - [x] **I3. Server dashboard: metrik real-time (QPS, koneksi, buffer) + slow query** · P3 · M · Selesai
@@ -284,11 +284,11 @@ sungguhan maupun notifikasi OS di tiap platform.
   vs max, running, buffer cache hit %, network in/out (MySQL), grafik 5 menit, slow statement
   (refresh 30 dtk). PostgreSQL (`pg_stat_database`, `pg_stat_statements` bila terpasang), MySQL
   (`SHOW GLOBAL STATUS`, performance_schema digest), SQL Server (`dm_os_performance_counters`,
-  `dm_exec_query_stats`). `src/server_metrics.rs`.
+  `dm_exec_query_stats`). `crates/tabular-core/src/server_metrics.rs`.
 - [x] **I4. Notifikasi OS untuk operasi panjang dengan threshold** · P3 · S · Selesai
   Preferences > Query Execution: toggle + ambang (default 10 dtk). Dikirim hanya bila jendela
   tidak fokus. macOS `osascript`, Linux `notify-send`, Windows toast PowerShell; tanpa
-  dependensi baru. `src/os_notify.rs`. Cakupan: job query (tiap statement dalam batch dinilai
+  dependensi baru. `crates/tabular-base/src/os_notify.rs`. Cakupan: job query (tiap statement dalam batch dinilai
   sendiri); backup/export belum.
 
 ## J. Saved queries & kolaborasi
@@ -318,7 +318,7 @@ diuji melawan server sungguhan; elicitation belum dicoba dengan klien yang mendu
   dialog GUI (antrean `agent_approvals`, dipantau tiap detik, notifikasi OS), fallback
   elicitation MCP bila GUI tidak berjalan, kedaluwarsa 3 menit. Classifier kini menolak
   SELECT yang memanggil fungsi ber-efek samping (`pg_terminate_backend`, `nextval`, `dblink`,
-  `load_extension`, ...). `src/agent/{access,ops,mcp}.rs`, `src/window_egui/agent_access_ui.rs`.
+  `load_extension`, ...). `crates/tabular-core/src/agent/{access,ops,mcp}.rs`, `src/window_egui/agent_access_ui.rs`.
 - [ ] **K2. MCP scoped token + pairing PKCE + revocation + activity log** · P2 · L · Sebagian
   Activity log selesai: setiap tool/resource/prompt dicatat (klien, koneksi, jenis statement,
   hasil, durasi; statement sebagai SHA-256), retensi 90 hari, tab Activity Log + Clear.
@@ -327,7 +327,7 @@ diuji melawan server sungguhan; elicitation belum dicoba dengan klien yang mendu
 - [x] **K3. MCP resources (connections, schema, tables, history) + prompts (8 template) + subscriptions** · P2 · M · Selesai
   8 resource `tabular://` (7 template), 8 prompt dirender dari skema live, subscription
   `schema` (legacy `resources/subscribe` dan `subscriptions/listen`) dengan sidik cache tiap
-  20 dtk + `resources/list_changed`. `src/agent/mcp_resources.rs`.
+  20 dtk + `resources/list_changed`. `crates/tabular-core/src/agent/mcp_resources.rs`.
 - [x] **K4. Per-connection allowlist untuk klien MCP + "Forget"** · P3 · S · Selesai
   Klien dicatat dari `clientInfo.name` (`agent_clients`); allowlist per koneksi (All / pilih
   klien); Forget menghapus klien dari daftar dan semua allowlist. Nama klien tidak
@@ -342,7 +342,7 @@ diuji melawan server sungguhan; elicitation belum dicoba dengan klien yang mendu
 - [x] **K6. Agent Mode: satu sesi AI kelola window + session history** · P3 · L · Selesai (history)
   Live edit tab sudah ada. Riwayat sesi: tombol History di header panel AI (buka, rename, hapus,
   Clear all), simpan otomatis tiap giliran selesai, id sesi CLI native ikut dipulihkan, maks 200 sesi,
-  tabel lokal `ai_chat_sessions` (`src/ai_chat_history.rs`, `window_egui/ai_history_ui.rs`). Storage diuji
+  tabel lokal `ai_chat_sessions` (`crates/tabular-core/src/ai_chat_history.rs`, `window_egui/ai_history_ui.rs`). Storage diuji
   dengan SQLite in-memory; UI dan resume CLI setelah reopen belum diuji manual.
 - [x] **K7. Inline ghost-text suggestions di editor** · P2 · M · Selesai
   Preferences → AI Assistant → "Inline AI suggestions" (default mati). Debounce 600 ms, satu
@@ -373,7 +373,7 @@ sehingga tidak bentrok dengan `libsqlite3-sys` 0.37.
   `plugins/examples/clickhouse`; hasil di-parse host (JSONCompact), cancel lewat `KILL QUERY`.
   Diuji melawan server HTTP tiruan, belum melawan ClickHouse sungguhan.
 - [x] **L2. MariaDB/TiDB/OceanBase/Databend sebagai tipe koneksi di atas driver MySQL** · P3 · S · Selesai (preset)
-  Preset di form koneksi (`src/driver_api/presets.rs`): mengisi tipe builtin + port.
+  Preset di form koneksi (`crates/tabular-core/src/driver_api/presets.rs`): mengisi tipe builtin + port.
 - [ ] **L3. Redshift/CockroachDB/PGlite/Turso sebagai tipe di atas driver PostgreSQL/SQLite** · P3 · S · Sebagian
   Preset Redshift, CockroachDB, YugabyteDB, TimescaleDB ada. PGlite/Turso belum (Turso = L14, plugin).
 - [ ] **L4. Cassandra / ScyllaDB (CQL)** · P3 · L · Belum
@@ -393,7 +393,7 @@ sehingga tidak bentrok dengan `libsqlite3-sys` 0.37.
 - [ ] **L17. Teradata, SAP HANA, Dameng DM8, Spanner, Typesense, Weaviate, Beancount** · P5 · XL · Belum
 - [ ] **L18. Driver plugin API di Wasm runtime + plugin registry** · P3 · XL · Sebagian
   API `tabular-driver-v1` (Wasm + sidecar), SDK `plugins/sdk`, install dari folder, enable/disable,
-  persetujuan sidecar per SHA-256 (`src/driver_api/`). Registry publik bertanda tangan belum.
+  persetujuan sidecar per SHA-256 (`crates/tabular-core/src/driver_api/`). Registry publik bertanda tangan belum.
   Memungkinkan komunitas menambah engine tanpa rebuild.
 - [ ] **L19. MongoDB: mongosh JS shell, Extended JSON editor, nested filters, field rename di Structure** · P3 · L · Sebagian
 
@@ -404,12 +404,12 @@ dengan unit test + `cargo check`/clippy; alur OS (Apple Event, Handoff, Touch ID
 Windows, xdg, iPad Split View) belum diuji manual di perangkat/bundle yang ditandatangani.
 
 - [x] **M1. URL scheme `tabular://` (open connection, run query, import)** · P3 · M · Selesai
-  `src/deeplink.rs` (parser + DSN), `src/single_instance.rs` (teruskan ke instance berjalan,
-  loopback + token), Apple Event di `src/platform_macos.rs`, GUI di
+  `crates/tabular-core/src/deeplink.rs` (parser + DSN), `crates/tabular-core/src/single_instance.rs` (teruskan ke instance berjalan,
+  loopback + token), Apple Event di `crates/tabular-core/src/platform_macos.rs`, GUI di
   `src/window_egui/platform_ui.rs`. `run=1` selalu lewat dialog konfirmasi. Registrasi:
   Info.plist (Xcode + cargo-bundle), `tabular.desktop`/Flatpak, WiX.
 - [x] **M2. CLI opener `tabular open <url>` + integrasi ddev** · P3 · S · Selesai
-  `tabular open`, `tabular connections [--json]` (`src/agent/cli.rs`), host command ddev di
+  `tabular open`, `tabular connections [--json]` (`crates/tabular-core/src/agent/cli.rs`), host command ddev di
   `integrations/ddev/`.
 - [x] **M3. Raycast extension** · P5 · M · Selesai (belum dipublikasi)
   `integrations/raycast/` (type-check + lint lulus; belum dicoba di Raycast; `author` masih
@@ -421,7 +421,7 @@ Windows, xdg, iPad Split View) belum diuji manual di perangkat/bundle yang ditan
   Handoff kirim (macOS) + terima (macOS & iOS) dan skema URL iOS untuk aksi Shortcuts "Open URLs".
   Belum: App Intents native (butuh target Swift di proyek iOS).
 - [ ] **M6. Localization (KO, TR, VI, ZH, ID)** · P3 · L · Sebagian
-  Infrastruktur `src/i18n/` (tr/trf, pemilih bahasa, fallback font CJK sistem, tes placeholder).
+  Infrastruktur `crates/tabular-core/src/i18n/` (tr/trf, pemilih bahasa, fallback font CJK sistem, tes placeholder).
   Diterjemahkan: navigasi Preferences, Updates, Privacy, bahasa, sidebar, notifikasi update,
   deep link, environment, Touch ID. Sisa UI masih English; adopsi bertahap per layar.
 - [x] **M7. Touch ID / biometrik untuk membuka vault** · P4 · S · Selesai · macOS only
@@ -430,16 +430,16 @@ Windows, xdg, iPad Split View) belum diuji manual di perangkat/bundle yang ditan
 - [x] **M8. Background update download + deferred install** · P4 · S · Selesai
   Toggle unduh otomatis, "Install when quitting", "Skip This Version".
 - [x] **M9. Managed updates via configuration profile** · P5 · S · Selesai
-  `src/managed_policy.rs`: plist MDM (`id.tabular.database`), JSON sistem, `TABULAR_POLICY_FILE`.
+  `crates/tabular-base/src/managed_policy.rs`: plist MDM (`id.tabular.database`), JSON sistem, `TABULAR_POLICY_FILE`.
   Juga mengunci bahasa & kategori jaringan; fondasi untuk A3.
 - [x] **M10. Connection colors di tab/toolbar per environment** · P3 · S · Selesai
-  `src/connection_env.rs`; menu konteks koneksi > Environment, strip di tab, badge di toolbar,
+  `crates/tabular-core/src/connection_env.rs`; menu konteks koneksi > Environment, strip di tab, badge di toolbar,
   tebakan dari nama. Disimpan lokal (tidak ikut sync).
 - [ ] **M11. iPad layout side-by-side stabil** · P3 · L · Sebagian
   Layout sempit < 700pt: sidebar & panel AI otomatis disembunyikan/dipulihkan, lebar sidebar dan
   dialog Preferences di-clamp. Belum diuji di iPad sungguhan.
 - [x] **M12. Privacy page: daftar semua outbound request + toggle** · P4 · S · Selesai
-  `src/privacy.rs` + Preferences > Privacy; gate di update check/download, sync, AI, tile peta,
+  `crates/tabular-core/src/privacy.rs` + Preferences > Privacy; gate di update check/download, sync, AI, tile peta,
   Handoff; log sesi (host+path saja).
 
 ---

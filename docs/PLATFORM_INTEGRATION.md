@@ -208,7 +208,7 @@ Coverage so far:
 - Translated: Preferences navigation, the Updates, Privacy and Language pages, the update notification, the sidebar sections, deep-link dialogs, environment labels, and Touch ID.
 - Still in English: the rest of the UI.
 
-To add a string, wrap the literal in `crate::i18n::tr("...")` and add a row to `src/i18n/tables.rs`. A unit test checks that every language has the row and that the `{}` placeholders match.
+To add a string, wrap the literal in `crate::i18n::tr("...")` and add a row to `crates/tabular-core/src/i18n/tables.rs`. A unit test checks that every language has the row and that the `{}` placeholders match.
 
 ## Updates
 

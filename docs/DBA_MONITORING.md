@@ -6,7 +6,7 @@ Tabular includes a suite of DBA tools for live server inspection, connection man
 
 ## 🚦 1. Real-Time Processlist & Deadlock Monitor
 
-Located in `src/dba_monitor.rs`, this panel provides live visibility into active database sessions and lock contention.
+Located in `src/dba_monitor.rs` (UI) and `crates/tabular-core/src/dba_queries.rs` (headless queries and parsers, also used by MCP agents), this panel provides live visibility into active database sessions and lock contention.
 
 ### Capabilities:
 - **Multi-Engine Polling**:
@@ -47,7 +47,7 @@ Located in `src/user_manager.rs`, this graphical interface replaces manual `CREA
 
 ## 🛡️ 3. Enterprise Security: mTLS & Multi-Hop SSH Bastion
 
-Located in `src/ssh_tunnel.rs` and `src/connection/pool.rs`:
+Located in `crates/tabular-core/src/ssh_tunnel.rs` and `crates/tabular-core/src/connection/pool.rs`:
 
 ### mTLS (Mutual TLS):
 - Configure custom **CA Certificate** (`ca.pem` / `ca.crt`).

@@ -81,12 +81,12 @@ stored in the session file; only the path is remembered.
 
 | Part | Path |
 |---|---|
-| File type detection, text reading, hex dump | `src/file_viewer/mod.rs` |
-| Language map and syntax rules | `src/file_viewer/lang.rs` |
-| Image, SVG and PDF decoding | `src/file_viewer/decode.rs` |
+| File type detection, text reading, hex dump | `crates/tabular-base/src/file_viewer/mod.rs` |
+| Language map and syntax rules | `crates/tabular-base/src/file_viewer/lang.rs` |
+| Image, SVG and PDF decoding | `crates/tabular-base/src/file_viewer/decode.rs` |
 | Line highlighter for code | `src/syntax_code.rs` (sub-module of `syntax_ts`) |
 | Tab UI and background jobs | `src/window_egui/file_viewer_ui.rs`, `file_viewer_jobs.rs` |
-| Git Files list | `src/git/files.rs`, `GitSubMenu::Files` in `git_jobs.rs` and `git_sidebar.rs` |
+| Git Files list | `crates/tabular-core/src/git/files.rs`, `GitSubMenu::Files` in `git_jobs.rs` and `git_sidebar.rs` |
 
 The editor reuses `http_client_widgets::render_code_view`, and tables reuse the result
 grid through `data_table::update_pagination_data`. See ADR 0007 for the decisions.

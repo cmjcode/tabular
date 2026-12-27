@@ -437,7 +437,7 @@ plugin runs; the result or the error appears when it finishes.
 
 ## For contributors
 
-Everything headless lives in `src/data_transfer/` and takes plain data (`ConnectionConfig`,
+Everything headless lives in `crates/tabular-core/src/data_transfer/` and takes plain data (`ConnectionConfig`,
 pools, `TableData`); the GUI is `src/window_egui/transfer_ui.rs`, `transfer_dialogs.rs`,
 `transfer_compare_ui.rs`, and for Multi-source Comparison `multi_compare_ui.rs` (tab and
 sidebar) with `multi_compare_jobs.rs` (background jobs).
@@ -460,7 +460,7 @@ one conversion is `data_transfer::cell_from_executor`, and exporting a result gr
 through it.
 
 ```bash
-cargo test --lib data_transfer::
+cargo test -p tabular-core --lib data_transfer::
 cargo test --lib plugin_runtime::
 cargo test --test sql_parser_robustness
 ```

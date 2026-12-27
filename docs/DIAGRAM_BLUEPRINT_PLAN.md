@@ -51,17 +51,17 @@ Istilah:
 
 | Kebutuhan | Yang sudah ada | Lokasi |
 |---|---|---|
-| Relasi endpoint ke tabel | `EndpointLink`, `apply_endpoint_links`, `prune_endpoint_links` | `src/models/structs.rs:1080`, `src/repo_links.rs:275` |
-| Pemindai route deterministik | `scan_routes`, `RouteHit`, `route_key` | `src/repo_endpoints.rs:896`, `:329` |
-| Job AI per batch, paralel, bisa dibatalkan | `run_pool`, `acquire_ai_slot`, `batches`, `batch_snippets` | `src/repo_endpoints.rs:1351`–`1575` |
-| Menyiapkan repository | `choose_source`, `resolve_repo`, `ResolvedRepo` | `src/repo_scan.rs:232`, `:400` |
-| Mode AI (baca repo read-only atau cuplikan) | `ai_workspace`, `ask_ai_with_offset`, `PromptMode` | `src/repo_scan.rs:1429`, `:1516` |
-| Event job | `RepoJobEvent<T>`, `step(...)`, `RepoScanError` | `src/repo_scan.rs:1214`, `:1265` |
+| Relasi endpoint ke tabel | `EndpointLink`, `apply_endpoint_links`, `prune_endpoint_links` | `crates/tabular-core/src/models/structs.rs:1080`, `crates/tabular-core/src/repo_links.rs:275` |
+| Pemindai route deterministik | `scan_routes`, `RouteHit`, `route_key` | `crates/tabular-core/src/repo_endpoints.rs:896`, `:329` |
+| Job AI per batch, paralel, bisa dibatalkan | `run_pool`, `acquire_ai_slot`, `batches`, `batch_snippets` | `crates/tabular-core/src/repo_endpoints.rs:1351`–`1575` |
+| Menyiapkan repository | `choose_source`, `resolve_repo`, `ResolvedRepo` | `crates/tabular-core/src/repo_scan.rs:232`, `:400` |
+| Mode AI (baca repo read-only atau cuplikan) | `ai_workspace`, `ask_ai_with_offset`, `PromptMode` | `crates/tabular-core/src/repo_scan.rs:1429`, `:1516` |
+| Event job | `RepoJobEvent<T>`, `step(...)`, `RepoScanError` | `crates/tabular-core/src/repo_scan.rs:1214`, `:1265` |
 | Card melayang dan garis ke tabel | `render_note_cards`, `draw_note_links`, `last_card_rects` | `src/diagram_notes_view.rs:495`, `:282` |
 | Partikel di kurva bezier | `draw_flow_animation`, `column_curve`, `sample_curve` | `src/diagram_view.rs:4239` |
 | Fokus dan peredupan | `focus_table`, `focus_set`, `DIM_OPACITY`, `dim_node` | `src/diagram_view.rs:1106`, `:3953` |
 | Tween viewport | `animate_view_to`, `sample_view_anim` | `src/diagram_view.rs:377` |
-| LOD dan culling | `lod_for_zoom`, `curve_visible`, `quantize_font` | `src/diagram_lod.rs` |
+| LOD dan culling | `lod_for_zoom`, `curve_visible`, `quantize_font` | `crates/tabular-core/src/diagram_lod.rs` |
 | Job diagram di app | `DiagramRepoScanJob`, `start_group_table_scan`, `poll_diagram_repo_scan_jobs` | `src/window_egui/diagram.rs:23`, `:346`, `:449` |
 | Jendela progress AI | `render_job_progress` | `src/diagram_repo.rs:1115` |
 | Warna method HTTP | `method_color` (privat, dijadikan `pub(crate)`), `method_chip` | `src/http_repo.rs:999` |
@@ -75,7 +75,7 @@ Penamaan: animasi partikel relasi tabel yang sudah ada bernama `flow_anim` /
 
 ## 4. Model data
 
-Tipe baru ditaruh di `src/models/structs.rs` di dekat `EndpointLink`, karena direferensikan
+Tipe baru ditaruh di `crates/tabular-core/src/models/structs.rs` di dekat `EndpointLink`, karena direferensikan
 `DiagramState` seperti `DiagramNote`.
 
 ```rust
@@ -222,7 +222,7 @@ Field baru di `DiagramState`:
 | `flow_play` | `Option<FlowPlayback>` | `skip` | Pemutaran animasi |
 | `flow_gen` | `Option<FlowGenWindow>` | `skip` | Jendela progress generate (tidak dibuat di Fase 1; menyusul di Fase 5) |
 
-Status Fase 1: semua tipe di atas sudah ada di `src/models/structs.rs`, kecuali `flow_gen`.
+Status Fase 1: semua tipe di atas sudah ada di `crates/tabular-core/src/models/structs.rs`, kecuali `flow_gen`.
 Perbedaan dari rancangan awal:
 
 - `FlowTarget` dan `FlowOp` juga punya varian `Unknown`, supaya diagram dari versi yang lebih
@@ -247,7 +247,7 @@ pub struct FlowPlayback {
 
 ### Aturan konsistensi dengan `endpoint_links`
 
-Semua aturan di bawah sudah diimplementasikan di `src/diagram_flow.rs` (Fase 1).
+Semua aturan di bawah sudah diimplementasikan di `crates/tabular-core/src/diagram_flow.rs` (Fase 1).
 
 - Identitas logis card HTTP: `(repo_key, route_key(method, path))`. `repo_endpoints::route_key`
   menyamakan huruf besar-kecil dan nama parameter, jadi `/users/{id}` = `/Users/{userId}`.
@@ -289,7 +289,7 @@ Semua aturan di bawah sudah diimplementasikan di `src/diagram_flow.rs` (Fase 1).
 | `columns` per langkah | 12 |
 | `source_files` per flow | 20 |
 
-Dipotong di parser dengan `repo_scan::truncate_chars`. Konstantanya ada di `src/diagram_flow.rs`:
+Dipotong di parser dengan `repo_scan::truncate_chars`. Konstantanya ada di `crates/tabular-core/src/diagram_flow.rs`:
 `MAX_STEPS`, `MAX_TITLE_CHARS`, `MAX_DETAIL_CHARS`, `MAX_STEP_COLUMNS`, `MAX_SOURCE_FILES`.
 
 ### Kompatibilitas
@@ -298,7 +298,7 @@ Dipotong di parser dengan `repo_scan::truncate_chars`. Konstantanya ada di `src/
 - Versi lama mengabaikan field baru saat membaca. **Bila versi lama menyimpan diagram,
   `flow_cards` hilang** dari file itu. Card tanpa langkah akan dibuat ulang dari
   `endpoint_links`; langkah hasil AI harus di-generate ulang. Lihat Risiko.
-- `layout_fingerprint` (`src/diagram_schema.rs`) ikut meng-hash `id` dan `pos` tiap card,
+- `layout_fingerprint` (`crates/tabular-core/src/diagram_schema.rs`) ikut meng-hash `id` dan `pos` tiap card,
   supaya layout bersama dari `diagram_by_tabular` tidak menimpa card yang baru digeser user.
   Sudah diimplementasikan (Fase 1).
 
@@ -308,16 +308,16 @@ Dipotong di parser dengan `repo_scan::truncate_chars`. Konstantanya ada di `src/
 
 | File | Isi | Bergantung egui |
 |---|---|---|
-| `src/diagram_flow.rs` | Logika murni: `new_flow_id`, `sync_cards_from_links`, `links_from_steps`, `tables_of`, `prune_flow_cards`, `card_for_endpoint`, `op_direction` | Tidak |
-| `src/diagram_flow_gen.rs` | Generator AI: prompt, parser, hash sumber, job background | Tidak |
-| `src/diagram_flow_layout.rs` | Geometri: ukuran card per LOD, anchor langkah, penataan pita API, timeline pemutaran | Hanya tipe `egui::Rect`/`Pos2` |
+| `crates/tabular-core/src/diagram_flow.rs` | Logika murni: `new_flow_id`, `sync_cards_from_links`, `links_from_steps`, `tables_of`, `prune_flow_cards`, `card_for_endpoint`, `op_direction` | Tidak |
+| `crates/tabular-core/src/diagram_flow_gen.rs` | Generator AI: prompt, parser, hash sumber, job background | Tidak |
+| `crates/tabular-core/src/diagram_flow_layout.rs` | Geometri: ukuran card per LOD, anchor langkah, penataan pita API, timeline pemutaran | Hanya tipe `egui::Rect`/`Pos2` |
 | `src/diagram_flow_view.rs` | Gambar card, garis, menu, panel, kontrol pemutaran | Ya |
 
 Semua didaftarkan di `src/lib.rs`. `diagram_flow_gen.rs` tidak boleh menyentuh `window_egui`.
 
 ---
 
-## 6. Generator AI (`src/diagram_flow_gen.rs`)
+## 6. Generator AI (`crates/tabular-core/src/diagram_flow_gen.rs`)
 
 ### Antarmuka
 
@@ -368,7 +368,7 @@ pub struct FlowScanHandle { pub rx: mpsc::Receiver<FlowEvent>, cancel: Arc<Atomi
 pub fn spawn_flow_scan(input: FlowScanInput) -> FlowScanHandle;
 ```
 
-Bentuknya mengikuti `spawn_endpoint_scan` (`src/repo_endpoints.rs:1514`): thread sendiri, hasil
+Bentuknya mengikuti `spawn_endpoint_scan` (`crates/tabular-core/src/repo_endpoints.rs:1514`): thread sendiri, hasil
 `RepoJobEvent::Finished(Result<_, String>)`, "Cancelled" untuk pembatalan. Log memakai tag
 `[DIAGRAM_FLOW]`.
 
@@ -383,7 +383,7 @@ Bentuknya mengikuti `spawn_endpoint_scan` (`src/repo_endpoints.rs:1514`): thread
 | 5 | terakhir | Gabungkan hasil, hitung `source_hash`, isi `FlowMeta` |
 
 Agar batas 6 giliran AI tetap satu untuk semua job, `run_pool`, `acquire_ai_slot`,
-`MAX_GLOBAL_AI_TURNS` dan `batch_snippets` di `src/repo_endpoints.rs` dijadikan `pub(crate)`.
+`MAX_GLOBAL_AI_TURNS` dan `batch_snippets` di `crates/tabular-core/src/repo_endpoints.rs` dijadikan `pub(crate)`.
 
 Satu batch gagal tidak menggagalkan job: card di batch itu masuk `failed`, sisanya tetap
 dikembalikan. `RepoScanError::Cancelled` menghentikan semuanya.
@@ -749,7 +749,7 @@ pub struct DiagramFlowGenJob {
    Tanpa backend: toast error, tidak ada job.
 2. Repository dari group (`local_repo_path`, `repo_url`). Card yang `repo_key`-nya tidak cocok
    dengan group mana pun memakai repository folder HTTP API lewat `RepoIndex`
-   (`src/repo_links.rs:50`).
+   (`crates/tabular-core/src/repo_links.rs:50`).
 3. Satu job per diagram; permintaan baru untuk diagram yang sama membatalkan yang lama.
 4. `state.flow_gen` diisi untuk jendela progress.
 
@@ -787,9 +787,9 @@ Tiap fase diakhiri `cargo clippy --all-targets -- -D warnings`,
 
 ### Fase 1: Model dan logika murni
 
-- [x] Tipe di `src/models/structs.rs` + field `DiagramState` + `Default`. `flow_gen` /
+- [x] Tipe di `crates/tabular-core/src/models/structs.rs` + field `DiagramState` + `Default`. `flow_gen` /
   `FlowGenWindow` ditunda ke Fase 5 bersama jendela progress.
-- [x] `src/diagram_flow.rs` dengan fungsi di bagian 5, plus `unlink_endpoint` dan
+- [x] `crates/tabular-core/src/diagram_flow.rs` dengan fungsi di bagian 5, plus `unlink_endpoint` dan
   `drop_orphan_cards` (dipakai tombol unlink di panel endpoint dan `prune_flow_cards`).
 - [x] `prune_flow_cards` dipanggil setelah `prune_endpoint_links` di `merge_schema`;
   `layout_fingerprint` diperluas.
@@ -800,10 +800,10 @@ Tiap fase diakhiri `cargo clippy --all-targets -- -D warnings`,
 
 ### Fase 2: Generator AI
 
-- [x] `pub(crate)` untuk helper di `src/repo_endpoints.rs` (`run_pool`, `acquire_ai_slot`,
+- [x] `pub(crate)` untuk helper di `crates/tabular-core/src/repo_endpoints.rs` (`run_pool`, `acquire_ai_slot`,
   `MAX_GLOBAL_AI_TURNS`, `repo_location`), plus `source_file`, `file_snippets` dan
   `batches_by_file` generik yang juga dipakai generate endpoint.
-- [x] `src/diagram_flow_gen.rs`: prompt, parser, hash, job. Giliran AI disuntikkan (`AskFn`)
+- [x] `crates/tabular-core/src/diagram_flow_gen.rs`: prompt, parser, hash, job. Giliran AI disuntikkan (`AskFn`)
   supaya job bisa dites tanpa AI.
 - [x] Test parser, batas ukuran, pemilihan card basi, pembatalan, batch gagal.
 - [x] Test nyata ber-`#[ignore]` `real_claude_traces_business_process` (Claude Code, haiku).
@@ -811,7 +811,7 @@ Tiap fase diakhiri `cargo clippy --all-targets -- -D warnings`,
 
 ### Fase 3: Card dan garis di kanvas
 
-- [x] `src/diagram_flow_layout.rs`: ukuran, baris langkah, `FlowFrame`, `arrange_lane`.
+- [x] `crates/tabular-core/src/diagram_flow_layout.rs`: ukuran, baris langkah, `FlowFrame`, `arrange_lane`.
   Lane dipasangkan dengan group lewat URL repository bersama saja (murni, tanpa membaca
   `.git/config` tiap frame); group tanpa URL memakai bounding box tabel yang disentuh card.
 - [x] `src/diagram_flow_view.rs`: `render_flow_cards`, `draw_flow_lines`, `card_curve`,
@@ -833,7 +833,7 @@ Tiap fase diakhiri `cargo clippy --all-targets -- -D warnings`,
 ### Fase 4: Animasi dan panel
 
 - [x] `play_phase` dan kawan-kawan + test murni. Timeline ditaruh di
-  `src/diagram_flow_play.rs` (bukan `diagram_flow_layout.rs`) karena Fase 3 dikerjakan
+  `crates/tabular-core/src/diagram_flow_play.rs` (bukan `diagram_flow_layout.rs`) karena Fase 3 dikerjakan
   paralel; `FlowPlayback` mendapat field `playing` untuk membedakan jeda dari belum mulai.
 - [x] Gambar partikel, sorotan, caption; kontrol pemutaran; panel "Process"
   (`src/diagram_flow_play_view.rs`). Panel memakai `egui::Window`, seperti panel Relations.
@@ -858,13 +858,13 @@ Tiap fase diakhiri `cargo clippy --all-targets -- -D warnings`,
 
 ### Fase 6: Pelengkap
 
-- [x] `src/agent/knowledge.rs`: `FlowInfo`, `FlowStepInfo`, `FlowTableInfo` di field baru
+- [x] `crates/tabular-core/src/agent/knowledge.rs`: `FlowInfo`, `FlowStepInfo`, `FlowTableInfo` di field baru
   `DiagramDescription::flows` (plus `total_flows`) dari `describe_diagram`, jadi tersedia
   lewat tool MCP dan resource diagram. Id node tabel diganti nama tabel; `request_id`,
   `pos`, `repo_key` dan `collapsed` tidak dikirim. Dengan `table`/`group`, hanya flow yang
   menyentuh tabel cakupan; maksimal 40 per respons (`MAX_FLOWS`). Deskripsi tool, instruksi
   server MCP dan prompt AI Assistant menyebut flow.
-- [x] `src/diagram_mermaid.rs`: `flow_to_mermaid` (`flowchart TD`: trigger, langkah
+- [x] `crates/tabular-core/src/diagram_mermaid.rs`: `flow_to_mermaid` (`flowchart TD`: trigger, langkah
   berurutan, tabel sebagai silinder, API luar/queue/cache/flow lain dengan bentuk sendiri,
   arah panah dari `op_direction`, langkah bersyarat sebagai garis putus-putus berlabel) dan
   `flows_markdown` (satu blok per card). UI: menu card **Copy as Mermaid** dan menu Export
@@ -907,7 +907,7 @@ Total: 10–10,5 hari kerja. Fase 1 dan 3 saja sudah menampilkan card dan garis 
 | Tinggi | AI keliru menebak alur atau tabel | `source` per langkah; tabel difilter ke daftar diagram; label `partial`; regenerate per card |
 | Sedang | Versi lama menyimpan diagram dan membuang `flow_cards` | Card dibuat ulang dari link; langkah bisa di-generate ulang; dicatat di docs dan catatan rilis |
 | Sedang | `diagram_view.rs` 8.252 baris bertambah rumit | Kode baru di empat modul; `render_diagram` hanya memanggil |
-| Sedang | Agent lain sedang mengubah `src/window_egui/mod.rs` dan `src/git/` | Edit sekecil mungkin di `mod.rs`, `init.rs`, `app_impl.rs`; tidak memakai `git stash`; hanya memanggil `git::cli::run_text` |
+| Sedang | Agent lain sedang mengubah `src/window_egui/mod.rs` dan `crates/tabular-core/src/git/` | Edit sekecil mungkin di `mod.rs`, `init.rs`, `app_impl.rs`; tidak memakai `git stash`; hanya memanggil `git::cli::run_text` |
 | Sedang | Biaya AI | Batch 6, hash untuk melewati yang tidak berubah, slot global 6, bisa dibatalkan |
 | Sedang | Payload sync membesar | Batas ukuran bagian 4; perkiraan 1–2 KB per flow |
 | Rendah | Mode cuplikan menghasilkan alur dangkal | Label `partial`; docs menyarankan CLI agent |
