@@ -108,7 +108,7 @@ impl Tabular {
             deeplink::set_waker(move || waker_ctx.request_repaint());
             self.reload_connection_envs();
         }
-        crate::i18n::install_fonts(ctx);
+        crate::gui_glue::fonts::install_fonts(ctx);
         self.apply_code_font(ctx);
 
         let mut incoming = std::mem::take(&mut self.platform_ui.deferred);

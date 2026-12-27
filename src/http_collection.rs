@@ -2777,6 +2777,39 @@ fn parse_postman_environment(
     })
 }
 
+/// Apakah key header/param terlihat membawa secret (token, password, cookie...).
+pub fn is_sensitive_key(key: &str) -> bool {
+    const EXACT: &[&str] = &[
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "set-cookie",
+        "key",
+        "auth",
+        "pin",
+        "otp",
+    ];
+    const PARTS: &[&str] = &[
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "pwd",
+        "api-key",
+        "apikey",
+        "api_key",
+        "session",
+        "jwt",
+        "bearer",
+        "signature",
+        "private_key",
+        "private-key",
+        "privatekey",
+    ];
+    let k = key.trim().to_ascii_lowercase();
+    EXACT.contains(&k.as_str()) || PARTS.iter().any(|p| k.contains(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

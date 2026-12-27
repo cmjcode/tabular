@@ -263,6 +263,25 @@ pub fn render_pdf_page(
     Err(FileViewError::PdfUnsupported)
 }
 
+/// Detect image format by magic header bytes
+pub fn detect_image_format_magic(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("PNG (Portable Network Graphics)")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("JPEG / JPG Image")
+    } else if bytes.starts_with(b"RIFF") && bytes.len() >= 12 && &bytes[8..12] == b"WEBP" {
+        Some("WebP Image")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("GIF Animated Image")
+    } else if bytes.starts_with(b"BM") {
+        Some("BMP Bitmap Image")
+    } else if bytes.starts_with(b"\x00\x00\x01\x00") {
+        Some("ICO Icon Image")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

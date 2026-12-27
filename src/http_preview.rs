@@ -91,7 +91,7 @@ pub fn preview_kind(headers: &[(String, String)], bytes: Option<&[u8]>, body: &s
         }
     }
     if let Some(b) = bytes
-        && crate::data_table::detect_image_format_magic(b).is_some()
+        && crate::file_viewer::decode::detect_image_format_magic(b).is_some()
     {
         return PreviewKind::Image;
     }

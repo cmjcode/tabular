@@ -6,6 +6,7 @@
 //! Fungsi murni (format, parser bulk-edit, deteksi header sensitif) diletakkan
 //! di sini juga supaya bisa dites tanpa egui.
 
+pub use crate::http_collection::is_sensitive_key;
 use crate::window_egui::style;
 use eframe::egui;
 use std::ops::Range;
@@ -939,39 +940,6 @@ pub fn bulk_to_rows(text: &str) -> Vec<(String, String, bool)> {
             Some((k.to_string(), v.to_string(), enabled))
         })
         .collect()
-}
-
-/// Apakah key header/param terlihat membawa secret (token, password, cookie...).
-pub fn is_sensitive_key(key: &str) -> bool {
-    const EXACT: &[&str] = &[
-        "authorization",
-        "proxy-authorization",
-        "cookie",
-        "set-cookie",
-        "key",
-        "auth",
-        "pin",
-        "otp",
-    ];
-    const PARTS: &[&str] = &[
-        "token",
-        "secret",
-        "password",
-        "passwd",
-        "pwd",
-        "api-key",
-        "apikey",
-        "api_key",
-        "session",
-        "jwt",
-        "bearer",
-        "signature",
-        "private_key",
-        "private-key",
-        "privatekey",
-    ];
-    let k = key.trim().to_ascii_lowercase();
-    EXACT.contains(&k.as_str()) || PARTS.iter().any(|p| k.contains(p))
 }
 
 /// Saran autocomplete untuk `typed`: yang diawali prefix lebih dulu, lalu yang

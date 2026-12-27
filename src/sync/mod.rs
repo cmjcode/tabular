@@ -22,7 +22,7 @@ pub mod ui_collab;
 pub mod ui_login;
 pub mod ui_teams;
 pub mod ui_vault_setup;
-pub mod vault_crypto;
+pub use crate::vault_crypto;
 pub mod vault_sync;
 
 use serde::{Deserialize, Serialize};

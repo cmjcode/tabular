@@ -2090,7 +2090,7 @@ pub fn is_sensitive_var(name: &str) -> bool {
 
 fn sensitive_var(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    crate::http_client_widgets::is_sensitive_key(name)
+    crate::http_collection::is_sensitive_key(name)
         || [
             "token", "password", "passwd", "secret", "api_key", "apikey", "cookie", "session",
         ]

@@ -7,6 +7,7 @@
 //! Pemindaian sendiri berjalan di `window_egui::diagram` (butuh konfigurasi AI
 //! dari `Tabular`); modul ini hanya membaca/menulis `DiagramState`.
 
+pub use crate::diagram_layout::add_tables_to_group;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1351,76 +1352,6 @@ fn render_suggestion_row(
             .on_hover_text(s.evidence.join("\n"));
         }
     });
-}
-
-/// Tambahkan tabel `ids` ke group `gid`. Bila `arrange`, tabel baru yang
-/// belum punya group lain disusun dalam grid tepat di bawah isi group (atau
-/// di posisi group kosong). Mengembalikan jumlah tabel yang benar-benar baru.
-pub fn add_tables_to_group(
-    state: &mut DiagramState,
-    gid: &str,
-    ids: &[String],
-    arrange: bool,
-) -> usize {
-    let Some(group) = state.groups.iter().find(|g| g.id == gid) else {
-        return 0;
-    };
-    let manual_pos = group.manual_pos;
-    let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
-
-    // Batas isi group saat ini.
-    let mut extent: Option<egui::Rect> = None;
-    for n in state.nodes.iter().filter(|n| n.is_in_group(gid)) {
-        let r = egui::Rect::from_min_size(n.pos, n.size);
-        extent = Some(extent.map_or(r, |e| e.union(r)));
-    }
-    let anchor = match (extent, manual_pos) {
-        (Some(e), _) => egui::pos2(e.min.x, e.max.y + 60.0),
-        (None, Some(p)) => p + egui::vec2(20.0, 50.0),
-        (None, None) => egui::pos2(0.0, 0.0),
-    };
-
-    let new_idx: Vec<usize> = state
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| wanted.contains(n.id.as_str()) && !n.is_in_group(gid))
-        .map(|(i, _)| i)
-        .collect();
-    if new_idx.is_empty() {
-        return 0;
-    }
-    // Hanya tabel yang belum punya group dipindahkan: memindahkan anggota group
-    // lain akan merusak kotak group tersebut.
-    let movable: Vec<usize> = new_idx
-        .iter()
-        .copied()
-        .filter(|&i| {
-            let n = &state.nodes[i];
-            n.group_ids.is_empty() && n.group_id.is_none()
-        })
-        .collect();
-
-    if arrange && !movable.is_empty() {
-        let cols = (movable.len() as f32).sqrt().ceil().max(1.0) as usize;
-        let cell = movable
-            .iter()
-            .fold(egui::Vec2::ZERO, |acc, &i| acc.max(state.nodes[i].size))
-            + egui::vec2(40.0, 40.0);
-        for (k, &i) in movable.iter().enumerate() {
-            state.nodes[i].pos =
-                anchor + egui::vec2((k % cols) as f32 * cell.x, (k / cols) as f32 * cell.y);
-        }
-    }
-    for &i in &new_idx {
-        state.nodes[i].add_to_group(gid.to_string());
-    }
-    if arrange && state.prevent_overlap {
-        crate::diagram_view::resolve_all_overlaps(&mut state.nodes, 20.0, Some(gid));
-    }
-    state.save_requested = true;
-    log::info!("[DIAGRAM] added {} table(s) to group {gid}", new_idx.len());
-    new_idx.len()
 }
 
 #[cfg(test)]

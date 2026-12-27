@@ -230,7 +230,7 @@ pub fn sync_groups(
             .cloned()
             .collect();
         if !ids.is_empty() {
-            out.tables_added += crate::diagram_repo::add_tables_to_group(state, &gid, &ids, true);
+            out.tables_added += crate::diagram_layout::add_tables_to_group(state, &gid, &ids, true);
         }
         out.groups.push((gid, svc.dir.clone()));
     }

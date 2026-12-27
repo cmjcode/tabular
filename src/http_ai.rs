@@ -9,7 +9,7 @@
 //! Semua secret (auth, header/param/field sensitif, userinfo di URL, cookie)
 //! diganti `REDACTED` sebelum masuk prompt.
 
-use crate::http_client_widgets::is_sensitive_key;
+use crate::http_collection::is_sensitive_key;
 use crate::models::structs::{HttpAuthType, HttpBodyType, HttpClientState};
 use std::sync::{Arc, Mutex, mpsc};
 

@@ -228,6 +228,7 @@ pub mod ui_models;
 pub mod url_opener;
 pub mod user_manager;
 pub mod user_snippets;
+pub mod vault_crypto;
 pub mod vector_index;
 // Unified syntax / parsing module (legacy highlighter + optional tree-sitter parsing)
 #[cfg(feature = "query_ast")]

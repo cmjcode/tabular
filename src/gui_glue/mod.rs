@@ -6,4 +6,5 @@
 pub mod ai;
 pub mod connection;
 pub mod drivers;
+pub mod fonts;
 pub mod icons;

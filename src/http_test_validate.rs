@@ -268,7 +268,7 @@ fn describe_http_step(step: &HttpTestStep) -> String {
     );
     for (k, v, on) in &r.headers {
         if *on && !k.is_empty() {
-            let v = if crate::http_client_widgets::is_sensitive_key(k) {
+            let v = if crate::http_collection::is_sensitive_key(k) {
                 crate::http_ai::REDACTED
             } else {
                 v.as_str()

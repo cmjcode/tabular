@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::http_client_widgets::is_sensitive_key;
 use crate::http_collection::HttpWorkspace;
+use crate::http_collection::is_sensitive_key;
 use crate::http_tests::{HttpTestSuite, is_sensitive_var, with_collection_auth};
 
 pub const PORTABLE_FORMAT: &str = "tabular-suite/1";

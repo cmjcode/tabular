@@ -14,7 +14,7 @@ use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
 use rand::RngExt;
 
-use crate::sync::vault_crypto::derive_kek;
+use crate::vault_crypto::derive_kek;
 
 pub const MAGIC: &[u8; 8] = b"TABENC01";
 /// Akhiran yang ditambahkan ke nama file terenkripsi (`users.csv.enc`).

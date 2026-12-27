@@ -64,7 +64,7 @@ use crate::http_ai::REDACTED;
 /// dari kunci JSON: `code` di sini adalah kode otorisasi OAuth.
 pub fn is_sensitive_param(name: &str) -> bool {
     let n = name.trim().to_ascii_lowercase();
-    n == "code" || crate::http_client_widgets::is_sensitive_key(&n)
+    n == "code" || crate::http_collection::is_sensitive_key(&n)
 }
 
 fn is_ident_byte(b: u8) -> bool {
