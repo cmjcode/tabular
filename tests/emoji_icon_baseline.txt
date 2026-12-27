@@ -20,9 +20,9 @@ src/http_client.rs 2
 src/http_repo.rs 1
 src/index_check.rs 12
 src/plugin_runtime/ui.rs 1
-src/query_diagram/render.rs 2
-src/query_profiler/compare_view.rs 1
-src/query_profiler/graph.rs 25
+src/query_diagram_view.rs 2
+src/query_profiler_view/compare_view.rs 1
+src/query_profiler_view/graph.rs 25
 src/query_profiler/warnings.rs 3
 src/sidebar_collection.rs 12
 src/sidebar_database.rs 3
