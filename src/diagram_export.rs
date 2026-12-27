@@ -157,14 +157,13 @@ pub fn diagram_pdf(
 mod tests {
     use super::*;
     use crate::models::structs::DiagramNode;
-    use eframe::egui;
 
     fn node(id: &str, x: f32, y: f32) -> DiagramNode {
         DiagramNode {
             id: id.into(),
             title: id.into(),
-            pos: egui::pos2(x, y),
-            size: egui::vec2(200.0, 120.0),
+            pos: emath::pos2(x, y),
+            size: emath::vec2(200.0, 120.0),
             columns: vec!["id".into(), "name".into()],
             ..Default::default()
         }

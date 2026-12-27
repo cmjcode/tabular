@@ -672,7 +672,8 @@ mod tests {
 
     use super::*;
     use crate::models::structs::{DiagramGroup, DiagramNode, RelationOrigin, VirtualRelation};
-    use eframe::egui::{Color32, pos2, vec2};
+    use ecolor::Color32;
+    use emath::{pos2, vec2};
 
     fn node(id: &str, x: f32) -> DiagramNode {
         DiagramNode {

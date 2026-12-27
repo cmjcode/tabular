@@ -1715,8 +1715,8 @@ mod tests {
         DiagramNode {
             id: id.into(),
             title: id.into(),
-            pos: eframe::egui::Pos2::ZERO,
-            size: eframe::egui::Vec2::ZERO,
+            pos: emath::Pos2::ZERO,
+            size: emath::Vec2::ZERO,
             columns: cols.iter().map(|c| c.0.to_string()).collect(),
             foreign_keys: Vec::new(),
             group_ids: Vec::new(),

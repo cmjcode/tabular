@@ -641,7 +641,7 @@ mod tests {
         state.groups.push(DiagramGroup {
             id: "group_auth".to_string(),
             title: "Authentication".to_string(),
-            color: eframe::egui::Color32::from_rgb(100, 150, 200),
+            color: ecolor::Color32::from_rgb(100, 150, 200),
             manual_pos: None,
             repo_url: None,
         });
@@ -655,8 +655,8 @@ mod tests {
         state.nodes.push(DiagramNode {
             id: "users".to_string(),
             title: "users".to_string(),
-            pos: eframe::egui::pos2(120.0, 240.0),
-            size: eframe::egui::vec2(200.0, 150.0),
+            pos: emath::pos2(120.0, 240.0),
+            size: emath::vec2(200.0, 150.0),
             columns: vec!["uuid".to_string(), "email".to_string()],
             foreign_keys: vec![],
             group_ids: vec!["group_auth".to_string()],
@@ -700,7 +700,7 @@ mod tests {
         assert_eq!(loaded_state.virtual_relations[0].child, "audit_logs");
         assert_eq!(loaded_state.virtual_relations[0].child_column, "user_uuid");
         assert_eq!(loaded_state.nodes.len(), 1);
-        assert_eq!(loaded_state.nodes[0].pos, eframe::egui::pos2(120.0, 240.0));
+        assert_eq!(loaded_state.nodes[0].pos, emath::pos2(120.0, 240.0));
         assert_eq!(
             loaded_state.nodes[0].group_ids,
             vec!["group_auth".to_string()]

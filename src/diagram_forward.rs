@@ -145,7 +145,6 @@ mod tests {
     use super::*;
     use crate::diagram_design::{begin, new_table, set_design};
     use crate::models::structs::{DesignForeignKey, DiagramColumn, DiagramNode, TableDesign};
-    use eframe::egui;
 
     fn col(name: &str, ty: &str, pk: bool, nullable: bool) -> DiagramColumn {
         DiagramColumn {
@@ -212,7 +211,7 @@ mod tests {
     #[test]
     fn new_table_creates_with_primary_key() {
         let mut state = shop();
-        new_table(&mut state, "invoices", egui::Pos2::ZERO, "integer").expect("new");
+        new_table(&mut state, "invoices", emath::Pos2::ZERO, "integer").expect("new");
         for db in &ENGINES {
             let t = text(&state, db);
             assert!(t.contains("CREATE TABLE"), "{db:?}: {t}");
@@ -286,7 +285,7 @@ mod tests {
     fn new_tables_in_fk_order_and_cycles_split() {
         let mut state = shop();
         for name in ["a_table", "b_table"] {
-            new_table(&mut state, name, egui::Pos2::ZERO, "integer").expect("new");
+            new_table(&mut state, name, emath::Pos2::ZERO, "integer").expect("new");
         }
         let design = |other: &str| TableDesign {
             columns: vec![
@@ -391,7 +390,7 @@ mod tests {
     #[test]
     fn identifiers_are_quoted_per_engine() {
         let mut state = shop();
-        new_table(&mut state, "order items", egui::Pos2::ZERO, "integer").expect("new");
+        new_table(&mut state, "order items", emath::Pos2::ZERO, "integer").expect("new");
         let design = TableDesign {
             columns: vec![
                 col("id", "integer", true, false),
@@ -417,7 +416,7 @@ mod tests {
     #[test]
     fn rollback_drops_new_table_and_restores_altered_column() {
         let mut state = shop();
-        new_table(&mut state, "invoices", egui::Pos2::ZERO, "integer").expect("new");
+        new_table(&mut state, "invoices", emath::Pos2::ZERO, "integer").expect("new");
         begin(&mut state.nodes[1]).expect("begin").columns[1].type_name = "bigint".into();
         let s = design_scripts(&state, &DatabaseType::PostgreSQL);
         let down = rollback_text(&s, &DatabaseType::PostgreSQL, "shop");

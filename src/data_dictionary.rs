@@ -999,7 +999,6 @@ mod tests {
         DiagramColumn, DiagramGroup, DiagramNode, DiagramNote, EndpointLink, FlowCard, FlowStep,
         FlowTrigger, ForeignKey, VirtualRelation,
     };
-    use eframe::egui;
 
     pub(super) fn day() -> chrono::NaiveDate {
         chrono::NaiveDate::from_ymd_opt(2026, 12, 18).expect("date")
@@ -1046,7 +1045,7 @@ mod tests {
             anchor,
             title: title.into(),
             body: body.into(),
-            color: egui::Color32::YELLOW,
+            color: ecolor::Color32::YELLOW,
             offset: None,
             size: [200.0, 120.0],
             pinned: false,
@@ -1060,7 +1059,7 @@ mod tests {
         DiagramGroup {
             id: id.into(),
             title: title.into(),
-            color: egui::Color32::BLUE,
+            color: ecolor::Color32::BLUE,
             manual_pos: None,
             repo_url: None,
         }
