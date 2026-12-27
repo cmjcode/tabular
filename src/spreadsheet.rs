@@ -14,8 +14,8 @@ pub trait SpreadsheetOperations {
     fn get_all_table_data_mut(&mut self) -> &mut Vec<Vec<String>>;
     fn get_current_table_headers(&self) -> &Vec<String>;
     fn get_current_table_name(&self) -> &str;
-    fn get_query_tabs(&self) -> &Vec<models::structs::QueryTab>;
-    fn get_query_tabs_mut(&mut self) -> &mut Vec<models::structs::QueryTab>;
+    fn get_query_tabs(&self) -> &Vec<crate::ui_models::QueryTab>;
+    fn get_query_tabs_mut(&mut self) -> &mut Vec<crate::ui_models::QueryTab>;
     fn get_active_tab_index(&self) -> usize;
     fn get_connections(&self) -> &Vec<models::structs::ConnectionConfig>;
     fn get_current_connection_id(&self) -> Option<i64>;
@@ -477,11 +477,11 @@ impl SpreadsheetOperations for Tabular {
         self.current_column_metadata.as_ref()
     }
 
-    fn get_query_tabs(&self) -> &Vec<models::structs::QueryTab> {
+    fn get_query_tabs(&self) -> &Vec<crate::ui_models::QueryTab> {
         &self.query_tabs
     }
 
-    fn get_query_tabs_mut(&mut self) -> &mut Vec<models::structs::QueryTab> {
+    fn get_query_tabs_mut(&mut self) -> &mut Vec<crate::ui_models::QueryTab> {
         &mut self.query_tabs
     }
 

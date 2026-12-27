@@ -5,7 +5,7 @@
 use crate::agent::harness::{self, *};
 use crate::ai_assistant::*;
 use crate::config::{ChatTarget, CliAgentKind};
-use crate::models::structs::QueryTab;
+use crate::ui_models::QueryTab;
 use crate::window_egui::Tabular;
 
 /// Build a schema context string from the active connection's cached tables + columns.

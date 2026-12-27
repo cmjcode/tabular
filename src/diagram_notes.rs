@@ -9,12 +9,11 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::models::structs::{DiagramNode, DiagramNote, DiagramState, NoteAnchor};
-use eframe::egui;
 
 /// Ukuran awal kartu note (koordinat diagram).
 pub const DEFAULT_NOTE_SIZE: [f32; 2] = [280.0, 220.0];
 /// Ukuran minimum kartu saat di-resize.
-pub const MIN_NOTE_SIZE: egui::Vec2 = egui::vec2(160.0, 100.0);
+pub const MIN_NOTE_SIZE: emath::Vec2 = emath::vec2(160.0, 100.0);
 /// Jarak antar kartu dan antara kartu dengan anchor.
 pub const NOTE_GAP: f32 = 16.0;
 /// Skema URL link hasil konversi `[[...]]`; dipakai sebagai link hook
@@ -22,19 +21,19 @@ pub const NOTE_GAP: f32 = 16.0;
 pub const LINK_SCHEME: &str = "tabular-note://";
 
 /// Warna sticky note (pastel, teks gelap tetap terbaca).
-pub const NOTE_COLORS: [egui::Color32; 6] = [
-    egui::Color32::from_rgb(255, 236, 153),
-    egui::Color32::from_rgb(255, 200, 215),
-    egui::Color32::from_rgb(195, 240, 195),
-    egui::Color32::from_rgb(185, 218, 255),
-    egui::Color32::from_rgb(222, 205, 255),
-    egui::Color32::from_rgb(255, 214, 170),
+pub const NOTE_COLORS: [ecolor::Color32; 6] = [
+    ecolor::Color32::from_rgb(255, 236, 153),
+    ecolor::Color32::from_rgb(255, 200, 215),
+    ecolor::Color32::from_rgb(195, 240, 195),
+    ecolor::Color32::from_rgb(185, 218, 255),
+    ecolor::Color32::from_rgb(222, 205, 255),
+    ecolor::Color32::from_rgb(255, 214, 170),
 ];
 
 // Padding bingkai group, sama dengan yang digambar `diagram_view`.
 const GROUP_SIDE_PAD: f32 = 20.0;
 const GROUP_TOP_PAD: f32 = 50.0;
-const EMPTY_GROUP_SIZE: egui::Vec2 = egui::vec2(400.0, 300.0);
+const EMPTY_GROUP_SIZE: emath::Vec2 = emath::vec2(400.0, 300.0);
 
 /// Satu link `[[target#kolom|alias]]` di dalam isi note.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -328,31 +327,31 @@ pub fn anchor_label(state: &DiagramState, anchor: &NoteAnchor) -> String {
 }
 
 /// Bingkai anchor dalam koordinat diagram.
-pub fn anchor_rect(state: &DiagramState, anchor: &NoteAnchor) -> Option<egui::Rect> {
+pub fn anchor_rect(state: &DiagramState, anchor: &NoteAnchor) -> Option<emath::Rect> {
     match anchor {
         NoteAnchor::Table(id) => state
             .nodes
             .iter()
             .find(|n| &n.id == id)
-            .map(|n| egui::Rect::from_min_size(n.pos, n.size)),
+            .map(|n| emath::Rect::from_min_size(n.pos, n.size)),
         NoteAnchor::Group(id) => {
             let members = state
                 .nodes
                 .iter()
                 .filter(|n| n.is_in_group(id))
-                .map(|n| egui::Rect::from_min_size(n.pos, n.size))
+                .map(|n| emath::Rect::from_min_size(n.pos, n.size))
                 .reduce(|a, b| a.union(b));
             match members {
-                Some(r) => Some(egui::Rect::from_min_max(
-                    r.min - egui::vec2(GROUP_SIDE_PAD, GROUP_TOP_PAD),
-                    r.max + egui::vec2(GROUP_SIDE_PAD, GROUP_SIDE_PAD),
+                Some(r) => Some(emath::Rect::from_min_max(
+                    r.min - emath::vec2(GROUP_SIDE_PAD, GROUP_TOP_PAD),
+                    r.max + emath::vec2(GROUP_SIDE_PAD, GROUP_SIDE_PAD),
                 )),
                 None => state
                     .groups
                     .iter()
                     .find(|g| &g.id == id)
                     .and_then(|g| g.manual_pos)
-                    .map(|p| egui::Rect::from_min_size(p, EMPTY_GROUP_SIZE)),
+                    .map(|p| emath::Rect::from_min_size(p, EMPTY_GROUP_SIZE)),
             }
         }
     }
@@ -360,16 +359,16 @@ pub fn anchor_rect(state: &DiagramState, anchor: &NoteAnchor) -> Option<egui::Re
 
 /// Bingkai kartu note (koordinat diagram), bila anchor ada dan kartu
 /// sudah ditata.
-pub fn note_rect(anchor: egui::Rect, note: &DiagramNote) -> Option<egui::Rect> {
+pub fn note_rect(anchor: emath::Rect, note: &DiagramNote) -> Option<emath::Rect> {
     let [ox, oy] = note.offset?;
-    Some(egui::Rect::from_min_size(
-        anchor.min + egui::vec2(ox, oy),
+    Some(emath::Rect::from_min_size(
+        anchor.min + emath::vec2(ox, oy),
         note_size(note),
     ))
 }
 
-pub fn note_size(note: &DiagramNote) -> egui::Vec2 {
-    egui::vec2(note.size[0], note.size[1]).max(MIN_NOTE_SIZE)
+pub fn note_size(note: &DiagramNote) -> emath::Vec2 {
+    emath::vec2(note.size[0], note.size[1]).max(MIN_NOTE_SIZE)
 }
 
 /// Jumlah note per anchor.
@@ -412,7 +411,7 @@ enum Side {
     Below,
 }
 
-fn layout_side(anchor: egui::Rect, sizes: &[egui::Vec2], side: Side) -> Vec<egui::Rect> {
+fn layout_side(anchor: emath::Rect, sizes: &[emath::Vec2], side: Side) -> Vec<emath::Rect> {
     let mut out = Vec::with_capacity(sizes.len());
     match side {
         Side::Right | Side::Left => {
@@ -431,7 +430,7 @@ fn layout_side(anchor: egui::Rect, sizes: &[egui::Vec2], side: Side) -> Vec<egui
                     Side::Right => anchor.max.x + NOTE_GAP + col_x,
                     _ => anchor.min.x - NOTE_GAP - col_x - s.x,
                 };
-                out.push(egui::Rect::from_min_size(egui::pos2(x, y), s));
+                out.push(emath::Rect::from_min_size(emath::pos2(x, y), s));
                 y += s.y + NOTE_GAP;
                 col_w = col_w.max(s.x);
             }
@@ -448,7 +447,7 @@ fn layout_side(anchor: egui::Rect, sizes: &[egui::Vec2], side: Side) -> Vec<egui
                     row_h = 0.0;
                     x = anchor.min.x;
                 }
-                out.push(egui::Rect::from_min_size(egui::pos2(x, row_y), s));
+                out.push(emath::Rect::from_min_size(emath::pos2(x, row_y), s));
                 x += s.x + NOTE_GAP;
                 row_h = row_h.max(s.y);
             }
@@ -457,7 +456,7 @@ fn layout_side(anchor: egui::Rect, sizes: &[egui::Vec2], side: Side) -> Vec<egui
     out
 }
 
-fn overlap_area(rects: &[egui::Rect], obstacles: &[egui::Rect]) -> f32 {
+fn overlap_area(rects: &[emath::Rect], obstacles: &[emath::Rect]) -> f32 {
     let pad = NOTE_GAP / 2.0;
     rects
         .iter()
@@ -475,10 +474,10 @@ fn overlap_area(rects: &[egui::Rect], obstacles: &[egui::Rect]) -> f32 {
 /// `obstacles` (tabel lain dan kartu yang sudah tampil). Hasilnya offset
 /// tiap kartu relatif ke `anchor.min`, urutan sama dengan `sizes`.
 pub fn arrange_block(
-    anchor: egui::Rect,
-    sizes: &[egui::Vec2],
-    obstacles: &[egui::Rect],
-) -> Vec<egui::Vec2> {
+    anchor: emath::Rect,
+    sizes: &[emath::Vec2],
+    obstacles: &[emath::Rect],
+) -> Vec<emath::Vec2> {
     let best = [Side::Right, Side::Left, Side::Below]
         .into_iter()
         .map(|side| {
@@ -524,14 +523,14 @@ pub fn arrange_anchor_notes(
         .map(|&i| state.notes[i].id.as_str())
         .collect();
 
-    let mut obstacles: Vec<egui::Rect> = state
+    let mut obstacles: Vec<emath::Rect> = state
         .nodes
         .iter()
         .filter(|n| match anchor {
             NoteAnchor::Table(id) => &n.id != id,
             NoteAnchor::Group(id) => !n.is_in_group(id),
         })
-        .map(|n| egui::Rect::from_min_size(n.pos, n.size))
+        .map(|n| emath::Rect::from_min_size(n.pos, n.size))
         .collect();
     for n in &state.notes {
         if !visible.contains(&n.id) || target_ids.contains(n.id.as_str()) {
@@ -542,7 +541,7 @@ pub fn arrange_anchor_notes(
         }
     }
 
-    let sizes: Vec<egui::Vec2> = targets
+    let sizes: Vec<emath::Vec2> = targets
         .iter()
         .map(|&i| note_size(&state.notes[i]))
         .collect();
@@ -643,8 +642,8 @@ mod tests {
         DiagramNode {
             id: id.into(),
             title: id.into(),
-            pos: egui::pos2(pos.0, pos.1),
-            size: egui::vec2(200.0, 120.0),
+            pos: emath::pos2(pos.0, pos.1),
+            size: emath::vec2(200.0, 120.0),
             columns: cols.iter().map(|c| c.to_string()).collect(),
             foreign_keys: Vec::new(),
             group_ids: Vec::new(),
@@ -783,13 +782,13 @@ mod tests {
 
     #[test]
     fn test_arrange_block_no_overlap_and_avoids_obstacles() {
-        let anchor = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 120.0));
-        let sizes = vec![egui::vec2(280.0, 220.0); 4];
+        let anchor = emath::Rect::from_min_size(emath::pos2(0.0, 0.0), emath::vec2(200.0, 120.0));
+        let sizes = vec![emath::vec2(280.0, 220.0); 4];
         let offsets = arrange_block(anchor, &sizes, &[]);
-        let rects: Vec<egui::Rect> = offsets
+        let rects: Vec<emath::Rect> = offsets
             .iter()
             .zip(&sizes)
-            .map(|(o, s)| egui::Rect::from_min_size(anchor.min + *o, *s))
+            .map(|(o, s)| emath::Rect::from_min_size(anchor.min + *o, *s))
             .collect();
         for (i, a) in rects.iter().enumerate() {
             assert!(!a.intersects(anchor), "card {i} overlaps anchor");
@@ -800,7 +799,8 @@ mod tests {
         // Tanpa penghalang: kanan.
         assert!(rects.iter().all(|r| r.min.x >= anchor.max.x));
         // Tabel tepat di kanan: pindah ke sisi lain.
-        let blocker = egui::Rect::from_min_size(egui::pos2(230.0, -50.0), egui::vec2(800.0, 900.0));
+        let blocker =
+            emath::Rect::from_min_size(emath::pos2(230.0, -50.0), emath::vec2(800.0, 900.0));
         let offsets = arrange_block(anchor, &sizes, &[blocker]);
         assert!(offsets.iter().all(|o| o.x < 0.0 || o.y > 0.0));
     }
@@ -825,8 +825,8 @@ mod tests {
         ));
         assert_eq!(state.notes[0].offset, Some([500.0, 0.0]));
         let b = state.notes[1].offset.expect("b placed");
-        let ra = egui::Rect::from_min_size(egui::pos2(500.0, 0.0), egui::vec2(280.0, 220.0));
-        let rb = egui::Rect::from_min_size(egui::pos2(b[0], b[1]), egui::vec2(280.0, 220.0));
+        let ra = emath::Rect::from_min_size(emath::pos2(500.0, 0.0), emath::vec2(280.0, 220.0));
+        let rb = emath::Rect::from_min_size(emath::pos2(b[0], b[1]), emath::vec2(280.0, 220.0));
         assert!(!ra.intersects(rb));
     }
 
@@ -865,14 +865,14 @@ mod tests {
             groups: vec![crate::models::structs::DiagramGroup {
                 id: "g".into(),
                 title: "Core".into(),
-                color: egui::Color32::RED,
+                color: ecolor::Color32::RED,
                 manual_pos: None,
                 repo_url: None,
             }],
             ..Default::default()
         };
         let r = anchor_rect(&state, &NoteAnchor::Group("g".into())).unwrap();
-        assert_eq!(r.min, egui::pos2(80.0, 50.0));
+        assert_eq!(r.min, emath::pos2(80.0, 50.0));
         assert_eq!(anchor_label(&state, &NoteAnchor::Group("g".into())), "Core");
     }
 

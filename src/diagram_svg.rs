@@ -4,8 +4,6 @@
 //! dari [`DiagramState`]. Menampilkan tabel, kolom, badge primary/foreign key,
 //! tipe data dengan pewarnaan sintaks, grup tabel, catatan sticky notes,
 //! serta relasi foreign key dan virtual relation dengan kurva kubik Bezier yang halus.
-
-use eframe::egui;
 use std::collections::HashSet;
 
 use crate::models::structs::{DiagramNode, DiagramState};
@@ -86,8 +84,8 @@ pub fn xml_escape(input: &str) -> String {
     out
 }
 
-/// Ubah `egui::Color32` menjadi format heksadesimal `#rrggbb`.
-fn color_to_hex(c: egui::Color32) -> String {
+/// Ubah `ecolor::Color32` menjadi format heksadesimal `#rrggbb`.
+fn color_to_hex(c: ecolor::Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
 }
 
@@ -531,8 +529,8 @@ fn render_bezier_curve(
         // Simbol crow's foot dari geometri yang sama dengan kanvas (ukuran 9).
         let (child_end, parent_end) =
             crate::diagram_notation::cardinality(child, child_col, parent, parent_col);
-        let start = egui::pos2(start_x, start_y);
-        let end = egui::pos2(end_x, end_y);
+        let start = emath::pos2(start_x, start_y);
+        let end = emath::pos2(end_x, end_y);
         for m in [
             crate::diagram_notation::marker(start, start_dir, child_end, 9.0),
             crate::diagram_notation::marker(end, end_dir, parent_end, 9.0),
@@ -816,7 +814,7 @@ mod tests {
     fn make_test_node(
         id: &str,
         title: &str,
-        pos: egui::Pos2,
+        pos: emath::Pos2,
         cols: &[(&str, &str, bool, bool)],
     ) -> DiagramNode {
         let columns: Vec<String> = cols.iter().map(|(c, _, _, _)| c.to_string()).collect();
@@ -845,7 +843,7 @@ mod tests {
             id: id.to_string(),
             title: title.to_string(),
             pos,
-            size: egui::vec2(200.0, 150.0),
+            size: emath::vec2(200.0, 150.0),
             columns,
             foreign_keys,
             column_meta,
@@ -859,7 +857,7 @@ mod tests {
             nodes: Vec::new(),
             edges: Vec::new(),
             groups: Vec::new(),
-            pan: egui::Vec2::ZERO,
+            pan: emath::Vec2::ZERO,
             zoom: 1.0,
             is_centered: true,
             show_grid: true,
@@ -894,7 +892,7 @@ mod tests {
         let node = make_test_node(
             "users",
             "users",
-            egui::pos2(100.0, 100.0),
+            emath::pos2(100.0, 100.0),
             &[
                 ("id", "bigint", true, false),
                 ("username", "varchar(50)", false, false),
@@ -906,7 +904,7 @@ mod tests {
             nodes: vec![node],
             edges: Vec::new(),
             groups: Vec::new(),
-            pan: egui::Vec2::ZERO,
+            pan: emath::Vec2::ZERO,
             zoom: 1.0,
             is_centered: true,
             show_grid: false,
@@ -933,13 +931,13 @@ mod tests {
         let node_a = make_test_node(
             "orders",
             "orders",
-            egui::pos2(50.0, 50.0),
+            emath::pos2(50.0, 50.0),
             &[("id", "int", true, false), ("user_id", "int", false, true)],
         );
         let mut node_b = make_test_node(
             "users",
             "users",
-            egui::pos2(350.0, 50.0),
+            emath::pos2(350.0, 50.0),
             &[("id", "int", true, false), ("name", "text", false, false)],
         );
         node_b.group_ids.push("group1".to_string());
@@ -947,7 +945,7 @@ mod tests {
         let group = DiagramGroup {
             id: "group1".to_string(),
             title: "Auth & Users".to_string(),
-            color: egui::Color32::from_rgb(100, 149, 237),
+            color: ecolor::Color32::from_rgb(100, 149, 237),
             manual_pos: None,
             repo_url: None,
         };
@@ -970,7 +968,7 @@ mod tests {
             nodes: vec![node_a, node_b],
             edges: vec![edge],
             groups: vec![group],
-            pan: egui::Vec2::ZERO,
+            pan: emath::Vec2::ZERO,
             zoom: 1.0,
             is_centered: true,
             show_grid: true,
@@ -999,7 +997,7 @@ mod tests {
             nodes: Vec::new(),
             edges: Vec::new(),
             groups: Vec::new(),
-            pan: egui::Vec2::ZERO,
+            pan: emath::Vec2::ZERO,
             zoom: 1.0,
             is_centered: true,
             show_grid: false,
@@ -1046,13 +1044,13 @@ mod tests {
         let parent = make_test_node(
             "parent_table",
             "parent_table",
-            egui::pos2(0.0, 0.0),
+            emath::pos2(0.0, 0.0),
             &[("id", "int", true, false)],
         );
         let child = make_test_node(
             "child_table",
             "child_table",
-            egui::pos2(400.0, 0.0),
+            emath::pos2(400.0, 0.0),
             &[
                 ("id", "int", true, false),
                 ("parent_id", "int", false, true),
@@ -1080,7 +1078,7 @@ mod tests {
         let mut node = make_test_node(
             "t",
             "t",
-            egui::pos2(0.0, 0.0),
+            emath::pos2(0.0, 0.0),
             &[
                 ("id", "int", true, false),
                 ("secret_note", "text", false, false),
@@ -1088,7 +1086,7 @@ mod tests {
                 ("total", "int", false, false),
             ],
         );
-        node.size = egui::vec2(0.0, 0.0);
+        node.size = emath::vec2(0.0, 0.0);
         let (_, full_h) = get_node_dimensions(&node);
         node.hidden_columns = vec!["secret_note".into(), "other_note".into()];
         let (_, h) = get_node_dimensions(&node);

@@ -13,7 +13,6 @@ use crate::models::structs::{
     DiagramEdge, DiagramGroup, DiagramNode, DiagramState, LinkStatus, LinkedDatabase,
     VirtualRelation,
 };
-use eframe::egui;
 use std::collections::{HashMap, HashSet};
 
 const LINK_PREFIX: &str = "lnk_";
@@ -26,7 +25,7 @@ pub const CONTAINER_HEADER: f32 = 36.0;
 /// group (padding + judul group ~66px) supaya tidak menimpa header kontainer.
 pub const INNER_TOP: f32 = CONTAINER_HEADER + 72.0;
 /// Ukuran kontainer placeholder untuk link yang belum/gagal dimuat.
-pub const PLACEHOLDER_SIZE: egui::Vec2 = egui::vec2(340.0, 150.0);
+pub const PLACEHOLDER_SIZE: emath::Vec2 = emath::vec2(340.0, 150.0);
 /// Jarak horizontal antar kontainer saat menempatkan link baru.
 const CONTAINER_GAP: f32 = 120.0;
 
@@ -103,9 +102,9 @@ fn remove_link_items(state: &mut DiagramState, link_id: &str) {
         .retain(|r| !owned_by(&r.child, link_id) && !owned_by(&r.parent, link_id));
 }
 
-fn bbox<'a>(nodes: impl Iterator<Item = &'a DiagramNode>) -> Option<egui::Rect> {
-    nodes.fold(None, |acc: Option<egui::Rect>, n| {
-        let r = egui::Rect::from_min_size(n.pos, n.size);
+fn bbox<'a>(nodes: impl Iterator<Item = &'a DiagramNode>) -> Option<emath::Rect> {
+    nodes.fold(None, |acc: Option<emath::Rect>, n| {
+        let r = emath::Rect::from_min_size(n.pos, n.size);
         Some(acc.map_or(r, |a| a.union(r)))
     })
 }
@@ -133,9 +132,9 @@ pub fn apply_link(host: &mut DiagramState, link_id: &str, source: &DiagramState)
     let src_ids: HashSet<&str> = src_nodes.iter().map(|n| n.id.as_str()).collect();
     let src_min = bbox(src_nodes.iter().copied())
         .map(|r| r.min)
-        .unwrap_or(egui::Pos2::ZERO);
-    let origin = link.offset + egui::vec2(CONTAINER_PAD, INNER_TOP);
-    let place = |p: egui::Pos2| origin + (p - src_min);
+        .unwrap_or(emath::Pos2::ZERO);
+    let origin = link.offset + emath::vec2(CONTAINER_PAD, INNER_TOP);
+    let place = |p: emath::Pos2| origin + (p - src_min);
 
     for g in source.groups.iter().filter(|g| !is_linked_id(&g.id)) {
         host.groups.push(DiagramGroup {
@@ -250,34 +249,34 @@ pub fn unlink(state: &mut DiagramState, link_id: &str) {
 }
 
 /// Batas kontainer tabel host (koordinat diagram), `None` bila kosong.
-pub fn host_rect(state: &DiagramState) -> Option<egui::Rect> {
+pub fn host_rect(state: &DiagramState) -> Option<emath::Rect> {
     bbox(state.nodes.iter().filter(|n| !is_linked_id(&n.id))).map(|r| {
-        egui::Rect::from_min_max(
-            r.min - egui::vec2(CONTAINER_PAD, INNER_TOP),
-            r.max + egui::vec2(CONTAINER_PAD, CONTAINER_PAD),
+        emath::Rect::from_min_max(
+            r.min - emath::vec2(CONTAINER_PAD, INNER_TOP),
+            r.max + emath::vec2(CONTAINER_PAD, CONTAINER_PAD),
         )
     })
 }
 
 /// Batas kontainer sebuah link (koordinat diagram). Link tanpa node
 /// (belum/gagal dimuat, atau database kosong) tampil sebagai placeholder.
-pub fn container_rect(state: &DiagramState, link: &LinkedDatabase) -> egui::Rect {
+pub fn container_rect(state: &DiagramState, link: &LinkedDatabase) -> emath::Rect {
     match bbox(
         state
             .nodes
             .iter()
             .filter(|n| owned_by(&n.id, &link.link_id)),
     ) {
-        Some(r) => egui::Rect::from_min_max(
+        Some(r) => emath::Rect::from_min_max(
             link.offset,
-            r.max + egui::vec2(CONTAINER_PAD, CONTAINER_PAD),
+            r.max + emath::vec2(CONTAINER_PAD, CONTAINER_PAD),
         ),
-        None => egui::Rect::from_min_size(link.offset, PLACEHOLDER_SIZE),
+        None => emath::Rect::from_min_size(link.offset, PLACEHOLDER_SIZE),
     }
 }
 
 /// Posisi kontainer untuk link baru: di kanan semua konten yang ada.
-pub fn next_link_offset(state: &DiagramState) -> egui::Pos2 {
+pub fn next_link_offset(state: &DiagramState) -> emath::Pos2 {
     let mut right = f32::MIN;
     let mut top = f32::MAX;
     if let Some(r) = host_rect(state) {
@@ -290,14 +289,14 @@ pub fn next_link_offset(state: &DiagramState) -> egui::Pos2 {
         top = top.min(r.min.y);
     }
     if right == f32::MIN {
-        egui::pos2(50.0, 50.0)
+        emath::pos2(50.0, 50.0)
     } else {
-        egui::pos2(right + CONTAINER_GAP, top)
+        emath::pos2(right + CONTAINER_GAP, top)
     }
 }
 
 /// Geser seluruh kontainer link (offset, tabel, dan group kosongnya).
-pub fn move_link(state: &mut DiagramState, link_id: &str, delta: egui::Vec2) {
+pub fn move_link(state: &mut DiagramState, link_id: &str, delta: emath::Vec2) {
     if let Some(l) = state
         .linked_databases
         .iter_mut()
@@ -316,7 +315,7 @@ pub fn move_link(state: &mut DiagramState, link_id: &str, delta: egui::Vec2) {
 }
 
 /// Geser seluruh tabel host (dan group kosongnya).
-pub fn move_host(state: &mut DiagramState, delta: egui::Vec2) {
+pub fn move_host(state: &mut DiagramState, delta: emath::Vec2) {
     for n in state.nodes.iter_mut().filter(|n| !is_linked_id(&n.id)) {
         n.pos += delta;
     }
@@ -342,7 +341,7 @@ pub fn restack_links(state: &mut DiagramState) {
             continue;
         };
         let rect = container_rect(state, link);
-        let delta = egui::pos2(x, y) - link.offset;
+        let delta = emath::pos2(x, y) - link.offset;
         move_link(state, &id, delta);
         x += rect.width() + CONTAINER_GAP;
     }
@@ -356,7 +355,7 @@ pub fn migrate_legacy_foreign_nodes(
     state: &mut DiagramState,
     host_conn: i64,
     host_db: &str,
-    color_for: impl Fn(usize) -> egui::Color32,
+    color_for: impl Fn(usize) -> ecolor::Color32,
 ) -> usize {
     let is_foreign = |n: &DiagramNode| {
         !n.detached
@@ -396,7 +395,7 @@ pub fn migrate_legacy_foreign_nodes(
             None => {
                 let link_id = new_link_id(&state.linked_databases);
                 let offset = bbox(nodes.iter())
-                    .map(|r| r.min - egui::vec2(CONTAINER_PAD, INNER_TOP))
+                    .map(|r| r.min - emath::vec2(CONTAINER_PAD, INNER_TOP))
                     .unwrap_or_else(|| next_link_offset(state));
                 let color = color_for(state.linked_databases.len());
                 state.linked_databases.push(LinkedDatabase {
@@ -446,7 +445,7 @@ pub(crate) mod tests {
         DiagramNode {
             id: id.to_string(),
             title: id.to_string(),
-            pos: egui::pos2(x, y),
+            pos: emath::pos2(x, y),
             columns: vec!["id".into(), "user_id".into()],
             ..Default::default()
         }
@@ -468,8 +467,8 @@ pub(crate) mod tests {
             connection_id: Some(2),
             connection_name: "Other".into(),
             database_name: "auth".into(),
-            offset: egui::pos2(1000.0, 0.0),
-            color: egui::Color32::RED,
+            offset: emath::pos2(1000.0, 0.0),
+            color: ecolor::Color32::RED,
             status: LinkStatus::Pending,
         }
     }
@@ -495,7 +494,7 @@ pub(crate) mod tests {
             groups: vec![DiagramGroup {
                 id: "group_auth".into(),
                 title: "Auth".into(),
-                color: egui::Color32::BLUE,
+                color: ecolor::Color32::BLUE,
                 manual_pos: None,
                 repo_url: None,
             }],
@@ -532,7 +531,7 @@ pub(crate) mod tests {
             .iter()
             .find(|n| n.id == "lnk_aaaa::users")
             .unwrap();
-        assert_eq!(users.pos, egui::pos2(1000.0 + CONTAINER_PAD, INNER_TOP));
+        assert_eq!(users.pos, emath::pos2(1000.0 + CONTAINER_PAD, INNER_TOP));
         assert_eq!(users.group_ids, vec!["lnk_aaaa::group_auth".to_string()]);
         assert_eq!(users.database_name.as_deref(), Some("auth"));
         let sessions = host
@@ -669,18 +668,18 @@ pub(crate) mod tests {
             .find(|n| n.id == "lnk_aaaa::users")
             .unwrap()
             .pos;
-        move_link(&mut host, "lnk_aaaa", egui::vec2(10.0, 20.0));
+        move_link(&mut host, "lnk_aaaa", emath::vec2(10.0, 20.0));
         let after = host
             .nodes
             .iter()
             .find(|n| n.id == "lnk_aaaa::users")
             .unwrap()
             .pos;
-        assert_eq!(after - before, egui::vec2(10.0, 20.0));
-        assert_eq!(host.linked_databases[0].offset, egui::pos2(1010.0, 20.0));
+        assert_eq!(after - before, emath::vec2(10.0, 20.0));
+        assert_eq!(host.linked_databases[0].offset, emath::pos2(1010.0, 20.0));
         assert_eq!(
             host.nodes[0].pos,
-            egui::pos2(0.0, 0.0),
+            emath::pos2(0.0, 0.0),
             "host table untouched"
         );
     }
@@ -713,7 +712,7 @@ pub(crate) mod tests {
             groups: vec![DiagramGroup {
                 id: "group_auth".into(),
                 title: "DB: auth".into(),
-                color: egui::Color32::BLUE,
+                color: ecolor::Color32::BLUE,
                 manual_pos: None,
                 repo_url: None,
             }],
@@ -725,7 +724,8 @@ pub(crate) mod tests {
             virtual_relations: vec![rel("orders", "users")],
             ..Default::default()
         };
-        let created = migrate_legacy_foreign_nodes(&mut state, 1, "shop", |_| egui::Color32::GREEN);
+        let created =
+            migrate_legacy_foreign_nodes(&mut state, 1, "shop", |_| ecolor::Color32::GREEN);
         assert_eq!(created, 1);
         assert_eq!(state.nodes.len(), 1);
         assert!(state.groups.is_empty());
@@ -739,7 +739,7 @@ pub(crate) mod tests {
         );
         // Tidak ada yang dimigrasi dua kali.
         assert_eq!(
-            migrate_legacy_foreign_nodes(&mut state, 1, "shop", |_| egui::Color32::GREEN),
+            migrate_legacy_foreign_nodes(&mut state, 1, "shop", |_| ecolor::Color32::GREEN),
             0
         );
     }

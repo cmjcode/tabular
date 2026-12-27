@@ -11,7 +11,6 @@ use crate::diagram_layout::LayoutDirection;
 use crate::diagram_selection::{Align, Axis};
 use crate::diagram_view::{DiagramAction, DiagramImageFormat, DiagramImportFormat};
 use crate::models::structs::DiagramState;
-use eframe::egui;
 
 /// Perintah diagram. Gelombang 5B-5F menambah varian di sini.
 #[derive(Clone, Debug, PartialEq)]
@@ -73,7 +72,7 @@ pub enum Applied {
 }
 
 /// Terapkan perintah murni ke state; perintah yang butuh app dikembalikan sebagai aksi.
-pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, view_size: egui::Vec2) -> Applied {
+pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, view_size: emath::Vec2) -> Applied {
     let mut history = std::mem::take(&mut state.history);
     let result = match cmd {
         DiagramCommand::Undo => {
@@ -180,7 +179,7 @@ pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, view_size: egui::Vec
             let centre = (view_size / 2.0 - state.pan) / state.zoom.max(0.01);
             state.design_editor = Some(crate::diagram_design_view::DesignDraft::for_new(
                 state,
-                egui::pos2(centre.x, centre.y),
+                emath::pos2(centre.x, centre.y),
             ));
             Applied::Done
         }
@@ -235,7 +234,7 @@ pub fn apply(state: &mut DiagramState, cmd: DiagramCommand, view_size: egui::Vec
 fn arrange_by_relations(
     state: &mut DiagramState,
     dir: LayoutDirection,
-    view_size: egui::Vec2,
+    view_size: emath::Vec2,
 ) -> Applied {
     let pairs = crate::diagram_layout::relation_pairs(state);
     let chosen: std::collections::BTreeSet<String> = state
@@ -277,7 +276,7 @@ fn arrange_by_relations(
 pub fn apply_to_action(
     state: &mut DiagramState,
     cmd: DiagramCommand,
-    view_size: egui::Vec2,
+    view_size: emath::Vec2,
 ) -> Option<DiagramAction> {
     match apply(state, cmd, view_size) {
         Applied::Done => None,
@@ -350,7 +349,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(
             apply(&mut state, DiagramCommand::SelectAll, size),
             Applied::Done
@@ -371,11 +370,11 @@ mod tests {
         for (id, x) in [("a", 10.0), ("b", 300.0), ("c", 700.0)] {
             state.nodes.push(DiagramNode {
                 id: id.into(),
-                pos: egui::pos2(x, x),
+                pos: emath::pos2(x, x),
                 ..Default::default()
             });
         }
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         state.selected_nodes = ["a".to_string()].into();
         assert_eq!(
             apply(&mut state, DiagramCommand::Align(Align::Left), size),
@@ -433,7 +432,7 @@ mod tests {
         ] {
             state.nodes.push(DiagramNode {
                 id: id.into(),
-                pos: egui::pos2(x, y),
+                pos: emath::pos2(x, y),
                 ..Default::default()
             });
         }
@@ -449,7 +448,7 @@ mod tests {
         state
     }
 
-    fn pos(state: &DiagramState, id: &str) -> egui::Pos2 {
+    fn pos(state: &DiagramState, id: &str) -> emath::Pos2 {
         state.nodes.iter().find(|n| n.id == id).expect("node").pos
     }
 
@@ -459,7 +458,7 @@ mod tests {
         state.selected_nodes = ["orders", "users"].iter().map(|s| s.to_string()).collect();
         let (items, misc) = (pos(&state, "items"), pos(&state, "misc"));
         let (pan, zoom) = (state.pan, state.zoom);
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(
             apply(
                 &mut state,
@@ -479,7 +478,7 @@ mod tests {
     #[test]
     fn arrange_command_without_selection_lays_out_all_and_requests_save() {
         let mut state = arrange_fixture();
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(
             apply(
                 &mut state,
@@ -501,7 +500,7 @@ mod tests {
     #[test]
     fn arrange_with_no_tables_is_not_applicable() {
         let mut state = DiagramState::default();
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(
             apply(
                 &mut state,
@@ -518,16 +517,16 @@ mod tests {
         let mut state = crate::diagram_links::tests::host_with_link();
         state.nodes.push(DiagramNode {
             id: "customers".into(),
-            pos: egui::pos2(5000.0, 0.0),
+            pos: emath::pos2(5000.0, 0.0),
             ..Default::default()
         });
-        let linked_before: Vec<egui::Vec2> = state
+        let linked_before: Vec<emath::Vec2> = state
             .nodes
             .iter()
             .filter(|n| crate::diagram_links::is_linked_id(&n.id))
             .map(|n| n.pos - state.linked_databases[0].offset)
             .collect();
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(
             apply(
                 &mut state,
@@ -541,7 +540,7 @@ mod tests {
         let container = crate::diagram_links::container_rect(&state, link);
         assert!(container.min.x > host.max.x, "{container:?} {host:?}");
         // Tata letak di dalam kontainer tidak berubah (ikut offset saja).
-        let linked_after: Vec<egui::Vec2> = state
+        let linked_after: Vec<emath::Vec2> = state
             .nodes
             .iter()
             .filter(|n| crate::diagram_links::is_linked_id(&n.id))
@@ -575,7 +574,7 @@ mod tests {
             state.groups.push(crate::models::structs::DiagramGroup {
                 id: gid.into(),
                 title: gid.into(),
-                color: egui::Color32::BLUE,
+                color: ecolor::Color32::BLUE,
                 manual_pos: None,
                 repo_url: None,
             });
@@ -584,7 +583,7 @@ mod tests {
                 n.add_to_group(gid.into());
             }
         }
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(
             apply(
                 &mut state,
@@ -603,7 +602,7 @@ mod tests {
     #[test]
     fn auto_arrange_command_requests_save() {
         let mut state = arrange_fixture();
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(
             apply(&mut state, DiagramCommand::AutoArrange, size),
             Applied::Done
@@ -633,7 +632,7 @@ mod tests {
     fn toggle_crows_foot_command_flips_and_saves() {
         use crate::diagram_notation::RelationNotation;
         let mut state = DiagramState::default();
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(state.relation_notation, RelationNotation::Dots);
         assert_eq!(
             apply(&mut state, DiagramCommand::ToggleCrowsFoot, size),
@@ -670,7 +669,7 @@ mod tests {
     fn keys_only_command_applies_to_selection() {
         let mut state = column_view_state();
         state.selected_nodes = ["a".to_string()].into();
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(
             apply(
                 &mut state,
@@ -691,7 +690,7 @@ mod tests {
     #[test]
     fn keys_only_command_without_selection_applies_to_all_but_linked() {
         let mut state = column_view_state();
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         apply(
             &mut state,
             DiagramCommand::ColumnView { keys_only: true },
@@ -710,7 +709,7 @@ mod tests {
         state.nodes[0].hidden_columns = vec!["note".into()];
         state.nodes[1].hidden_columns = vec!["note".into()];
         state.selected_nodes = ["a".to_string()].into();
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         apply(
             &mut state,
             DiagramCommand::ColumnView { keys_only: false },
@@ -730,7 +729,7 @@ mod tests {
     fn toggle_minimap_command_flips_and_saves() {
         let mut state = DiagramState::default();
         assert!(state.show_minimap);
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(
             apply(&mut state, DiagramCommand::ToggleMinimap, size),
             Applied::Done
@@ -745,7 +744,7 @@ mod tests {
 
     #[test]
     fn export_image_command_returns_app_action() {
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         let mut empty = DiagramState::default();
         assert_eq!(
             apply(
@@ -798,7 +797,7 @@ mod tests {
     #[test]
     fn import_command_returns_app_action_even_on_empty_diagram() {
         let mut state = DiagramState::default();
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(
             apply(
                 &mut state,
@@ -820,18 +819,18 @@ mod tests {
     #[test]
     fn new_table_command_opens_draft_at_view_centre() {
         let mut state = DiagramState {
-            pan: egui::vec2(100.0, 50.0),
+            pan: emath::vec2(100.0, 50.0),
             zoom: 2.0,
             ..Default::default()
         };
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(
             apply(&mut state, DiagramCommand::NewTable, size),
             Applied::Done
         );
         let draft = state.design_editor.as_ref().expect("draft");
         assert!(draft.is_new);
-        assert_eq!(draft.pos, egui::pos2(150.0, 125.0));
+        assert_eq!(draft.pos, emath::pos2(150.0, 125.0));
         assert_eq!(
             from_palette_key("Diagram: New Table…"),
             Some(DiagramCommand::NewTable)
@@ -841,7 +840,7 @@ mod tests {
     #[test]
     fn generate_ddl_without_designs_is_not_applicable() {
         let mut state = DiagramState::default();
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(
             apply(&mut state, DiagramCommand::GenerateDdl, size),
             Applied::NotApplicable("No table designs to generate")
@@ -851,9 +850,9 @@ mod tests {
     #[test]
     fn generate_ddl_command_returns_app_action() {
         let mut state = DiagramState::default();
-        crate::diagram_design::new_table(&mut state, "t", egui::Pos2::ZERO, "integer")
+        crate::diagram_design::new_table(&mut state, "t", emath::Pos2::ZERO, "integer")
             .expect("new");
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(
             apply(&mut state, DiagramCommand::GenerateDdl, size),
             Applied::App(DiagramAction::GenerateDdl)
@@ -871,9 +870,9 @@ mod tests {
             id: "live".into(),
             ..Default::default()
         });
-        crate::diagram_design::new_table(&mut state, "t", egui::Pos2::ZERO, "integer")
+        crate::diagram_design::new_table(&mut state, "t", emath::Pos2::ZERO, "integer")
             .expect("new");
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(
             apply(&mut state, DiagramCommand::DiscardAllDesigns, size),
             Applied::Done
@@ -894,7 +893,7 @@ mod tests {
     #[test]
     fn apply_undo_without_history_is_not_applicable() {
         let mut state = DiagramState::default();
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(
             apply(&mut state, DiagramCommand::Undo, size),
             Applied::NotApplicable("Nothing to undo")
@@ -908,7 +907,7 @@ mod tests {
     #[test]
     fn nothing_to_undo_is_a_notice_not_a_success() {
         let mut state = DiagramState::default();
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(
             apply_to_action(&mut state, DiagramCommand::Undo, size),
             Some(DiagramAction::Notice("Nothing to undo".into()))
@@ -927,13 +926,13 @@ mod tests {
             ..Default::default()
         });
         state.history.observe(&state.clone(), false, false);
-        state.nodes[0].pos = egui::pos2(30.0, 0.0);
+        state.nodes[0].pos = emath::pos2(30.0, 0.0);
         let snap = state.clone();
         state.history.observe(&snap, true, false);
-        let size = egui::vec2(800.0, 600.0);
+        let size = emath::vec2(800.0, 600.0);
         assert_eq!(apply(&mut state, DiagramCommand::Undo, size), Applied::Done);
-        assert_eq!(state.nodes[0].pos, egui::pos2(0.0, 0.0));
+        assert_eq!(state.nodes[0].pos, emath::pos2(0.0, 0.0));
         assert_eq!(apply(&mut state, DiagramCommand::Redo, size), Applied::Done);
-        assert_eq!(state.nodes[0].pos, egui::pos2(30.0, 0.0));
+        assert_eq!(state.nodes[0].pos, emath::pos2(30.0, 0.0));
     }
 }

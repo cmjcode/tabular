@@ -6,7 +6,6 @@
 //! tipe geometri egui.
 
 use crate::models::structs::DiagramNode;
-use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 /// Kardinalitas satu ujung relasi.
@@ -60,26 +59,26 @@ pub fn cardinality(
 /// Simbol ujung relasi: kumpulan garis dan lingkaran opsional (pusat, jari-jari).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Marker {
-    pub lines: Vec<[egui::Pos2; 2]>,
-    pub circle: Option<(egui::Pos2, f32)>,
+    pub lines: Vec<[emath::Pos2; 2]>,
+    pub circle: Option<(emath::Pos2, f32)>,
 }
 
 /// Simbol ujung di `at`; `outward` = arah keluar dari tabel (-1 kiri, +1 kanan), `size` = panjang simbol (piksel layar).
-pub fn marker(at: egui::Pos2, outward: f32, end: End, size: f32) -> Marker {
+pub fn marker(at: emath::Pos2, outward: f32, end: End, size: f32) -> Marker {
     let o = outward.signum();
     let o = if o == 0.0 { 1.0 } else { o };
     let half = 0.5 * size;
     // Garis tegak sejauh `k * size` dari tepi tabel.
     let bar = |k: f32| {
         let x = at.x + o * k * size;
-        [egui::pos2(x, at.y - half), egui::pos2(x, at.y + half)]
+        [emath::pos2(x, at.y - half), emath::pos2(x, at.y + half)]
     };
-    let circle = Some((egui::pos2(at.x + o * 1.3 * size, at.y), 0.25 * size));
-    let apex = egui::pos2(at.x + o * size, at.y);
+    let circle = Some((emath::pos2(at.x + o * 1.3 * size, at.y), 0.25 * size));
+    let apex = emath::pos2(at.x + o * size, at.y);
     let crow = vec![
-        [apex, egui::pos2(at.x, at.y - half)],
+        [apex, emath::pos2(at.x, at.y - half)],
         [apex, at],
-        [apex, egui::pos2(at.x, at.y + half)],
+        [apex, emath::pos2(at.x, at.y + half)],
     ];
     match end {
         End::ExactlyOne => Marker {
@@ -124,7 +123,7 @@ pub fn describe(child_end: End, parent_end: End) -> String {
 mod tests {
     use super::*;
     use crate::models::structs::{DiagramColumn, ForeignKey};
-    use eframe::egui::pos2;
+    use emath::pos2;
 
     fn col(name: &str, is_pk: bool, nullable: bool) -> DiagramColumn {
         DiagramColumn {
@@ -243,7 +242,7 @@ mod tests {
         let apex = pos2(110.0, 50.0);
         let prongs: Vec<_> = m.lines.iter().filter(|l| l[0] == apex).collect();
         assert_eq!(prongs.len(), 3);
-        let ends: Vec<egui::Pos2> = prongs.iter().map(|l| l[1]).collect();
+        let ends: Vec<emath::Pos2> = prongs.iter().map(|l| l[1]).collect();
         assert!(ends.contains(&pos2(100.0, 45.0)));
         assert!(ends.contains(&pos2(100.0, 50.0)));
         assert!(ends.contains(&pos2(100.0, 55.0)));

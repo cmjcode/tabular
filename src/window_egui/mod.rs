@@ -381,7 +381,7 @@ pub struct Tabular {
     // aktif lagi setelah refresh (manual) berhasil
     pub auto_sync_disabled: std::collections::HashSet<i64>,
     // Query tab system
-    pub query_tabs: Vec<models::structs::QueryTab>,
+    pub query_tabs: Vec<crate::ui_models::QueryTab>,
     pub active_tab_index: usize,
     pub next_tab_id: usize,
     /// Tab query yang baru ditutup (terbaru di akhir), untuk "Reopen Closed Tab".

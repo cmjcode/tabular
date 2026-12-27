@@ -7,15 +7,14 @@
 
 use crate::diagram_links::is_linked_id;
 use crate::models::structs::DiagramNode;
-use eframe::egui;
 use std::collections::BTreeSet;
 
-fn node_rect(n: &DiagramNode) -> egui::Rect {
-    egui::Rect::from_min_size(n.pos, n.size)
+fn node_rect(n: &DiagramNode) -> emath::Rect {
+    emath::Rect::from_min_size(n.pos, n.size)
 }
 
 /// Tabel (bukan link) yang kotaknya beririsan dengan persegi marquee (koordinat diagram).
-pub fn nodes_in_rect(nodes: &[DiagramNode], rect: egui::Rect) -> BTreeSet<String> {
+pub fn nodes_in_rect(nodes: &[DiagramNode], rect: emath::Rect) -> BTreeSet<String> {
     nodes
         .iter()
         .filter(|n| !is_linked_id(&n.id) && node_rect(n).intersects(rect))
@@ -41,7 +40,7 @@ pub fn prune(sel: &mut BTreeSet<String>, nodes: &[DiagramNode]) {
 }
 
 /// Kotak pembatas tabel terpilih; `None` bila tidak ada yang terpilih.
-pub fn bounds(nodes: &[DiagramNode], sel: &BTreeSet<String>) -> Option<egui::Rect> {
+pub fn bounds(nodes: &[DiagramNode], sel: &BTreeSet<String>) -> Option<emath::Rect> {
     nodes
         .iter()
         .filter(|n| sel.contains(&n.id))
@@ -50,7 +49,7 @@ pub fn bounds(nodes: &[DiagramNode], sel: &BTreeSet<String>) -> Option<egui::Rec
 }
 
 /// Geser semua node terpilih (kecuali link) sejauh `delta`.
-pub fn move_selected(nodes: &mut [DiagramNode], sel: &BTreeSet<String>, delta: egui::Vec2) {
+pub fn move_selected(nodes: &mut [DiagramNode], sel: &BTreeSet<String>, delta: emath::Vec2) {
     for n in nodes
         .iter_mut()
         .filter(|n| sel.contains(&n.id) && !is_linked_id(&n.id))
@@ -181,7 +180,7 @@ pub fn distribute(nodes: &mut [DiagramNode], sel: &BTreeSet<String>, axis: Axis)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{pos2, vec2};
+    use emath::{pos2, vec2};
 
     const LINKED: &str = "lnk_abcd1234::orders";
 
@@ -208,7 +207,7 @@ mod tests {
             node(LINKED, 10.0, 10.0, 100.0, 100.0),
         ];
         // Marquee hanya menyentuh pojok `b`: tetap terpilih (irisan, bukan penuh).
-        let r = egui::Rect::from_min_max(pos2(-10.0, -10.0), pos2(95.0, 95.0));
+        let r = emath::Rect::from_min_max(pos2(-10.0, -10.0), pos2(95.0, 95.0));
         assert_eq!(nodes_in_rect(&nodes, r), set(&["a", "b"]));
     }
 
@@ -253,7 +252,7 @@ mod tests {
         assert_eq!(bounds(&nodes, &BTreeSet::new()), None);
         assert_eq!(
             bounds(&nodes, &set(&["a", "b"])),
-            Some(egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(60.0, 50.0)))
+            Some(emath::Rect::from_min_max(pos2(0.0, 0.0), pos2(60.0, 50.0)))
         );
     }
 

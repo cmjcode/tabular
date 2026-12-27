@@ -43,7 +43,7 @@ impl super::Tabular {
             });
 
         let table_title = format!("Table: {}", table_name);
-        let matches_target = |tab: &models::structs::QueryTab| {
+        let matches_target = |tab: &crate::ui_models::QueryTab| {
             tab.title == table_title
                 && tab.connection_id == Some(connection_id)
                 && match (&resolved_db, &tab.database_name) {

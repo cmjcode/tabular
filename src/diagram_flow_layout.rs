@@ -9,8 +9,6 @@
 //! hanya memakai tipe geometri egui (`Rect`, `Pos2`), tanpa `Ui`, supaya
 //! mudah dites.
 
-use eframe::egui;
-
 use crate::models::structs::{DiagramState, FlowCard, FlowStep, FlowTrigger, FlowTriggerKind};
 
 /// Lebar card.
@@ -152,19 +150,19 @@ pub fn expanded_height(state: &DiagramState, card: &FlowCard) -> f32 {
 /// (lihat [`open_step`]); baris sesudahnya turun sebesar itu. Pemanggil
 /// memastikan badan card memang tampil.
 pub fn step_row_rect(
-    rect: egui::Rect,
+    rect: emath::Rect,
     card: &FlowCard,
     index: usize,
     open: Option<(usize, f32)>,
-) -> Option<egui::Rect> {
+) -> Option<emath::Rect> {
     if index >= card.steps.len() {
         return None;
     }
     let shift = open.filter(|&(o, _)| o < index).map_or(0.0, |(_, h)| h);
     let top = rect.top() + CARD_HEADER_H + summary_height(card) + index as f32 * STEP_ROW_H + shift;
-    Some(egui::Rect::from_min_size(
-        egui::pos2(rect.left(), top),
-        egui::vec2(rect.width(), STEP_ROW_H),
+    Some(emath::Rect::from_min_size(
+        emath::pos2(rect.left(), top),
+        emath::vec2(rect.width(), STEP_ROW_H),
     ))
 }
 
@@ -198,7 +196,7 @@ pub fn resource_of(trigger: &FlowTrigger) -> String {
 #[derive(Clone, Debug, Default)]
 pub struct FlowFrame {
     /// Rect tata letak tiap card (tinggi tanpa perluasan pilihan).
-    pub rects: Vec<egui::Rect>,
+    pub rects: Vec<emath::Rect>,
     /// Tabel yang disentuh tiap card (link + langkah), hanya yang ada di diagram.
     pub tables: Vec<Vec<String>>,
     /// Card yang digambar di kanvas, sejajar `rects`: hanya card sorotan.
@@ -229,12 +227,12 @@ impl FlowFrame {
             })
             .collect();
         let n = state.flow_cards.len();
-        let header = egui::vec2(CARD_WIDTH, CARD_HEADER_H);
-        let mut rects = vec![egui::Rect::from_min_size(egui::Pos2::ZERO, header); n];
+        let header = emath::vec2(CARD_WIDTH, CARD_HEADER_H);
+        let mut rects = vec![emath::Rect::from_min_size(emath::Pos2::ZERO, header); n];
         let mut shown = vec![false; n];
         if let Some(i) = spotlight_index(state) {
-            let size = egui::vec2(CARD_WIDTH, expanded_height(state, &state.flow_cards[i]));
-            rects[i] = egui::Rect::from_min_size(card_pos(state, i, &tables[i], size), header);
+            let size = emath::vec2(CARD_WIDTH, expanded_height(state, &state.flow_cards[i]));
+            rects[i] = emath::Rect::from_min_size(card_pos(state, i, &tables[i], size), header);
             shown[i] = true;
         }
         Self {
@@ -250,10 +248,10 @@ impl FlowFrame {
     }
 
     /// Rect card `i` seperti yang digambar, diperluas bila card itu terpilih.
-    pub fn drawn_rect(&self, state: &DiagramState, i: usize) -> egui::Rect {
+    pub fn drawn_rect(&self, state: &DiagramState, i: usize) -> emath::Rect {
         let card = &state.flow_cards[i];
         let r = self.rects[i];
-        egui::Rect::from_min_size(r.min, egui::vec2(r.width(), drawn_height(state, card)))
+        emath::Rect::from_min_size(r.min, emath::vec2(r.width(), drawn_height(state, card)))
     }
 }
 
@@ -270,7 +268,7 @@ pub fn spotlight_index(state: &DiagramState) -> Option<usize> {
 
 /// Pojok kiri atas card `i`: posisi hasil geser pengguna bila ada, selain
 /// itu tempat otomatis di samping tabel-tabelnya (lihat [`spotlight_pos`]).
-fn card_pos(state: &DiagramState, i: usize, tables: &[String], size: egui::Vec2) -> egui::Pos2 {
+fn card_pos(state: &DiagramState, i: usize, tables: &[String], size: emath::Vec2) -> emath::Pos2 {
     match state.flow_card_pos.get(&state.flow_cards[i].id) {
         Some(pos) => *pos,
         None => spotlight_pos(state, tables, size),
@@ -283,37 +281,37 @@ fn card_pos(state: &DiagramState, i: usize, tables: &[String], size: egui::Vec2)
 /// pertama yang tidak menutupi tabel mana pun. Bila semuanya menutupi tabel,
 /// dipakai yang paling sedikit menutupinya. Card tanpa tabel di diagram
 /// ditaruh di kiri seluruh isi diagram.
-pub fn spotlight_pos(state: &DiagramState, tables: &[String], size: egui::Vec2) -> egui::Pos2 {
+pub fn spotlight_pos(state: &DiagramState, tables: &[String], size: emath::Vec2) -> emath::Pos2 {
     let rect_of =
-        |n: &crate::models::structs::DiagramNode| egui::Rect::from_min_size(n.pos, n.size);
-    let all: Vec<egui::Rect> = state.nodes.iter().map(rect_of).collect();
-    let touched: Vec<egui::Rect> = tables
+        |n: &crate::models::structs::DiagramNode| emath::Rect::from_min_size(n.pos, n.size);
+    let all: Vec<emath::Rect> = state.nodes.iter().map(rect_of).collect();
+    let touched: Vec<emath::Rect> = tables
         .iter()
         .filter_map(|t| state.nodes.iter().find(|n| &n.id == t))
         .map(rect_of)
         .collect();
     let Some(bbox) = touched.iter().copied().reduce(|a, b| a.union(b)) else {
         return match all.iter().copied().reduce(|a, b| a.union(b)) {
-            Some(a) => egui::pos2(a.left() - FREE_SPOT_GAP - size.x, a.top()),
-            None => egui::Pos2::ZERO,
+            Some(a) => emath::pos2(a.left() - FREE_SPOT_GAP - size.x, a.top()),
+            None => emath::Pos2::ZERO,
         };
     };
     let mean = touched
         .iter()
-        .fold(egui::Vec2::ZERO, |acc, r| acc + r.center().to_vec2())
+        .fold(emath::Vec2::ZERO, |acc, r| acc + r.center().to_vec2())
         / touched.len() as f32;
     let first = touched[0];
     let candidates = [
-        egui::pos2(bbox.left() - SPOT_GAP - size.x, mean.y - size.y / 2.0),
-        egui::pos2(bbox.right() + SPOT_GAP, mean.y - size.y / 2.0),
-        egui::pos2(first.left() - SPOT_GAP - size.x, first.top()),
-        egui::pos2(first.right() + SPOT_GAP, first.top()),
-        egui::pos2(mean.x - size.x / 2.0, bbox.top() - SPOT_GAP - size.y),
-        egui::pos2(mean.x - size.x / 2.0, bbox.bottom() + SPOT_GAP),
+        emath::pos2(bbox.left() - SPOT_GAP - size.x, mean.y - size.y / 2.0),
+        emath::pos2(bbox.right() + SPOT_GAP, mean.y - size.y / 2.0),
+        emath::pos2(first.left() - SPOT_GAP - size.x, first.top()),
+        emath::pos2(first.right() + SPOT_GAP, first.top()),
+        emath::pos2(mean.x - size.x / 2.0, bbox.top() - SPOT_GAP - size.y),
+        emath::pos2(mean.x - size.x / 2.0, bbox.bottom() + SPOT_GAP),
     ];
     // Luas tabel yang tertutup card (dengan jarak aman) di posisi `pos`.
-    let overlap = |pos: egui::Pos2| -> f32 {
-        let padded = egui::Rect::from_min_size(pos, size).expand(SPOT_CLEARANCE);
+    let overlap = |pos: emath::Pos2| -> f32 {
+        let padded = emath::Rect::from_min_size(pos, size).expand(SPOT_CLEARANCE);
         all.iter()
             .map(|r| {
                 let i = r.intersect(padded);
@@ -340,14 +338,14 @@ pub fn cards_visible(state: &DiagramState) -> bool {
 }
 
 /// Rect card `card_id` (koordinat diagram), seperti yang digambar. Dipakai pencarian dan panel endpoint untuk melompat ke card.
-pub fn card_world_rect(state: &DiagramState, card_id: &str) -> Option<egui::Rect> {
+pub fn card_world_rect(state: &DiagramState, card_id: &str) -> Option<emath::Rect> {
     let i = state.flow_cards.iter().position(|c| c.id == card_id)?;
     let frame = FlowFrame::compute(state);
     if !frame.is_shown(i) {
         // Tempat card ini bila menjadi card sorotan.
-        let size = egui::vec2(CARD_WIDTH, expanded_height(state, &state.flow_cards[i]));
+        let size = emath::vec2(CARD_WIDTH, expanded_height(state, &state.flow_cards[i]));
         let pos = card_pos(state, i, &frame.tables[i], size);
-        return Some(egui::Rect::from_min_size(pos, size));
+        return Some(emath::Rect::from_min_size(pos, size));
     }
     Some(frame.drawn_rect(state, i))
 }
@@ -361,8 +359,8 @@ mod tests {
         DiagramNode {
             id: id.into(),
             title: id.into(),
-            pos: egui::pos2(x, y),
-            size: egui::vec2(200.0, 150.0),
+            pos: emath::pos2(x, y),
+            size: emath::vec2(200.0, 150.0),
             ..Default::default()
         }
     }
@@ -421,7 +419,8 @@ mod tests {
         let mut c = card("flw_1", "GET", "/a", None);
         c.summary = "s".into();
         c.steps = steps(10);
-        let r = egui::Rect::from_min_size(egui::pos2(10.0, 100.0), egui::vec2(CARD_WIDTH, 400.0));
+        let r =
+            emath::Rect::from_min_size(emath::pos2(10.0, 100.0), emath::vec2(CARD_WIDTH, 400.0));
         let row = step_row_rect(r, &c, 2, None).unwrap();
         assert_eq!(
             row.top(),
@@ -535,7 +534,8 @@ mod tests {
         st.selected_flow = Some("flw_1".into());
         let frame = FlowFrame::compute(&st);
         assert_eq!(frame.shown, vec![true]);
-        let table = egui::Rect::from_min_size(egui::pos2(600.0, 300.0), egui::vec2(200.0, 150.0));
+        let table =
+            emath::Rect::from_min_size(emath::pos2(600.0, 300.0), emath::vec2(200.0, 150.0));
         let drawn = frame.drawn_rect(&st, 0);
         // Di kiri tabel dengan jarak `SPOT_GAP`, tidak menutupinya.
         assert_eq!(drawn.right(), table.left() - SPOT_GAP);
@@ -557,7 +557,7 @@ mod tests {
         let drawn = frame.drawn_rect(&st, 0);
         assert_eq!(drawn.left(), 800.0 + SPOT_GAP);
         for n in &st.nodes {
-            assert!(!drawn.intersects(egui::Rect::from_min_size(n.pos, n.size)));
+            assert!(!drawn.intersects(emath::Rect::from_min_size(n.pos, n.size)));
         }
     }
 
@@ -565,11 +565,11 @@ mod tests {
     fn spotlight_without_diagram_tables_sits_left_of_the_diagram() {
         let mut st = rail_state(vec![node("orders", 600.0, 300.0)]);
         st.endpoint_links.clear();
-        let size = egui::vec2(CARD_WIDTH, 100.0);
+        let size = emath::vec2(CARD_WIDTH, 100.0);
         let pos = spotlight_pos(&st, &[], size);
-        assert_eq!(pos, egui::pos2(600.0 - FREE_SPOT_GAP - CARD_WIDTH, 300.0));
+        assert_eq!(pos, emath::pos2(600.0 - FREE_SPOT_GAP - CARD_WIDTH, 300.0));
         st.nodes.clear();
-        assert_eq!(spotlight_pos(&st, &[], size), egui::Pos2::ZERO);
+        assert_eq!(spotlight_pos(&st, &[], size), emath::Pos2::ZERO);
     }
 
     #[test]
@@ -585,7 +585,7 @@ mod tests {
         let mut st = rail_state(vec![node("users", 600.0, 300.0)]);
         st.selected_flow = Some("flw_1".into());
         let auto = FlowFrame::compute(&st).drawn_rect(&st, 0).min;
-        let moved = auto + egui::vec2(-250.0, 120.0);
+        let moved = auto + emath::vec2(-250.0, 120.0);
         st.flow_card_pos.insert("flw_1".into(), moved);
         assert_eq!(FlowFrame::compute(&st).drawn_rect(&st, 0).min, moved);
         // Posisi itu juga dipakai sebelum card menjadi card sorotan.

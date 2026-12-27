@@ -8,7 +8,6 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::models::structs::{DiagramNode, DiagramState};
-use eframe::egui;
 
 /// Zoom minimal untuk relasi per kolom. Di bawahnya relasi digabung per
 /// pasangan tabel. Tabel selalu digambar sebagai ERD (header + kolom).
@@ -64,26 +63,26 @@ pub fn node_index(nodes: &[DiagramNode]) -> HashMap<&str, usize> {
 
 /// Kurva bezier selalu berada di dalam convex hull titik kontrolnya, jadi
 /// bounding box keempat titik cukup untuk menentukan kurva di luar layar.
-pub fn curve_visible(ctrl: &[egui::Pos2; 4], clip: egui::Rect, margin: f32) -> bool {
-    egui::Rect::from_points(ctrl)
+pub fn curve_visible(ctrl: &[emath::Pos2; 4], clip: emath::Rect, margin: f32) -> bool {
+    emath::Rect::from_points(ctrl)
         .expand(margin)
         .intersects(clip)
 }
 
 /// Jumlah sample kurva menurut panjangnya di layar: kurva pendek tidak
 /// perlu 40 titik, kurva panjang tetap halus.
-pub fn curve_samples(start: egui::Pos2, end: egui::Pos2) -> usize {
+pub fn curve_samples(start: emath::Pos2, end: emath::Pos2) -> usize {
     ((start.distance(end) / 16.0).ceil() as usize).clamp(6, 32)
 }
 
 /// Pecah polyline menjadi potongan yang bersinggungan dengan `clip`.
 /// Segmen di luar layar dibuang supaya relasi panjang yang hanya melintas
 /// tidak di-tessellate sepanjang kurva penuhnya.
-pub fn clip_polyline(points: &[egui::Pos2], clip: egui::Rect) -> Vec<Vec<egui::Pos2>> {
+pub fn clip_polyline(points: &[emath::Pos2], clip: emath::Rect) -> Vec<Vec<emath::Pos2>> {
     let mut runs = Vec::new();
-    let mut cur: Vec<egui::Pos2> = Vec::new();
+    let mut cur: Vec<emath::Pos2> = Vec::new();
     for w in points.windows(2) {
-        if egui::Rect::from_two_pos(w[0], w[1]).intersects(clip) {
+        if emath::Rect::from_two_pos(w[0], w[1]).intersects(clip) {
             if cur.is_empty() {
                 cur.push(w[0]);
             }
@@ -511,29 +510,29 @@ impl Emphasis<'_> {
 /// Node teratas (terakhir digambar) yang memuat titik layar `p`.
 pub fn node_at(
     nodes: &[DiagramNode],
-    to_screen: &dyn Fn(egui::Pos2) -> egui::Pos2,
+    to_screen: &dyn Fn(emath::Pos2) -> emath::Pos2,
     scale: f32,
-    p: egui::Pos2,
+    p: emath::Pos2,
 ) -> Option<usize> {
     nodes
         .iter()
-        .rposition(|n| egui::Rect::from_min_size(to_screen(n.pos), n.size * scale).contains(p))
+        .rposition(|n| emath::Rect::from_min_size(to_screen(n.pos), n.size * scale).contains(p))
 }
 
 /// Zoom supaya seluruh konten (`content`, koordinat diagram) muat di
 /// viewport dengan margin, dibatasi ke rentang zoom yang diizinkan.
-pub fn fit_zoom(content: egui::Vec2, view: egui::Vec2, min: f32, max: f32) -> f32 {
+pub fn fit_zoom(content: emath::Vec2, view: emath::Vec2, min: f32, max: f32) -> f32 {
     let margin = 48.0;
-    let avail = (view - egui::vec2(margin, margin) * 2.0).max(egui::vec2(1.0, 1.0));
+    let avail = (view - emath::vec2(margin, margin) * 2.0).max(emath::vec2(1.0, 1.0));
     let zx = avail.x / content.x.max(1.0);
     let zy = avail.y / content.y.max(1.0);
     zx.min(zy).clamp(min, max)
 }
 
 /// Bounding box seluruh node (koordinat diagram).
-pub fn content_bounds(nodes: &[DiagramNode]) -> Option<egui::Rect> {
-    nodes.iter().fold(None, |acc: Option<egui::Rect>, n| {
-        let r = egui::Rect::from_min_size(n.pos, n.size);
+pub fn content_bounds(nodes: &[DiagramNode]) -> Option<emath::Rect> {
+    nodes.iter().fold(None, |acc: Option<emath::Rect>, n| {
+        let r = emath::Rect::from_min_size(n.pos, n.size);
         Some(acc.map_or(r, |a| a.union(r)))
     })
 }
@@ -564,8 +563,8 @@ pub fn synthetic_state(tables: usize, groups: usize, fks: usize, virtuals: usize
         let mut node = DiagramNode {
             id: format!("t{t}"),
             title: format!("t{t}"),
-            pos: egui::pos2((t % per_row) as f32 * 320.0, (t / per_row) as f32 * 260.0),
-            size: egui::vec2(180.0, 24.0 + cols_per_table as f32 * 16.0 + 8.0),
+            pos: emath::pos2((t % per_row) as f32 * 320.0, (t / per_row) as f32 * 260.0),
+            size: emath::vec2(180.0, 24.0 + cols_per_table as f32 * 16.0 + 8.0),
             columns,
             ..Default::default()
         };
@@ -629,8 +628,8 @@ mod tests {
         let mut n = DiagramNode {
             id: id.to_string(),
             title: id.to_string(),
-            pos: egui::pos2(x, 0.0),
-            size: egui::vec2(100.0, 100.0),
+            pos: emath::pos2(x, 0.0),
+            size: emath::vec2(100.0, 100.0),
             ..Default::default()
         };
         if let Some(g) = group {
@@ -668,54 +667,58 @@ mod tests {
 
     #[test]
     fn curve_visibility_uses_control_point_hull() {
-        let clip = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let clip = emath::Rect::from_min_size(emath::pos2(0.0, 0.0), emath::vec2(100.0, 100.0));
         let inside = [
-            egui::pos2(10.0, 10.0),
-            egui::pos2(20.0, 10.0),
-            egui::pos2(30.0, 50.0),
-            egui::pos2(40.0, 50.0),
+            emath::pos2(10.0, 10.0),
+            emath::pos2(20.0, 10.0),
+            emath::pos2(30.0, 50.0),
+            emath::pos2(40.0, 50.0),
         ];
         assert!(curve_visible(&inside, clip, 0.0));
-        let far = inside.map(|p| p + egui::vec2(500.0, 0.0));
+        let far = inside.map(|p| p + emath::vec2(500.0, 0.0));
         assert!(!curve_visible(&far, clip, 10.0));
         // Ujung di luar, tapi kurva melintasi layar.
         let crossing = [
-            egui::pos2(-200.0, 50.0),
-            egui::pos2(-100.0, 50.0),
-            egui::pos2(200.0, 50.0),
-            egui::pos2(300.0, 50.0),
+            emath::pos2(-200.0, 50.0),
+            emath::pos2(-100.0, 50.0),
+            emath::pos2(200.0, 50.0),
+            emath::pos2(300.0, 50.0),
         ];
         assert!(curve_visible(&crossing, clip, 0.0));
     }
 
     #[test]
     fn curve_samples_scale_with_length() {
-        let a = egui::pos2(0.0, 0.0);
-        assert_eq!(curve_samples(a, egui::pos2(10.0, 0.0)), 6);
-        assert_eq!(curve_samples(a, egui::pos2(5000.0, 0.0)), 32);
-        let mid = curve_samples(a, egui::pos2(200.0, 0.0));
+        let a = emath::pos2(0.0, 0.0);
+        assert_eq!(curve_samples(a, emath::pos2(10.0, 0.0)), 6);
+        assert_eq!(curve_samples(a, emath::pos2(5000.0, 0.0)), 32);
+        let mid = curve_samples(a, emath::pos2(200.0, 0.0));
         assert!((6..32).contains(&mid));
     }
 
     #[test]
     fn clip_polyline_keeps_only_visible_runs() {
-        let clip = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
-        let pts: Vec<egui::Pos2> = [-300.0, -200.0, -50.0, 50.0, 150.0, 300.0, 400.0]
+        let clip = emath::Rect::from_min_size(emath::pos2(0.0, 0.0), emath::vec2(100.0, 100.0));
+        let pts: Vec<emath::Pos2> = [-300.0, -200.0, -50.0, 50.0, 150.0, 300.0, 400.0]
             .iter()
-            .map(|&x| egui::pos2(x, 50.0))
+            .map(|&x| emath::pos2(x, 50.0))
             .collect();
         let runs = clip_polyline(&pts, clip);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].first().map(|p| p.x), Some(-50.0));
         assert_eq!(runs[0].last().map(|p| p.x), Some(150.0));
         // Keluar lalu masuk lagi -> dua potongan.
-        let zig: Vec<egui::Pos2> = [10.0, 50.0, 500.0, 600.0, 50.0, 20.0]
+        let zig: Vec<emath::Pos2> = [10.0, 50.0, 500.0, 600.0, 50.0, 20.0]
             .iter()
-            .map(|&x| egui::pos2(x, if x > 400.0 { 400.0 } else { 50.0 }))
+            .map(|&x| emath::pos2(x, if x > 400.0 { 400.0 } else { 50.0 }))
             .collect();
         assert!(!clip_polyline(&zig, clip).is_empty());
         assert!(
-            clip_polyline(&[egui::pos2(500.0, 500.0), egui::pos2(600.0, 600.0)], clip).is_empty()
+            clip_polyline(
+                &[emath::pos2(500.0, 500.0), emath::pos2(600.0, 600.0)],
+                clip
+            )
+            .is_empty()
         );
     }
 
@@ -922,27 +925,27 @@ mod tests {
 
     #[test]
     fn fit_zoom_clamps() {
-        let view = egui::vec2(1000.0, 800.0);
-        let z = fit_zoom(egui::vec2(9040.0, 100.0), view, 0.1, 1.0);
+        let view = emath::vec2(1000.0, 800.0);
+        let z = fit_zoom(emath::vec2(9040.0, 100.0), view, 0.1, 1.0);
         assert!((z - 0.1).abs() < 1e-3);
-        assert_eq!(fit_zoom(egui::vec2(10.0, 10.0), view, 0.1, 1.0), 1.0);
-        assert_eq!(fit_zoom(egui::vec2(1e6, 1e6), view, 0.1, 1.0), 0.1);
+        assert_eq!(fit_zoom(emath::vec2(10.0, 10.0), view, 0.1, 1.0), 1.0);
+        assert_eq!(fit_zoom(emath::vec2(1e6, 1e6), view, 0.1, 1.0), 0.1);
     }
 
     #[test]
     fn node_at_prefers_topmost() {
         let nodes = vec![node("a", 0.0, None), node("b", 50.0, None)];
-        let to_screen = |p: egui::Pos2| p;
+        let to_screen = |p: emath::Pos2| p;
         assert_eq!(
-            node_at(&nodes, &to_screen, 1.0, egui::pos2(60.0, 10.0)),
+            node_at(&nodes, &to_screen, 1.0, emath::pos2(60.0, 10.0)),
             Some(1)
         );
         assert_eq!(
-            node_at(&nodes, &to_screen, 1.0, egui::pos2(10.0, 10.0)),
+            node_at(&nodes, &to_screen, 1.0, emath::pos2(10.0, 10.0)),
             Some(0)
         );
         assert_eq!(
-            node_at(&nodes, &to_screen, 1.0, egui::pos2(500.0, 10.0)),
+            node_at(&nodes, &to_screen, 1.0, emath::pos2(500.0, 10.0)),
             None
         );
     }

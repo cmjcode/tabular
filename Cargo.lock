@@ -7792,6 +7792,7 @@ dependencies = [
  "emath",
  "encoding_rs",
  "env_logger",
+ "epaint",
  "flate2",
  "futures",
  "futures-util",

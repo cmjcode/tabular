@@ -198,7 +198,7 @@ fn session_path() -> PathBuf {
 }
 
 /// Tab editor SQL biasa (bukan tab khusus dan bukan hasil browse tabel).
-pub(crate) fn is_plain_query_tab(tab: &crate::models::structs::QueryTab) -> bool {
+pub(crate) fn is_plain_query_tab(tab: &crate::ui_models::QueryTab) -> bool {
     tab.http_client_state.is_none()
         && tab.dba_monitor_state.is_none()
         && tab.user_manager_state.is_none()
@@ -317,7 +317,7 @@ pub(crate) fn redact_http_state(
 
 /// Jenis tab khusus untuk sesi. `Err(())` = tab khusus yang tidak dipulihkan
 /// (browse tabel, diff/commit/MR Git, compare yang belum disimpan).
-fn tab_kind(tab: &crate::models::structs::QueryTab) -> Result<Option<SessionTabKind>, ()> {
+fn tab_kind(tab: &crate::ui_models::QueryTab) -> Result<Option<SessionTabKind>, ()> {
     use crate::window_egui::git_jobs::GitView;
     // Tab Welcome dibuka ulang oleh aturan startup, bukan dari sesi.
     if tab.welcome_state.is_some() {

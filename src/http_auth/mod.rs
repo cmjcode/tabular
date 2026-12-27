@@ -12,6 +12,7 @@ pub mod digest;
 pub mod ntlm;
 pub mod oauth2;
 pub mod oauth2_code;
+pub mod oauth_job;
 pub mod sign;
 
 use crate::http_send::RequestSpec;

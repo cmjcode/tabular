@@ -784,9 +784,9 @@ pub fn merge_into_state(state: &mut DiagramState, model: &ErModel) -> MergeStats
         .fold(f32::MIN, f32::max);
     let top = state.nodes.iter().map(|n| n.pos.y).fold(f32::MAX, f32::min);
     let origin = if was_empty {
-        eframe::egui::pos2(100.0, 100.0)
+        emath::pos2(100.0, 100.0)
     } else {
-        eframe::egui::pos2(right_edge + 150.0, top)
+        emath::pos2(right_edge + 150.0, top)
     };
     let mut new_index = 0usize;
 
@@ -839,8 +839,8 @@ pub fn merge_into_state(state: &mut DiagramState, model: &ErModel) -> MergeStats
                 state.nodes.push(DiagramNode {
                     id: entity.name.clone(),
                     title: entity.name.clone(),
-                    pos: origin + eframe::egui::vec2(col * 260.0, row * 320.0),
-                    size: eframe::egui::vec2(180.0, 100.0),
+                    pos: origin + emath::vec2(col * 260.0, row * 320.0),
+                    size: emath::vec2(180.0, 100.0),
                     columns,
                     foreign_keys: Vec::new(),
                     group_ids: group_ids.clone(),
@@ -1572,8 +1572,8 @@ mod tests {
         let mut node = DiagramNode {
             id: "users".into(),
             title: "users".into(),
-            pos: eframe::egui::Pos2::ZERO,
-            size: eframe::egui::Vec2::ZERO,
+            pos: emath::Pos2::ZERO,
+            size: emath::Vec2::ZERO,
             columns: vec![],
             foreign_keys: vec![],
             group_ids: vec![],
@@ -1610,8 +1610,8 @@ mod tests {
         DiagramNode {
             id: id.into(),
             title: title.into(),
-            pos: eframe::egui::Pos2::ZERO,
-            size: eframe::egui::Vec2::ZERO,
+            pos: emath::Pos2::ZERO,
+            size: emath::Vec2::ZERO,
             columns: vec![],
             foreign_keys: vec![],
             group_ids: vec![],

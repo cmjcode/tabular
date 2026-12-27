@@ -7,8 +7,6 @@
 
 use std::path::PathBuf;
 
-use eframe::egui;
-
 use crate::file_viewer::decode::{self, RgbaImage};
 
 /// Jenis pratinjau yang tersedia untuk sebuah respons.
@@ -30,8 +28,8 @@ pub struct PreviewState {
     /// Job dekode/konversi sudah dimulai untuk respons ini.
     pub requested: bool,
     /// Gambar hasil dekode yang belum diunggah sebagai tekstur.
-    pub image: Option<std::sync::Arc<egui::ColorImage>>,
-    pub texture: Option<egui::TextureHandle>,
+    pub image: Option<std::sync::Arc<epaint::ColorImage>>,
+    pub texture: Option<epaint::TextureHandle>,
     /// Ukuran asli gambar (sebelum diperkecil).
     pub size: Option<(u32, u32)>,
     /// Pesan error dekode.

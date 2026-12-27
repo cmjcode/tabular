@@ -35,7 +35,7 @@ pub struct SchemaSnapshot {
     /// Posisi tabel hasil auto-layout yang dihitung di background untuk
     /// diagram yang belum punya layout. Auto-layout diagram besar (ratusan
     /// tabel) bisa makan puluhan detik dan tidak boleh jalan di UI thread.
-    pub initial_layout: Option<HashMap<String, eframe::egui::Pos2>>,
+    pub initial_layout: Option<HashMap<String, emath::Pos2>>,
 }
 
 /// Semua yang dibutuhkan task background; tidak meminjam `Tabular`.
@@ -246,7 +246,7 @@ fn initial_layout(
     db_name: &str,
     conn_name: &str,
     prevent_overlap: bool,
-) -> HashMap<String, eframe::egui::Pos2> {
+) -> HashMap<String, emath::Pos2> {
     let mut state = DiagramState {
         prevent_overlap,
         ..Default::default()
@@ -482,11 +482,11 @@ pub fn merge_schema(
         state.nodes.push(DiagramNode {
             id: table.clone(),
             title: table.clone(),
-            pos: eframe::egui::pos2(
+            pos: emath::pos2(
                 (hash % 800) as f32 + 100.0,
                 ((hash / 800) % 600) as f32 + 100.0,
             ),
-            size: eframe::egui::vec2(150.0, 100.0), // Default, will be auto-sized
+            size: emath::vec2(150.0, 100.0), // Default, will be auto-sized
             group_ids: if has_group { all_groups } else { Vec::new() },
             group_id: has_group.then_some(target_group),
             database_name: Some(db_name.to_string()),
@@ -602,7 +602,7 @@ mod tests {
         DiagramNode {
             id: id.to_string(),
             title: id.to_string(),
-            pos: eframe::egui::pos2(10.0, 20.0),
+            pos: emath::pos2(10.0, 20.0),
             ..Default::default()
         }
     }
@@ -764,7 +764,7 @@ mod tests {
 
         assert_eq!(state.nodes.len(), 2);
         let users = state.nodes.iter().find(|n| n.id == "users").unwrap();
-        assert_eq!(users.pos, eframe::egui::pos2(10.0, 20.0));
+        assert_eq!(users.pos, emath::pos2(10.0, 20.0));
         assert_eq!(state.edges.len(), 1);
         let orders = state.nodes.iter().find(|n| n.id == "orders").unwrap();
         assert_eq!(orders.foreign_keys.len(), 1);
@@ -811,18 +811,13 @@ mod tests {
         snap.initial_layout = Some(
             layout
                 .keys()
-                .map(|k| (k.clone(), eframe::egui::pos2(7.0, 9.0)))
+                .map(|k| (k.clone(), emath::pos2(7.0, 9.0)))
                 .collect(),
         );
         let mut state = DiagramState::default();
         merge_schema(&mut state, &snap, 1, "app", Some("conn"));
         assert_eq!(state.nodes.len(), 2);
-        assert!(
-            state
-                .nodes
-                .iter()
-                .all(|n| n.pos == eframe::egui::pos2(7.0, 9.0))
-        );
+        assert!(state.nodes.iter().all(|n| n.pos == emath::pos2(7.0, 9.0)));
     }
 
     #[test]
@@ -855,7 +850,7 @@ mod tests {
             ..Default::default()
         };
         let base = layout_fingerprint(&state);
-        state.pan = eframe::egui::vec2(50.0, 50.0);
+        state.pan = emath::vec2(50.0, 50.0);
         state.zoom = 2.0;
         assert_eq!(layout_fingerprint(&state), base);
         state.nodes[0].pos.x += 1.0;

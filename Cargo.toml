@@ -38,6 +38,9 @@ egui_icons = "0.0.1"
 # yang di-re-export egui, jadi tidak ada konversi. Versi harus sama dengan eframe.
 emath = { version = "0.36", features = ["serde"] }
 ecolor = { version = "0.36", features = ["serde"] }
+# Data gambar/tekstur egui (ColorImage, TextureHandle) untuk state headless;
+# bukan runtime GUI (tanpa winit/wgpu).
+epaint = { version = "0.36", default-features = false }
 # Validasi font kode pilihan pengguna (versi sama dengan yang dipakai epaint).
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
 image = "0.25"

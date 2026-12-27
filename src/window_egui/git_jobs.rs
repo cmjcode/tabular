@@ -2349,14 +2349,14 @@ pub(crate) fn conflict_save_outcome(res: &Result<(), GitError>) -> ConflictSaveO
 }
 
 /// Tab adalah editor konflik.
-pub fn is_conflict_tab(tab: &crate::models::structs::QueryTab) -> bool {
+pub fn is_conflict_tab(tab: &crate::ui_models::QueryTab) -> bool {
     tab.git_state
         .as_ref()
         .is_some_and(|s| matches!(s.view, GitView::Conflict { .. }))
 }
 
 /// Tab editor konflik dengan pilihan yang belum disimpan.
-pub fn conflict_tab_dirty(tab: &crate::models::structs::QueryTab) -> bool {
+pub fn conflict_tab_dirty(tab: &crate::ui_models::QueryTab) -> bool {
     tab.git_state.as_ref().is_some_and(|s| {
         matches!(s.view, GitView::Conflict { .. })
             && s.conflict

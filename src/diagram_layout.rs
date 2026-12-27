@@ -7,7 +7,6 @@
 
 use crate::diagram_links::is_linked_id;
 use crate::models::structs::{DiagramNode, DiagramState};
-use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -54,17 +53,17 @@ pub fn relation_pairs(state: &DiagramState) -> Vec<(String, String)> {
 }
 
 /// Ukuran sepanjang sumbu lapis (`main`) dan sumbu dalam lapis (`cross`).
-fn extent(size: egui::Vec2, dir: LayoutDirection) -> (f32, f32) {
+fn extent(size: emath::Vec2, dir: LayoutDirection) -> (f32, f32) {
     match dir {
         LayoutDirection::TopDown => (size.y, size.x),
         LayoutDirection::LeftRight => (size.x, size.y),
     }
 }
 
-fn to_pos(main: f32, cross: f32, dir: LayoutDirection) -> egui::Vec2 {
+fn to_pos(main: f32, cross: f32, dir: LayoutDirection) -> emath::Vec2 {
     match dir {
-        LayoutDirection::TopDown => egui::vec2(cross, main),
-        LayoutDirection::LeftRight => egui::vec2(main, cross),
+        LayoutDirection::TopDown => emath::vec2(cross, main),
+        LayoutDirection::LeftRight => emath::vec2(main, cross),
     }
 }
 
@@ -89,7 +88,7 @@ pub fn hierarchical_layout(
     }
     let Some(origin) = chosen
         .iter()
-        .map(|&i| egui::Rect::from_min_size(nodes[i].pos, nodes[i].size))
+        .map(|&i| emath::Rect::from_min_size(nodes[i].pos, nodes[i].size))
         .reduce(|a, b| a.union(b))
         .map(|r| r.min)
     else {
@@ -146,8 +145,8 @@ pub fn hierarchical_layout(
     // Komponen terbesar dulu; seri tetap urut id anggota pertama.
     comps.sort_by(|a, b| b.len().cmp(&a.len()).then(a[0].cmp(&b[0])));
 
-    let sizes: Vec<egui::Vec2> = chosen.iter().map(|&i| nodes[i].size).collect();
-    let mut placed: Vec<egui::Vec2> = vec![egui::Vec2::ZERO; n];
+    let sizes: Vec<emath::Vec2> = chosen.iter().map(|&i| nodes[i].size).collect();
+    let mut placed: Vec<emath::Vec2> = vec![emath::Vec2::ZERO; n];
 
     // Komponen berjajar di sumbu silang; `cursor` = awal komponen berikutnya.
     let mut cross_cursor = 0.0f32;
@@ -178,7 +177,7 @@ pub fn hierarchical_layout(
             let mut x = 0.0;
             let mut row_h = 0.0f32;
             for &k in row {
-                placed[k] = egui::vec2(x, y);
+                placed[k] = emath::vec2(x, y);
                 x += sizes[k].x + GRID_GAP;
                 row_h = row_h.max(sizes[k].y);
             }
@@ -263,7 +262,7 @@ pub fn hierarchical_layout_grouped(
         hierarchical_layout(nodes, pairs, Some(&ids), dir);
         let Some(bbox) = members
             .iter()
-            .map(|&i| egui::Rect::from_min_size(nodes[i].pos, nodes[i].size))
+            .map(|&i| emath::Rect::from_min_size(nodes[i].pos, nodes[i].size))
             .reduce(|a, b| a.union(b))
         else {
             continue;
@@ -275,8 +274,8 @@ pub fn hierarchical_layout_grouped(
         }
         proxies.push(DiagramNode {
             id: proxy_id,
-            pos: bbox.min - egui::vec2(side, top),
-            size: bbox.size() + egui::vec2(2.0 * side, top + side),
+            pos: bbox.min - emath::vec2(side, top),
+            size: bbox.size() + emath::vec2(2.0 * side, top + side),
             ..Default::default()
         });
     }
@@ -299,7 +298,7 @@ pub fn hierarchical_layout_grouped(
         .filter_map(|(c, p)| Some((proxy_of.get(c)?.clone(), proxy_of.get(p)?.clone())))
         .filter(|(c, p)| c != p)
         .collect();
-    let before: Vec<egui::Pos2> = proxies.iter().map(|p| p.pos).collect();
+    let before: Vec<emath::Pos2> = proxies.iter().map(|p| p.pos).collect();
     hierarchical_layout(&mut proxies, &proxy_pairs, None, dir);
     for (i, n) in nodes.iter_mut().enumerate() {
         if let Some(k) = member_of[i] {
@@ -315,7 +314,7 @@ pub fn hierarchical_layout_grouped(
 fn layout_component(
     comp: &[usize],
     all_edges: &BTreeSet<(usize, usize)>,
-    sizes: &[egui::Vec2],
+    sizes: &[emath::Vec2],
     dir: LayoutDirection,
 ) -> (Vec<(usize, (f32, f32))>, f32, f32) {
     let in_comp: BTreeSet<usize> = comp.iter().copied().collect();
@@ -475,7 +474,7 @@ fn layout_component(
 mod tests {
     use super::*;
     use crate::models::structs::ForeignKey;
-    use eframe::egui::{pos2, vec2};
+    use emath::{pos2, vec2};
 
     fn node(id: &str, x: f32, y: f32) -> DiagramNode {
         DiagramNode {

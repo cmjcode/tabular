@@ -4,7 +4,7 @@
 
 use eframe::egui;
 
-use crate::models::structs::QueryTab;
+use crate::ui_models::QueryTab;
 use crate::window_egui::Tabular;
 use crate::window_egui::style;
 

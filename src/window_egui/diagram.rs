@@ -15,7 +15,7 @@ pub struct DiagramFocusRequest {
     conn_id: i64,
     db_name: String,
     table: String,
-    /// [`models::structs::QueryTab::id`] tab placeholder.
+    /// [`crate::ui_models::QueryTab::id`] tab placeholder.
     tab_id: usize,
 }
 
@@ -1129,7 +1129,7 @@ impl super::Tabular {
     /// Tab diagram penuh milik (conn, db). Tab subset (`scoped_to`) tidak
     /// termasuk: tidak menerima sinkron skema dan bukan sumber link.
     pub(crate) fn is_diagram_host_tab(
-        tab: &models::structs::QueryTab,
+        tab: &crate::ui_models::QueryTab,
         conn_id: i64,
         db_name: &str,
     ) -> bool {
