@@ -462,7 +462,7 @@ pub fn render(
         ExportFormat::Tsv => build_delimited(data, b'\t')?,
         ExportFormat::Json => build_json(data),
         ExportFormat::Ndjson => build_ndjson(data),
-        ExportFormat::Markdown => crate::export::build_markdown(&data.rows, &data.headers),
+        ExportFormat::Markdown => build_markdown(&data.rows, &data.headers),
         ExportFormat::Html => build_html(data, &table_name, opts.encoding),
         ExportFormat::Xml => build_xml(data, &table_name, opts.encoding),
         ExportFormat::SqlInsert => {
@@ -523,6 +523,32 @@ pub fn write_file(
         unmappable,
         encrypted: passphrase.is_some(),
     })
+}
+
+/// Tabel Markdown (pipe table) dari baris + header; `|` dan baris baru di-escape.
+pub fn build_markdown(all_table_data: &[Vec<String>], headers: &[String]) -> String {
+    let escape = |s: &str| s.replace('|', "\\|").replace('\n', "<br>");
+    let mut out = String::new();
+    out.push_str(&format!(
+        "| {} |\n",
+        headers
+            .iter()
+            .map(|h| escape(h))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    ));
+    out.push_str(&format!("|{}\n", " --- |".repeat(headers.len())));
+    for row in all_table_data {
+        let cells: Vec<String> = (0..headers.len())
+            .map(|i| {
+                escape(crate::models::structs::cell_display(
+                    row.get(i).map(String::as_str).unwrap_or(""),
+                ))
+            })
+            .collect();
+        out.push_str(&format!("| {} |\n", cells.join(" | ")));
+    }
+    out
 }
 
 #[cfg(test)]

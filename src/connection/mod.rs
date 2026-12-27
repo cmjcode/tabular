@@ -8,7 +8,6 @@
 //   execute  – per-driver async query execution
 //   metadata – schema/database/column discovery and row-cache prefetch
 //   crud     – connection CRUD (update, remove, test) + background refresh
-//   ui       – egui connection-selector popup
 
 pub mod atomic;
 pub mod crud;
@@ -22,7 +21,6 @@ pub mod session;
 pub mod sql;
 pub mod timing;
 pub mod types;
-pub mod ui;
 pub mod validate;
 
 // ── Re-exports ────────────────────────────────────────────────────────────────
@@ -62,4 +60,18 @@ pub(crate) use crud::{
 pub(crate) use pool::create_connection_pool_by_id;
 
 // UI
-pub(crate) use ui::render_connection_selector;
+
+/// Percent-encode userinfo (user/password) untuk URL koneksi.
+pub(crate) fn url_encode(input: &str) -> String {
+    input
+        .replace("%", "%25") // Must be first
+        .replace("#", "%23")
+        .replace("&", "%26")
+        .replace("@", "%40")
+        .replace("?", "%3F")
+        .replace("=", "%3D")
+        .replace("+", "%2B")
+        .replace(" ", "%20")
+        .replace(":", "%3A")
+        .replace("/", "%2F")
+}

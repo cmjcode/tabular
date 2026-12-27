@@ -6080,7 +6080,7 @@ impl App for Tabular {
 
         self.render_replication_dialog(ctx);
         dialog::render_save_dialog(self, ctx);
-        connection::render_connection_selector(self, ctx);
+        crate::window_egui::connection_selector::render_connection_selector(self, ctx);
         dialog::render_error_dialog(self, ctx);
         dialog::render_about_dialog(self, ctx);
         crate::sync::ui_login::render_account_dialog(self, ctx);

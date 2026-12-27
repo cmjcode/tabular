@@ -1,4 +1,4 @@
-use crate::{models, modules, ssh_tunnel, window_egui::Tabular};
+use crate::{models, ssh_tunnel, window_egui::Tabular};
 use log::debug;
 use mongodb::Client as MongoClient;
 use once_cell::sync::Lazy;
@@ -530,8 +530,8 @@ async fn create_connection_pool_for_config_inner(
                     connection.username, target_host, target_port
                 )
             } else {
-                let enc_user = modules::url_encode(&connection.username);
-                let enc_pass = modules::url_encode(&connection.password);
+                let enc_user = crate::connection::url_encode(&connection.username);
+                let enc_pass = crate::connection::url_encode(&connection.password);
                 format!(
                     "mongodb://{}:{}@{}:{}",
                     enc_user, enc_pass, target_host, target_port

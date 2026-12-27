@@ -177,30 +177,7 @@ pub fn export_to_markdown(
     }
 }
 
-pub fn build_markdown(all_table_data: &[Vec<String>], headers: &[String]) -> String {
-    let escape = |s: &str| s.replace('|', "\\|").replace('\n', "<br>");
-    let mut out = String::new();
-    out.push_str(&format!(
-        "| {} |\n",
-        headers
-            .iter()
-            .map(|h| escape(h))
-            .collect::<Vec<_>>()
-            .join(" | ")
-    ));
-    out.push_str(&format!("|{}\n", " --- |".repeat(headers.len())));
-    for row in all_table_data {
-        let cells: Vec<String> = (0..headers.len())
-            .map(|i| {
-                escape(crate::models::structs::cell_display(
-                    row.get(i).map(String::as_str).unwrap_or(""),
-                ))
-            })
-            .collect();
-        out.push_str(&format!("| {} |\n", cells.join(" | ")));
-    }
-    out
-}
+pub use crate::data_transfer::formats::build_markdown;
 
 /// Simpan transkrip chat AI ke file `.md` lewat dialog simpan.
 /// Mengembalikan `Ok(None)` bila dialog dibatalkan.

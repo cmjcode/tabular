@@ -1,4 +1,4 @@
-use crate::{models, modules};
+use crate::models;
 use futures_util::TryStreamExt;
 use log::debug;
 use mongodb::{Client as MongoClient, bson::doc};
@@ -252,8 +252,8 @@ pub(crate) fn fetch_columns_from_database(
                         target_port
                     )
                 } else {
-                    let enc_user = modules::url_encode(&connection_clone.username);
-                    let enc_pass = modules::url_encode(&connection_clone.password);
+                    let enc_user = crate::connection::url_encode(&connection_clone.username);
+                    let enc_pass = crate::connection::url_encode(&connection_clone.password);
                     format!(
                         "mongodb://{}:{}@{}:{}",
                         enc_user, enc_pass, target_host, target_port
