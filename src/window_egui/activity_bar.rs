@@ -16,71 +16,88 @@ pub(crate) enum ActivityItem {
     Separator,
 }
 
-/// Item atas: panel sidebar lalu alat project.
-pub(crate) const ACTIVITY_ITEMS: &[(ActivityItem, &str, &str)] = &[
+/// Item atas: Project Home paling atas, lalu panel sidebar, lalu alat project.
+/// Isi tuple: (item, tooltip, label pendek di bawah ikon, ikon).
+pub(crate) const ACTIVITY_ITEMS: &[(ActivityItem, &str, &str, &str)] = &[
+    (
+        ActivityItem::Command("Project: Home"),
+        "Project Home",
+        "Home",
+        icons::ICON_HOME_OUTLINE.codepoint,
+    ),
     (
         ActivityItem::Panel("Database"),
         "Databases",
+        "Database",
         icons::ICON_DATABASE.codepoint,
     ),
     (
         ActivityItem::Panel("APIs"),
+        "APIs",
         "APIs",
         icons::ICON_API.codepoint,
     ),
     (
         ActivityItem::Panel("Git"),
         "Git",
+        "Git",
         icons::ICON_SOURCE_BRANCH.codepoint,
     ),
     (
         ActivityItem::Panel("Collaborations"),
         "Team",
+        "Team",
         icons::ICON_ACCOUNT_GROUP.codepoint,
     ),
-    (ActivityItem::Separator, "", ""),
-    (
-        ActivityItem::Command("Project: Home"),
-        "Project Home",
-        icons::ICON_HOME_OUTLINE.codepoint,
-    ),
+    (ActivityItem::Separator, "", "", ""),
     (
         ActivityItem::Command("Project: Database Diagram"),
         "Database Diagram",
+        "Diagram",
         icons::ICON_SITEMAP.codepoint,
     ),
     (
         ActivityItem::Command("Project: Integration Tests"),
         "Integration Tests",
+        "Tests",
         icons::ICON_TEST_TUBE.codepoint,
     ),
     (
         ActivityItem::Command("Project: Security Audit"),
         "Security Audit",
+        "Audit",
         icons::ICON_SHIELD_CHECK.codepoint,
     ),
     (
         ActivityItem::Command("Project: Data Health"),
         "Data Health",
+        "Health",
         icons::ICON_HEART_PULSE.codepoint,
     ),
 ];
 
 /// Item bawah rail.
-const BOTTOM_ITEMS: &[(&str, &str, &str)] = &[
+const BOTTOM_ITEMS: &[(&str, &str, &str, &str)] = &[
     (
         "View: Notifications",
         "Notifications",
+        "Alerts",
         icons::ICON_BELL_OUTLINE.codepoint,
     ),
     (
         "Preferences: Settings",
         "Preferences",
+        "Settings",
         icons::ICON_COG.codepoint,
     ),
 ];
 
-const RAIL_WIDTH: f32 = 44.0;
+const RAIL_WIDTH: f32 = 56.0;
+/// Tinggi satu tombol rail (ikon + label).
+const BUTTON_HEIGHT: f32 = 42.0;
+const ICON_SIZE: f32 = 16.0;
+/// Label di bawah ikon sengaja lebih kecil dari `TEXT_CAPTION` agar muat di rail.
+const LABEL_SIZE: f32 = 9.5;
 
 /// Hasil klik panel `clicked`: (panel terpilih, sidebar terlihat).
 pub(crate) fn activity_click(menu: &str, visible: bool, clicked: &str) -> (String, bool) {
@@ -104,8 +121,14 @@ pub(crate) fn select_panel(t: &mut Tabular, clicked: &str) {
     t.sidebar_visible = visible;
 }
 
-fn rail_button(ui: &mut egui::Ui, icon: &str, tooltip: &str, active: bool) -> egui::Response {
-    let size = egui::vec2(RAIL_WIDTH, 40.0);
+fn rail_button(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    tooltip: &str,
+    active: bool,
+) -> egui::Response {
+    let size = egui::vec2(RAIL_WIDTH, BUTTON_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let visuals = ui.visuals();
     let color = if active || response.hovered() {
@@ -120,11 +143,20 @@ fn rail_button(ui: &mut egui::Ui, icon: &str, tooltip: &str, active: bool) -> eg
             visuals.selection.bg_fill,
         );
     }
+    // Ikon sedikit di atas tengah, label kecil di bawahnya.
+    let icon_center = egui::pos2(rect.center().x, rect.center().y - 6.0);
     ui.painter().text(
-        rect.center(),
+        icon_center,
         egui::Align2::CENTER_CENTER,
         icon,
-        egui::FontId::proportional(20.0),
+        egui::FontId::proportional(ICON_SIZE),
+        color,
+    );
+    ui.painter().text(
+        egui::pos2(rect.center().x, icon_center.y + ICON_SIZE * 0.5 + 3.0),
+        egui::Align2::CENTER_TOP,
+        label,
+        egui::FontId::proportional(LABEL_SIZE),
         color,
     );
     response.on_hover_text(tooltip)
@@ -145,16 +177,16 @@ pub(crate) fn render_activity_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
         .show(root_ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.add_space(4.0);
-            for (item, tooltip, icon) in ACTIVITY_ITEMS {
+            for (item, tooltip, label, icon) in ACTIVITY_ITEMS {
                 match item {
                     ActivityItem::Panel(menu) => {
                         let active = t.sidebar_visible && t.selected_menu == *menu;
-                        if rail_button(ui, icon, tooltip, active).clicked() {
+                        if rail_button(ui, icon, label, tooltip, active).clicked() {
                             panel_click = Some(menu);
                         }
                     }
                     ActivityItem::Command(key) => {
-                        if rail_button(ui, icon, tooltip, false).clicked() {
+                        if rail_button(ui, icon, label, tooltip, false).clicked() {
                             command = Some(key);
                         }
                     }
@@ -167,8 +199,8 @@ pub(crate) fn render_activity_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
             }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                 ui.add_space(4.0);
-                for (key, tooltip, icon) in BOTTOM_ITEMS.iter().rev() {
-                    if rail_button(ui, icon, tooltip, false).clicked() {
+                for (key, tooltip, label, icon) in BOTTOM_ITEMS.iter().rev() {
+                    if rail_button(ui, icon, label, tooltip, false).clicked() {
                         command = Some(key);
                     }
                 }
@@ -186,13 +218,13 @@ pub(crate) fn render_activity_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
 mod tests {
     use super::*;
 
+    /// Project Home adalah item pertama rail.
     #[test]
-    fn activity_items_include_project_home() {
-        assert!(
-            ACTIVITY_ITEMS
-                .iter()
-                .any(|(item, _, _)| matches!(item, ActivityItem::Command("Project: Home")))
-        );
+    fn project_home_is_the_first_activity_item() {
+        assert!(matches!(
+            ACTIVITY_ITEMS.first(),
+            Some((ActivityItem::Command("Project: Home"), ..))
+        ));
     }
 
     #[test]

@@ -29,9 +29,21 @@ pub struct HomeInputs {
     pub catalog: Vec<SavedRequest>,
 }
 
+/// Tingkat status sebuah putusan, supaya UI memilih warna tanpa mencocokkan
+/// teks putusan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HomeLevel {
+    Good,
+    Warn,
+    Bad,
+    #[default]
+    Neutral,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunRow {
     pub verdict: &'static str,
+    pub level: HomeLevel,
     pub pass_rate: f64,
     pub finished_at: String,
 }
@@ -47,6 +59,7 @@ pub struct SuiteRow {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuditRow {
     pub verdict: &'static str,
+    pub level: HomeLevel,
     pub open: usize,
     pub worst: Option<&'static str>,
     pub finished_at: String,
@@ -55,6 +68,7 @@ pub struct AuditRow {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChecksRow {
     pub verdict: &'static str,
+    pub level: HomeLevel,
     /// Nama check yang Failing/Error, Critical lebih dulu.
     pub failing: Vec<String>,
     pub finished_at: String,
@@ -107,6 +121,16 @@ pub enum MigrationCard {
 }
 
 impl ProjectHome {
+    /// Bagian katalog endpoint yang dipanggil setidaknya satu langkah test,
+    /// 0.0 sampai 1.0. `None` bila katalog kosong.
+    pub fn coverage(&self) -> Option<f32> {
+        if self.catalog_size == 0 {
+            return None;
+        }
+        let tested = self.catalog_size.saturating_sub(self.untested.len());
+        Some(tested as f32 / self.catalog_size as f32)
+    }
+
     /// Isi kartu Migrations dari ringkasan.
     pub fn migration_card(&self) -> MigrationCard {
         if let Some(e) = &self.migration_error {
@@ -168,16 +192,31 @@ pub fn untested_endpoints(suites: &[HttpTestSuite], catalog: &[SavedRequest]) ->
 
 fn run_row(run: &TestRun) -> RunRow {
     let stats = http_test_report::compute(run);
+    let verdict = stats.verdict();
     RunRow {
-        verdict: stats.verdict().label(),
+        verdict: verdict.label(),
+        level: match verdict {
+            http_test_report::Verdict::Pass => HomeLevel::Good,
+            http_test_report::Verdict::PassWithDeviations => HomeLevel::Warn,
+            http_test_report::Verdict::Fail => HomeLevel::Bad,
+            http_test_report::Verdict::Incomplete => HomeLevel::Neutral,
+        },
         pass_rate: stats.tests.pass_rate(),
         finished_at: run.finished_at.clone(),
     }
 }
 
 fn audit_row(run: &AuditRun, settings: &AuditSettings) -> AuditRow {
+    use crate::security_audit::model::Severity;
     AuditRow {
         verdict: run.verdict(settings),
+        // Urutan cabang sama dengan `AuditRun::verdict`.
+        level: match run.worst(settings) {
+            None if run.incomplete() => HomeLevel::Neutral,
+            None => HomeLevel::Good,
+            Some(s) if s >= Severity::High => HomeLevel::Bad,
+            Some(_) => HomeLevel::Warn,
+        },
         open: run.open_findings(settings).len(),
         worst: run.worst(settings).map(|s| s.label()),
         finished_at: run.finished_at.clone(),
@@ -199,6 +238,13 @@ fn checks_row(run: &CheckRun) -> ChecksRow {
     failing.sort_by_key(|r| rank(r.severity));
     ChecksRow {
         verdict: run.verdict(),
+        level: if run.critical_failed() {
+            HomeLevel::Bad
+        } else if failing.is_empty() {
+            HomeLevel::Good
+        } else {
+            HomeLevel::Warn
+        },
         failing: failing.into_iter().map(|r| r.name.clone()).collect(),
         finished_at: run.finished_at.clone(),
     }
@@ -452,10 +498,52 @@ mod tests {
         assert_eq!(c.failing, vec!["Orphan orders".to_string()]);
         let a = home.audit.unwrap();
         assert_eq!(a.verdict, "At risk");
+        assert_eq!(a.level, HomeLevel::Bad);
+        assert_eq!(c.level, HomeLevel::Bad);
         assert_eq!(a.open, 1);
         assert_eq!(home.checks_defined, 2);
         assert_eq!(home.activity.len(), 2);
         assert_eq!(home.activity[0].target, ActivityTarget::SecurityAudit);
+    }
+
+    #[test]
+    fn levels_follow_the_verdicts() {
+        // Audit tanpa temuan: bersih.
+        let clean = audit_row(&AuditRun::default(), &AuditSettings::default());
+        assert_eq!(clean.verdict, "Clean");
+        assert_eq!(clean.level, HomeLevel::Good);
+        // Data check tanpa hasil gagal: sehat.
+        let healthy = checks_row(&CheckRun::default());
+        assert_eq!(healthy.verdict, "HEALTHY");
+        assert_eq!(healthy.level, HomeLevel::Good);
+        // Run test yang tidak selesai tidak diberi warna lulus atau gagal.
+        let r = run_row(&run("2026-12-01T10:00:00Z"));
+        let expected = match r.verdict {
+            "PASS" => HomeLevel::Good,
+            "PASS WITH DEVIATIONS" => HomeLevel::Warn,
+            "FAIL" => HomeLevel::Bad,
+            _ => HomeLevel::Neutral,
+        };
+        assert_eq!(r.level, expected);
+    }
+
+    #[test]
+    fn coverage_is_tested_share_of_the_catalog() {
+        let home = ProjectHome::default();
+        assert_eq!(home.coverage(), None);
+        let home = ProjectHome {
+            catalog_size: 4,
+            untested: vec!["GET /a".into()],
+            ..Default::default()
+        };
+        assert_eq!(home.coverage(), Some(0.75));
+        // Daftar tanpa test tidak pernah membuat cakupan negatif.
+        let home = ProjectHome {
+            catalog_size: 1,
+            untested: vec!["GET /a".into(), "GET /b".into()],
+            ..Default::default()
+        };
+        assert_eq!(home.coverage(), Some(0.0));
     }
 
     #[test]

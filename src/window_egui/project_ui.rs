@@ -388,6 +388,15 @@ pub fn save_login_vars_in(
     Ok(())
 }
 
+/// Pilihan user di switcher: aktifkan project lalu buka Project Home-nya.
+/// "All projects" (`None`) tidak membuka apa pun.
+pub fn select_project(t: &mut Tabular, id: Option<String>) {
+    set_active(t, id.clone());
+    if let Some(id) = id {
+        super::project_home_ui::open_for_project(t, &id);
+    }
+}
+
 pub fn set_active(t: &mut Tabular, id: Option<String>) {
     t.projects.ui.active_id = id;
     save_ui_state(t);
@@ -625,7 +634,7 @@ pub fn render_switcher(t: &mut Tabular, ui: &mut egui::Ui) {
         go_share,
     } = act;
     if let Some(id) = select {
-        set_active(t, id);
+        select_project(t, id);
     }
     if let Some((pid, env)) = select_env {
         set_active_env(t, &pid, &env);

@@ -6,30 +6,44 @@ endpoint touch?" without leaving the tool you are in.
 
 ## Open Project Home
 
-Choose a project in the project switcher, then use any of these:
+Choosing a project in the project switcher opens its Project Home straight away. To
+come back to it later, use any of these:
 
 - **Project > Project Home** in the menu bar, or **Project: Home** in the command palette.
-- The house icon in the activity bar on the left.
+- The house icon at the top of the activity bar on the left.
 - The project name in the status bar.
 
 Without an active project, Tabular shows an error and opens nothing. Project Home never
 shows a summary of "All projects". Each project gets one tab; opening it again switches to
 that tab. The tab comes back after a restart, unless the project was deleted.
 
+## Layout
+
+The header shows the project name and its active environment. Below it, a row of
+summary tiles gives the state at a glance: connections, cloned repositories, test
+suites, the security audit verdict, data health and API test coverage. A tile with a
+tool behind it opens that tool when clicked.
+
+The cards follow in two columns (one in a narrow window): the long lists, Connections
+and Endpoints without tests, on the left and the status cards on the right. A row that
+opens something highlights under the pointer and can be clicked anywhere along its
+width. Verdicts are colour-coded: green for good, amber for attention, red for failing.
+
 ## What each card shows
 
 | Card | Shows | Comes from | Click opens |
 |---|---|---|---|
-| Connections | Name, engine and environment of each project connection | The project's connection folder and linked connections | A query tab on that connection; **Open database diagram** opens the default diagram |
+| Connections | Name, engine and environment of each project connection | The project's connection folder and linked connections | A query tab on that connection; **Open diagram** in the card header opens the default diagram |
 | Repositories | Each repository linked to the project, its branch and how far it is ahead or behind | The Git sidebar's repository list (diagram groups, API folders, repo setups) | The Git graph. A repository with no local folder shows "Not cloned" |
 | Test suites | Step count and the verdict and pass rate of the last run | `http_tests/` suites and runs of the project | The suite |
 | Security audit | Verdict, open findings and worst severity of the last audit, or "Never run" | The last saved audit run and the accepted findings | Project > Security Audit |
 | Data health | Verdict of the last data check run and the names of failing checks | `data_checks/<project id>.json` and its runs | Project > Data Health |
-| Endpoints without tests | How many endpoints of the project's HTTP collection no enabled step of any suite calls, and the first 15 | The project's HTTP collection and all its suites, matched the same way as the coverage in a suite report | **Generate tests…** opens Integration Tests |
+| Endpoints without tests | How many endpoints of the project's HTTP collection no enabled step of any suite calls, a coverage bar, and the first 8 | The project's HTTP collection and all its suites, matched the same way as the coverage in a suite report | **Generate tests…** in the card header opens Integration Tests |
 | Recent activity | The last test runs, audit and data check run, newest first (up to 10) | The same runs as above | The tool the run came from |
 
 The summary loads in the background, so the cards show a spinner first. **Refresh** loads it
-again. A load that fails shows the message and **Retry**.
+again. A load that fails shows the message and **Retry**. A card with nothing to show yet
+(no audit, no data checks, no migrations) has a button that opens its tool.
 
 ## The trail from a table
 

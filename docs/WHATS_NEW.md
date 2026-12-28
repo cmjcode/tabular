@@ -22,6 +22,16 @@
 - The editor tab bar is shorter, and the status bar is no longer cut off at
   the bottom of the window.
 
+### A redesigned Project Home
+
+- Choosing a project in the project switcher opens its Project Home, and the
+  Home icon is now the first item in the activity bar.
+- Project Home now opens with summary tiles: connections, cloned repositories,
+  test suites, the security audit verdict, data health and API test coverage.
+- Cards have counts and their action in the header, rows are clickable along
+  their whole width, and verdicts, environments and HTTP methods are
+  colour-coded. Endpoints without tests show a coverage bar.
+
 ### Scheduled audits, audit trend and team sharing
 
 - **Project > Audit Schedule…** runs the Security Audit once a day while
