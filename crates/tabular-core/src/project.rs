@@ -507,9 +507,11 @@ pub struct UiState {
     /// Project yang dipilih di switcher header.
     #[serde(default)]
     pub active_id: Option<String>,
-    /// Sidebar hanya menampilkan folder project aktif.
+    /// Sidebar tetap menampilkan koneksi, query, dan workspace HTTP project lain
+    /// saat sebuah project aktif. Bawaan `false`: sidebar hanya memuat isi project
+    /// aktif. (Menggantikan `filter_only` lama yang bawaannya tidak menyaring.)
     #[serde(default)]
-    pub filter_only: bool,
+    pub show_other_projects: bool,
     /// Nama project milik sendiri yang harus dihapus dari server (setelah
     /// project dihapus atau di-rename lokal).
     #[serde(default)]

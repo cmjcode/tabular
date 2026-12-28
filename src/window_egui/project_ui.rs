@@ -457,28 +457,84 @@ fn apply_environment_marks(t: &mut Tabular, p: &Project) {
 
 // ─── Filter tree ──────────────────────────────────────────────────────────────
 
-/// Pisahkan node root yang ditampilkan dari yang disembunyikan. Node
-/// tersembunyi menyimpan index aslinya untuk [`merge_roots`].
+/// Node yang disembunyikan filter project, disimpan agar [`merge_roots`] bisa
+/// mengembalikannya ke posisi semula setelah render.
+#[derive(Default)]
+pub struct HiddenNodes {
+    /// Node yang disembunyikan utuh, beserta index aslinya di level ini.
+    removed: Vec<(usize, TreeNode)>,
+    /// Anak tersembunyi dari node yang tetap tampil (index di daftar tampil).
+    pruned: Vec<(usize, HiddenNodes)>,
+}
+
+impl HiddenNodes {
+    pub fn is_empty(&self) -> bool {
+        self.removed.is_empty() && self.pruned.is_empty()
+    }
+}
+
+/// Keputusan filter untuk satu node.
+enum Keep {
+    /// Tampilkan node beserta seluruh isinya.
+    All,
+    /// Sembunyikan node beserta seluruh isinya.
+    Nothing,
+    /// Saring anak-anaknya; node tampil bila masih ada anak yang tampil.
+    Children,
+}
+
+/// Pisahkan node root yang ditampilkan dari yang disembunyikan.
 pub fn split_roots(
     tree: Vec<TreeNode>,
     keep: impl Fn(&TreeNode) -> bool,
-) -> (Vec<TreeNode>, Vec<(usize, TreeNode)>) {
+) -> (Vec<TreeNode>, HiddenNodes) {
+    prune_nodes(tree, 0, &|n, _| {
+        if keep(n) { Keep::All } else { Keep::Nothing }
+    })
+}
+
+/// Saring tree secara rekursif menurut `decide(node, kedalaman)`.
+fn prune_nodes(
+    tree: Vec<TreeNode>,
+    depth: usize,
+    decide: &dyn Fn(&TreeNode, usize) -> Keep,
+) -> (Vec<TreeNode>, HiddenNodes) {
     let mut visible = Vec::new();
-    let mut hidden = Vec::new();
-    for (i, node) in tree.into_iter().enumerate() {
-        if keep(&node) {
-            visible.push(node);
-        } else {
-            hidden.push((i, node));
+    let mut hidden = HiddenNodes::default();
+    for (i, mut node) in tree.into_iter().enumerate() {
+        match decide(&node, depth) {
+            Keep::All => visible.push(node),
+            Keep::Nothing => hidden.removed.push((i, node)),
+            Keep::Children => {
+                let (kids, hidden_kids) =
+                    prune_nodes(std::mem::take(&mut node.children), depth + 1, decide);
+                if kids.is_empty() {
+                    node.children = merge_roots(kids, hidden_kids);
+                    hidden.removed.push((i, node));
+                } else {
+                    node.children = kids;
+                    if !hidden_kids.is_empty() {
+                        hidden.pruned.push((visible.len(), hidden_kids));
+                    }
+                    visible.push(node);
+                }
+            }
         }
     }
     (visible, hidden)
 }
 
-/// Gabungkan kembali hasil [`split_roots`] dengan urutan semula.
-pub fn merge_roots(visible: Vec<TreeNode>, hidden: Vec<(usize, TreeNode)>) -> Vec<TreeNode> {
+/// Gabungkan kembali hasil [`split_roots`]/[`split_connection_roots`] dengan
+/// urutan semula, termasuk anak yang disaring di level lebih dalam.
+pub fn merge_roots(visible: Vec<TreeNode>, hidden: HiddenNodes) -> Vec<TreeNode> {
     let mut out = visible;
-    for (i, node) in hidden {
+    for (at, kids) in hidden.pruned {
+        if let Some(node) = out.get_mut(at) {
+            let children = std::mem::take(&mut node.children);
+            node.children = merge_roots(children, kids);
+        }
+    }
+    for (i, node) in hidden.removed {
         let at = i.min(out.len());
         out.insert(at, node);
     }
@@ -486,60 +542,54 @@ pub fn merge_roots(visible: Vec<TreeNode>, hidden: Vec<(usize, TreeNode)>) -> Ve
 }
 
 fn filter_project(t: &Tabular) -> Option<&Project> {
-    if t.projects.ui.filter_only {
-        active(t)
-    } else {
+    if t.projects.ui.show_other_projects {
         None
+    } else {
+        active(t)
     }
-}
-
-fn node_has_project_connection(node: &TreeNode, t: &Tabular, p: &Project) -> bool {
-    if let Some(conn_id) = node.connection_id {
-        if let Some(conn) = t.connections.iter().find(|c| c.id == Some(conn_id)) {
-            if p.owns_connection(conn) {
-                return true;
-            }
-        }
-    }
-    node.children
-        .iter()
-        .any(|child| node_has_project_connection(child, t, p))
 }
 
 /// Split tree koneksi untuk filter project (tanpa filter: semua tampil).
-/// Root folder project utama dan root folder yang memuat koneksi milik project
-/// (termasuk koneksi yang di-link) tetap ditampilkan.
-pub fn split_connection_roots(
-    t: &Tabular,
-    tree: Vec<TreeNode>,
-) -> (Vec<TreeNode>, Vec<(usize, TreeNode)>) {
-    match filter_project(t) {
-        Some(p) => {
-            let root = p
-                .connection_folder
-                .split('/')
-                .next()
-                .unwrap_or_default()
-                .to_string();
-            split_roots(tree, |n| {
-                n.name == root || node_has_project_connection(n, t, p)
-            })
+/// Folder root project ditampilkan utuh; di folder lain hanya koneksi milik
+/// project (termasuk yang di-link atau dipetakan ke environment) beserta
+/// folder yang memuatnya, bukan seluruh isi folder.
+pub fn split_connection_roots(t: &Tabular, tree: Vec<TreeNode>) -> (Vec<TreeNode>, HiddenNodes) {
+    let Some(p) = filter_project(t) else {
+        return (tree, HiddenNodes::default());
+    };
+    let root = p
+        .connection_folder
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let owned = |id: i64| {
+        t.connections
+            .iter()
+            .find(|c| c.id == Some(id))
+            .is_some_and(|c| p.owns_connection(c))
+    };
+    prune_nodes(tree, 0, &|n, depth| {
+        if depth == 0 && !root.is_empty() && n.name == root {
+            Keep::All
+        } else if let Some(id) = n.connection_id {
+            if owned(id) { Keep::All } else { Keep::Nothing }
+        } else if n.node_type == crate::models::enums::NodeType::Connection {
+            Keep::Nothing
+        } else {
+            Keep::Children
         }
-        None => (tree, Vec::new()),
-    }
+    })
 }
 
 /// Split tree query untuk filter project.
-pub fn split_query_roots(
-    t: &Tabular,
-    tree: Vec<TreeNode>,
-) -> (Vec<TreeNode>, Vec<(usize, TreeNode)>) {
+pub fn split_query_roots(t: &Tabular, tree: Vec<TreeNode>) -> (Vec<TreeNode>, HiddenNodes) {
     match filter_project(t) {
         Some(p) => {
             let root = p.query_folder.clone();
             split_roots(tree, |n| n.name == root)
         }
-        None => (tree, Vec::new()),
+        None => (tree, HiddenNodes::default()),
     }
 }
 
@@ -640,7 +690,7 @@ pub fn render_switcher(t: &mut Tabular, ui: &mut egui::Ui) {
         set_active_env(t, &pid, &env);
     }
     if toggle_filter {
-        t.projects.ui.filter_only = !t.projects.ui.filter_only;
+        t.projects.ui.show_other_projects = !t.projects.ui.show_other_projects;
         save_ui_state(t);
     }
     if open_create {
@@ -714,7 +764,7 @@ fn switcher_menu(
                 act.open_edit = Some(p.id.clone());
                 ui.close();
             }
-            let mut only = t.projects.ui.filter_only;
+            let mut only = !t.projects.ui.show_other_projects;
             if ui.checkbox(&mut only, "Show only this project").changed() {
                 act.toggle_filter = true;
                 ui.close();
@@ -2343,10 +2393,93 @@ mod tests {
         let tree = vec![node("Default"), node("Billing"), node("Shop"), node("Zeta")];
         let (visible, hidden) = split_roots(tree, |n| n.name == "Shop");
         assert_eq!(visible.len(), 1);
-        assert_eq!(hidden.len(), 3);
+        assert_eq!(hidden.removed.len(), 3);
         let merged = merge_roots(visible, hidden);
         let names: Vec<&str> = merged.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, vec!["Default", "Billing", "Shop", "Zeta"]);
+    }
+
+    fn conn_node(name: &str, id: i64) -> TreeNode {
+        let mut n = TreeNode::new(name.to_string(), NodeType::Connection);
+        n.connection_id = Some(id);
+        n
+    }
+
+    fn folder(name: &str, children: Vec<TreeNode>) -> TreeNode {
+        let mut n = node(name);
+        n.children = children;
+        n
+    }
+
+    fn names(nodes: &[TreeNode]) -> Vec<&str> {
+        nodes.iter().map(|n| n.name.as_str()).collect()
+    }
+
+    /// Kasus nyata: project FOXLOGGER memetakan 190 dan 46 (folder FOX) ke
+    /// Production. Folder lain disembunyikan, folder FOX hanya memuat 190 dan
+    /// 46, dan tree utuh kembali setelah merge.
+    #[test]
+    fn active_project_shows_only_its_connections() {
+        let mut t = Tabular::new();
+        t.projects.loaded = true;
+        let mut p = Project::new("FOXLOGGER");
+        p.id = "fox".into();
+        p.connection_folder = "FOXLOGGER".into();
+        if let Some(prod) = p.environments.iter_mut().find(|e| e.name == "Production") {
+            prod.connections = vec!["190".into(), "46".into()];
+        }
+        t.projects.list = vec![p];
+        t.projects.ui.active_id = Some("fox".into());
+        t.projects.ui.show_other_projects = false;
+        let mk = |id: i64, name: &str, folder: &str| ConnectionConfig {
+            id: Some(id),
+            name: name.into(),
+            folder: Some(folder.into()),
+            ..Default::default()
+        };
+        t.connections = vec![
+            mk(1, "201", "Default"),
+            mk(2, "190", "FOX"),
+            mk(3, "ERP1", "FOX"),
+            mk(4, "46", "FOX"),
+            mk(5, "foxlogger (DEV)", "FOXLOGGER"),
+            mk(6, "204", "MF"),
+        ];
+        let tree = vec![
+            folder("Default", vec![conn_node("201", 1)]),
+            folder(
+                "FOX",
+                vec![
+                    conn_node("190", 2),
+                    conn_node("ERP1", 3),
+                    conn_node("46", 4),
+                ],
+            ),
+            folder(
+                "FOXLOGGER",
+                vec![folder("MySQL", vec![]), conn_node("foxlogger (DEV)", 5)],
+            ),
+            folder("MF", vec![conn_node("204", 6)]),
+        ];
+
+        let (visible, hidden) = split_connection_roots(&t, tree);
+        assert_eq!(names(&visible), vec!["FOX", "FOXLOGGER"]);
+        assert_eq!(names(&visible[0].children), vec!["190", "46"]);
+        // Folder project tampil utuh, termasuk subfolder kosong.
+        assert_eq!(
+            names(&visible[1].children),
+            vec!["MySQL", "foxlogger (DEV)"]
+        );
+
+        let merged = merge_roots(visible, hidden);
+        assert_eq!(names(&merged), vec!["Default", "FOX", "FOXLOGGER", "MF"]);
+        assert_eq!(names(&merged[1].children), vec!["190", "ERP1", "46"]);
+
+        // "Show only this project" dimatikan: semua tampil.
+        t.projects.ui.show_other_projects = true;
+        let (visible, hidden) = split_connection_roots(&t, merged);
+        assert!(hidden.is_empty());
+        assert_eq!(visible.len(), 4);
     }
 
     #[test]
