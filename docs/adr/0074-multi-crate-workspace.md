@@ -90,4 +90,23 @@ tetapi hanya dijaga review dan beberapa tes pemindai sumber, bukan oleh compiler
 
 ## Build times
 
-<!-- METRICS -->
+Diukur di Mac Apple Silicon yang sama (debug, `target/` worktree sendiri), sebelum split
+(satu crate, commit 997cb8c3) dan sesudahnya. "Edit" = menambah satu fungsi kosong; angka
+incremental adalah nilai tipikal dari dua kali pengulangan.
+
+| Langkah | Sebelum | Sesudah |
+|---|---|---|
+| `cargo check --all-targets`, dingin | 278 s | 236 s (`--workspace`) |
+| check setelah edit file UI (`src/window_egui/`) | 14 s | 5,8 s |
+| check setelah edit file headless, seluruh workspace | 13 s | 11 s |
+| check setelah edit file headless, `-p tabular-core` | – | 5,5 s |
+| `cargo test --lib --no-run`, dingin | 413 s | 240 s (`--workspace`) |
+| build tes setelah edit file UI | 26 s | 7,4 s |
+| build tes setelah edit file headless, seluruh workspace | 27 s | 22–25 s |
+| build tes setelah edit file headless, `-p tabular-core` | – | 8,7 s |
+
+Edit di core tetap memicu kompilasi ulang crate `tabular` (metadata core berubah), jadi
+untuk kerja headless jalankan `cargo test -p tabular-core` dan biarkan `--workspace` untuk
+sebelum commit. Pengukuran dingin peka beban mesin: dua percobaan saat mesin sibuk
+(load average > 30, pemindaian XProtect) memakan lebih dari 3 jam; angka di atas dari
+mesin tenang.
