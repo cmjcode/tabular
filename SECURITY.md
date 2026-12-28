@@ -40,8 +40,8 @@ Security updates are actively provided for the current release series:
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 2.0.x  | :white_check_mark: |
-| < 2.0.0 | :x:                |
+| 2.1.x  | :white_check_mark: |
+| < 2.1.0 | :x:                |
 
 ## Reporting a Vulnerability
 
