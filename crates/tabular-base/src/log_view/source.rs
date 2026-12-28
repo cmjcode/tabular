@@ -90,23 +90,56 @@ pub fn spawn_tail(path: PathBuf, from_end_bytes: u64) -> io::Result<TailHandle> 
     Ok(TailHandle { stop, rx })
 }
 
-/// Identitas file untuk deteksi rotasi: (device, inode) di Unix, waktu
-/// pembuatan di Windows. `None` bila platform tidak memberi identitas.
-fn identity(meta: &Metadata) -> Option<(u64, u64)> {
+/// Identitas file untuk deteksi rotasi: (device, inode) di Unix, (volume serial,
+/// file index) di Windows. `None` bila platform tidak memberi identitas.
+///
+/// Waktu pembuatan tidak bisa dipakai di Windows: "file tunneling" NTFS memberi
+/// file baru bernama sama (dalam ±15 detik setelah rename) waktu pembuatan file
+/// lama, sehingga rotasi terbaca sebagai truncate dan isi lama dibaca berulang.
+fn file_identity(file: &File) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata().ok()?;
         Some((meta.dev(), meta.ino()))
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
-        Some((0, meta.creation_time()))
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        // SAFETY: struct POD yang diisi API; handle milik `file` dan hidup
+        // selama panggilan.
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
+        if ok == 0 {
+            return None;
+        }
+        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        Some((u64::from(info.dwVolumeSerialNumber), index))
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = meta;
+        let _ = file;
         None
+    }
+}
+
+/// Identitas file yang sekarang ditunjuk `path` (`meta` dari `metadata(path)`).
+fn path_identity(path: &Path, meta: &Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = path;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows: identitas hanya dari handle. `File::open` std berbagi
+        // read/write/delete, jadi penulis dan rename tidak terhalang.
+        let _ = meta;
+        file_identity(&File::open(path).ok()?)
     }
 }
 
@@ -241,7 +274,7 @@ fn run_tail(
             return Err(());
         }
     };
-    let mut ident = file.metadata().ok().as_ref().and_then(identity);
+    let mut ident = file_identity(&file);
     tx.send(Chunk::Started { start: pos, size })
         .map_err(|_| ())?;
     let mut pending: Vec<u8> = Vec::new();
@@ -263,7 +296,7 @@ fn run_tail(
             }
         };
         missing_reported = false;
-        let now_ident = identity(&meta);
+        let now_ident = path_identity(path, &meta);
         if now_ident.is_some() && now_ident != ident {
             // Rotasi: habiskan sisa file lama, lalu ikuti file baru dari awal.
             drain(&mut file, &mut pos, &mut pending, tx, stop)?;
@@ -274,7 +307,7 @@ fn run_tail(
                 Ok(f) => {
                     file = f;
                     pos = 0;
-                    ident = file.metadata().ok().as_ref().and_then(identity);
+                    ident = file_identity(&file);
                     tx.send(Chunk::Rotated).map_err(|_| ())?;
                 }
                 Err(e) => {

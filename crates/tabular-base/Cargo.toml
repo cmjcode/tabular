@@ -94,6 +94,11 @@ objc2-uniform-type-identifiers = { version = "0.2.2", features = [
        "UTCoreTypes",
 ] }
 
+[target.'cfg(windows)'.dependencies]
+# Identitas file (volume serial + file index) untuk deteksi rotasi di log viewer;
+# versi yang sudah ada di tree lewat tokio/mio.
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
 [target.'cfg(unix)'.dependencies]
 # SIGHUP ke grup foreground PTY saat terminal tersemat ditutup.
 libc = "0.2"
