@@ -415,13 +415,15 @@ async fn pg_fetch_schema_reads_indexes_fks_views_routines() {
 
     let m = fetched.expect("fetch schema");
     assert_eq!(m.tables.len(), 2, "{:?}", m.tables.keys());
-    let orders = &m.tables[&format!("{schema}.orders")];
+    // Dengan schema terpilih, kunci tabel relatif ke schema itu (`key_in_scope`):
+    // `<schema>.orders` menjadi `orders`.
+    let orders = &m.tables["orders"];
     assert_eq!(orders.indexes.len(), 1, "{:?}", orders.indexes);
     assert_eq!(orders.foreign_keys.len(), 1);
     assert_eq!(orders.foreign_keys[0].on_delete.as_deref(), Some("CASCADE"));
     assert_eq!(orders.checks.len(), 1);
     assert_eq!(orders.primary_key, vec!["id".to_string()]);
-    let users = &m.tables[&format!("{schema}.users")];
+    let users = &m.tables["users"];
     assert!(
         users.indexes.iter().any(|i| i.unique),
         "{:?}",

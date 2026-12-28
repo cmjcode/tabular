@@ -8,4 +8,9 @@ ignore = [
     # stable; crypto_box memakai X25519 x-only (tidak terdampak). Hapus setelah
     # crypto_box stabil memakai curve25519-dalek >= 5.1.
     "RUSTSEC-2026-0620",
+    # zbus 5.19 (DoS lewat field header tak dikenal) via accesskit_unix/atspi
+    # (eframe) dan secret-service (keyring); semuanya mengunci zbus ^5, perbaikan
+    # hanya di zbus >= 6.9. Tabular hanya klien session bus. Hapus setelah
+    # accesskit dan keyring memakai zbus >= 6.9. Lihat deny.toml.
+    "RUSTSEC-2026-0724",
 ]

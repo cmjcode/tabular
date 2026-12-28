@@ -119,7 +119,7 @@ pub fn profile<'a>(column: &str, values: impl IntoIterator<Item = &'a str>) -> C
     top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     top.truncate(TOP_VALUES);
 
-    let numeric = (all_numeric && num_count > 0).then(|| NumericStats {
+    let numeric = (all_numeric && num_count > 0).then_some(NumericStats {
         min,
         max,
         mean: sum / num_count as f64,

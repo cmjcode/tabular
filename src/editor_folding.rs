@@ -722,6 +722,8 @@ mod tests {
     }
 
     #[test]
+    // Satu range lipatan memang disengaja (slice berisi satu `RangeInclusive`).
+    #[allow(clippy::single_range_in_vec_init)]
     fn hidden_byte_ranges_cover_whole_lines() {
         let text = "a\nbb\ncc\nd";
         let r = hidden_byte_ranges(text, &[1..=2]);

@@ -1202,6 +1202,7 @@ impl ImportSource {
         }
     }
 
+    #[cfg(not(target_os = "ios"))]
     /// Folder untuk satu koneksi: folder sumber + grup asal sebagai sub-folder.
     fn folder_for(self, group: Option<&str>) -> String {
         match group
@@ -1273,6 +1274,7 @@ impl ImportSummary {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 /// Indeks koneksi impor yang akan ditambahkan (urutan file) dan jumlah
 /// yang sudah ada. Duplikat di dalam file yang sama juga dihitung sudah ada.
 pub(crate) fn plan_import(
@@ -1295,6 +1297,7 @@ pub(crate) fn plan_import(
     (add, dupes)
 }
 
+#[cfg(not(target_os = "ios"))]
 /// Seperti `deeplink::find_matching_connection` untuk config tanpa id
 /// (koneksi tersimpan tanpa id pun tetap dianggap sama).
 fn same_target(c: &models::structs::ConnectionConfig, dsn: &crate::deeplink::ParsedDsn) -> bool {
@@ -1303,6 +1306,7 @@ fn same_target(c: &models::structs::ConnectionConfig, dsn: &crate::deeplink::Par
     crate::deeplink::find_matching_connection(std::slice::from_ref(&probe), dsn).is_some()
 }
 
+#[cfg(not(target_os = "ios"))]
 /// Profil SSH untuk koneksi impor: id profil per koneksi di laporan.
 #[derive(Debug, Default)]
 pub(crate) struct ProfileLinks {

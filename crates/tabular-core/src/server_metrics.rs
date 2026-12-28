@@ -100,7 +100,7 @@ pub fn is_supported(db_type: &DatabaseType) -> bool {
 fn delta_rate(prev: Option<f64>, cur: Option<f64>, secs: f64) -> Option<f64> {
     let (p, c) = (prev?, cur?);
     // Counter turun berarti server restart atau statistik di-reset.
-    (secs > 0.0 && c >= p).then(|| (c - p) / secs)
+    (secs > 0.0 && c >= p).then_some((c - p) / secs)
 }
 
 /// Hitung satu sampel dari dua pembacaan berurutan.
@@ -131,7 +131,7 @@ pub fn compute_sample(
 
 fn cumulative_hit_pct(c: &Counters) -> Option<f64> {
     let (h, m) = (c.cache_hits?, c.cache_misses?);
-    (h + m > 0.0).then(|| h / (h + m) * 100.0)
+    (h + m > 0.0).then_some(h / (h + m) * 100.0)
 }
 
 fn num(v: &str) -> Option<f64> {

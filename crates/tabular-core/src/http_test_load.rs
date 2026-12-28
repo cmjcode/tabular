@@ -457,7 +457,7 @@ pub fn run_load(
                         let step_ns = interval_ns;
                         let now_ns = elapsed.as_nanos() as u64;
                         let slot = next_slot
-                            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
                                 Some(prev.max(now_ns) + step_ns)
                             })
                             .map(|prev| prev.max(now_ns))

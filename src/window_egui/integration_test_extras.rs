@@ -27,6 +27,8 @@ pub(crate) struct DataPreview {
 /// Aksi dari jendela data set; dijalankan di luar render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DataAction {
+    // Hanya dibuat oleh tombol "Choose file…" yang tidak ada di iOS.
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     PickFile,
     ClearData,
     Preview,
@@ -498,6 +500,8 @@ fn preview_table(ui: &mut egui::Ui, p: &DataPreview) {
 /// Aksi dari jendela kontrak OpenAPI; dijalankan di luar render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ContractAction {
+    // Hanya dibuat oleh tombol "Choose file…" yang tidak ada di iOS.
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     PickFile,
     Remove,
     Validate,

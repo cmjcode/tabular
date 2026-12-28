@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use eframe::egui;
 use egui_icons::icons as i;
 
+#[cfg(not(target_os = "ios"))]
 use crate::connection_import::ImportReport;
 use crate::connection_profiles::{self, CredentialProfile, SshProfile};
 use crate::models::enums::SshAuthMethod;
@@ -102,6 +103,7 @@ pub(crate) fn linked_connection_ids(
         .collect()
 }
 
+#[cfg(not(target_os = "ios"))]
 /// Profil SSH untuk koneksi hasil impor: pakai profil yang cocok (host,
 /// port, user), selain itu satu profil baru `<user>@<host>` per bastion.
 /// Indeks per koneksi menunjuk ke `existing` lalu `new` (berurutan).

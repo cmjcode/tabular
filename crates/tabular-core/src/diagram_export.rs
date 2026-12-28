@@ -72,7 +72,7 @@ pub fn diagram_png(
 /// Komposit RGBA di atas putih menjadi RGB (gambar PDF tanpa SMask).
 fn over_white(pixels: &[u8]) -> Vec<u8> {
     let mut rgb = Vec::with_capacity(pixels.len() / 4 * 3);
-    for px in pixels.chunks_exact(4) {
+    for px in pixels.as_chunks::<4>().0 {
         let a = u32::from(px[3]);
         for c in &px[..3] {
             let v = (u32::from(*c) * a + 255 * (255 - a) + 127) / 255;

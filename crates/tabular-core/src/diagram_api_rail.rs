@@ -294,7 +294,7 @@ impl RailModel {
                         RailEntity {
                             title: table
                                 .as_deref()
-                                .map_or_else(|| "No tables in this diagram".to_string(), &title_of),
+                                .map_or_else(|| "No tables in this diagram".to_string(), title_of),
                             table,
                             crud,
                             rows,

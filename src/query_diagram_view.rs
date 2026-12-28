@@ -406,7 +406,7 @@ pub fn render_query_diagram(
             }
             let rel = d.y - c.rect.min.y - HEADER_H - CARD_PAD;
             let row = (rel >= 0.0)
-                .then(|| (rel / ROW_H) as usize)
+                .then_some((rel / ROW_H) as usize)
                 .filter(|r| *r < c.rows.len());
             Some((ci, row))
         })

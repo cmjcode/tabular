@@ -225,7 +225,7 @@ pub(super) fn render_compare_view(
             format!("{} · cost {:.2}{dur}{pin}", s.captured_at, s.total_cost)
         };
         let selected = baseline
-            .map(&describe)
+            .map(describe)
             .unwrap_or_else(|| "No earlier plan".to_string());
         ui.add_enabled_ui(!others.is_empty(), |ui| {
             egui::ComboBox::from_id_salt("profiler_compare_baseline")
