@@ -3,7 +3,7 @@ members = ["crates/tabular-base", "crates/tabular-core"]
 
 # Versi dan edisi satu sumber untuk semua crate (dibaca scripts/cargo-version.sh).
 [workspace.package]
-version = "2.1.0"
+version = "2.1.1"
 edition = "2024"
 
 # Versi dependensi bersama; tiap crate memilih yang dipakai dengan `workspace = true`.

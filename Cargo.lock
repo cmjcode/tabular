@@ -7763,7 +7763,7 @@ dependencies = [
 
 [[package]]
 name = "tabular"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "aes-gcm",
  "android_logger",
@@ -7829,7 +7829,7 @@ dependencies = [
 
 [[package]]
 name = "tabular-base"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -7869,7 +7869,7 @@ dependencies = [
 
 [[package]]
 name = "tabular-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "aes-gcm",
  "apple-native-keyring-store",
