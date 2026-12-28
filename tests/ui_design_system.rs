@@ -10,7 +10,8 @@ fn src_files() -> Vec<(String, String, String)> {
     common::rust_files()
         .into_iter()
         .filter_map(|f| {
-            let text = std::fs::read_to_string(&f.path).ok()?;
+            // Checkout Windows memakai CRLF; pola seperti "#[cfg(test)]\nmod " butuh LF.
+            let text = std::fs::read_to_string(&f.path).ok()?.replace("\r\n", "\n");
             Some((f.in_crate, f.rel, text))
         })
         .collect()

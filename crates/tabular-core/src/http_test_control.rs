@@ -457,6 +457,8 @@ mod tests {
         let took = start.elapsed();
         t.join().unwrap();
         assert!(!finished);
-        assert!(took < Duration::from_millis(120), "{took:?}");
+        // Polling per 50 ms; batas longgar untuk runner CI yang sibuk. Yang diuji:
+        // batal dihormati, bukan menunggu penuh 10 s.
+        assert!(took < Duration::from_secs(2), "{took:?}");
     }
 }
