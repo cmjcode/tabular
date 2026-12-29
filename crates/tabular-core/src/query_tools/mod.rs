@@ -277,7 +277,7 @@ pub fn format_sql_with_options(sql: &str, options: &FormatOptions) -> Option<Str
         return None;
     }
 
-    let formatted = sqlformat::format(trimmed, &sqlformat::QueryParams::None, options);
+    let formatted = format_per_statement(trimmed, options);
     let trimmed_formatted = formatted.trim();
 
     if trimmed_formatted.is_empty() || trimmed_formatted == trimmed {
@@ -287,9 +287,56 @@ pub fn format_sql_with_options(sql: &str, options: &FormatOptions) -> Option<Str
     }
 }
 
+/// `sqlformat` atas seluruh dokumen tumbuh lebih cepat dari linear (300
+/// statement ~1 detik di debug). Hasilnya sama persis bila tiap statement
+/// diformat sendiri lalu digabung dengan `lines_between_queries` newline
+/// (yang ditulis formatter sesudah `;`): formatter mereset indentasi di setiap `;`. Pemecahnya memakai
+/// aturan komentar yang sama dengan `sqlformat` (`#` selalu komentar baris).
+fn format_per_statement(sql: &str, options: &FormatOptions) -> String {
+    let separator = "\n".repeat(usize::from(options.lines_between_queries).max(1));
+    let mut out = String::with_capacity(sql.len() + sql.len() / 4);
+    for seg in crate::connection::sql::split_sql_segments(sql, true) {
+        let piece = sql[seg.raw].trim();
+        if piece.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(&separator);
+        }
+        out.push_str(sqlformat::format(piece, &sqlformat::QueryParams::None, options).trim_end());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Format per statement harus identik dengan `sqlformat` atas seluruh teks.
+    #[test]
+    fn per_statement_formatting_matches_whole_document_formatting() {
+        let cases = [
+            "select a,b from t where x=1; select * from u join v on u.id=v.uid order by 1 limit 5;",
+            "-- c1\nselect 1;\n-- c2; tricky\nselect 'a;b' as x;\n/* block ; */ update t set a=1 where b=2;",
+            "with x as (select 1 as a) select * from x; insert into t (a,b) values (1,'x'),(2,'y');",
+            "select 1",
+            "select 1;;select 2;",
+            "create function f() returns int as $$ begin return 1; end $$ language plpgsql; select f();",
+            "SELECT u.id, (select count(*) from orders o where o.user_id=u.id) c FROM users u WHERE u.a IN (1,2,3); delete from t where id in (select id from s);",
+            "select case when a>1 then 'x' else 'y' end from t group by 1 having count(*)>1; select 2",
+            "select 1 # mysql comment; still comment\n; select \"a;b\" from `t;x`;",
+        ];
+        for options in [default_sqlformat_options(), FormatOptions::default()] {
+            for case in cases {
+                let whole = sqlformat::format(case.trim(), &sqlformat::QueryParams::None, &options);
+                assert_eq!(
+                    format_per_statement(case.trim(), &options),
+                    whole.trim_end(),
+                    "case {case:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn test_format_sql_basic() {
