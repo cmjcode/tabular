@@ -2657,6 +2657,11 @@ pub struct ConnectionConfig {
     /// dari profil yang ditautkan.
     #[serde(skip)]
     pub password_command: String,
+    /// Perintah yang membuka tunnel ke database dengan placeholder `{port}`
+    /// (`kubectl port-forward`, AWS SSM, `cloudflared`); menggantikan tunnel
+    /// SSH. Lihat `tunnel_command`.
+    #[serde(default)]
+    pub tunnel_command: String,
 }
 
 /// Nilai bawaan tidak ditulis, supaya file diagram tanpa flow card tetap
@@ -2702,6 +2707,7 @@ impl Default for ConnectionConfig {
             ssh_profile_id: None,
             credential_profile_id: None,
             password_command: String::new(),
+            tunnel_command: String::new(),
         }
     }
 }

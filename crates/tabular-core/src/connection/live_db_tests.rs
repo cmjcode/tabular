@@ -8,6 +8,8 @@
 //!   `tabular_test`, koleksi sementara yang dihapus di akhir tes)
 //! - `TABULAR_TEST_REDIS_URL`, mis. `redis://127.0.0.1:6379/15` (key sementara
 //!   berawalan `tabular_…` yang dihapus di akhir tes)
+//! - `TABULAR_TEST_MSSQL_URL`, mis. `mssql://sa:Tabular_Test1@127.0.0.1:1433/master`
+//!   (tabel sementara `tabular_…` yang dihapus di akhir tes)
 //!
 //! Yang diuji adalah jaminan yang membuat hasil Tabular bisa dipercaya: simpan
 //! grid atomik (satu baris yang tidak cocok membatalkan semuanya) dan daftar
@@ -1098,4 +1100,88 @@ async fn mysql_blocking_is_detected() {
         .execute(&pool)
         .await;
     assert!(found, "a waiting session reports blocked_by");
+}
+
+/// Pool SQL Server untuk `TABULAR_TEST_MSSQL_URL` lewat jalur pool produksi
+/// (`create_connection_pool_for_config`), plus config-nya.
+async fn mssql_fixture() -> Option<(DatabasePool, ConnectionConfig)> {
+    let url = env_url("TABULAR_TEST_MSSQL_URL")?;
+    let mut config = config_from(&url, DatabaseType::MsSQL);
+    if config.port.is_empty() {
+        config.port = "1433".to_string();
+    }
+    if config.database.is_empty() {
+        config.database = "master".to_string();
+    }
+    let pool = crate::connection::pool::create_connection_pool_for_config(&config)
+        .await
+        .expect("connect to TABULAR_TEST_MSSQL_URL");
+    Some((pool, config))
+}
+
+/// Jalankan SQL lewat sambungan sekali pakai; kembalikan kolom pertama.
+async fn mssql_column(config: &ConnectionConfig, sql: &str) -> Vec<String> {
+    let mut client = crate::driver_mssql::connect_mssql_for(config, Some(config.database.as_str()))
+        .await
+        .expect("mssql connect");
+    let (_, rows) = crate::driver_mssql::run_query(&mut client, sql)
+        .await
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    rows.into_iter()
+        .filter_map(|r| r.into_iter().next())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mssql_grid_save_and_table_listing() {
+    let Some((pool, config)) = mssql_fixture().await else {
+        return;
+    };
+    let table = temp_table("ms");
+    mssql_column(
+        &config,
+        &format!(
+            "CREATE TABLE {table} (id INT PRIMARY KEY, name NVARCHAR(50)); \
+             INSERT INTO {table} VALUES (1, N'a'), (2, N'b'); SELECT 1"
+        ),
+    )
+    .await;
+
+    let reader = config.clone();
+    let run = async move |sql: &str| -> Vec<String> { mssql_column(&reader, sql).await };
+    assert_grid_save_is_atomic(&pool, run, &table).await;
+
+    let DatabasePool::MsSQL(inner) = &pool else {
+        panic!("expected an MsSQL pool");
+    };
+    let tables = crate::driver_mssql::list_mssql_tables(inner, &config.database, "table")
+        .await
+        .expect("list tables");
+    assert!(
+        tables
+            .iter()
+            .any(|t| t == &table || t.ends_with(&format!(".{table}"))),
+        "{table} missing from {tables:?}"
+    );
+
+    mssql_column(&config, &format!("DROP TABLE {table}; SELECT 1")).await;
+}
+
+/// Nilai parameter MsSQL dikirim sebagai `@P1..@Pn`, terpisah dari SQL.
+#[tokio::test(flavor = "multi_thread")]
+async fn mssql_job_binds_params() {
+    use crate::query_params::BindValue;
+    let Some((pool, _config)) = mssql_fixture().await else {
+        return;
+    };
+    let job = bound_job(
+        pool,
+        DatabaseType::MsSQL,
+        "SELECT @P1 AS a, @P2 AS b",
+        vec![BindValue::Int(1), BindValue::Text("x' or '1'='1".into())],
+    );
+    let msg = crate::connection::execute::execute_query_job(job).await;
+    assert!(msg.success, "{:?}", msg.error);
+    assert_eq!(msg.rows[0][0], "1");
+    assert_eq!(msg.rows[0][1], "x' or '1'='1");
 }

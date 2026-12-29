@@ -101,7 +101,12 @@ fn hover_text(r: &crate::models::structs::QueryResult) -> String {
     lines.join("\n")
 }
 
-fn render_tab(ui: &mut egui::Ui, index: usize, info: &TabInfo, is_active: bool) -> Option<StripAction> {
+fn render_tab(
+    ui: &mut egui::Ui,
+    index: usize,
+    info: &TabInfo,
+    is_active: bool,
+) -> Option<StripAction> {
     let mut action = None;
     let accent = style::theme_accent(ui.ctx());
     let muted = style::theme_muted_text(ui.ctx());
@@ -117,7 +122,11 @@ fn render_tab(ui: &mut egui::Ui, index: usize, info: &TabInfo, is_active: bool) 
     } else {
         ui.visuals().text_color()
     };
-    let icon_color = if is_active { egui::Color32::WHITE } else { muted };
+    let icon_color = if is_active {
+        egui::Color32::WHITE
+    } else {
+        muted
+    };
 
     let frame = egui::Frame::new()
         .fill(fill)
@@ -143,7 +152,11 @@ fn render_tab(ui: &mut egui::Ui, index: usize, info: &TabInfo, is_active: bool) 
             title = title.strong();
         }
         let title_resp = ui
-            .add(egui::Label::new(title).sense(egui::Sense::click()).truncate())
+            .add(
+                egui::Label::new(title)
+                    .sense(egui::Sense::click())
+                    .truncate(),
+            )
             .on_hover_text(&info.hover);
         if title_resp.clicked() {
             action = Some(StripAction::Show(index));

@@ -138,6 +138,7 @@ pub async fn ensure_schema(pool: &SqlitePool) {
         "ALTER TABLE connections ADD COLUMN ssh_profile_id INTEGER DEFAULT NULL",
         "ALTER TABLE connections ADD COLUMN credential_profile_id INTEGER DEFAULT NULL",
         "ALTER TABLE credential_profiles ADD COLUMN password_command TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE connections ADD COLUMN tunnel_command TEXT NOT NULL DEFAULT ''",
     ] {
         let _ = sqlx::query(sql).execute(pool).await;
     }
@@ -355,9 +356,9 @@ pub async fn save_credential_profile_with(
             .bind(p.username.trim())
             .bind(p.password_command.trim())
             .bind(id)
-                .execute(pool)
-                .await
-                .map_err(|e| e.to_string())?;
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
             id
         }
         None => sqlx::query(
@@ -418,6 +419,22 @@ pub fn find_matching_ssh_profile<'a>(
 }
 
 // ─── Menerapkan profil ke koneksi ───────────────────────────────────────────
+
+/// Simpan perintah tunnel koneksi (kolom `connections.tunnel_command`).
+pub async fn save_tunnel_command(
+    pool: &SqlitePool,
+    connection_id: i64,
+    command: &str,
+) -> Result<(), String> {
+    ensure_schema(pool).await;
+    sqlx::query("UPDATE connections SET tunnel_command = ? WHERE id = ?")
+        .bind(command.trim())
+        .bind(connection_id)
+        .execute(pool)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
 
 /// Salin nilai profil ke config. Error bila rahasia profil SSH berbasis
 /// password tidak bisa dibaca (tunnel tidak boleh dicoba dengan password
@@ -514,6 +531,16 @@ pub async fn apply_linked(pool: &SqlitePool, cfg: &mut ConnectionConfig) {
     let Some(conn_id) = cfg.id else {
         return;
     };
+    // Perintah tunnel tinggal di kolom koneksi; dimuat di sini karena semua
+    // loader koneksi memanggil `apply_linked`.
+    if let Ok(Some(r)) =
+        sqlx::query("SELECT COALESCE(tunnel_command, '') AS t FROM connections WHERE id = ?")
+            .bind(conn_id)
+            .fetch_optional(pool)
+            .await
+    {
+        cfg.tunnel_command = r.try_get::<String, _>("t").unwrap_or_default();
+    }
     let ids =
         sqlx::query("SELECT ssh_profile_id, credential_profile_id FROM connections WHERE id = ?")
             .bind(conn_id)
@@ -771,6 +798,7 @@ pub mod tests {
             name: "app".into(),
             username: "app".into(),
             password: "pw".into(),
+            password_command: String::new(),
         };
         apply_profiles(&mut cfg, None, Some(&c)).expect("apply");
         assert_eq!(
@@ -778,6 +806,68 @@ pub mod tests {
             ("app", "pw")
         );
         assert!(!cfg.ssh_enabled);
+        assert!(cfg.password_command.is_empty());
+    }
+
+    #[test]
+    fn apply_credential_profile_copies_password_command() {
+        let mut cfg = pg();
+        let c = CredentialProfile {
+            name: "vault".into(),
+            username: "app".into(),
+            password_command: "  op read op://Private/db/password \n".into(),
+            ..Default::default()
+        };
+        apply_profiles(&mut cfg, None, Some(&c)).expect("apply");
+        assert_eq!(cfg.password_command, "op read op://Private/db/password");
+    }
+
+    #[tokio::test]
+    async fn password_command_and_tunnel_command_roundtrip() {
+        let pool = memory_pool().await;
+        let fake = FakeSecrets::default();
+        let cid = save_credential_profile_with(
+            &pool,
+            &CredentialProfile {
+                name: "iam".into(),
+                username: "app".into(),
+                password_command: "aws rds generate-db-auth-token --hostname h".into(),
+                ..Default::default()
+            },
+            &|n: &str, v: &str| fake.store(n, v),
+        )
+        .await
+        .expect("save cred");
+        let list = list_credential_profiles_with(&pool, &|n: &str, s: &str| fake.resolve(n, s))
+            .await
+            .expect("list");
+        assert_eq!(list[0].id, Some(cid));
+        assert_eq!(
+            list[0].password_command,
+            "aws rds generate-db-auth-token --hostname h"
+        );
+
+        sqlx::query(
+            "INSERT INTO connections (id, name, credential_profile_id) VALUES (5, 'db', ?)",
+        )
+        .bind(cid)
+        .execute(&pool)
+        .await
+        .expect("conn");
+        save_tunnel_command(&pool, 5, " kubectl port-forward svc/pg {port}:5432 ")
+            .await
+            .expect("tunnel");
+        let mut cfg = pg();
+        cfg.id = Some(5);
+        apply_linked(&pool, &mut cfg).await;
+        assert_eq!(
+            cfg.tunnel_command,
+            "kubectl port-forward svc/pg {port}:5432"
+        );
+        assert_eq!(
+            cfg.password_command,
+            "aws rds generate-db-auth-token --hostname h"
+        );
     }
 
     #[test]

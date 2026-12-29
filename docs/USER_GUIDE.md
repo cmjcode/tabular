@@ -119,6 +119,32 @@ Bookmarks move with the text when you add or remove lines above them, and a
 bookmark on a deleted line goes away. Folds and bookmarks are saved with the
 tab and come back after a restart. On Windows and Linux, Cmd is Ctrl.
 
+**Ways to run.** The Run button runs the selection, or the statement at the
+cursor when nothing is selected (Cmd Enter). Right-click it, or use the Database
+menu, for **Run Statement at Cursor** (ignores the selection), **Run All** (every
+statement in the editor) and **Run Without Row Limit**, which keeps up to
+1,000,000 rows for that run instead of the limit in Preferences. While a query
+runs, the Run button turns into a red Stop button.
+
+**Result tabs.** A script with several statements gives one result tab per
+statement. A comment on the first line of a statement names its tab:
+
+```sql
+-- Orders per month
+SELECT date_trunc('month', created_at), count(*) FROM orders GROUP BY 1;
+```
+
+Hover a tab for its row count, time and SQL. Right-click a tab to **Pin** it:
+a pinned result stays when you run the query again, so you can compare before
+and after a change. The cross closes a tab (a middle-click does too); **Close
+Others** keeps only the one you clicked.
+
+**Files changed on disk.** When a `.sql` file open in a tab changes outside
+Tabular (a `git pull`, another editor), the tab reloads it within a few seconds,
+or as soon as you come back to the window. If the tab has unsaved changes, a bar
+above the editor asks whether to **Reload** the file or **Keep Mine**; keeping
+yours means the next save overwrites the file.
+
 **Stop and Cancel.** The first 500 rows of a long result show while the rest is
 still loading. While a query runs, **Stop** (the button next to the running
 query, Query > Stop Fetching, or Cmd Shift .) stops reading rows and keeps the
@@ -514,6 +540,32 @@ read-only. Change the profile once and every connection that uses it picks up th
 new values; their open connections are closed so the next query reconnects with
 the new key or password. Profile passwords live in the secret store, never in the
 connections database or a file.
+
+**Password from a command.** Instead of a saved password, a credential profile
+can run a command that prints the password: a 1Password reference
+(`op read op://Private/db/password`), a Vault secret
+(`vault kv get -field=password secret/db`), or an AWS RDS IAM token
+(`aws rds generate-db-auth-token --hostname HOST --port 5432 --username USER`).
+The command runs when a connection opens, not when the connection list loads, and
+its output is kept in memory for 10 minutes; it is never written to disk or to the
+log. If connecting fails, the next attempt runs the command again. Tools installed
+with Homebrew are found even when Tabular is started from the Dock.
+
+**Tunnel from a command.** For a database behind Kubernetes, AWS SSM, Cloudflare
+Access or the Cloud SQL proxy, put a **Tunnel command** in the connection form
+instead of an SSH tunnel. Write `{port}` where the local port goes:
+
+```text
+kubectl port-forward -n db svc/postgres {port}:5432
+aws ssm start-session --target i-0abc --document-name AWS-StartPortForwardingSessionToRemoteHost --parameters host=db.internal,portNumber=5432,localPortNumber={port}
+cloudflared access tcp --hostname db.example.com --url 127.0.0.1:{port}
+cloud-sql-proxy --port {port} project:region:instance
+```
+
+Tabular picks a free local port, runs the command, waits up to 30 seconds for the
+port to open and connects to `127.0.0.1` on it. The process is reused while it
+runs and stops when you edit or disconnect the connection or quit Tabular. If the
+command exits first, the error shows the end of its output.
 
 A profile that is still used cannot be deleted; the message lists the connections
 that use it. If a profile's password cannot be read (for example the secret store

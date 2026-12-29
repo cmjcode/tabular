@@ -45,13 +45,17 @@ pub enum CredentialCommandError {
 static CACHE: Mutex<Option<HashMap<String, (String, Instant)>>> = Mutex::new(None);
 
 fn cached(command: &str) -> Option<String> {
-    let guard = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let guard = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (value, at) = guard.as_ref()?.get(command)?;
     (at.elapsed() < CACHE_TTL).then(|| value.clone())
 }
 
 fn remember(command: &str, value: &str) {
-    let mut guard = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     guard
         .get_or_insert_with(HashMap::new)
         .insert(command.to_string(), (value.to_string(), Instant::now()));
@@ -60,7 +64,9 @@ fn remember(command: &str, value: &str) {
 /// Lupakan hasil cache, mis. setelah login gagal (password sudah diputar) atau
 /// profil diubah. `None` mengosongkan semuanya.
 pub fn forget(command: Option<&str>) {
-    let mut guard = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     match (guard.as_mut(), command) {
         (Some(map), Some(cmd)) => {
             map.remove(cmd);
@@ -195,7 +201,10 @@ pub async fn resolve(cfg: &ConnectionConfig) -> Result<Option<ConnectionConfig>,
         return Ok(None);
     }
     let password = password_for(command).await.map_err(|e| {
-        log::warn!("[CREDENTIALS] password command for '{}' failed: {e}", cfg.name);
+        log::warn!(
+            "[CREDENTIALS] password command for '{}' failed: {e}",
+            cfg.name
+        );
         e.to_string()
     })?;
     let mut out = cfg.clone();

@@ -85,7 +85,11 @@ pub(crate) fn tick(t: &mut Tabular) {
         .filter(|tab| !t.sql_file_watch.conflicts.contains_key(&tab.id))
         .filter_map(|tab| {
             let path = tab.file_path.clone()?;
-            Some((tab.id, path, t.sql_file_watch.baselines.get(&tab.id).copied()))
+            Some((
+                tab.id,
+                path,
+                t.sql_file_watch.baselines.get(&tab.id).copied(),
+            ))
         })
         .collect();
     if targets.is_empty() {
@@ -94,7 +98,7 @@ pub(crate) fn tick(t: &mut Tabular) {
     t.spawn_then_once(
         "sql_file_watch".to_string(),
         async move { probe_all(targets).await },
-        |t, probes| apply_probes(t, probes),
+        apply_probes,
     );
 }
 
@@ -229,8 +233,7 @@ pub(crate) fn render_banner(t: &mut Tabular, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(egui_icons::icons::ICON_WARNING.codepoint)
-                        .color(warning),
+                    egui::RichText::new(egui_icons::icons::ICON_WARNING.codepoint).color(warning),
                 );
                 ui.label(
                     egui::RichText::new(

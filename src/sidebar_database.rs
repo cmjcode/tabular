@@ -84,6 +84,15 @@ fn sort_connections_in_folder(
 const CONNECTION_DIALOG_WIDTH: f32 = 460.0;
 
 /// Kunci status tampil/sembunyi password di dialog koneksi (per mode dialog).
+/// Petunjuk field "Tunnel command" di form koneksi.
+const TUNNEL_COMMAND_HINT: &str = "A command that opens a tunnel instead of SSH. Tabular picks a free local \
+port, puts it where {port} is, runs the command and connects to 127.0.0.1:{port}. Examples:\n\
+Kubernetes: kubectl port-forward -n db svc/postgres {port}:5432\n\
+AWS SSM: aws ssm start-session --target i-0abc --document-name \
+AWS-StartPortForwardingSessionToRemoteHost --parameters host=db.internal,portNumber=5432,localPortNumber={port}\n\
+Cloudflare: cloudflared access tcp --hostname db.example.com --url 127.0.0.1:{port}\n\
+Cloud SQL: cloud-sql-proxy --port {port} project:region:instance";
+
 pub(crate) fn connection_password_reveal_id(is_edit_mode: bool, ssh: bool) -> egui::Id {
     egui::Id::new(("connection_dialog_password_reveal", is_edit_mode, ssh))
 }
@@ -502,10 +511,19 @@ pub(crate) fn render_connection_dialog(
                         if connection_data.connection_type != models::enums::DatabaseType::ApiHttp {
                         ui.label("SSH Tunnel:");
                         let mut ssh_checkbox_value = connection_data.ssh_enabled;
-                        let ssh_checkbox = ui.add_enabled(
-                            ssh_supported,
-                            egui::Checkbox::new(&mut ssh_checkbox_value, "Enable SSH tunnel"),
-                        );
+                        // Tunnel perintah dan tunnel SSH saling meniadakan.
+                        let has_tunnel_command =
+                            !connection_data.tunnel_command.trim().is_empty();
+                        let ssh_checkbox = ui
+                            .add_enabled(
+                                ssh_supported && !has_tunnel_command,
+                                egui::Checkbox::new(&mut ssh_checkbox_value, "Enable SSH tunnel"),
+                            )
+                            .on_disabled_hover_text(if has_tunnel_command {
+                                "Clear the tunnel command to use an SSH tunnel"
+                            } else {
+                                "Not available for this connection type"
+                            });
                         if ssh_checkbox.changed() {
                             connection_data.ssh_enabled = ssh_checkbox_value;
                             if !ssh_checkbox_value {
@@ -520,6 +538,31 @@ pub(crate) fn render_connection_dialog(
                             ui.add_enabled(false, egui::Label::new("Not available for SQLite"));
                         }
                         ui.end_row();
+
+                        if ssh_supported && !connection_data.ssh_enabled {
+                            ui.label("Tunnel command:").on_hover_text(TUNNEL_COMMAND_HINT);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut connection_data.tunnel_command)
+                                    .hint_text("kubectl port-forward -n db svc/postgres {port}:5432")
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .on_hover_text(TUNNEL_COMMAND_HINT);
+                            ui.end_row();
+                            let cmd = connection_data.tunnel_command.trim();
+                            if !cmd.is_empty()
+                                && !cmd.contains(crate::tunnel_command::PORT_PLACEHOLDER)
+                            {
+                                ui.label("");
+                                ui.colored_label(
+                                    crate::window_egui::style::tone_color(
+                                        ui.ctx(),
+                                        crate::window_egui::style::Tone::Warning,
+                                    ),
+                                    "Put {port} where the local port goes",
+                                );
+                                ui.end_row();
+                            }
+                        }
 
                         if connection_data.ssh_enabled {
                             let ssh_linked = crate::window_egui::profiles_ui::ssh_picker(
@@ -989,6 +1032,7 @@ pub(crate) fn load_connections(tabular: &mut window_egui::Tabular) {
                         ssh_profile_id: None,
                         credential_profile_id: None,
                         password_command: String::new(),
+                        tunnel_command: String::new(),
                     })
                 })
                 .collect();
@@ -1376,11 +1420,31 @@ pub(crate) fn save_connection_to_database_id(
                     &secret_ssh_key,
                     &secret_ssh_password,
                 );
-                if let Err(e) = rt.block_on(crate::driver_api::connect::save_plugin_options(
-                    pool_clone.as_ref(),
-                    &with_options,
-                    res.last_insert_rowid(),
-                )) {
+                // Perintah tunnel dan opsi driver ditulis dalam satu `block_on`
+                // (jumlah block_on di file ini dijaga `tests/no_block_on_in_ui.rs`).
+                let id = res.last_insert_rowid();
+                let (tunnel_res, options_res) = rt.block_on(async {
+                    let tunnel = crate::connection_profiles::save_tunnel_command(
+                        pool_clone.as_ref(),
+                        id,
+                        &with_options.tunnel_command,
+                    )
+                    .await;
+                    let options = crate::driver_api::connect::save_plugin_options(
+                        pool_clone.as_ref(),
+                        &with_options,
+                        id,
+                    )
+                    .await;
+                    (tunnel, options)
+                });
+                if let Err(e) = tunnel_res {
+                    log::warn!("[CONN] Failed to save tunnel command: {e}");
+                    tabular.toasts.warning(format!(
+                        "Connection \"{display_name}\" was saved, but its tunnel command was not: {e}"
+                    ));
+                }
+                if let Err(e) = options_res {
                     log::warn!("[DRIVER-PLUGIN] Failed to save plugin options: {e}");
                     tabular.toasts.warning(format!(
                         "Connection \"{display_name}\" was saved, but its driver options were not: {e}"
@@ -1487,6 +1551,9 @@ pub(crate) async fn exec_update_connection(
       .execute(pool)
       .await?;
     if let Some(id) = with_options.id {
+        crate::connection_profiles::save_tunnel_command(pool, id, &with_options.tunnel_command)
+            .await
+            .map_err(sqlx::Error::Protocol)?;
         crate::driver_api::connect::save_plugin_options(pool, &with_options, id).await?;
     }
     Ok(())
@@ -1899,6 +1966,7 @@ pub(crate) fn initialize_database_background() -> Option<DatabaseInitResult> {
                     ssh_profile_id: None,
                     credential_profile_id: None,
                     password_command: String::new(),
+                    tunnel_command: String::new(),
                 })
             })
             .collect();
@@ -3378,6 +3446,17 @@ pub(crate) fn reset_corrupted_sqlite_db(tabular: &mut window_egui::Tabular) -> b
                             .await
                         {
                             failures.push(format!("driver options of \"{}\": {e}", conn.name));
+                        }
+                        if let Some(id) = conn.id
+                            && !conn.tunnel_command.trim().is_empty()
+                            && let Err(e) = crate::connection_profiles::save_tunnel_command(
+                                pool.as_ref(),
+                                id,
+                                &conn.tunnel_command,
+                            )
+                            .await
+                        {
+                            failures.push(format!("tunnel command of \"{}\": {e}", conn.name));
                         }
                     }
                     Err(e) => failures.push(format!("connection \"{}\": {e}", conn.name)),

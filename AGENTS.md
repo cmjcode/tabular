@@ -40,7 +40,8 @@ cargo run -- mcp --print-config                 # MCP config snippet
 
 CI runs on ubuntu, macos and windows (`.github/workflows/rust.yml`), plus `cargo audit`,
 `cargo deny` and a `drivers` job that runs `crates/tabular-core/src/connection/live_db_tests.rs` against real
-PostgreSQL and MySQL services (set `TABULAR_TEST_PG_URL` / `TABULAR_TEST_MYSQL_URL` to run them
+PostgreSQL, MySQL, MongoDB, Redis and SQL Server services (set `TABULAR_TEST_PG_URL` / `TABULAR_TEST_MYSQL_URL` /
+`TABULAR_TEST_MONGO_URL` / `TABULAR_TEST_REDIS_URL` / `TABULAR_TEST_MSSQL_URL` to run them
 locally). Windows failures do not block yet.
 
 ## Layout
@@ -53,6 +54,7 @@ locally). Windows failures do not block yet.
 | Connections & execution | `crates/tabular-core/src/connection/` | `pool.rs` builds pools (SSH/TLS), `execute.rs` runs `QueryJob`s |
 | Drivers | `crates/tabular-core/src/driver_*.rs` | Per-database metadata fetching |
 | Local cache | `connections.db` (SQLite) via `crates/tabular-core/src/connections_db.rs`, `crates/tabular-core/src/cache_store.rs` (GUI side: `src/sidebar_database.rs`, `src/cache_data.rs`) | Tables: `connections`, `table_cache`, `column_cache`, `foreign_key_cache`, `query_history` |
+| Password and tunnel commands | `crates/tabular-core/src/credential_command.rs`, `crates/tabular-core/src/tunnel_command.rs` | Credential profile `password_command` (1Password/Vault/RDS IAM) runs when a pool is created, output cached in memory 10 min, never logged; connection `tunnel_command` with `{port}` (kubectl/SSM/cloudflared) replaces SSH, process reused per connection and stopped by `ssh_tunnel::shutdown_by_id`/`shutdown_all`; both use `agent::harness::augmented_path` |
 | Secrets | `crates/tabular-core/src/secrets.rs` | OS keychain, encrypted-file fallback; failures queue a `SecretNotice` the UI shows. Profile secrets: `ssh_profile:<id>:password`, `credential_profile:<id>:password` |
 | Connection import and profiles | `crates/tabular-core/src/connection_import/` (headless: DBeaver `mod.rs`, `datagrip.rs`, `tableplus.rs`), `crates/tabular-core/src/connection_profiles.rs` (headless), `src/window_egui/{connection_mgr,profiles_ui}.rs` | Imports never read passwords; duplicates skipped via `deeplink::find_matching_connection`. Profiles in `connections.db` (`ssh_profiles`, `credential_profiles`; `connections.ssh_profile_id`/`credential_profile_id`), applied to `ConnectionConfig` by `connection_profiles::apply_linked` in every loader; never serialized to agents, sync or the session |
 | Runtime | `crates/tabular-base/src/runtime.rs` | The one tokio runtime: `shared()`, `block_on()` (safe from any context), `spawn()` |

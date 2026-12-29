@@ -500,6 +500,8 @@ pub fn shutdown_for_connection(connection: &models::structs::ConnectionConfig) {
 }
 
 pub fn shutdown_by_id(connection_id: i64) {
+    // Tunnel dari perintah (kubectl, SSM, cloudflared) ikut diputus.
+    crate::tunnel_command::shutdown_by_id(connection_id);
     shutdown_key(format!("id:{connection_id}"));
 }
 
@@ -596,7 +598,8 @@ pub fn is_tunnel_alive(connection_id: i64) -> bool {
 /// Mengembalikan jumlah tunnel yang dimatikan.
 pub fn shutdown_all() -> usize {
     let processes: Vec<(String, TunnelProcess)> = lock_registry().drain().collect();
-    terminate_all(processes)
+    // Tunnel dari perintah (kubectl, SSM, cloudflared) ikut dimatikan.
+    terminate_all(processes) + crate::tunnel_command::shutdown_all()
 }
 
 /// Kill + wait setiap proses secara sinkron. Dipisah dari [`shutdown_all`]

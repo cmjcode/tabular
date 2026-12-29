@@ -126,6 +126,13 @@ async fn wait_for_cancel(flag: Arc<AtomicBool>) {
 pub fn resolve_connection_target(
     connection: &models::structs::ConnectionConfig,
 ) -> Result<(String, String), String> {
+    if crate::tunnel_command::is_enabled(connection) {
+        if connection.connection_type == models::enums::DatabaseType::SQLite {
+            return Err("A tunnel is not supported for SQLite connections".to_string());
+        }
+        let port = crate::tunnel_command::ensure(connection).map_err(|e| e.to_string())?;
+        return Ok(("127.0.0.1".to_string(), port.to_string()));
+    }
     if connection.ssh_enabled {
         match connection.connection_type {
             models::enums::DatabaseType::SQLite => {
@@ -147,6 +154,19 @@ pub fn resolve_connection_target(
 pub async fn resolve_connection_target_async(
     connection: &models::structs::ConnectionConfig,
 ) -> Result<(String, String), String> {
+    if crate::tunnel_command::is_enabled(connection) {
+        if connection.connection_type == models::enums::DatabaseType::SQLite {
+            return Err("A tunnel is not supported for SQLite connections".to_string());
+        }
+        let conn = connection.clone();
+        // Proses tunnel dijalankan dan ditunggu di thread blocking.
+        return match tokio::task::spawn_blocking(move || crate::tunnel_command::ensure(&conn)).await
+        {
+            Ok(Ok(port)) => Ok(("127.0.0.1".to_string(), port.to_string())),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(e) => Err(format!("Tunnel task failed: {e}")),
+        };
+    }
     if !connection.ssh_enabled {
         return Ok((connection.host.clone(), connection.port.clone()));
     }
@@ -1051,6 +1071,7 @@ pub async fn load_connection_by_id(
         ssh_profile_id: None,
         credential_profile_id: None,
         password_command: String::new(),
+        tunnel_command: String::new(),
     };
     if let Some(cid) = id
         && connection.connection_type.has_stored_options()
@@ -1201,6 +1222,7 @@ pub async fn create_connection_pool_by_id(
         ssh_profile_id: None,
         credential_profile_id: None,
         password_command: String::new(),
+        tunnel_command: String::new(),
     };
     if connection.connection_type.has_stored_options() {
         connection.plugin_options =
