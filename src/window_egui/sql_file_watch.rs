@@ -102,6 +102,17 @@ pub(crate) fn tick(t: &mut Tabular) {
     );
 }
 
+/// Dipanggil setelah Tabular sendiri menulis file tab: mtime baru menjadi
+/// baseline dan konflik lama gugur, supaya simpanan sendiri tidak dilaporkan
+/// sebagai perubahan dari luar saat user langsung lanjut mengetik.
+pub(crate) fn note_saved(t: &mut Tabular, tab_id: usize, path: &str) {
+    t.sql_file_watch.conflicts.remove(&tab_id);
+    match std::fs::metadata(path).and_then(|m| m.modified()) {
+        Ok(mtime) => t.sql_file_watch.baselines.insert(tab_id, mtime),
+        Err(_) => t.sql_file_watch.baselines.remove(&tab_id),
+    };
+}
+
 fn is_sql_editor_tab(tab: &crate::ui_models::QueryTab) -> bool {
     tab.file_viewer_state.is_none()
         && tab.http_client_state.is_none()

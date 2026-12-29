@@ -263,6 +263,12 @@ pub(crate) fn render_save_dialog(tabular: &mut window_egui::Tabular, ctx: &egui:
                         filename_resp.request_focus();
                         ui.ctx().request_repaint();
                     }
+                    if filename_resp.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        && !tabular.save_filename.trim().is_empty()
+                    {
+                        save_clicked = true;
+                    }
                 });
 
                 ui.add_space(14.0);
@@ -285,12 +291,17 @@ pub(crate) fn render_save_dialog(tabular: &mut window_egui::Tabular, ctx: &egui:
             if let Err(err) =
                 editor::save_current_tab_with_name(tabular, tabular.save_filename.clone())
             {
+                // Dialog tetap terbuka supaya nama/lokasi bisa diperbaiki.
                 error!("Failed to save: {}", err);
+                tabular.toasts.error(format!("Save failed: {err}"));
+                return;
             }
             tabular.show_save_dialog = false;
             tabular.save_filename.clear();
             tabular.save_directory.clear();
+            crate::session_restore::close_tab_after_save(tabular);
         } else if close {
+            tabular.close_tab_after_save = None;
             tabular.show_save_dialog = false;
             tabular.save_filename.clear();
             tabular.save_directory.clear();

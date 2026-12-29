@@ -1310,19 +1310,43 @@ pub fn render_close_tab_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         }
         Some(Choice::Save) => {
             tabular.pending_tab_close = None;
-            if let PendingTabClose::Single { tab_id } = pending
-                && let Some(index) = index_of(tabular, tab_id)
-            {
-                if index != tabular.active_tab_index {
-                    editor::switch_to_tab(tabular, index);
-                }
-                if let Err(e) = editor::save_current_tab(tabular) {
-                    tabular.toasts.error(format!("Save failed: {}", e));
-                }
+            if let PendingTabClose::Single { tab_id } = pending {
+                save_then_close(tabular, tab_id);
             }
         }
         Some(Choice::Cancel) => tabular.pending_tab_close = None,
         None => {}
+    }
+}
+
+/// "Save…" pada dialog tutup tab: simpan, lalu tutup tabnya. Tab yang belum
+/// punya file menunggu dialog Save (`close_tab_after_save`); bila simpan gagal
+/// tab tetap terbuka.
+fn save_then_close(tabular: &mut Tabular, tab_id: usize) {
+    let Some(index) = index_of(tabular, tab_id) else {
+        return;
+    };
+    if index != tabular.active_tab_index {
+        editor::switch_to_tab(tabular, index);
+    }
+    if let Err(e) = editor::save_current_tab(tabular) {
+        tabular.toasts.error(format!("Save failed: {}", e));
+        return;
+    }
+    if tabular.show_save_dialog {
+        tabular.close_tab_after_save = Some(tab_id);
+    } else if !tab_has_unsaved_changes(tabular, index) {
+        perform_close(tabular, &PendingTabClose::Single { tab_id });
+    }
+}
+
+/// Dipanggil setelah dialog Save berhasil: tutup tab yang memintanya.
+pub(crate) fn close_tab_after_save(tabular: &mut Tabular) {
+    if let Some(tab_id) = tabular.close_tab_after_save.take()
+        && let Some(index) = index_of(tabular, tab_id)
+        && !tab_has_unsaved_changes(tabular, index)
+    {
+        perform_close(tabular, &PendingTabClose::Single { tab_id });
     }
 }
 
@@ -2148,6 +2172,90 @@ mod tests {
         ed.choices[0] = Resolution::Theirs;
         st.conflict = Some(ed);
         crate::window_egui::git_jobs::open_tab(t, None, "f.txt (Conflict)".into(), st)
+    }
+
+    /// Folder sementara unik per tes, dihapus saat selesai.
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("tabular-save-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Tab query dengan koneksi/database (header `-- tabular:` ikut ditulis)
+    /// yang aktif dan sudah diubah, ditambah satu tab lain.
+    fn edited_tab(file_path: Option<String>) -> (Tabular, usize) {
+        let mut t = Tabular::new();
+        crate::editor::create_new_tab(&mut t, "other".into(), "select 0".into());
+        crate::editor::create_new_tab(&mut t, "Query - a/b".into(), "select 1".into());
+        let index = t.active_tab_index;
+        t.query_tabs[index].database_name = Some("app".into());
+        t.query_tabs[index].file_path = file_path;
+        t.editor.set_text("select 2".into());
+        t.query_tabs[index].is_modified = true;
+        let id = t.query_tabs[index].id;
+        (t, id)
+    }
+
+    #[test]
+    fn saved_tab_stays_clean_and_keeps_editor_text() {
+        let dir = TempDir::new("clean");
+        let path = dir.0.join("q.sql");
+        let (mut t, id) = edited_tab(Some(path.to_string_lossy().into_owned()));
+        crate::editor::save_current_tab(&mut t).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written, "-- tabular: database=app\n\nselect 2");
+        // Loop utama menandai tab berubah bila isi tab beda dari teks editor.
+        let index = index_of(&t, id).unwrap();
+        assert_eq!(t.query_tabs[index].content, t.editor.text);
+        editor::switch_to_tab(&mut t, 0);
+        assert!(!tab_has_unsaved_changes(&t, index));
+    }
+
+    #[test]
+    fn close_then_save_writes_the_file_and_closes_the_tab() {
+        let dir = TempDir::new("close");
+        let path = dir.0.join("q.sql");
+        let (mut t, id) = edited_tab(Some(path.to_string_lossy().into_owned()));
+        save_then_close(&mut t, id);
+        assert!(path.is_file());
+        assert!(index_of(&t, id).is_none());
+    }
+
+    #[test]
+    fn close_then_save_of_a_new_query_closes_after_the_save_dialog() {
+        let dir = TempDir::new("dialog");
+        let (mut t, id) = edited_tab(None);
+        save_then_close(&mut t, id);
+        assert!(t.show_save_dialog);
+        assert!(index_of(&t, id).is_some(), "menunggu nama file");
+        assert_eq!(t.save_filename, "Query - a_b.sql");
+        t.save_directory = dir.0.to_string_lossy().into_owned();
+        let name = t.save_filename.clone();
+        editor::save_current_tab_with_name(&mut t, name).unwrap();
+        close_tab_after_save(&mut t);
+        assert!(dir.0.join("Query - a_b.sql").is_file());
+        assert!(index_of(&t, id).is_none());
+    }
+
+    #[test]
+    fn failed_save_keeps_the_tab_open() {
+        let dir = TempDir::new("failed");
+        let path = dir.0.join("missing").join("q.sql");
+        let (mut t, id) = edited_tab(Some(path.to_string_lossy().into_owned()));
+        save_then_close(&mut t, id);
+        let index = index_of(&t, id).expect("tab tetap terbuka");
+        assert!(tab_has_unsaved_changes(&t, index));
     }
 
     #[test]

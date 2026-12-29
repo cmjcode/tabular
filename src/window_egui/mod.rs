@@ -406,6 +406,8 @@ pub struct Tabular {
     pub query_drop_target_folder: Option<String>,
     // Save dialog
     pub show_save_dialog: bool,
+    /// Id tab yang ditutup setelah dialog Save berhasil (Close > Save…).
+    pub close_tab_after_save: Option<usize>,
     pub save_filename: String,
     pub save_directory: String,
     pub save_directory_picker_result: Option<std::sync::mpsc::Receiver<String>>,

@@ -362,6 +362,7 @@ impl super::Tabular {
             dragged_tab_index: None,
             query_drop_target_folder: None,
             show_save_dialog: false,
+            close_tab_after_save: None,
             save_filename: String::new(),
             save_directory: String::new(),
             save_directory_picker_result: None,
