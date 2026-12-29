@@ -68,6 +68,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Edit SQL Snippets…", "Editor: Edit SQL Snippets...", None),
         Separator,
         Item("Preferences…", "Preferences: Settings", Some(Action::OpenSettings)),
+        Item("Labs…", "Preferences: Labs", None),
         Item("Search Settings…", "Settings: Search", None),
     ]),
     ("View", &[

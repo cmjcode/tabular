@@ -22,7 +22,12 @@ frame, p50, p95, maximum over the last few seconds) against a 50 ms budget,
 and how many updates went over it. Updates over the budget are also written
 to the log as `[PERF] slow UI frame …` with the active tab, at most once every
 10 seconds. Start Tabular with `TABULAR_PERF_OVERLAY=1` to have the overlay on
-from the first frame.
+from the first frame. The overlay setting is remembered between sessions.
+
+**Preferences > Labs** (also **Edit > Labs…**) lists the features that are new
+or still changing, all off by default: Vim keybindings, inline AI completions
+and the performance overlay. Each switch there is the same setting as the one
+in its own menu or Preferences page.
 
 In a database diagram, Cmd Z undoes the last change and Cmd Shift Z redoes it
 (also in the **Diagram** menu). Cmd F searches the diagram, H toggles the hand

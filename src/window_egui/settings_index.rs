@@ -229,6 +229,30 @@ pub(crate) const SETTINGS: &[SettingEntry] = &[
         "Follow application theme",
         "",
     ),
+    e(
+        PrefTab::Labs,
+        "Experimental features",
+        "",
+        "labs beta preview experimental",
+    ),
+    e(
+        PrefTab::Labs,
+        "Experimental features",
+        "Vim keybindings",
+        "vim vi modal labs",
+    ),
+    e(
+        PrefTab::Labs,
+        "Experimental features",
+        "Inline AI completions",
+        "ghost text copilot labs",
+    ),
+    e(
+        PrefTab::Labs,
+        "Experimental features",
+        "Performance overlay",
+        "fps frame time budget perf labs",
+    ),
     e(PrefTab::EditorTheme, "Text", "", ""),
     e(PrefTab::EditorTheme, "Text", "Font", "typeface monospace"),
     e(PrefTab::EditorTheme, "Text", "Font size", "text size zoom"),
@@ -921,6 +945,7 @@ mod tests {
             include_str!("../sync/ui_login.rs"),
             include_str!("../sync/ui_vault_setup.rs"),
             include_str!("../editor_ghost.rs"),
+            include_str!("labs_ui.rs"),
         ];
         let mut missing = Vec::new();
         let mut total = 0;

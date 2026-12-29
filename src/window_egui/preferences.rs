@@ -40,6 +40,7 @@ impl PrefTab {
             PrefTab::Privacy,
             PrefTab::Git,
             PrefTab::HttpClient,
+            PrefTab::Labs,
             PrefTab::Plugins,
         ]);
         tabs
@@ -58,6 +59,7 @@ impl PrefTab {
             PrefTab::Privacy => "Privacy",
             PrefTab::Git => "Git",
             PrefTab::HttpClient => "HTTP Client",
+            PrefTab::Labs => "Labs",
             PrefTab::Plugins => "Plugins",
         })
     }
@@ -76,6 +78,7 @@ impl PrefTab {
             PrefTab::Privacy => i::ICON_PRIVACY_TIP.codepoint,
             PrefTab::Git => i::ICON_SOURCE_BRANCH.codepoint,
             PrefTab::HttpClient => i::ICON_HTTP.codepoint,
+            PrefTab::Labs => i::ICON_FLASK.codepoint,
             PrefTab::Plugins => i::MDI_PUZZLE.codepoint,
         }
     }
@@ -794,6 +797,7 @@ impl Tabular {
             PrefTab::Privacy => self.render_pref_privacy(ui),
             PrefTab::Git => super::git_prefs::render(self, ui),
             PrefTab::HttpClient => super::http_client_prefs::render(self, ui),
+            PrefTab::Labs => super::labs_ui::render(self, ui),
             PrefTab::Plugins => {}
         }
     }
@@ -844,7 +848,7 @@ impl Tabular {
         self.prefs_last_saved_at = Some(std::time::Instant::now());
     }
 
-    fn save_prefs_now(&mut self) {
+    pub(crate) fn save_prefs_now(&mut self) {
         self.prefs_dirty = true;
         self.try_save_prefs();
     }

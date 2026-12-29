@@ -83,6 +83,7 @@ pub mod integration_test_extras;
 pub mod integration_test_jobs;
 pub mod integration_test_quick;
 pub mod integration_test_ui;
+pub(crate) mod labs_ui;
 pub mod log_viewer_ui;
 pub mod migrations_ui;
 pub mod mock_server_ui;
@@ -883,7 +884,8 @@ pub struct Tabular {
     pub hidden_activity_items: String,
     /// Statistik waktu frame UI (lihat `perf_overlay`).
     pub(crate) frame_stats: crate::frame_stats::FrameStats,
-    /// View > Performance Overlay.
+    /// View > Performance Overlay (preferensi `perf_overlay`, atau dipaksa
+    /// `TABULAR_PERF_OVERLAY=1`).
     pub(crate) show_perf_overlay: bool,
     /// Preferensi mode Vim di editor SQL.
     pub vim_mode: bool,
@@ -1350,6 +1352,7 @@ pub enum PrefTab {
     Privacy,
     Git,
     HttpClient,
+    Labs,
     Plugins,
 }
 

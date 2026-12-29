@@ -741,6 +741,9 @@ pub struct AppPreferences {
     /// Mode Vim di editor SQL (normal/insert); mati secara bawaan.
     #[serde(default)]
     pub vim_mode: bool,
+    /// Overlay waktu frame (View > Performance Overlay) tetap menyala antar sesi.
+    #[serde(default)]
+    pub perf_overlay: bool,
 }
 
 fn default_system_light_theme() -> AppTheme {
@@ -852,6 +855,7 @@ impl Default for AppPreferences {
             custom_theme: String::new(),
             hidden_activity_items: String::new(),
             vim_mode: false,
+            perf_overlay: false,
         }
     }
 }
@@ -978,6 +982,7 @@ pub fn apply_kv_pair(
         "custom_theme" => prefs.custom_theme = v.trim().to_string(),
         "hidden_activity_items" => prefs.hidden_activity_items = v.trim().to_string(),
         "vim_mode" => prefs.vim_mode = v == "1",
+        "perf_overlay" => prefs.perf_overlay = v == "1",
         "sidebar_menu" if !v.is_empty() => prefs.sidebar_menu = v.to_string(),
         "sidebar_visible" => prefs.sidebar_visible = v != "0",
         "ai_panel_width" => {
@@ -1172,6 +1177,7 @@ impl ConfigStore {
                 custom_theme: String::new(),
                 hidden_activity_items: String::new(),
                 vim_mode: false,
+                perf_overlay: false,
             };
 
             // Set when a legacy plaintext AI key was migrated to the secret
@@ -1293,7 +1299,7 @@ impl ConfigStore {
             let terminal_height_str = prefs.terminal_height.to_string();
             let ui_scale_str = prefs.ui_scale.to_string();
             let notify_threshold_secs = prefs.notify_threshold_secs.to_string();
-            let entries: [(&str, &str); 53] = [
+            let entries: [(&str, &str); 54] = [
                 ("theme", prefs.theme.as_str()),
                 ("ui_mode", prefs.ui_mode.as_str()),
                 (
@@ -1445,6 +1451,7 @@ impl ConfigStore {
                     prefs.hidden_activity_items.as_str(),
                 ),
                 ("vim_mode", if prefs.vim_mode { "1" } else { "0" }),
+                ("perf_overlay", if prefs.perf_overlay { "1" } else { "0" }),
             ];
 
             let mut first_error: Option<String> = None;

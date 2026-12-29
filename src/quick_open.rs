@@ -1265,6 +1265,11 @@ pub fn load_all_quick_open_items(tabular: &mut Tabular) -> Vec<QuickOpenItem> {
             "⌘,",
         ),
         (
+            "Preferences: Labs",
+            "Turn experimental features on or off",
+            "",
+        ),
+        (
             "Help: Keyboard Shortcuts",
             "View and customize keyboard shortcuts",
             "",

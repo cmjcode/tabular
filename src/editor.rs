@@ -8863,6 +8863,10 @@ pub(crate) fn execute_command(tabular: &mut window_egui::Tabular, command: &str)
         "Preferences: Settings" => {
             tabular.show_settings_window = true;
         }
+        "Preferences: Labs" => {
+            tabular.show_settings_window = true;
+            tabular.settings_active_pref_tab = window_egui::PrefTab::Labs;
+        }
         "Help: Keyboard Shortcuts" => {
             tabular.show_shortcuts_window = true;
         }

@@ -36,6 +36,7 @@ pub(crate) fn record_frame(t: &mut Tabular, started: Instant) {
 
 pub(crate) fn toggle(t: &mut Tabular) {
     t.show_perf_overlay = !t.show_perf_overlay;
+    t.prefs_dirty = true;
 }
 
 /// Warna sebuah angka terhadap anggaran.

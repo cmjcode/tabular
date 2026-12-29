@@ -81,6 +81,8 @@ impl super::Tabular {
         self.custom_theme = prefs.custom_theme.clone();
         self.hidden_activity_items = prefs.hidden_activity_items.clone();
         self.vim_mode = prefs.vim_mode;
+        self.show_perf_overlay = prefs.perf_overlay
+            || std::env::var_os("TABULAR_PERF_OVERLAY").is_some_and(|v| v != "0");
         self.selected_menu = prefs.sidebar_menu.clone();
         self.sidebar_visible = prefs.sidebar_visible;
         crate::schema_objects::set_show_system_objects(prefs.show_system_objects);
@@ -691,7 +693,8 @@ impl super::Tabular {
             result_windows: Vec::new(),
             next_result_window_id: 0,
             // `TABULAR_PERF_OVERLAY=1`: mulai dengan overlay menyala (sesi profiling).
-            show_perf_overlay: std::env::var_os("TABULAR_PERF_OVERLAY").is_some_and(|v| v != "0"),
+            show_perf_overlay: fast_prefs.perf_overlay
+                || std::env::var_os("TABULAR_PERF_OVERLAY").is_some_and(|v| v != "0"),
             show_notification_center: false,
             show_tasks_popup: false,
             menu_bar_revealed: false,
