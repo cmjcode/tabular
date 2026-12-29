@@ -1808,11 +1808,18 @@ impl super::Tabular {
                     );
 
                     crate::window_egui::style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new("⚠️ Warning")
-                                .strong()
-                                .color(super::style::theme_danger(ctx)),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui_icons::icons::ICON_WARNING
+                                    .rich_text()
+                                    .color(super::style::theme_danger(ctx)),
+                            );
+                            ui.label(
+                                egui::RichText::new("Warning")
+                                    .strong()
+                                    .color(super::style::theme_danger(ctx)),
+                            );
+                        });
                         ui.add_space(4.0);
                         ui.label(format!(
                             "Are you sure you want to drop database '{}'?",

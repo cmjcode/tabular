@@ -332,6 +332,15 @@ pub fn build_args(cfg: &CliAgentConfig, req: &AgentRequest) -> Vec<String> {
             }
         }
     }
+    // Argumen proses di Unix adalah C string berakhiran NUL: satu byte `\0`
+    // (mis. dari isi tab SQL, clipboard, atau konteks terlampir) membuat
+    // `Command::spawn` gagal dengan "nul byte found in provided data".
+    // Byte NUL tidak bermakna bagi CLI, jadi dibuang saja.
+    for arg in &mut args {
+        if arg.contains('\0') {
+            *arg = arg.replace('\0', "");
+        }
+    }
     args
 }
 
@@ -2152,6 +2161,29 @@ mod tests {
 
     /// `--approval-mode` hanya dimengerti Gemini CLI; agy menolaknya
     /// ("flags provided but not defined"). Pastikan tidak bocor antar profil.
+    #[test]
+    fn build_args_strips_nul_bytes_for_every_kind() {
+        let mut r = req();
+        r.system_prompt = "SYS\0TEM".into();
+        r.user_prompt = "select 1\0;".into();
+        for kind in [
+            CliAgentKind::Antigravity,
+            CliAgentKind::ClaudeCode,
+            CliAgentKind::GeminiCli,
+            CliAgentKind::Custom,
+        ] {
+            let cfg = CliAgentConfig {
+                kind,
+                model: "m\0x".into(),
+                extra_args: "--flag a\0b".into(),
+                ..Default::default()
+            };
+            let args = build_args(&cfg, &r);
+            assert!(args.iter().all(|a| !a.contains('\0')), "{kind:?}: {args:?}");
+            assert!(args.iter().any(|a| a.contains("select 1;")), "{kind:?}");
+        }
+    }
+
     #[test]
     fn approval_mode_flag_only_for_gemini_cli() {
         let agy = CliAgentConfig {

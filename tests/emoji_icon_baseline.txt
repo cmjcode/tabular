@@ -37,7 +37,7 @@ src/window_egui/app_impl.rs 6
 src/window_egui/git_review_view.rs 3
 src/window_egui/preferences.rs 3
 src/window_egui/query_stats_ui.rs 2
-src/window_egui/render_dialogs.rs 12
+src/window_egui/render_dialogs.rs 11
 src/window_egui/search.rs 5
 src/window_egui/sidebar_tree.rs 5
 src/window_egui/sync_tick.rs 2

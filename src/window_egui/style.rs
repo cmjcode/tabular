@@ -1727,6 +1727,179 @@ pub fn confirm_dialog(
     )
 }
 
+/// Isi [`sql_confirm_dialog`]: konfirmasi destruktif yang menampilkan perintah
+/// yang akan dijalankan.
+pub struct SqlConfirmSpec<'a> {
+    /// Pertanyaan, mis. "Drop table?".
+    pub title: &'a str,
+    /// Nama objek yang terdampak, ditampilkan menonjol (mis. "foxlogger._audit").
+    pub object: &'a str,
+    /// Satu-dua kalimat tentang akibatnya.
+    pub body: &'a str,
+    /// Perintah yang akan dijalankan (SQL atau perintah Mongo).
+    pub command: &'a str,
+    pub action_label: &'a str,
+}
+
+/// Dialog konfirmasi destruktif dengan pratinjau perintah: ikon peringatan,
+/// nama objek, akibat, blok kode monospace yang bisa diseleksi, catatan
+/// "tidak bisa dibatalkan", lalu Cancel + tombol aksi merah. Esc, tombol tutup
+/// dan Cancel berarti `Cancelled`.
+pub fn sql_confirm_dialog(
+    ctx: &egui::Context,
+    id_salt: &str,
+    spec: &SqlConfirmSpec,
+) -> ConfirmChoice {
+    const WIDTH: f32 = 440.0;
+    let mut choice = ConfirmChoice::Pending;
+    let mut close = false;
+    let danger = theme_danger(ctx);
+    render_modal_backdrop(ctx, id_salt, true);
+    egui::Window::new(spec.title)
+        .id(egui::Id::new(("sql_confirm_dialog", id_salt)))
+        .title_bar(false)
+        .frame(modal_window_frame(ctx))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .default_width(WIDTH)
+        .show(ctx, |ui| {
+            ui.set_width(WIDTH);
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                close = true;
+            }
+
+            // Header: ikon peringatan dalam lingkaran bernada merah, judul, tombol tutup.
+            ui.horizontal(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(rect.center(), 16.0, danger.gamma_multiply(0.16));
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    egui_icons::icons::ICON_WARNING.codepoint,
+                    egui::FontId::new(18.0, egui_icons::icons::ICON_WARNING.font_family()),
+                    danger,
+                );
+                ui.add_space(tokens::SPACE_SM);
+                ui.vertical(|ui| {
+                    ui.add_space(tokens::SPACE_2XS);
+                    ui.label(
+                        egui::RichText::new(spec.title)
+                            .size(tokens::TEXT_HEADING)
+                            .strong(),
+                    );
+                    ui.label(
+                        egui::RichText::new(spec.object)
+                            .size(tokens::TEXT_SMALL)
+                            .family(egui::FontFamily::Monospace)
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    let close_btn = egui::Button::new(
+                        egui_icons::icons::ICON_CLOSE
+                            .rich_text()
+                            .size(16.0)
+                            .color(ui.visuals().weak_text_color()),
+                    )
+                    .frame(false);
+                    if ui
+                        .add(close_btn)
+                        .on_hover_text("Close (Esc)")
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
+            });
+
+            ui.add_space(tokens::SPACE_LG);
+            ui.label(egui::RichText::new(spec.body).size(tokens::TEXT_BODY));
+
+            // Pratinjau perintah.
+            ui.add_space(tokens::SPACE_LG);
+            ui.label(
+                egui::RichText::new("Command to run")
+                    .size(tokens::TEXT_CAPTION)
+                    .strong()
+                    .color(ui.visuals().weak_text_color()),
+            );
+            ui.add_space(tokens::SPACE_XS);
+            egui::Frame::new()
+                .fill(ui.visuals().extreme_bg_color)
+                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                .corner_radius(egui::CornerRadius::same(tokens::RADIUS_MD))
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    egui::ScrollArea::vertical()
+                        .id_salt(("sql_confirm_cmd", id_salt))
+                        .max_height(140.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(spec.command)
+                                        .size(tokens::TEXT_SMALL)
+                                        .family(egui::FontFamily::Monospace),
+                                )
+                                .wrap()
+                                .selectable(true),
+                            );
+                        });
+                });
+
+            // Catatan tidak bisa dibatalkan.
+            ui.add_space(tokens::SPACE_MD);
+            egui::Frame::new()
+                .fill(danger.gamma_multiply(0.10))
+                .stroke(egui::Stroke::new(1.0, danger.gamma_multiply(0.35)))
+                .corner_radius(egui::CornerRadius::same(tokens::RADIUS_MD))
+                .inner_margin(egui::Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui_icons::icons::ICON_ERROR_OUTLINE
+                                .rich_text()
+                                .size(tokens::ICON_INLINE)
+                                .color(danger),
+                        );
+                        ui.label(
+                            egui::RichText::new("This cannot be undone.")
+                                .size(tokens::TEXT_SMALL)
+                                .color(danger),
+                        );
+                    });
+                });
+
+            // Footer: Cancel di kiri tombol aksi, rata kanan. `horizontal` dulu
+            // supaya layout kanan-ke-kiri tidak memakan sisa tinggi jendela.
+            ui.add_space(tokens::SPACE_XL);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let action =
+                        btn_danger_ctx(ctx, spec.action_label).min_size(egui::vec2(96.0, 30.0));
+                    if ui.add(action).clicked() {
+                        choice = ConfirmChoice::Confirmed;
+                    }
+                    if ui
+                        .add(btn_secondary("Cancel").min_size(egui::vec2(80.0, 30.0)))
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
+            });
+        });
+    if close && choice == ConfirmChoice::Pending {
+        choice = ConfirmChoice::Cancelled;
+    }
+    choice
+}
+
 /// Kotak "ketik nama untuk konfirmasi" untuk operasi yang menimpa atau
 /// menghapus data. Teks yang diketik disimpan di memori egui per `id_salt`
 /// sehingga dialog tidak perlu field state sendiri. Mengembalikan `true` bila

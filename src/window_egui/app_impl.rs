@@ -1131,32 +1131,36 @@ impl Tabular {
                             ui.visuals().weak_text_color(),
                         );
 
+                        // Sub-tab Database dirender di luar ScrollArea supaya tetap diam
+                        // (statis) saat isi sidebar di-scroll.
+                        if self.selected_menu == "Database" {
+                            // ── Sub-tabs: Connections / Queries / Compare ──────────
+                            // (Riwayat query pindah ke panel geser di editor: `history_panel`.)
+                            // These used to be stacked accordions sharing one scroll
+                            // area. They're now compact icon sub-tabs nested right
+                            // under "Database" (like VS Code's view-container
+                            // sub-views) so each gets full space + a contextual "+".
+                            let segments = [
+                                style::NavSegment { key: "Connections", icon: egui_icons::icons::ICON_CABLE.codepoint, label: crate::i18n::tr("Connections") },
+                                style::NavSegment { key: "Queries", icon: egui_icons::icons::ICON_CODE.codepoint, label: crate::i18n::tr("Queries") },
+                                style::NavSegment { key: "Comparisons", icon: egui_icons::icons::ICON_DIFFERENCE.codepoint, label: crate::i18n::tr("Compare") },
+                            ];
+                            let seg_height = if metrics.is_touch { 40.0 } else { 32.0 };
+                            if let Some(key) = style::render_segmented_nav(
+                                ui,
+                                "db_sub_nav",
+                                &segments,
+                                &self.selected_database_sub_menu,
+                                seg_height,
+                            ) {
+                                self.selected_database_sub_menu = key.to_string();
+                            }
+                        }
+
                         // Middle section with scrollable content
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             match self.selected_menu.as_str() {
                                 "Database" => {
-                                    // ── Sub-tabs: Connections / Queries / Compare ──────────
-                                    // (Riwayat query pindah ke panel geser di editor: `history_panel`.)
-                                    // These used to be stacked accordions sharing one scroll
-                                    // area. They're now compact icon sub-tabs nested right
-                                    // under "Database" (like VS Code's view-container
-                                    // sub-views) so each gets full space + a contextual "+".
-                                    let segments = [
-                                        style::NavSegment { key: "Connections", icon: egui_icons::icons::ICON_CABLE.codepoint, label: crate::i18n::tr("Connections") },
-                                        style::NavSegment { key: "Queries", icon: egui_icons::icons::ICON_CODE.codepoint, label: crate::i18n::tr("Queries") },
-                                        style::NavSegment { key: "Comparisons", icon: egui_icons::icons::ICON_DIFFERENCE.codepoint, label: crate::i18n::tr("Compare") },
-                                    ];
-                                    let seg_height = if metrics.is_touch { 40.0 } else { 32.0 };
-                                    if let Some(key) = style::render_segmented_nav(
-                                        ui,
-                                        "db_sub_nav",
-                                        &segments,
-                                        &self.selected_database_sub_menu,
-                                        seg_height,
-                                    ) {
-                                        self.selected_database_sub_menu = key.to_string();
-                                    }
-
                                     match self.selected_database_sub_menu.as_str() {
                                 "Connections" => {
                                     self.render_sidebar_search_box(ui, "Search connections…");
@@ -4043,97 +4047,78 @@ impl Tabular {
                     self.poll_drop_collection_results();
                     // Render MongoDB drop collection confirmation dialog if pending
                     if let Some((conn_id, ref db, ref coll)) = self.pending_drop_collection.clone() {
-                        crate::window_egui::style::render_modal_backdrop(
-                            ui.ctx(),
-                            "drop_coll_backdrop",
-                            true,
+                        let object = format!("{}.{}", db, coll);
+                        let body = format!(
+                            "Collection \"{}\" and all of its documents and indexes will be permanently deleted from database \"{}\".",
+                            coll, db
                         );
-                        let title = format!("Drop Collection {}.{}?", db, coll);
-                        let mut close_dialog = false;
-                        egui::Window::new(&title)
-                            .collapsible(false)
-                            .resizable(false)
-                            .pivot(egui::Align2::CENTER_CENTER)
-                            .default_width(460.0)
-                            .title_bar(false)
-                            .frame(crate::window_egui::style::modal_window_frame(ui.ctx()))
-                            .show(ui.ctx(), |ui| {
-                                crate::window_egui::style::render_modal_header(ui, &title, &mut close_dialog);
-                                ui.add_space(8.0);
-                                crate::window_egui::style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                                    ui.label("This action cannot be undone.");
-                                    ui.add_space(8.0);
-                                    ui.code(format!("db.{}.{}.drop()", db, coll));
-                                });
-                                ui.add_space(12.0);
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui
-                                        .button(egui::RichText::new("Confirm").color(egui::Color32::from_rgb(255, 0, 0)))
-                                        .clicked()
-                                    {
-                                        // Drop dijalankan di runtime latar; hasilnya
-                                        // diproses `poll_drop_collection_results`.
-                                        self.spawn_drop_collection(ui.ctx(), conn_id, db.clone(), coll.clone());
-                                        self.pending_drop_collection = None;
-                                    }
-                                });
-                            });
-                        if close_dialog || ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
-                            self.pending_drop_collection = None;
+                        let command = format!("db.getSiblingDB(\"{}\").{}.drop()", db, coll);
+                        let choice = crate::window_egui::style::sql_confirm_dialog(
+                            ui.ctx(),
+                            "drop_coll",
+                            &crate::window_egui::style::SqlConfirmSpec {
+                                title: "Drop collection?",
+                                object: &object,
+                                body: &body,
+                                command: &command,
+                                action_label: "Drop Collection",
+                            },
+                        );
+                        match choice {
+                            crate::window_egui::style::ConfirmChoice::Confirmed => {
+                                // Drop dijalankan di runtime latar; hasilnya
+                                // diproses `poll_drop_collection_results`.
+                                self.spawn_drop_collection(ui.ctx(), conn_id, db.clone(), coll.clone());
+                                self.pending_drop_collection = None;
+                            }
+                            crate::window_egui::style::ConfirmChoice::Cancelled => {
+                                self.pending_drop_collection = None;
+                            }
+                            crate::window_egui::style::ConfirmChoice::Pending => {}
                         }
                     }
 
                     // Render DROP TABLE confirmation dialog if pending
                     if let Some((conn_id, ref db, ref table, ref stmt)) = self.pending_drop_table.clone() {
-                        crate::window_egui::style::render_modal_backdrop(
-                            ui.ctx(),
-                            "drop_table_backdrop",
-                            true,
+                        let object = format!("{}.{}", db, table);
+                        let body = format!(
+                            "Table \"{}\" and all of its rows, indexes and triggers will be permanently deleted from database \"{}\".",
+                            table, db
                         );
-                        let title = format!("Drop Table {}.{}?", db, table);
-                        let stmt_str = stmt.clone();
-                        let mut close_dialog = false;
-                        egui::Window::new(&title)
-                            .collapsible(false)
-                            .resizable(false)
-                            .pivot(egui::Align2::CENTER_CENTER)
-                            .default_width(460.0)
-                            .title_bar(false)
-                            .frame(crate::window_egui::style::modal_window_frame(ui.ctx()))
-                            .show(ui.ctx(), |ui| {
-                                crate::window_egui::style::render_modal_header(ui, &title, &mut close_dialog);
-                                ui.add_space(8.0);
-                                crate::window_egui::style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                                    ui.label("This action cannot be undone.");
-                                    ui.add_space(8.0);
-                                    ui.code(&stmt_str);
-                                });
-                                ui.add_space(12.0);
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui
-                                        .button(egui::RichText::new("Confirm").color(egui::Color32::from_rgb(255, 0, 0)))
-                                        .clicked()
-                                    {
-                                        debug!("🗑️ Executing DROP TABLE on conn {}: {}", conn_id, stmt_str);
-                                        let (db_name, table_name) = (db.clone(), table.clone());
-                                        self.run_query_with_callback(conn_id, stmt_str.clone(), move |tabular, message| {
-                                            if message.success {
-                                                debug!("✅ DROP TABLE succeeded for {}.{}", db_name, table_name);
-                                                tabular.remove_table_from_tree(conn_id, &db_name, &table_name);
-                                                tabular.clear_table_cache(conn_id, &db_name, &table_name);
-                                                tabular.toasts.success(format!("Table '{}.{}' dropped", db_name, table_name));
-                                            } else {
-                                                let err = message.error.clone().unwrap_or_default();
-                                                log::error!("❌ DROP TABLE failed for {}.{}: {}", db_name, table_name, err);
-                                                tabular.toasts.error(format!("Failed to drop table '{}.{}': {}", db_name, table_name, err));
-                                            }
-                                        });
-                                        self.pending_drop_table = None;
+                        let choice = crate::window_egui::style::sql_confirm_dialog(
+                            ui.ctx(),
+                            "drop_table",
+                            &crate::window_egui::style::SqlConfirmSpec {
+                                title: "Drop table?",
+                                object: &object,
+                                body: &body,
+                                command: stmt,
+                                action_label: "Drop Table",
+                            },
+                        );
+                        match choice {
+                            crate::window_egui::style::ConfirmChoice::Confirmed => {
+                                let stmt_str = stmt.clone();
+                                debug!("[DROP] Executing DROP TABLE on conn {}: {}", conn_id, stmt_str);
+                                let (db_name, table_name) = (db.clone(), table.clone());
+                                self.run_query_with_callback(conn_id, stmt_str, move |tabular, message| {
+                                    if message.success {
+                                        debug!("[DROP] DROP TABLE succeeded for {}.{}", db_name, table_name);
+                                        tabular.remove_table_from_tree(conn_id, &db_name, &table_name);
+                                        tabular.clear_table_cache(conn_id, &db_name, &table_name);
+                                        tabular.toasts.success(format!("Table '{}.{}' dropped", db_name, table_name));
+                                    } else {
+                                        let err = message.error.clone().unwrap_or_default();
+                                        log::error!("[DROP] DROP TABLE failed for {}.{}: {}", db_name, table_name, err);
+                                        tabular.toasts.error(format!("Failed to drop table '{}.{}': {}", db_name, table_name, err));
                                     }
                                 });
-                            });
-                        if close_dialog || ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
-                            self.pending_drop_table = None;
+                                self.pending_drop_table = None;
+                            }
+                            crate::window_egui::style::ConfirmChoice::Cancelled => {
+                                self.pending_drop_table = None;
+                            }
+                            crate::window_egui::style::ConfirmChoice::Pending => {}
                         }
                     }
 
