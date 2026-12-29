@@ -132,11 +132,122 @@ pub fn light_soft_visuals() -> egui::Visuals {
 }
 
 fn theme_visuals(theme: AppTheme) -> egui::Visuals {
+    if let Some(user) = user_theme() {
+        return user_theme_visuals(&user);
+    }
     match theme {
         AppTheme::Dark => dark_visuals(),
         AppTheme::Light => light_visuals(),
         AppTheme::LightSoft => light_soft_visuals(),
     }
+}
+
+// ── Tema buatan user ─────────────────────────────────────────────────────────
+// Satu tema aktif per proses (seperti status Liquid Glass), dipasang
+// `user_theme_ui` setelah file-nya dimuat di latar. Saat terpasang, tema ini
+// menggantikan Dark/Light/Light Soft dan menentukan warna aksen.
+
+/// Aksen bawaan Tabular.
+const DEFAULT_ACCENT: egui::Color32 = egui::Color32::from_rgb(255, 0, 0);
+
+static USER_THEME: std::sync::RwLock<Option<crate::user_theme::UserTheme>> =
+    std::sync::RwLock::new(None);
+
+/// Pasang (atau lepas, `None`) tema buatan user.
+pub fn set_user_theme(theme: Option<crate::user_theme::UserTheme>) {
+    *USER_THEME
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = theme;
+}
+
+/// Tema buatan user yang sedang terpasang.
+pub fn user_theme() -> Option<crate::user_theme::UserTheme> {
+    USER_THEME
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// Satu warna dari tema user tanpa menyalin seluruh tema (dipanggil tiap frame).
+pub fn user_theme_color(
+    pick: impl FnOnce(&crate::user_theme::UserTheme) -> Option<egui::Color32>,
+) -> Option<egui::Color32> {
+    USER_THEME
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(pick)
+}
+
+/// Latar area konten (panel tengah): warna `background` tema user bila ada.
+pub fn content_background(ctx: &egui::Context) -> egui::Color32 {
+    user_theme_color(|u| u.background).unwrap_or(if ctx.global_style().visuals.dark_mode {
+        egui::Color32::from_rgb(20, 20, 20)
+    } else {
+        egui::Color32::from_rgb(250, 250, 250)
+    })
+}
+
+/// Gelap atau terang yang benar-benar tampil (tema user menang).
+pub fn effective_dark(theme: AppTheme) -> bool {
+    match user_theme() {
+        Some(u) => u.base == crate::user_theme::ThemeBase::Dark,
+        None => theme.is_dark(),
+    }
+}
+
+/// Visuals tema dasar ditimpa warna dari tema user.
+pub fn user_theme_visuals(user: &crate::user_theme::UserTheme) -> egui::Visuals {
+    let mut v = match user.base {
+        crate::user_theme::ThemeBase::Dark => dark_visuals(),
+        crate::user_theme::ThemeBase::Light => light_visuals(),
+    };
+    let accent = user.accent.unwrap_or(DEFAULT_ACCENT);
+    if let Some(bg) = user.background {
+        v.window_fill = bg;
+        v.extreme_bg_color = bg;
+        v.text_edit_bg_color = Some(bg);
+        v.faint_bg_color = bg.lerp_to_gamma(v.panel_fill, 0.5);
+    }
+    if let Some(panel) = user.panel {
+        v.panel_fill = panel;
+        v.widgets.noninteractive.bg_fill = panel;
+        v.widgets.noninteractive.weak_bg_fill = panel;
+    }
+    if let Some(text) = user.text {
+        v.override_text_color = Some(text);
+        for w in [
+            &mut v.widgets.noninteractive,
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.fg_stroke.color = text;
+        }
+    }
+    if let Some(border) = user.border {
+        v.widgets.noninteractive.bg_stroke.color = border;
+        v.widgets.inactive.bg_stroke.color = border;
+        v.window_stroke = egui::Stroke::new(1.0, border);
+    }
+    if let Some(widget) = user.widget {
+        v.widgets.inactive.bg_fill = widget;
+        v.widgets.inactive.weak_bg_fill = widget;
+    }
+    if let Some(hover) = user.widget_hover {
+        for w in [
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.bg_fill = hover;
+            w.weak_bg_fill = hover;
+        }
+    }
+    v.selection.bg_fill = user.selection.unwrap_or(accent);
+    v.hyperlink_color = accent;
+    v
 }
 
 use crate::window_egui::device_profile::DeviceUiMetrics;
@@ -278,6 +389,12 @@ pub fn window_theme(theme: AppTheme, follow_system: bool) -> egui::SystemTheme {
     if follow_system {
         return egui::SystemTheme::SystemDefault;
     }
+    if let Some(user) = user_theme() {
+        return match user.base {
+            crate::user_theme::ThemeBase::Dark => egui::SystemTheme::Dark,
+            crate::user_theme::ThemeBase::Light => egui::SystemTheme::Light,
+        };
+    }
     match theme {
         AppTheme::Dark => egui::SystemTheme::Dark,
         AppTheme::Light | AppTheme::LightSoft => egui::SystemTheme::Light,
@@ -359,7 +476,7 @@ pub fn apply_theme(
 }
 
 pub fn theme_accent(_ctx: &egui::Context) -> egui::Color32 {
-    egui::Color32::from_rgb(255, 0, 0)
+    user_theme_color(|u| u.accent).unwrap_or(DEFAULT_ACCENT)
 }
 
 /// Radius tombol standar: kapsul saat Liquid Glass, `RADIUS_MD` bila tidak.
@@ -443,11 +560,11 @@ pub fn btn_success_ctx<'a>(ctx: &egui::Context, text: impl Into<String>) -> egui
 
 /// Permukaan dasar sidebar dan activity bar.
 pub fn nav_surface(ctx: &egui::Context) -> egui::Color32 {
-    let solid = if ctx.global_style().visuals.dark_mode {
+    let solid = user_theme_color(|u| u.panel).unwrap_or(if ctx.global_style().visuals.dark_mode {
         egui::Color32::from_rgb(20, 20, 20)
     } else {
         egui::Color32::from_rgb(245, 245, 245)
-    };
+    });
     chrome_fill(ctx, solid)
 }
 
@@ -1108,6 +1225,9 @@ pub fn http_method_color(
 }
 
 pub fn theme_muted_text(ctx: &egui::Context) -> egui::Color32 {
+    if let Some(muted) = user_theme_color(|u| u.muted_text) {
+        return muted;
+    }
     if ctx.global_style().visuals.dark_mode {
         egui::Color32::from_rgb(160, 165, 175)
     } else {

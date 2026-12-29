@@ -143,6 +143,7 @@ pub mod tree_loader;
 pub(crate) mod ui_scale;
 pub(crate) mod ui_tasks;
 pub mod update;
+pub(crate) mod user_theme_ui;
 pub(crate) mod welcome_art;
 pub(crate) mod welcome_ui;
 
@@ -873,6 +874,9 @@ pub struct Tabular {
     pub last_seen_version: String,
     /// Preferensi Liquid Glass (lihat `window_chrome::glass`).
     pub liquid_glass: bool,
+    /// Id tema buatan user yang dipilih (kosong = tema bawaan); lihat `user_theme_ui`.
+    pub custom_theme: String,
+    pub(crate) user_themes: user_theme_ui::UserThemeState,
     /// Jendela Notifications (riwayat toast) terbuka.
     pub show_notification_center: bool,
     /// Jendela Background Tasks dari status bar terbuka.

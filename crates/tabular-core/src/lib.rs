@@ -174,5 +174,6 @@ pub mod ssh_tunnel;
 pub mod test_data;
 pub mod tunnel_command;
 pub mod user_snippets;
+pub mod user_theme;
 pub mod vault_crypto;
 pub mod vector_index;

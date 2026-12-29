@@ -97,6 +97,8 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Color Theme…", "Preferences: Color Theme", None),
         Item("Match System Appearance", "View: Match System Appearance", None),
         Item("Liquid Glass", "View: Toggle Liquid Glass", None),
+        Item("Open Themes Folder", "View: Open Themes Folder", None),
+        Item("Reload Custom Theme", "View: Reload Custom Theme", None),
         Separator,
         Item("Zoom In", "View: Zoom In", None),
         Item("Zoom Out", "View: Zoom Out", None),
@@ -677,6 +679,14 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "View: Toggle Liquid Glass",
         "Turn the translucent glass look on or off",
+    ),
+    (
+        "View: Open Themes Folder",
+        "Open the folder with custom theme JSON files",
+    ),
+    (
+        "View: Reload Custom Theme",
+        "Read the selected custom theme file again",
     ),
     ("Settings: Search", "Search all preferences by name"),
     ("Help: Welcome", "Open the Welcome tab"),
@@ -1606,6 +1616,8 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             t.follow_system_theme = !t.follow_system_theme;
             t.prefs_dirty = true;
         }
+        "View: Open Themes Folder" => super::user_theme_ui::open_folder(t),
+        "View: Reload Custom Theme" => super::user_theme_ui::reload(t),
         "View: Toggle Liquid Glass" => {
             // Diterapkan `window_chrome::sync_glass` + `apply_theme` di frame berikutnya.
             t.liquid_glass = !t.liquid_glass;
@@ -1971,6 +1983,8 @@ mod tests {
         "Query: Run Statement at Cursor",
         "Query: Run All",
         "Query: Run Without Row Limit",
+        "View: Open Themes Folder",
+        "View: Reload Custom Theme",
         "Git: Cancel Network Operation",
         "Diagram: Export as PNG…",
         "Diagram: Export as PDF…",

@@ -3063,11 +3063,7 @@ impl Tabular {
         egui::CentralPanel::default()
                 .frame(
                     egui::Frame::default()
-                        .fill(if ctx.global_style().visuals.dark_mode {
-                            egui::Color32::from_rgb(20, 20, 20)
-                        } else {
-                            egui::Color32::from_rgb(250, 250, 250)
-                        })
+                        .fill(super::style::content_background(ctx))
                         // Kaca: konten tetap solid, sudut kirinya membulat seperti
                         // lembar di atas chrome tembus.
                         .corner_radius(super::style::content_sheet_radius())
@@ -3107,11 +3103,13 @@ impl Tabular {
                     );
                     // Paint background untuk top bar agar mengikuti tema.
                     // Sebelumnya area ini tidak di-fill sehingga pada mode light tetap terlihat gelap.
-                    let bar_bg = if ui.visuals().dark_mode {
-                        egui::Color32::from_rgb(25, 25, 25)
-                    } else {
-                        egui::Color32::from_rgb(245, 245, 245)
-                    };
+                    let bar_bg = super::style::user_theme_color(|u| u.panel).unwrap_or(
+                        if ui.visuals().dark_mode {
+                            egui::Color32::from_rgb(25, 25, 25)
+                        } else {
+                            egui::Color32::from_rgb(245, 245, 245)
+                        },
+                    );
                     ui.painter().rect_filled(bar_rect, 0.0, bar_bg);
                     // Garis bawah tipis sebagai pemisah dari area editor.
                     let bottom_y = bar_rect.bottom();
@@ -4638,6 +4636,7 @@ impl Tabular {
                     show_welcome_on_startup: self.show_welcome_on_startup,
                     last_seen_version: self.last_seen_version.clone(),
                     liquid_glass: self.liquid_glass,
+                    custom_theme: self.custom_theme.clone(),
                     sidebar_menu: self.selected_menu.clone(),
                     sidebar_visible: self.intended_sidebar_visible(),
                 };
@@ -4731,8 +4730,15 @@ impl App for Tabular {
             crate::window_egui::device_profile::DeviceUiMetrics::compute(ctx, self.ui_mode);
         // Ensure theme/style is applied for current `app_theme` and `ui_mode` each frame (idempotent)
         self.sync_system_theme(ctx);
+        // Tema buatan user dimuat di latar; `apply_theme` membacanya dari style.
+        super::user_theme_ui::tick(self);
         // Latar kaca OS lebih dulu: tema membaca `glass_translucent()`.
-        crate::window_chrome::sync_glass(frame, ctx, self.liquid_glass, self.app_theme.is_dark());
+        crate::window_chrome::sync_glass(
+            frame,
+            ctx,
+            self.liquid_glass,
+            crate::window_egui::style::effective_dark(self.app_theme),
+        );
         crate::window_egui::style::apply_theme(
             ctx,
             self.app_theme,

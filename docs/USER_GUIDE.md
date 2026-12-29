@@ -100,6 +100,39 @@ desktop shows through them blurred; editors, result grids and diagrams stay
 solid. With **Reduce transparency** on in System Settings > Accessibility >
 Display, Tabular keeps the glass shapes and draws solid surfaces.
 
+### Custom themes
+
+A custom theme is a JSON file in the `themes` folder of the Tabular data
+directory. **View > Open Themes Folder** (or **Open Themes Folder** under
+**Preferences > Appearance > Custom theme**) creates the folder with an example,
+`nord-example.json`, and opens it. Pick a theme in **Preferences > Appearance >
+Custom theme**; choose **None (built-in theme)** to go back.
+
+```json
+{
+  "name": "Nord",
+  "base": "dark",
+  "accent": "#88C0D0",
+  "background": "#2E3440",
+  "panel": "#3B4252",
+  "text": "#ECEFF4",
+  "muted_text": "#A3ABB9",
+  "border": "#4C566A",
+  "selection": "#5E81AC",
+  "widget": "#434C5E",
+  "widget_hover": "#4C566A"
+}
+```
+
+`base` (`dark`, the default, or `light`) decides the starting palette. Every
+colour is optional and written as `#RRGGBB` or `#RRGGBBAA`: `background` fills
+the content area, `panel` the sidebar, activity bar, tab bar and menus, and
+`widget`/`widget_hover` the buttons and inputs. Unknown fields are an error,
+so a typo does not pass silently. After editing a file, use **View > Reload
+Custom Theme**. A file that does not parse is shown greyed out in the list with
+the error on hover, and Tabular keeps the built-in theme. Editor syntax colours
+follow the editor theme, not the custom theme.
+
 ## Running SQL queries
 
 **Folding.** Hover the line-number gutter to see a chevron next to every
