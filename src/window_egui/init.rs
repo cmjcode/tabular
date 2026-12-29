@@ -688,6 +688,8 @@ impl super::Tabular {
             frame_stats: Default::default(),
             vim_mode: fast_prefs.vim_mode,
             vim: Default::default(),
+            result_windows: Vec::new(),
+            next_result_window_id: 0,
             // `TABULAR_PERF_OVERLAY=1`: mulai dengan overlay menyala (sesi profiling).
             show_perf_overlay: std::env::var_os("TABULAR_PERF_OVERLAY").is_some_and(|v| v != "0"),
             show_notification_center: false,

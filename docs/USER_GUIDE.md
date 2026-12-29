@@ -148,6 +148,16 @@ follow the editor theme, not the custom theme.
 
 ## Running SQL queries
 
+### Results in their own window
+
+**View > Open Result in New Window** (or right-click a result tab > **Open in
+New Window**) opens the current result as a snapshot in a separate window that
+you can move to another screen, for example to compare it with the result of
+an edited query. The snapshot does not change when the query runs again or the
+tab closes. It has a row filter, **Copy as TSV**, and Copy Value / Copy Row on
+right-click. A snapshot keeps at most 100,000 rows. These windows are not
+restored with the session.
+
 ### Vim mode
 
 Turn it on with **Edit > Vim Mode** (or **Preferences > Editor > Vim mode**).

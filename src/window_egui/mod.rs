@@ -111,6 +111,7 @@ pub(crate) mod redis_pubsub_ui;
 pub mod render_dialogs;
 pub mod repo_setup_jobs;
 pub(crate) mod result_tabs;
+pub(crate) mod result_windows;
 pub mod schema_actions;
 pub mod schema_compare_jobs;
 pub mod schema_compare_ui;
@@ -888,6 +889,9 @@ pub struct Tabular {
     pub vim_mode: bool,
     /// Keadaan Vim (mode, operator tertunda, register); tidak disimpan.
     pub(crate) vim: crate::editor::vim::Vim,
+    /// Hasil yang dibuka di jendela sendiri (`result_windows`); tidak disimpan.
+    pub(crate) result_windows: Vec<result_windows::ResultWindow>,
+    pub(crate) next_result_window_id: u64,
     /// Jendela Notifications (riwayat toast) terbuka.
     pub show_notification_center: bool,
     /// Jendela Background Tasks dari status bar terbuka.

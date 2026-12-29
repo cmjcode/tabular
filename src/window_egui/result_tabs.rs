@@ -20,6 +20,7 @@ enum StripAction {
     Close(usize),
     CloseOthers(usize),
     CopySql(usize),
+    OpenWindow(usize),
 }
 
 /// Ringkasan satu tab untuk digambar.
@@ -198,6 +199,14 @@ fn render_tab(
             action = Some(StripAction::CopySql(index));
             ui.close();
         }
+        if ui
+            .button("Open in New Window")
+            .on_hover_text("A snapshot you can move to another screen")
+            .clicked()
+        {
+            action = Some(StripAction::OpenWindow(index));
+            ui.close();
+        }
         ui.separator();
         if ui.button("Close").clicked() {
             action = Some(StripAction::Close(index));
@@ -233,6 +242,7 @@ fn apply(tabular: &mut Tabular, ctx: &egui::Context, action: StripAction) {
                 ctx.copy_text(sql);
             }
         }
+        StripAction::OpenWindow(i) => super::result_windows::open_result(tabular, i),
         StripAction::Close(i) => close_results(tabular, |idx| idx == i),
         StripAction::CloseOthers(i) => close_results(tabular, |idx| idx != i),
     }

@@ -6188,6 +6188,7 @@ impl App for Tabular {
                 "FIRST egui frame render COMPLETED — window is ready and interactive!",
             );
         }
+        super::result_windows::render(self, ctx);
         super::perf_overlay::render(self, ctx);
         super::perf_overlay::record_frame(self, frame_started);
     } // end update
