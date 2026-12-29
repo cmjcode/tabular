@@ -173,6 +173,12 @@ pub(crate) const SETTINGS: &[SettingEntry] = &[
         "Liquid Glass",
         "glass translucent transparency blur vibrancy frosted rounded",
     ),
+    e(
+        PrefTab::ApplicationTheme,
+        "Custom theme",
+        "",
+        "custom theme json colors colours nord palette accent background user",
+    ),
     e(PrefTab::ApplicationTheme, "Interface", "", ""),
     e(
         PrefTab::ApplicationTheme,

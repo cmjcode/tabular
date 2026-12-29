@@ -136,8 +136,24 @@ mod imp {
     }
 
     fn port_open(port: u16) -> bool {
+        port_open_within(port, Duration::from_millis(300))
+    }
+
+    fn port_open_within(port: u16, timeout: Duration) -> bool {
         let addr = SocketAddr::from(([127, 0, 0, 1], port));
-        TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+        TcpStream::connect_timeout(&addr, timeout).is_ok()
+    }
+
+    /// Tunnel yang prosesnya masih hidup masih melayani port-nya. Lebih sabar
+    /// dari cek kesiapan: satu probe yang lambat saat mesin sibuk tidak boleh
+    /// membuat tunnel yang sehat dimatikan lalu diganti port lain.
+    fn still_serving(port: u16) -> bool {
+        (0..3).any(|attempt| {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            port_open_within(port, Duration::from_secs(1))
+        })
     }
 
     /// Port lokal tunnel untuk koneksi ini; proses yang masih hidup dipakai
@@ -153,7 +169,7 @@ mod imp {
             (p.command == command && p.alive()).then_some(p.port)
         });
         if let Some(port) = reused
-            && port_open(port)
+            && still_serving(port)
         {
             return Ok(port);
         }
@@ -363,8 +379,12 @@ mod tests {
         };
         assert_eq!(ensure(&cfg).unwrap(), port);
         shutdown_by_id(-9002);
-        std::thread::sleep(Duration::from_millis(200));
+        // Port harus tertutup; beri waktu bila mesin sedang sibuk.
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-        assert!(std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err());
+        let closed = (0..25).any(|_| {
+            std::thread::sleep(Duration::from_millis(200));
+            std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err()
+        });
+        assert!(closed, "port {port} still open after shutdown");
     }
 }
