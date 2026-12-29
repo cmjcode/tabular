@@ -245,3 +245,34 @@ fn vim_u_undoes_through_the_text_edit_undoer() {
     h.frame(Vec::new());
     assert_eq!(h.text(), "a\nb\nc", "u restores the deleted line");
 }
+
+fn two_carets(text: &str, a: usize, b: usize) -> Harness {
+    let mut h = Harness::new(text);
+    h.select(a, a);
+    h.t.multi_selection.add_collapsed(a);
+    h.t.multi_selection.add_collapsed(b);
+    h
+}
+
+#[test]
+fn multi_cursor_typing_inserts_at_every_caret() {
+    let mut h = two_carets("a\nb", 1, 3);
+    type_text(&mut h, "x");
+    assert_eq!(h.text(), "ax\nbx");
+}
+
+#[test]
+fn multi_cursor_backspace_deletes_at_every_caret() {
+    let mut h = two_carets("ab\ncd", 2, 5);
+    h.key(egui::Key::Backspace, egui::Modifiers::NONE);
+    assert_eq!(h.text(), "a\nc");
+}
+
+#[test]
+fn escape_clears_extra_carets() {
+    let mut h = two_carets("a\nb", 1, 3);
+    h.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(h.t.multi_selection.caret_positions().len() <= 1);
+    type_text(&mut h, "x");
+    assert_eq!(h.text().matches('x').count(), 1, "typing goes to one caret");
+}
