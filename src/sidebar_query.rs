@@ -228,11 +228,25 @@ pub(crate) fn render_create_folder_dialog(tabular: &mut window_egui::Tabular, ct
             "Create Query Folder".to_string()
         };
 
-        egui::Window::new(window_title)
+        egui::Window::new(window_title.as_str())
+            .title_bar(false)
+            .frame(crate::window_egui::style::modal_window_frame(ctx))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
+                let mut header_close = false;
+                crate::window_egui::style::render_modal_header(
+                    ui,
+                    window_title.as_str(),
+                    &mut header_close,
+                );
+                if header_close {
+                    tabular.show_create_folder_dialog = false;
+                    tabular.new_folder_name.clear();
+                    tabular.parent_folder_for_creation = None;
+                }
+
                 if let Some(ref parent) = tabular.parent_folder_for_creation {
                     ui.label(format!("Creating folder inside: {}", parent));
                     ui.separator();
@@ -358,13 +372,22 @@ pub(crate) fn render_rename_query_folder_dialog(
     let mut confirm_rename = false;
 
     egui::Window::new("Rename Query Folder")
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .collapsible(false)
         .resizable(false)
         .default_width(320.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            ui.label(egui::RichText::new("✏️ Rename Folder").strong());
-            ui.add_space(6.0);
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                "Rename Query Folder",
+                &mut header_close,
+            );
+            if header_close {
+                close_dialog = true;
+            }
 
             ui.label(format!("Current folder: {}", current_name));
             ui.add_space(4.0);
@@ -420,10 +443,24 @@ pub(crate) fn render_move_to_folder_dialog(
 ) {
     if tabular.show_move_to_folder_dialog {
         egui::Window::new("Move Query to Folder")
+            .title_bar(false)
+            .frame(crate::window_egui::style::modal_window_frame(ctx))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
+                let mut header_close = false;
+                crate::window_egui::style::render_modal_header(
+                    ui,
+                    "Move Query to Folder",
+                    &mut header_close,
+                );
+                if header_close {
+                    tabular.show_move_to_folder_dialog = false;
+                    tabular.selected_query_for_move = None;
+                    tabular.target_folder_name.clear();
+                }
+
                 if let Some(query_path) = &tabular.selected_query_for_move {
                     let file_name = std::path::Path::new(query_path)
                         .file_name()

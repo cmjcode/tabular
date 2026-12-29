@@ -127,12 +127,19 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
     let mut removal: Option<crate::http_cookies::Removal> = None;
     let selected_label = jar_label(t, &win.selected_jar);
     egui::Window::new("Cookie Jar")
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("http_cookie_jar_window"))
-        .open(&mut open)
         .default_size([640.0, 360.0])
         .resizable(true)
         .collapsible(false)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(ui, "Cookie Jar", &mut header_close);
+            if header_close {
+                open = false;
+            }
+
             ui.horizontal(|ui| {
                 ui.label(egui_icons::icons::ICON_COOKIE.codepoint);
                 egui::ComboBox::from_id_salt("http_cookie_jar_select")

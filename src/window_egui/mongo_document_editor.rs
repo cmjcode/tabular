@@ -413,14 +413,26 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
     };
     let mut open = true;
     let mut save = false;
-    egui::Window::new(title)
+    let win_title = title.to_string();
+    egui::Window::new(win_title.as_str())
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("mongo_doc_editor"))
-        .open(&mut open)
         .collapsible(false)
         .resizable(true)
         .default_width(560.0)
         .default_height(520.0)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                win_title.as_str(),
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(format!("{}.{}", editor.database, editor.collection))

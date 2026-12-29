@@ -880,13 +880,25 @@ fn render_column_profile_window(t: &mut Tabular, ctx: &egui::Context) {
     let total_rows = t.total_rows;
     let mut open = true;
     let mut filter: Option<(FilterOperator, String)> = None;
-    egui::Window::new(format!("Column Profile: {}", p.column))
+    let win_title = format!("Column Profile: {}", p.column);
+    egui::Window::new(win_title.as_str())
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("grid_column_profile_window"))
-        .open(&mut open)
         .collapsible(false)
         .resizable(true)
         .default_width(420.0)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                win_title.as_str(),
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             let scope = if total_rows > p.rows {
                 format!(
                     "Based on {} loaded rows of {} total. Load all rows for a complete profile.",
@@ -1026,14 +1038,26 @@ fn render_review_window(t: &mut Tabular, ctx: &egui::Context) {
         ReviewKind::Rewind { .. } => "Restore Values",
         ReviewKind::Ddl => "Execute",
     };
-    egui::Window::new(&review.title)
+    let win_title = review.title.clone();
+    egui::Window::new(win_title.as_str())
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("grid_review_window"))
-        .open(&mut open)
         .collapsible(false)
         .resizable(true)
         .default_width(640.0)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                win_title.as_str(),
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             ui.label(egui::RichText::new(&review.summary).strong());
             for warning in &review.warnings {
                 ui.label(
@@ -1093,12 +1117,23 @@ fn render_rewind_window(t: &mut Tabular, ctx: &egui::Context) {
     let mut open = true;
     let mut restore: Option<u64> = None;
     egui::Window::new("Committed Changes")
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("grid_rewind_window"))
-        .open(&mut open)
         .collapsible(false)
         .resizable(true)
         .default_width(620.0)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                "Committed Changes",
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             ui.label(
                 egui::RichText::new(
                     "Grid changes committed in this session. Restoring runs the reverse statements shown before execution.",
@@ -1176,12 +1211,23 @@ fn render_rules_editor(t: &mut Tabular, ctx: &egui::Context) {
     let headers = t.current_table_headers.clone();
     let table_label = t.grid_ext.active_key.as_ref().map(|k| k.table.clone());
     egui::Window::new("Highlight Rules")
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("grid_rules_window"))
-        .open(&mut open)
         .collapsible(false)
         .resizable(true)
         .default_width(640.0)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                "Highlight Rules",
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             match &table_label {
                 Some(table) => ui.label(
                     egui::RichText::new(format!("Saved for table {}", table)).weak(),
@@ -1330,14 +1376,21 @@ fn render_jump_window(t: &mut Tabular, ctx: &egui::Context) {
         }
     });
     egui::Window::new("Jump to Column")
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("grid_jump_window"))
-        .open(&mut open)
         .collapsible(false)
         .resizable(false)
         .title_bar(false)
         .default_width(420.0)
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 80.0))
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(ui, "Jump to Column", &mut header_close);
+            if header_close {
+                open = false;
+            }
+
             let jump = &mut t.grid_ext.jump;
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut jump.query)
@@ -1401,14 +1454,26 @@ fn render_fk_picker(t: &mut Tabular, ctx: &egui::Context) {
     let mut open = true;
     let mut chosen: Option<String> = None;
     let mut refetch = false;
-    egui::Window::new(title)
+    let win_title = title.to_string();
+    egui::Window::new(win_title.as_str())
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("grid_fk_picker"))
-        .open(&mut open)
         .collapsible(false)
         .resizable(true)
         .default_width(560.0)
         .default_height(420.0)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                win_title.as_str(),
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             let Some(picker) = t.grid_ext.fk_picker.as_mut() else {
                 return;
             };
@@ -1630,14 +1695,26 @@ fn render_row_json_window(t: &mut Tabular, ctx: &egui::Context) {
     } else {
         format!("{} of {} as JSON", viewer.row_label, viewer.root.table)
     };
-    egui::Window::new(title)
+    let win_title = title.to_string();
+    egui::Window::new(win_title.as_str())
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("grid_row_json"))
-        .open(&mut open)
         .collapsible(false)
         .resizable(true)
         .default_width(560.0)
         .default_height(520.0)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                win_title.as_str(),
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut viewer.show_raw_json, false, "Tree");
                 ui.selectable_value(&mut viewer.show_raw_json, true, "JSON");
@@ -1686,56 +1763,69 @@ fn render_move_column_window(t: &mut Tabular, ctx: &egui::Context) {
     };
     let mut open = true;
     let mut review = false;
-    egui::Window::new(format!("Move Column `{}`", dialog.column))
+    let win_title = format!("Move Column `{}`", dialog.column);
+    egui::Window::new(win_title.as_str())
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("grid_move_column"))
-        .open(&mut open)
         .collapsible(false)
         .resizable(false)
         .default_width(420.0)
-        .show(ctx, |ui| match &dialog.status {
-            MoveColumnStatus::Loading => {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new());
-                    ui.label("Reading table definition…");
-                });
+        .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                win_title.as_str(),
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
             }
-            MoveColumnStatus::Unsupported(msg) => {
-                ui.label(msg);
-            }
-            MoveColumnStatus::Failed(err) => {
-                ui.label(egui::RichText::new(err).color(style::theme_danger(ui.ctx())));
-            }
-            MoveColumnStatus::Ready { definition } => {
-                ui.label(egui::RichText::new(definition).monospace().small());
-                ui.add_space(6.0);
-                let selected = match &dialog.after {
-                    Some(c) => format!("After {}", c),
-                    None => "First".to_string(),
-                };
-                ui.horizontal(|ui| {
-                    ui.label("Position:");
-                    egui::ComboBox::from_id_salt("move_col_after")
-                        .selected_text(selected)
-                        .width(220.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut dialog.after, None, "First");
-                            for c in &dialog.columns {
-                                if c != &dialog.column {
-                                    ui.selectable_value(
-                                        &mut dialog.after,
-                                        Some(c.clone()),
-                                        format!("After {}", c),
-                                    );
+            match &dialog.status {
+                MoveColumnStatus::Loading => {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new());
+                        ui.label("Reading table definition…");
+                    });
+                }
+                MoveColumnStatus::Unsupported(msg) => {
+                    ui.label(msg);
+                }
+                MoveColumnStatus::Failed(err) => {
+                    ui.label(egui::RichText::new(err).color(style::theme_danger(ui.ctx())));
+                }
+                MoveColumnStatus::Ready { definition } => {
+                    ui.label(egui::RichText::new(definition).monospace().small());
+                    ui.add_space(6.0);
+                    let selected = match &dialog.after {
+                        Some(c) => format!("After {}", c),
+                        None => "First".to_string(),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label("Position:");
+                        egui::ComboBox::from_id_salt("move_col_after")
+                            .selected_text(selected)
+                            .width(220.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut dialog.after, None, "First");
+                                for c in &dialog.columns {
+                                    if c != &dialog.column {
+                                        ui.selectable_value(
+                                            &mut dialog.after,
+                                            Some(c.clone()),
+                                            format!("After {}", c),
+                                        );
+                                    }
                                 }
-                            }
-                        });
-                });
-                ui.add_space(6.0);
-                if ui
-                    .add(style::btn_primary_ctx(ui.ctx(), "Review ALTER TABLE…"))
-                    .clicked()
-                {
-                    review = true;
+                            });
+                    });
+                    ui.add_space(6.0);
+                    if ui
+                        .add(style::btn_primary_ctx(ui.ctx(), "Review ALTER TABLE…"))
+                        .clicked()
+                    {
+                        review = true;
+                    }
                 }
             }
         });

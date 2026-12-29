@@ -2000,12 +2000,24 @@ fn render_review(t: &mut Tabular, ctx: &egui::Context) {
             t.repo_setup.review_queue.len() + 1
         )
     };
-    egui::Window::new(title)
+    let win_title = title.to_string();
+    egui::Window::new(win_title.as_str())
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("repo_setup_review"))
-        .open(&mut open)
         .collapsible(false)
         .default_width(620.0)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                win_title.as_str(),
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             ui.label("Tabular will create or update the following:");
             egui::ScrollArea::vertical()
                 .max_height(420.0)
@@ -2080,12 +2092,24 @@ fn render_details(t: &mut Tabular, ctx: &egui::Context) {
         .map(|p| p.name.clone());
     let mut open = true;
     let mut action: Option<DetailAction> = None;
-    egui::Window::new(format!("Repository setup: {}", setup.name))
+    let win_title = format!("Repository setup: {}", setup.name);
+    egui::Window::new(win_title.as_str())
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("repo_setup_details"))
-        .open(&mut open)
         .collapsible(false)
         .default_width(620.0)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                win_title.as_str(),
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             ui.label(egui::RichText::new(&setup.path).weak());
             if let Some(name) = &project_name {
                 ui.label(format!("Project: {name}"));

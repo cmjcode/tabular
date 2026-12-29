@@ -343,10 +343,21 @@ impl Tabular {
                 .filter_map(|c| c.id.map(|id| (id, c.name.clone())))
                 .collect();
             egui::Window::new("Query Insights")
-                .open(&mut open)
+                .title_bar(false)
+                .frame(crate::window_egui::style::modal_window_frame(ctx))
                 .default_size([860.0, 520.0])
                 .min_width(560.0)
                 .show(ctx, |ui| {
+                    let mut header_close = false;
+                    crate::window_egui::style::render_modal_header(
+                        ui,
+                        "Query Insights",
+                        &mut header_close,
+                    );
+                    if header_close {
+                        open = false;
+                    }
+
                     self.insights_toolbar(ui, &connections, &mut actions);
                     ui.separator();
                     self.insights_body(ui, &mut actions);
@@ -665,11 +676,23 @@ impl Tabular {
         };
         let conn_name = self.connection_name(history.connection_id);
         let mut open = true;
-        egui::Window::new(format!("Load history: {}", history.table_name))
+        let win_title = format!("Load history: {}", history.table_name);
+        egui::Window::new(win_title.as_str())
+            .title_bar(false)
+            .frame(crate::window_egui::style::modal_window_frame(ctx))
             .id(egui::Id::new("table_load_history_window"))
-            .open(&mut open)
             .default_size([620.0, 460.0])
             .show(ctx, |ui| {
+                let mut header_close = false;
+                crate::window_egui::style::render_modal_header(
+                    ui,
+                    win_title.as_str(),
+                    &mut header_close,
+                );
+                if header_close {
+                    open = false;
+                }
+
                 ui.label(
                     egui::RichText::new(format!(
                         "{conn_name} · last {TABLE_HISTORY_DAYS} days · {} load(s)",

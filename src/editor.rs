@@ -10805,12 +10805,19 @@ fn render_bookmark_list_popup(tabular: &mut window_egui::Tabular, ui: &egui::Ui)
         })
         .collect();
     egui::Window::new("Bookmarks")
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ui.ctx()))
         .id(egui::Id::new("bookmark_list_popup"))
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 48.0))
-        .open(&mut open)
         .show(ui.ctx(), |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(ui, "Bookmarks", &mut header_close);
+            if header_close {
+                open = false;
+            }
+
             if rows.is_empty() {
                 ui.label("There are no bookmarks in this tab.");
             }
@@ -10842,12 +10849,19 @@ fn render_goto_line_popup(tabular: &mut window_egui::Tabular, ui: &egui::Ui) {
     let mut jump: Option<usize> = None;
     let mut close = false;
     egui::Window::new("Go to line")
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ui.ctx()))
         .id(egui::Id::new("goto_line_popup"))
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 48.0))
-        .open(&mut open)
         .show(ui.ctx(), |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(ui, "Go to line", &mut header_close);
+            if header_close {
+                open = false;
+            }
+
             let total = tabular.editor.line_count().max(1);
             ui.label(format!("Line number (1 to {})", total));
             ui.horizontal(|ui| {

@@ -938,14 +938,26 @@ pub fn render_notes_panel(
     };
 
     let mut open = true;
-    egui::Window::new(title)
+    let win_title = title.to_string();
+    egui::Window::new(win_title.as_str())
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ui.ctx()))
         .id(ui.id().with("diagram_notes_panel"))
-        .open(&mut open)
         .collapsible(false)
         .resizable(true)
         .default_pos(canvas.right_top() + egui::vec2(-400.0, 16.0))
         .default_size(egui::vec2(370.0, 460.0))
         .show(ui.ctx(), |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                win_title.as_str(),
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut state.notes_panel_query)

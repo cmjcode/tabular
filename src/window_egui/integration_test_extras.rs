@@ -369,14 +369,26 @@ pub(crate) fn data_set_window(
     let mut action = (st.suite.data.is_some() && st.data_preview.is_none() && !st.data_loading)
         .then_some(DataAction::Preview);
     let mut changed = false;
-    egui::Window::new(format!("{} Data set", ic::ICON_TABLE_ROWS.codepoint))
+    let win_title = format!("{} Data set", ic::ICON_TABLE_ROWS.codepoint);
+    egui::Window::new(win_title.as_str())
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new(("it_data_window", st.suite_id().to_string())))
-        .open(&mut open)
         .resizable(true)
         .default_width(520.0)
         .default_pos(ctx.content_rect().center() - egui::vec2(260.0, 160.0))
         .collapsible(false)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                win_title.as_str(),
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             ui.label(
                 egui::RichText::new(
                     "Run the whole suite once per row. Each column becomes a variable {{column}}, plus {{iteration}}. Cleanup runs after every row.",
@@ -535,14 +547,26 @@ pub(crate) fn contract_window(
         (st.suite.contract.is_some() && st.contract_info.is_none() && !st.contract_loading)
             .then_some(ContractAction::Validate);
     let mut changed = false;
-    egui::Window::new(format!("{} OpenAPI contract", ic::ICON_POLICY.codepoint))
+    let win_title = format!("{} OpenAPI contract", ic::ICON_POLICY.codepoint);
+    egui::Window::new(win_title.as_str())
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new(("it_contract_window", st.suite_id().to_string())))
-        .open(&mut open)
         .resizable(true)
         .default_width(480.0)
         .default_pos(ctx.content_rect().center() - egui::vec2(240.0, 120.0))
         .collapsible(false)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                win_title.as_str(),
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             ui.label(
                 egui::RichText::new(
                     "Check every response against an OpenAPI 3.x or Swagger 2.0 document: the status must be documented and the body must match its schema.",

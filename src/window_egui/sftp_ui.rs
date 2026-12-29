@@ -930,11 +930,19 @@ fn name_dialog(
 ) -> Option<bool> {
     let mut result = None;
     egui::Window::new(title)
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new(("sftp_name_dialog", id.0, id.1)))
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(ui, title, &mut header_close);
+            if header_close {
+                result = Some(false);
+            }
+
             let edit = ui.add(egui::TextEdit::singleline(value).desired_width(280.0));
             edit.request_focus();
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1048,12 +1056,25 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
         }
         let mut acts = Vec::new();
         let mut open = true;
-        let shown = egui::Window::new(w.title.clone())
+        let win_title = w.title.clone();
+        let shown = egui::Window::new(win_title.as_str())
+            .title_bar(false)
+            .frame(crate::window_egui::style::modal_window_frame(ctx))
             .id(egui::Id::new(("sftp_files_window", w.id)))
-            .open(&mut open)
             .default_size([620.0, 460.0])
             .min_width(420.0)
-            .show(ctx, |ui| render_window_body(ui, w, &mut acts));
+            .show(ctx, |ui| {
+                let mut header_close = false;
+                crate::window_egui::style::render_modal_header(
+                    ui,
+                    win_title.as_str(),
+                    &mut header_close,
+                );
+                if header_close {
+                    open = false;
+                }
+                render_window_body(ui, w, &mut acts)
+            });
         w.last_rect = shown.map(|r| r.response.rect);
         if !open {
             w.open = false;

@@ -119,12 +119,23 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
     };
     let mut open = true;
     egui::Window::new("Compare Responses")
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("http_response_diff_window"))
-        .open(&mut open)
         .default_size([720.0, 480.0])
         .resizable(true)
         .collapsible(false)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                "Compare Responses",
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             let muted = style::tone_color(ctx, Tone::Muted);
             ui.horizontal(|ui| {
                 ui.label(egui_icons::icons::ICON_DIFFERENCE.codepoint);

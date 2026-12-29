@@ -1005,13 +1005,24 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
     let mut open = true;
     let mut actions: Vec<Action> = Vec::new();
     egui::Window::new("Harness History")
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("history_harness_window"))
-        .open(&mut open)
         .collapsible(false)
         .resizable(true)
         .default_width(1000.0)
         .default_height(640.0)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                "Harness History",
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             render_header(ui, s, &backend, &mut actions);
             ui.separator();
             match s.tab {

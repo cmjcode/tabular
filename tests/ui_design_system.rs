@@ -54,8 +54,6 @@ fn kit_widgets_are_defined_once() {
 /// File yang masih boleh memuat "Are you sure" (dengan alasannya). Konfirmasi
 /// baru memakai `style::confirm_dialog_with` dengan judul berbentuk pertanyaan.
 const ARE_YOU_SURE_ALLOWED: &[&str] = &[
-    // Kill/Cancel PID menampilkan rincian proses; dimigrasi di gelombang DBA.
-    "dba_monitor.rs",
     // Drop database memakai type_to_confirm dan tetap seperti sekarang.
     "window_egui/render_dialogs.rs",
 ];
@@ -119,6 +117,50 @@ fn destructive_confirmations_use_the_shared_dialogs() {
                     n + 1
                 ));
             }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Jendela yang sengaja memakai title bar bawaan egui, dengan alasannya.
+const DEFAULT_FRAME_WINDOW_ALLOWED: &[&str] = &[
+    // Tanpa tombol tutup (hanya Apply / Keep / Discard) dan bisa dilipat
+    // untuk melihat suite di belakangnya.
+    "\"Review code fix\"",
+];
+
+/// Setiap `egui::Window` memakai frame bersama (`style::modal_window_frame`)
+/// dan `render_modal_header` (judul, tombol tutup, Esc), bukan title bar
+/// bawaan egui yang tampil berbeda di setiap dialog.
+#[test]
+fn windows_use_the_shared_modal_frame() {
+    let mut problems = Vec::new();
+    for (_, rel, text) in src_files() {
+        let prod = text.split("#[cfg(test)]\nmod ").next().unwrap_or(&text);
+        let mut from = 0;
+        while let Some(i) = prod[from..].find("egui::Window::new(") {
+            let start = from + i;
+            from = start + 1;
+            let chain_end = prod[start..]
+                .find(".show(")
+                .map(|j| start + j)
+                .unwrap_or(prod.len());
+            let chain = &prod[start..chain_end];
+            let title = chain["egui::Window::new(".len()..]
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(')')
+                .trim();
+            if chain.contains(".frame(") || DEFAULT_FRAME_WINDOW_ALLOWED.contains(&title) {
+                continue;
+            }
+            let line = prod[..start].lines().count() + 1;
+            problems.push(format!(
+                "{rel}:{line}: window {title} uses egui's default frame; add \
+                 .title_bar(false).frame(style::modal_window_frame(ctx)) and \
+                 style::render_modal_header"
+            ));
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));

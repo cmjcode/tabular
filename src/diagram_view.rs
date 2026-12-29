@@ -5278,15 +5278,27 @@ fn render_relations_panel(ui: &mut egui::Ui, state: &mut DiagramState, rect: egu
 
     let mut open = true;
     let mut jump: Option<(String, String, String)> = None; // (tabel tujuan, child, parent)
-    egui::Window::new(format!("Relations · {title}"))
+    let win_title = format!("Relations · {title}");
+    egui::Window::new(win_title.as_str())
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ui.ctx()))
         .id(ui.id().with("diagram_relations_panel"))
-        .open(&mut open)
         .collapsible(false)
         .resizable(true)
         .default_pos(rect.right_top() + egui::vec2(-360.0, 16.0))
         .default_size(egui::vec2(340.0, 420.0))
         .constrain_to(rect)
         .show(ui.ctx(), |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                win_title.as_str(),
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             ui.label(egui::RichText::new(summary).weak());
             ui.add_space(4.0);
             crate::window_egui::style::render_search_field(

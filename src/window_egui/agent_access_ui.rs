@@ -257,12 +257,18 @@ impl Tabular {
         let mut decision: Option<ApprovalStatus> = None;
 
         egui::Window::new("Agent wants to run SQL")
+.title_bar(false)
+.frame(crate::window_egui::style::modal_window_frame(ctx))
             .id(egui::Id::new("agent_approval_dialog"))
             .collapsible(false)
             .resizable(true)
             .default_width(560.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
+let mut header_close = false;
+crate::window_egui::style::render_modal_header(ui, "Agent wants to run SQL", &mut header_close);
+if header_close { decision = Some(ApprovalStatus::Denied); }
+
                 ui.label(
                     egui::RichText::new(format!(
                         "\"{}\" asks to run a {} statement.",
@@ -378,12 +384,23 @@ impl Tabular {
         let state = &mut self.agent_access;
 
         egui::Window::new("Agent Access (MCP Server)")
+            .title_bar(false)
+            .frame(crate::window_egui::style::modal_window_frame(ctx))
             .id(egui::Id::new("agent_access_window"))
-            .open(&mut open)
             .default_width(760.0)
             .default_height(480.0)
             .resizable(true)
             .show(ctx, |ui| {
+                let mut header_close = false;
+                crate::window_egui::style::render_modal_header(
+                    ui,
+                    "Agent Access (MCP Server)",
+                    &mut header_close,
+                );
+                if header_close {
+                    open = false;
+                }
+
                 ui.label(
                     egui::RichText::new(
                         "Controls what AI agents connected through `tabular mcp` (Claude Code, Cursor, \

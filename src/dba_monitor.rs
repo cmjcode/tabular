@@ -1250,66 +1250,56 @@ fn render_confirm_modal(
 
         let proc_info = state.processes.iter().find(|p| p.pid == pid).cloned();
 
-        egui::Window::new(format!(
-            "{} Confirm {}",
-            egui_icons::icons::ICON_WARNING.codepoint,
-            action_name
-        ))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ui.ctx(), |ui| {
-            ui.set_width(380.0);
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Are you sure you want to {} for PID {}?",
-                        action_verb.to_lowercase(),
-                        pid
-                    ))
-                    .strong()
-                    .size(13.0),
-                );
-                ui.add_space(4.0);
-
-                if let Some(p) = proc_info {
-                    ui.label(format!("• User: {}", p.user));
-                    ui.label(format!("• Database: {}", p.db));
-                    ui.label(format!("• Duration: {}", format_duration(p.duration_secs)));
-                    if !p.query.is_empty() {
-                        ui.label(egui::RichText::new("• Query:").size(11.0));
-                        egui::Frame::group(ui.style())
-                            .fill(ui.visuals().faint_bg_color)
-                            .show(ui, |ui| {
-                                ui.label(egui::RichText::new(&p.query).monospace().size(11.0));
-                            });
-                    }
-                }
-
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("No, Keep Running").clicked() {
-                        state.confirm_action = None;
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let confirm_btn = egui::Button::new(
-                            egui::RichText::new(format!("Yes, {}", action_verb))
-                                .color(egui::Color32::WHITE),
-                        )
-                        .fill(egui::Color32::from_rgb(200, 40, 40));
-
-                        if ui.add(confirm_btn).clicked() {
-                            if is_cancel {
-                                *to_execute = Some(DbaAction::CancelQuery(pid));
-                            } else {
-                                *to_execute = Some(DbaAction::KillProcess(pid));
-                            }
-                            state.confirm_action = None;
-                        }
-                    });
+        // Dialog konfirmasi bersama: Esc, tombol tutup, dan Cancel membatalkan.
+        let mut body = format!(
+            "{} the {} with PID {pid}.",
+            action_verb,
+            if is_cancel {
+                "running query"
+            } else {
+                "session"
+            },
+        );
+        if let Some(p) = proc_info {
+            body.push_str(&format!(
+                "\n\nUser: {}\nDatabase: {}\nDuration: {}",
+                p.user,
+                p.db,
+                format_duration(p.duration_secs)
+            ));
+            if !p.query.is_empty() {
+                let query: String = p.query.chars().take(300).collect();
+                let more = if p.query.chars().count() > 300 {
+                    "…"
+                } else {
+                    ""
+                };
+                body.push_str(&format!("\nQuery: {query}{more}"));
+            }
+        }
+        let title = format!("{action_name}?");
+        let choice = crate::window_egui::style::confirm_dialog_with(
+            ui.ctx(),
+            "dba_confirm_action",
+            &crate::window_egui::style::ConfirmSpec {
+                title: &title,
+                body: &body,
+                action_label: action_verb,
+                tone: crate::window_egui::style::ConfirmTone::Destructive,
+                irreversible: !is_cancel,
+            },
+        );
+        match choice {
+            crate::window_egui::style::ConfirmChoice::Confirmed => {
+                *to_execute = Some(if is_cancel {
+                    DbaAction::CancelQuery(pid)
+                } else {
+                    DbaAction::KillProcess(pid)
                 });
-            });
-        });
+                state.confirm_action = None;
+            }
+            crate::window_egui::style::ConfirmChoice::Cancelled => state.confirm_action = None,
+            crate::window_egui::style::ConfirmChoice::Pending => {}
+        }
     }
 }

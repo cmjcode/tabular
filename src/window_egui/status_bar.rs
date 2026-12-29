@@ -212,10 +212,21 @@ fn render_popups(t: &mut Tabular, ctx: &egui::Context) {
     if t.show_notification_center {
         let mut open = true;
         egui::Window::new("Notifications")
-            .open(&mut open)
+            .title_bar(false)
+            .frame(crate::window_egui::style::modal_window_frame(ctx))
             .default_width(420.0)
             .collapsible(false)
             .show(ctx, |ui| {
+                let mut header_close = false;
+                crate::window_egui::style::render_modal_header(
+                    ui,
+                    "Notifications",
+                    &mut header_close,
+                );
+                if header_close {
+                    open = false;
+                }
+
                 t.toasts.mark_all_read();
                 super::notification_center::render_notification_center(t, ui);
             });
@@ -224,10 +235,22 @@ fn render_popups(t: &mut Tabular, ctx: &egui::Context) {
     if t.show_tasks_popup {
         let mut open = true;
         egui::Window::new("Background Tasks")
-            .open(&mut open)
+            .title_bar(false)
+            .frame(crate::window_egui::style::modal_window_frame(ctx))
             .default_width(380.0)
             .collapsible(false)
-            .show(ctx, |ui| render_task_list(t, ui));
+            .show(ctx, |ui| {
+                let mut header_close = false;
+                crate::window_egui::style::render_modal_header(
+                    ui,
+                    "Background Tasks",
+                    &mut header_close,
+                );
+                if header_close {
+                    open = false;
+                }
+                render_task_list(t, ui)
+            });
         t.show_tasks_popup = open;
     }
 }

@@ -273,12 +273,23 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
         .collect();
     let st = &mut t.api_docs;
     egui::Window::new("API Documentation")
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("api_docs_window"))
-        .open(&mut open)
         .resizable(false)
         .collapsible(false)
         .default_width(420.0)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                "API Documentation",
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             egui::Grid::new("api_docs_grid")
                 .num_columns(2)
                 .spacing([style::tokens::SPACE_MD, style::tokens::SPACE_SM])

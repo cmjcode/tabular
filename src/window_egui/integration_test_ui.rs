@@ -2378,12 +2378,19 @@ fn variables_window(ctx: &egui::Context, st: &mut IntegrationTestTabState, live:
     }
     let mut open = true;
     egui::Window::new("Variables")
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new(("it_vars_window", st.suite.id.as_str())))
-        .open(&mut open)
         .collapsible(false)
         .resizable(true)
         .default_width(380.0)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(ui, "Variables", &mut header_close);
+            if header_close {
+                open = false;
+            }
+
             egui::ScrollArea::vertical()
                 .max_height(420.0)
                 .show(ui, |ui| variables_section(ui, st, live));
@@ -4266,11 +4273,17 @@ fn codefix_dialog(ctx: &egui::Context, st: &mut IntegrationTestTabState, acts: &
     let mut decided: Option<bool> = None;
     style::render_modal_backdrop(ctx, "it_codefix_dialog", true);
     egui::Window::new("Fix API code with AI")
+.title_bar(false)
+.frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("it_codefix_dialog_window"))
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
+let mut header_close = false;
+crate::window_egui::style::render_modal_header(ui, "Fix API code with AI", &mut header_close);
+if header_close { decided = Some(false); }
+
             ui.set_max_width(480.0);
             ui.label(format!(
                 "The AI reads the failing request{}, the server's answer and the handler code, then changes the API code so the step works.",
@@ -5434,12 +5447,18 @@ fn confirm_run_modal(
     };
     let mut decided: Option<bool> = None;
     style::render_modal_backdrop(ctx, "it_confirm_run", true);
-    egui::Window::new(title)
+    egui::Window::new(title.as_str())
+.title_bar(false)
+.frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("it_confirm_run_window"))
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
+let mut header_close = false;
+crate::window_egui::style::render_modal_header(ui, title.as_str(), &mut header_close);
+if header_close { decided = Some(false); }
+
             ui.set_max_width(460.0);
             let extra = if outside > 0 {
                 format!(", including {outside} required step(s) from other groups")
@@ -5562,11 +5581,22 @@ fn picker_window(ctx: &egui::Context, st: &mut IntegrationTestTabState, live: &L
     let mut open = true;
     let mut chosen: Option<(SavedRequest, String, String)> = None;
     egui::Window::new("Add step from API collection")
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new(("it_picker", st.suite.id.as_str())))
-        .open(&mut open)
         .collapsible(false)
         .default_size(egui::vec2(560.0, 460.0))
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                "Add step from API collection",
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             ui.add(
                 egui::TextEdit::singleline(&mut query)
                     .hint_text("Search method, path or name")

@@ -327,11 +327,22 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
     let mut open = true;
     let state = &mut t.profiles;
     egui::Window::new("SSH & Credential Profiles")
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("connection_profiles_window"))
-        .open(&mut open)
         .default_size([560.0, 480.0])
         .min_width(440.0)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                "SSH & Credential Profiles",
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             egui::ScrollArea::vertical()
                 .auto_shrink([false, true])
                 .show(ui, |ui| body(ui, state, &ssh_use, &cred_use, &mut acts));

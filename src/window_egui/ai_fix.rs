@@ -292,13 +292,20 @@ pub fn render_ai_fix_window(tabular: &mut Tabular, ctx: &egui::Context) {
     let mut open = true;
     let mut action: Option<Action> = None;
     egui::Window::new("Fix with AI")
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("ai_fix_query_window"))
-        .open(&mut open)
         .collapsible(false)
         .resizable(true)
         .default_width(640.0)
         .default_height(420.0)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(ui, "Fix with AI", &mut header_close);
+            if header_close {
+                open = false;
+            }
+
             let danger = super::style::theme_danger(ui.ctx());
             ui.label(
                 egui::RichText::new(format!("{} error", state.engine))

@@ -317,11 +317,22 @@ pub(crate) fn active_section(
     if st.confirm_open {
         let mut open = true;
         egui::Window::new("Allow active API tests")
+            .title_bar(false)
+            .frame(crate::window_egui::style::modal_window_frame(ui.ctx()))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .open(&mut open)
             .show(ui.ctx(), |ui| {
+                let mut header_close = false;
+                crate::window_egui::style::render_modal_header(
+                    ui,
+                    "Allow active API tests",
+                    &mut header_close,
+                );
+                if header_close {
+                    open = false;
+                }
+
                 ui.set_max_width(420.0);
                 ui.label(format!(
                     "Active tests send crafted requests to '{env}', including one write step of a test suite. Tell your team first: injection payloads can raise security alarms."

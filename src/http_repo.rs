@@ -1344,12 +1344,14 @@ impl HttpRepoUi {
         let height = (ctx.content_rect().height() - 120.0).clamp(240.0, 580.0);
         // Lebar maksimum 50% window utama supaya jendela tidak melebar sampai penuh.
         let max_width = (ctx.content_rect().width() * 0.5).max(360.0);
-        egui::Window::new(format!("Generate Endpoints · {}", win.folder_name))
+        let win_title = format!("Generate Endpoints · {}", win.folder_name);
+        egui::Window::new(win_title.as_str())
+            .title_bar(false)
+            .frame(crate::window_egui::style::modal_window_frame(ctx))
             .id(egui::Id::new((
                 "http_repo_endpoints_window",
                 &win.folder_id,
             )))
-            .open(&mut open)
             .collapsible(true)
             .resizable([true, false])
             .default_size(egui::vec2(max_width.min(780.0), height))
@@ -1357,6 +1359,16 @@ impl HttpRepoUi {
             .min_height(height)
             .max_height(height)
             .show(ctx, |ui| {
+                let mut header_close = false;
+                crate::window_egui::style::render_modal_header(
+                    ui,
+                    win_title.as_str(),
+                    &mut header_close,
+                );
+                if header_close {
+                    open = false;
+                }
+
                 if win.progress.running {
                     small_weak(
                         ui,
@@ -1469,13 +1481,25 @@ impl HttpRepoUi {
                 )
             })
             .collect();
-        egui::Window::new(&popup.title)
+        let win_title = popup.title.clone();
+        egui::Window::new(win_title.as_str())
+            .title_bar(false)
+            .frame(crate::window_egui::style::modal_window_frame(ctx))
             .id(egui::Id::new("http_repo_links_popup"))
-            .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
+                let mut header_close = false;
+                crate::window_egui::style::render_modal_header(
+                    ui,
+                    win_title.as_str(),
+                    &mut header_close,
+                );
+                if header_close {
+                    open = false;
+                }
+
                 for (g, label) in popup.groups.iter().zip(&group_labels) {
                     ui.horizontal(|ui| {
                         ui.label(label);

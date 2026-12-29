@@ -273,12 +273,24 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
     // Dipakai sekali saat hasil tabel pertama kali tampil, bukan saat Loading.
     let mut scroll =
         matches!(view, Some(TrailView::Table(_))) && std::mem::take(&mut t.trail.scroll_pending);
-    egui::Window::new(title)
+    let win_title = title.to_string();
+    egui::Window::new(win_title.as_str())
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("trail_window"))
-        .open(&mut open)
         .resizable(true)
         .default_size([520.0, 420.0])
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                win_title.as_str(),
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             egui::ScrollArea::vertical().show(ui, |ui| match &view {
                 None | Some(TrailView::Loading) => {
                     ui.horizontal(|ui| {

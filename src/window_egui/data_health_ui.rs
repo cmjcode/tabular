@@ -279,12 +279,24 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
 
     let mut open = st.open;
     let mut actions: Vec<Action> = Vec::new();
-    egui::Window::new(format!("Data Health: {}", project.name))
+    let win_title = format!("Data Health: {}", project.name);
+    egui::Window::new(win_title.as_str())
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("data_health_window"))
-        .open(&mut open)
         .default_size([760.0, 520.0])
         .resizable(true)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                win_title.as_str(),
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             header(ui, &mut st, &project, &mut actions);
             ui.separator();
             if st.set.checks.is_empty() {

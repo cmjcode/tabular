@@ -4341,10 +4341,21 @@ impl Tabular {
     fn render_query_ast_debug_window(&mut self, ctx: &egui::Context) {
         if self.show_query_ast_debug {
             egui::Window::new("Query AST Debug")
-                .open(&mut self.show_query_ast_debug)
+                .title_bar(false)
+                .frame(crate::window_egui::style::modal_window_frame(ctx))
                 .resizable(true)
                 .default_size(egui::vec2(520.0, 320.0))
                 .show(ctx, |ui| {
+                    let mut header_close = false;
+                    crate::window_egui::style::render_modal_header(
+                        ui,
+                        "Query AST Debug",
+                        &mut header_close,
+                    );
+                    if header_close {
+                        self.show_query_ast_debug = false;
+                    }
+
                     // Attempt to capture latest plan hash/cache key from thread-local store (pop once per frame)
                     if let Some((h, key, ctes)) = crate::query_ast::take_last_debug() {
                         self.last_plan_hash = Some(h);

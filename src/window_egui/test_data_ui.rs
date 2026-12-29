@@ -395,13 +395,24 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
     let st = &mut t.test_data;
     let db = st.db_type.clone().unwrap_or(DatabaseType::SQLite);
     egui::Window::new("Generate Test Data")
+        .title_bar(false)
+        .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("test_data_window"))
-        .open(&mut open)
         .collapsible(false)
         .resizable(true)
         .default_width(640.0)
         .default_height(560.0)
         .show(ctx, |ui| {
+            let mut header_close = false;
+            crate::window_egui::style::render_modal_header(
+                ui,
+                "Generate Test Data",
+                &mut header_close,
+            );
+            if header_close {
+                open = false;
+            }
+
             ui.label(egui::RichText::new(&st.label).strong());
             ui.add_space(style::tokens::SPACE_SM);
             if let Some(reason) = &st.refused {
