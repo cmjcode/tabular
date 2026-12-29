@@ -165,23 +165,33 @@ restored with the session.
 
 ### Vim mode
 
-Turn it on with **Edit > Vim Mode** (or **Preferences > Editor > Vim mode**).
-The status bar shows `NORMAL` or `INSERT`, plus a pending count or operator
-such as `NORMAL 2d`; click it to turn Vim mode off.
+Turn it on with **Edit > Vim Mode** (or **Preferences > Editor > Vim mode**,
+or **Preferences > Labs**). The status bar shows `NORMAL`, `INSERT`, `VISUAL`
+or `VISUAL LINE`, plus a pending register, count or operator such as
+`NORMAL "a2d`; click it to turn Vim mode off.
 
 | Keys | Action |
 |---|---|
 | `h j k l`, `w b e`, `0 ^ $`, `gg`, `G`, `5G` | Move (counts work: `3j`, `2w`) |
 | `i a I A o O` | Insert before / after / line start / line end / new line below / above |
 | `Esc` | Back to normal mode (also closes the completion popup) |
-| `x X`, `D`, `dd`, `d` + motion (`dw`, `de`, `d$`) | Delete |
+| `x X`, `D`, `dd`, `d` + motion (`dw`, `de`, `d$`, `dj`, `dk`, `dG`, `dgg`) | Delete |
 | `C`, `cc`, `c` + motion (`cw`, `c$`) | Change (delete, then insert) |
 | `yy`, `Y`, `y` + motion, `p`, `P` | Yank and paste (line-wise or character-wise) |
 | `r` + char, `J` | Replace one character, join the next line |
+| `iw aw`, `i" a"`, `i' a'`, `` i` a` ``, `i( a(` (`ib`), `i[ a[`, `i{ a{` (`iB`), `i< a<` | Text objects after `d`, `c`, `y` or in visual mode: `ci(` changes the arguments of a call, `di'` empties a string, `d2i(` reaches the next pair out |
+| `v`, `V` | Visual mode (character-wise, line-wise). Motions and text objects extend the selection; `o` swaps its ends |
+| In visual mode: `d x`, `c s`, `y`, `p`, `u U ~`, `r` + char, `J` | Delete, change, yank, replace with the register, lower / upper / toggle case, replace every character, join lines. `D X C S Y` act on whole lines |
+| `"a`–`"z` before a command | Use a named register (`"ayy`, `"ap`); `"A`–`"Z` append to it |
+| `"0`, `"_`, `"+` / `"*` | Last yank, discard (`"_dd` keeps the register), system clipboard |
+| `.` | Repeat the last change made in normal mode, with what you typed in insert mode (`cw` + new name, then `w.`). A count repeats it that many times |
 | `u`, Ctrl-R | Undo, redo (on Windows and Linux redo is Ctrl+Y, since Ctrl+R is Refresh) |
 
 Cmd/Ctrl shortcuts, arrow keys and function keys keep working in normal mode.
-Visual mode, text objects (`iw`), registers and `.` repeat are not supported.
+Clicking or Shift-selecting with the mouse ends visual mode. Changes made from
+visual mode are not repeated by `.`, and text typed in insert mode is only
+repeated when it was typed in one go (no arrow keys or clicks in between).
+Macros, marks, search (`/`, `n`) and `:` commands are not supported.
 
 **Folding.** Hover the line-number gutter to see a chevron next to every
 region that can fold: a statement over several lines, a `BEGIN … END`,

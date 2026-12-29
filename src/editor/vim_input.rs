@@ -41,11 +41,19 @@ pub(super) fn handle(
     } else if !focused {
         return false;
     }
+    // Seleksi diubah di luar Vim (mouse, Shift+panah): lepas visual mode.
+    if tabular.vim.mode.is_visual() {
+        let now = crate::editor_state_adapter::EditorStateAdapter::get_range(ui.ctx(), editor_id)
+            .map(|r| (r.start, r.end));
+        if now.is_some() && now != tabular.vim.shown {
+            tabular.vim.leave_visual();
+        }
+    }
     let mode = tabular.vim.mode;
     let mut inputs: Vec<Input> = Vec::new();
     ui.ctx().input_mut(|i| {
         i.events.retain(|e| match e {
-            egui::Event::Text(t) if mode == Mode::Normal => {
+            egui::Event::Text(t) if mode != Mode::Insert => {
                 inputs.extend(t.chars().map(Input::Char));
                 false
             }
@@ -111,7 +119,15 @@ pub(super) fn handle(
                 .map(|r| to_byte_index(text, r.primary))
                 .unwrap_or(tabular.cursor_position)
                 .min(text.len());
+        if tabular.vim.wants_clipboard(input)
+            && let Some(clip) = read_clipboard()
+        {
+            tabular.vim.set_clipboard(clip);
+        }
         let effect = tabular.vim.feed(text, cursor, input);
+        if let Some(copy) = effect.copy {
+            ui.ctx().copy_text(copy);
+        }
         if effect.undo {
             history.push(egui::Modifiers::COMMAND);
         }
@@ -134,6 +150,27 @@ pub(super) fn handle(
             tabular.selected_text.clear();
             let ci = to_char_index(&tabular.editor.text, pos);
             crate::editor_state_adapter::EditorStateAdapter::set_single(ui.ctx(), editor_id, ci);
+            tabular.vim.shown = None;
+            scroll = true;
+        }
+        if let Some(sel) = effect.selection {
+            let text = &tabular.editor.text;
+            let start = sel.range.start.min(text.len());
+            let end = sel.range.end.min(text.len());
+            let (sc, ec) = (to_char_index(text, start), to_char_index(text, end));
+            let primary = if sel.primary_at_end { ec } else { sc };
+            crate::editor_state_adapter::EditorStateAdapter::set_selection(
+                ui.ctx(),
+                editor_id,
+                sc,
+                ec,
+                primary,
+            );
+            tabular.cursor_position = if sel.primary_at_end { end } else { start };
+            tabular.selection_start = start;
+            tabular.selection_end = end;
+            tabular.selected_text = text[start..end].to_string();
+            tabular.vim.shown = Some((sc, ec));
             scroll = true;
         }
     }
@@ -164,6 +201,8 @@ pub(crate) fn mode_label(tabular: &window_egui::Tabular) -> Option<String> {
     let base = match tabular.vim.mode {
         Mode::Normal => "NORMAL",
         Mode::Insert => "INSERT",
+        Mode::Visual => "VISUAL",
+        Mode::VisualLine => "VISUAL LINE",
     };
     let pending = tabular.vim.pending();
     Some(if pending.is_empty() {
@@ -178,4 +217,22 @@ pub(crate) fn toggle(tabular: &mut window_egui::Tabular) {
     tabular.vim_mode = !tabular.vim_mode;
     tabular.vim = Default::default();
     tabular.prefs_dirty = true;
+}
+
+/// Teks clipboard sistem untuk `"+p`. Dibaca hanya saat perintah itu diketik
+/// (panggilan OS lokal, bukan jaringan).
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn read_clipboard() -> Option<String> {
+    match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            log::debug!("[VIM] clipboard read failed: {e}");
+            None
+        }
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn read_clipboard() -> Option<String> {
+    None
 }

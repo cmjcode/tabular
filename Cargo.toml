@@ -326,6 +326,8 @@ raw-window-handle = "0.6"
 eframe = { version = "0.36", default-features = false, features = ["glow"] }
 rfd = "0.17"
 vt100 = "0.16"
+# Baca clipboard sistem untuk register Vim `"+` (sudah ada lewat egui-winit).
+arboard = { version = "3.6", default-features = false }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 # UIKit bridge for `self_update::open_url` — iOS has no `open`/`xdg-open`, so the

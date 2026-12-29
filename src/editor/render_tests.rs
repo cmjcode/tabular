@@ -193,3 +193,55 @@ fn vim_off_types_normally() {
     type_text(&mut h, "dd");
     assert_eq!(h.text(), "dd");
 }
+
+#[test]
+fn vim_visual_mode_selects_in_the_widget_and_deletes_it() {
+    let mut h = vim_harness("select a");
+    h.select(0, 0);
+    type_text(&mut h, "v");
+    type_text(&mut h, "e");
+    assert_eq!(h.t.vim.mode, vim::Mode::Visual);
+    let id = editor_widget_id(&h.t);
+    let r = crate::editor_state_adapter::EditorStateAdapter::get_range(&h.ctx, id).unwrap();
+    assert_eq!((r.start, r.end), (0, 6), "the widget shows the selection");
+    assert_eq!(h.t.selected_text, "select");
+    h.frame(Vec::new());
+    assert_eq!(h.t.vim.mode, vim::Mode::Visual, "an idle frame keeps it");
+    type_text(&mut h, "d");
+    assert_eq!(h.text(), " a");
+    assert_eq!(h.t.vim.mode, vim::Mode::Normal);
+}
+
+#[test]
+fn vim_visual_mode_ends_when_the_selection_changes_outside_vim() {
+    let mut h = vim_harness("select a");
+    h.select(0, 0);
+    type_text(&mut h, "v");
+    h.select(3, 3); // mis. klik mouse
+    type_text(&mut h, "x");
+    assert_eq!(h.t.vim.mode, vim::Mode::Normal);
+    assert_eq!(
+        h.text(),
+        "selct a",
+        "x acts in normal mode at the new caret"
+    );
+}
+
+#[test]
+fn vim_u_undoes_through_the_text_edit_undoer() {
+    let mut h = vim_harness("a\nb\nc");
+    h.select(2, 2);
+    // Beri undoer waktu untuk mencatat keadaan awal.
+    for _ in 0..3 {
+        h.frame(Vec::new());
+    }
+    type_text(&mut h, "d");
+    type_text(&mut h, "d");
+    assert_eq!(h.text(), "a\nc");
+    for _ in 0..3 {
+        h.frame(Vec::new());
+    }
+    type_text(&mut h, "u");
+    h.frame(Vec::new());
+    assert_eq!(h.text(), "a\nb\nc", "u restores the deleted line");
+}
