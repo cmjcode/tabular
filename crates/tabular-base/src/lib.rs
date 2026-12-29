@@ -14,6 +14,7 @@
 
 pub mod dev_tools;
 pub mod file_viewer;
+pub mod frame_stats;
 pub mod http_test_jsonpath;
 pub mod http_vars;
 pub mod log_view;

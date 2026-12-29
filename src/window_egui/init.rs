@@ -684,6 +684,9 @@ impl super::Tabular {
             custom_theme: fast_prefs.custom_theme.clone(),
             user_themes: Default::default(),
             hidden_activity_items: fast_prefs.hidden_activity_items.clone(),
+            frame_stats: Default::default(),
+            // `TABULAR_PERF_OVERLAY=1`: mulai dengan overlay menyala (sesi profiling).
+            show_perf_overlay: std::env::var_os("TABULAR_PERF_OVERLAY").is_some_and(|v| v != "0"),
             show_notification_center: false,
             show_tasks_popup: false,
             menu_bar_revealed: false,

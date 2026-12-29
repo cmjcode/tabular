@@ -17,6 +17,13 @@ use (Team, Security Audit, Data Health and so on); the same list is under
 and the command palette. **View > Show All Activity Bar Items** brings them
 back. Databases is always shown.
 
+**View > Performance Overlay** shows how long each UI update takes (last
+frame, p50, p95, maximum over the last few seconds) against a 50 ms budget,
+and how many updates went over it. Updates over the budget are also written
+to the log as `[PERF] slow UI frame …` with the active tab, at most once every
+10 seconds. Start Tabular with `TABULAR_PERF_OVERLAY=1` to have the overlay on
+from the first frame.
+
 In a database diagram, Cmd Z undoes the last change and Cmd Shift Z redoes it
 (also in the **Diagram** menu). Cmd F searches the diagram, H toggles the hand
 tool and L shows or hides relationship lines.

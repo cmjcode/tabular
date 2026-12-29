@@ -82,6 +82,7 @@ const MENUS: &[(&str, &[Entry])] = &[
             "View: Show All Activity Bar Items",
             None,
         ),
+        Item("Performance Overlay", "View: Toggle Performance Overlay", None),
         Item("Notifications", "View: Notifications", None),
         Item("Background Tasks", "View: Background Tasks", None),
         Item("Query Insights", "Query: Insights (Most Run / Slowest)", None),
@@ -569,6 +570,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "View: Show All Activity Bar Items",
         "Show the activity bar items you hid (right-click the bar to hide)",
+    ),
+    (
+        "View: Toggle Performance Overlay",
+        "Show UI frame times against the 50 ms budget",
     ),
     ("Git: Fetch", "Fetch the current repository"),
     ("Git: Pull", "Pull the current branch"),
@@ -1627,6 +1632,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         }
         "View: Open Themes Folder" => super::user_theme_ui::open_folder(t),
         "View: Reload Custom Theme" => super::user_theme_ui::reload(t),
+        "View: Toggle Performance Overlay" => super::perf_overlay::toggle(t),
         "View: Show All Activity Bar Items" => {
             if !t.hidden_activity_items.is_empty() {
                 t.hidden_activity_items.clear();
@@ -2001,6 +2007,7 @@ mod tests {
         "View: Open Themes Folder",
         "View: Reload Custom Theme",
         "View: Show All Activity Bar Items",
+        "View: Toggle Performance Overlay",
         "Git: Cancel Network Operation",
         "Diagram: Export as PNG…",
         "Diagram: Export as PDF…",

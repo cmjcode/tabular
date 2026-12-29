@@ -93,6 +93,7 @@ pub mod multi_compare_ui;
 mod notification_center;
 pub mod notifications;
 pub mod pagination;
+pub(crate) mod perf_overlay;
 mod persist_notices;
 pub mod platform_ui;
 pub(crate) mod plugin_connection_form;
@@ -879,6 +880,10 @@ pub struct Tabular {
     pub(crate) user_themes: user_theme_ui::UserThemeState,
     /// Item activity bar yang disembunyikan (lihat `activity_bar::is_hidden`).
     pub hidden_activity_items: String,
+    /// Statistik waktu frame UI (lihat `perf_overlay`).
+    pub(crate) frame_stats: crate::frame_stats::FrameStats,
+    /// View > Performance Overlay.
+    pub(crate) show_perf_overlay: bool,
     /// Jendela Notifications (riwayat toast) terbuka.
     pub show_notification_center: bool,
     /// Jendela Background Tasks dari status bar terbuka.

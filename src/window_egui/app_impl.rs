@@ -4669,6 +4669,7 @@ impl Tabular {
 
 impl App for Tabular {
     fn ui(&mut self, root_ui: &mut egui::Ui, frame: &mut Frame) {
+        let frame_started = std::time::Instant::now();
         static FIRST_FRAME: std::sync::atomic::AtomicBool =
             std::sync::atomic::AtomicBool::new(true);
         let is_first = FIRST_FRAME.swap(false, std::sync::atomic::Ordering::SeqCst);
@@ -6186,6 +6187,8 @@ impl App for Tabular {
                 "FIRST egui frame render COMPLETED — window is ready and interactive!",
             );
         }
+        super::perf_overlay::render(self, ctx);
+        super::perf_overlay::record_frame(self, frame_started);
     } // end update
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
