@@ -731,6 +731,9 @@ pub struct AppPreferences {
     /// Tampilan Liquid Glass: chrome tembus-blur di macOS, bentuk kaca di semua platform.
     #[serde(default = "default_true")]
     pub liquid_glass: bool,
+    /// Tema buatan user (`user_theme`, nama file tanpa `.json`); kosong = tidak ada.
+    #[serde(default)]
+    pub custom_theme: String,
 }
 
 fn default_system_light_theme() -> AppTheme {
@@ -773,6 +776,9 @@ fn default_redis_browser_auto_refresh_seconds() -> u32 {
 }
 
 pub const DEFAULT_MAX_RESULT_ROWS: u32 = 50_000;
+/// Batas baris untuk "Run Without Row Limit": tetap ada batas agar satu
+/// result set raksasa tidak menghabiskan memori, tapi 20x batas default.
+pub const UNCAPPED_RUN_MAX_ROWS: u32 = 1_000_000;
 
 fn default_max_result_rows() -> u32 {
     DEFAULT_MAX_RESULT_ROWS
@@ -836,6 +842,7 @@ impl Default for AppPreferences {
             show_welcome_on_startup: true,
             last_seen_version: String::new(),
             liquid_glass: true,
+            custom_theme: String::new(),
         }
     }
 }
@@ -959,6 +966,7 @@ pub fn apply_kv_pair(
         "show_welcome_on_startup" => prefs.show_welcome_on_startup = v != "0",
         "last_seen_version" => prefs.last_seen_version = v.trim().to_string(),
         "liquid_glass" => prefs.liquid_glass = v != "0",
+        "custom_theme" => prefs.custom_theme = v.trim().to_string(),
         "sidebar_menu" if !v.is_empty() => prefs.sidebar_menu = v.to_string(),
         "sidebar_visible" => prefs.sidebar_visible = v != "0",
         "ai_panel_width" => {
@@ -1150,6 +1158,7 @@ impl ConfigStore {
                 show_welcome_on_startup: true,
                 last_seen_version: String::new(),
                 liquid_glass: true,
+                custom_theme: String::new(),
             };
 
             // Set when a legacy plaintext AI key was migrated to the secret
@@ -1271,7 +1280,7 @@ impl ConfigStore {
             let terminal_height_str = prefs.terminal_height.to_string();
             let ui_scale_str = prefs.ui_scale.to_string();
             let notify_threshold_secs = prefs.notify_threshold_secs.to_string();
-            let entries: [(&str, &str); 50] = [
+            let entries: [(&str, &str); 51] = [
                 ("theme", prefs.theme.as_str()),
                 ("ui_mode", prefs.ui_mode.as_str()),
                 (
@@ -1417,6 +1426,7 @@ impl ConfigStore {
                 ),
                 ("last_seen_version", prefs.last_seen_version.as_str()),
                 ("liquid_glass", if prefs.liquid_glass { "1" } else { "0" }),
+                ("custom_theme", prefs.custom_theme.as_str()),
             ];
 
             let mut first_error: Option<String> = None;

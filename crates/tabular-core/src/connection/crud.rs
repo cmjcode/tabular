@@ -40,6 +40,8 @@ pub fn connection_endpoint_changed(
         || previous.plugin_options != updated.plugin_options
         || previous.ssh_profile_id != updated.ssh_profile_id
         || previous.credential_profile_id != updated.credential_profile_id
+        || previous.password_command != updated.password_command
+        || previous.tunnel_command != updated.tunnel_command
 }
 
 /// Gagal menghapus baris cache metadata: tree bisa menampilkan objek basi,
@@ -559,6 +561,8 @@ pub async fn refresh_connection_background_async(
                 replication_master_id: None,
                 ssh_profile_id: None,
                 credential_profile_id: None,
+                password_command: String::new(),
+                tunnel_command: String::new(),
             };
             if connection.connection_type.has_stored_options() {
                 connection.plugin_options =

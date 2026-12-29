@@ -109,6 +109,7 @@ mod redis_preview_jobs;
 pub(crate) mod redis_pubsub_ui;
 pub mod render_dialogs;
 pub mod repo_setup_jobs;
+pub(crate) mod result_tabs;
 pub mod schema_actions;
 pub mod schema_compare_jobs;
 pub mod schema_compare_ui;
@@ -125,6 +126,7 @@ pub mod sftp_ui;
 pub(crate) mod shell_command_ui;
 pub mod sidebar_tree;
 pub(crate) mod split_view;
+pub(crate) mod sql_file_watch;
 mod status_bar;
 pub mod style;
 pub mod sync_tick;
@@ -141,6 +143,7 @@ pub mod tree_loader;
 pub(crate) mod ui_scale;
 pub(crate) mod ui_tasks;
 pub mod update;
+pub(crate) mod user_theme_ui;
 pub(crate) mod welcome_art;
 pub(crate) mod welcome_ui;
 
@@ -742,6 +745,11 @@ pub struct Tabular {
     pub query_timeout_secs: u32,
     /// Jumlah baris maksimum yang disimpan dari satu result set tanpa paginasi.
     pub max_result_rows: u32,
+    /// Batas baris sekali pakai untuk run berikutnya ("Run Without Row
+    /// Limit"); dikembalikan ke `None` setelah job dikirim.
+    pub next_run_max_rows: Option<u32>,
+    /// Pemeriksa file `.sql` tab yang berubah di luar Tabular.
+    pub(crate) sql_file_watch: sql_file_watch::SqlFileWatch,
     /// Notifikasi OS saat query panjang selesai dan jendela tidak fokus (I4).
     pub notify_long_queries: bool,
     /// Ambang durasi (detik) untuk notifikasi OS.
@@ -866,6 +874,9 @@ pub struct Tabular {
     pub last_seen_version: String,
     /// Preferensi Liquid Glass (lihat `window_chrome::glass`).
     pub liquid_glass: bool,
+    /// Id tema buatan user yang dipilih (kosong = tema bawaan); lihat `user_theme_ui`.
+    pub custom_theme: String,
+    pub(crate) user_themes: user_theme_ui::UserThemeState,
     /// Jendela Notifications (riwayat toast) terbuka.
     pub show_notification_center: bool,
     /// Jendela Background Tasks dari status bar terbuka.

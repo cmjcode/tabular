@@ -563,13 +563,34 @@ fn body(
                     ui.text_edit_singleline(&mut d.username);
                     ui.end_row();
                     ui.label("Password:");
-                    style::password_field_with_reveal(
-                        ui,
-                        &mut d.password,
-                        egui::Id::new("credential_profile_password_reveal"),
-                    );
+                    ui.add_enabled_ui(d.password_command.trim().is_empty(), |ui| {
+                        style::password_field_with_reveal(
+                            ui,
+                            &mut d.password,
+                            egui::Id::new("credential_profile_password_reveal"),
+                        );
+                    });
+                    ui.end_row();
+                    ui.label("Password command:")
+                        .on_hover_text(PASSWORD_COMMAND_HINT);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.password_command)
+                            .hint_text("op read op://Private/db/password")
+                            .desired_width(320.0),
+                    )
+                    .on_hover_text(PASSWORD_COMMAND_HINT);
                     ui.end_row();
                 });
+            if !d.password_command.trim().is_empty() {
+                ui.label(
+                    egui::RichText::new(
+                        "The command runs when a connection opens; its output is used as the \
+                         password and kept in memory for 10 minutes.",
+                    )
+                    .size(tokens::TEXT_CAPTION)
+                    .color(style::theme_muted_text(ui.ctx())),
+                );
+            }
             ui.horizontal(|ui| {
                 let ok = !d.name.trim().is_empty() && !st.saving;
                 save = ui.add_enabled(ok, egui::Button::new("Save")).clicked();
@@ -585,9 +606,19 @@ fn body(
     }
 }
 
+const PASSWORD_COMMAND_HINT: &str = "A command that prints the password, used instead of the saved password. \
+Examples:\n\
+1Password: op read op://Private/db/password\n\
+Vault: vault kv get -field=password secret/db\n\
+AWS RDS IAM: aws rds generate-db-auth-token --hostname HOST --port 5432 --username USER";
+
 /// Setelah profil tersimpan: putus koneksi yang menautkannya, muat ulang
 /// koneksi (nilai profil baru) dan daftar profil.
 fn after_save(t: &mut Tabular, ssh_id: Option<i64>, cred_id: Option<i64>) {
+    // Perintah password bisa berubah: hasil lama jangan dipakai lagi.
+    if cred_id.is_some() {
+        crate::credential_command::forget(None);
+    }
     let ids = linked_connection_ids(&t.connections, ssh_id, cred_id);
     evict_linked(t, &ids);
     if !ids.is_empty() {

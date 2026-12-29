@@ -1038,6 +1038,7 @@ impl super::Tabular {
                     .auto_shrink([false, false])
                     .show(&mut child_ui, |ui| {
                         ui.set_min_width(avail_w - 4.0);
+                        super::sql_file_watch::render_banner(self, ui);
                         editor::render_advanced_editor(self, ui);
                     });
 
@@ -1052,17 +1053,30 @@ impl super::Tabular {
                     rect.max.y - 6.0,
                 );
                 let is_loading = self.query_execution_in_progress || self.pool_wait_in_progress;
-                let play_text = if is_loading {
+                // Selama ada job di tab ini tombol Run menjadi Stop; saat hanya
+                // menunggu koneksi (belum ada job) tetap jam pasir.
+                let can_stop = is_loading && !self.active_tab_job_ids().is_empty();
+                let play_text = if can_stop {
+                    egui_icons::icons::ICON_STOP.rich_text().color(egui::Color32::WHITE).size(icon_size)
+                } else if is_loading {
                     egui_icons::icons::ICON_HOURGLASS_EMPTY.rich_text().color(egui::Color32::WHITE).size(icon_size)
                 } else {
                     egui_icons::icons::ICON_PLAY_ARROW.rich_text()
                         .color(egui::Color32::WHITE)
                         .size(icon_size)
                 };
-                let play_tooltip = if is_loading {
-                    "Executing query…"
+                let play_tooltip = if can_stop {
+                    format!(
+                        "Stop the running query and keep the rows already loaded ({})",
+                        self.keymap.label(crate::keymap::Action::StopQuery)
+                    )
+                } else if is_loading {
+                    "Connecting…".to_string()
                 } else {
-                    "CMD+Enter to execute"
+                    format!(
+                        "Run the selection, or the statement at the cursor ({}). Right-click for more ways to run",
+                        self.keymap.label(crate::keymap::Action::RunQuery)
+                    )
                 };
 
                 let (tx_mode, tx_active) = self
@@ -1080,6 +1094,8 @@ impl super::Tabular {
                 let mut commit_clicked = false;
                 let mut rollback_clicked = false;
                 let mut execute_clicked = false;
+                let mut stop_clicked = false;
+                let mut run_variant: Option<&'static str> = None;
                 let mut format_clicked = false;
                 let mut explain_clicked = false;
                 let mut review_clicked = false;
@@ -1275,7 +1291,9 @@ impl super::Tabular {
                                     draw_separator(ui);
                                     ui.add_space(4.0);
 
-                                    let exec_fill = if is_loading {
+                                    let exec_fill = if can_stop {
+                                        super::style::tone_color(ui.ctx(), super::style::Tone::Danger)
+                                    } else if is_loading {
                                         let t = (ui.input(|i| i.time) * 5.0).sin() as f32;
                                         let pulse = (t * 0.25 + 0.75).clamp(0.4, 1.0);
                                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
@@ -1289,10 +1307,27 @@ impl super::Tabular {
                                         .fill(exec_fill)
                                         .stroke(egui::Stroke::new(1.0, base_border))
                                         .corner_radius(egui::CornerRadius::same(button_corner));
-                                    if ui
+                                    let execute_response = ui
                                         .add_sized(button_size, execute_button)
-                                        .on_hover_text(play_tooltip)
-                                        .clicked()
+                                        .on_hover_text(play_tooltip);
+                                    if !is_loading {
+                                        execute_response.context_menu(|ui| {
+                                            for (label, key, hint) in [
+                                                ("Run Statement at Cursor", "Query: Run Statement at Cursor", "Ignore the selection"),
+                                                ("Run All", "Query: Run All", "Run every statement in the editor"),
+                                                ("Run Without Row Limit", "Query: Run Without Row Limit", "Keep up to 1,000,000 rows for this run"),
+                                            ] {
+                                                if ui.button(label).on_hover_text(hint).clicked() {
+                                                    run_variant = Some(key);
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
+                                    }
+                                    if execute_response.clicked() && can_stop {
+                                        stop_clicked = true;
+                                    }
+                                    if execute_response.clicked()
                                         && !is_loading
                                     {
                                         let id = crate::editor::editor_widget_id(self);
@@ -1343,6 +1378,14 @@ impl super::Tabular {
                     editor::send_session_tx_command(self, false);
                 }
 
+                if stop_clicked && self.halt_active_tab_jobs() == 0 {
+                    self.toasts.info("No running query to stop in this tab");
+                }
+                if let Some(key) = run_variant {
+                    self.is_table_browse_mode = false;
+                    let _ = super::app_menu::run_extra_command(self, key);
+                    ui.ctx().request_repaint();
+                }
                 if execute_clicked {
                     self.is_table_browse_mode = false;
                     self.extend_query_icon_hold();
@@ -1517,80 +1560,8 @@ impl super::Tabular {
             }
             ui.add_space(2.0);
 
-            // RESULT TAB BAR
-            // Only show if we have more than one result in the active tab
-            let mut result_tabs_info: Option<(usize, usize)> = None; // (count, active_index)
-            if let Some(tab) = self
-                .query_tabs
-                .get(self.active_tab_index)
-                .filter(|t| t.results.len() > 1)
-            {
-                result_tabs_info = Some((tab.results.len(), tab.active_result_index));
-            }
-
-            if let Some((count, active_idx)) = result_tabs_info {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    for i in 0..count {
-                        let label = format!("Result {}", i + 1);
-                        let is_active = i == active_idx;
-                        let btn = if is_active {
-                            egui::Button::new(
-                                egui::RichText::new(label)
-                                    .strong()
-                                    .color(egui::Color32::WHITE),
-                            )
-                            .fill(super::style::theme_accent(ui.ctx()))
-                        } else {
-                            egui::Button::new(label)
-                        };
-
-                        if ui.add(btn).clicked() {
-                            // Switch result tab!
-                            let mut switched = false;
-                            if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index) {
-                                tab.active_result_index = i;
-                                if let Some(res) = tab.results.get(i) {
-                                    // Sinkronkan ke tampilan; potongan halaman dibuat
-                                    // dari all_rows di bawah (sebelumnya seluruh baris
-                                    // ditampilkan sekaligus dan paginasi terabaikan).
-                                    self.current_table_headers = res.headers.clone();
-                                    self.all_table_data = res.all_rows.clone();
-                                    self.current_table_name = res.table_name.clone();
-                                    self.total_rows = res.total_rows;
-                                    self.current_page = res.current_page;
-                                    self.page_size = res.page_size.max(1);
-                                    self.current_column_metadata = res.column_metadata.clone();
-                                    self.query_message = res.query_message.clone();
-                                    self.query_message_is_error = res.query_message_is_error;
-                                    self.last_executed_sql = res.executed_sql.clone();
-                                    self.last_statement_type = res.statement_type;
-                                    self.last_affected_rows = res.affected_rows;
-                                    self.last_execution_duration_ms = res.execution_time_ms;
-                                    self.show_message_panel = true; // Always show message panel context
-                                    tab.result_table_name = res.table_name.clone();
-                                    tab.query_message = res.query_message.clone();
-                                    tab.query_message_is_error = res.query_message_is_error;
-                                    tab.last_executed_sql = res.executed_sql.clone();
-                                    tab.last_statement_type = res.statement_type;
-                                    tab.last_affected_rows = res.affected_rows;
-                                    tab.total_rows = res.total_rows;
-                                    tab.current_page = res.current_page;
-                                    switched = true;
-                                }
-                            }
-                            if switched {
-                                // Result dari batch bukan hasil server pagination.
-                                self.use_server_pagination = false;
-                                self.current_base_query.clear();
-                                self.actual_total_rows = None;
-                                data_table::update_current_page_data(self);
-                            }
-                        }
-                    }
-                });
-                ui.separator();
-            }
+            // Strip tab hasil (hanya bila tab aktif punya lebih dari satu result).
+            super::result_tabs::render(self, ui);
 
             // Render bottom panel data grid
             data_table::render_table_data(self, ui);

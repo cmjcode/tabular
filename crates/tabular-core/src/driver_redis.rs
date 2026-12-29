@@ -1233,6 +1233,8 @@ pub async fn load_redis_connection_config(
         replication_master_id: None,
         ssh_profile_id: None,
         credential_profile_id: None,
+        password_command: String::new(),
+        tunnel_command: String::new(),
     };
     crate::connection_profiles::apply_linked(cache_pool, &mut cfg).await;
     Some(cfg)

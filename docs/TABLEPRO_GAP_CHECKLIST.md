@@ -82,23 +82,28 @@ Status 2026-09-29: diterapkan di `src/data_table/grid_{model,prefs,state,ui}.rs`
 
 ## D. Editor SQL
 
-- [ ] **D1. Named result tabs dari komentar leading** · P2 · S · Belum
+- [x] **D1. Named result tabs dari komentar leading** · P2 · S · Selesai
+  Status 2026-12-29: judul tab dari komentar baris pertama di jalur tab aktif dan tab latar; strip tab (`window_egui/result_tabs.rs`) memakai judulnya.
   `-- Total per bulan` di atas statement jadi judul tab hasil.
-- [ ] **D2. Result chooser di status bar + Pin/Close result** · P2 · S · Sebagian
-- [ ] **D3. Run split-button: Run All / Run Without Limit / Stop** · P2 · S · Sebagian
+- [x] **D2. Result chooser di status bar + Pin/Close result** · P2 · S · Selesai
+  Status 2026-12-29: Pin (bertahan saat run ulang), Close, Close Others, Copy SQL, tooltip baris/waktu/SQL di strip tab hasil.
+- [x] **D3. Run split-button: Run All / Run Without Limit / Stop** · P2 · S · Selesai
+  Status 2026-12-29: klik kanan Run (dan menu Database): Run Statement at Cursor, Run All, Run Without Row Limit (1.000.000 baris); Run menjadi Stop saat query berjalan.
 - [x] **D4. Statement navigation (Ctrl+Cmd+Left/Right) + run-and-advance** · P2 · S · Selesai (`next_statement`, `prev_statement`, `run_and_advance` di `src/keymap.rs`)
   Memakai `crates/tabular-core/src/query_tools/statement_parser.rs`.
 - [x] **D5. Code folding (statement, CTE, subquery, BEGIN)** · P3 · L · Selesai (+ bookmark baris)
   Region dari `src/editor_folding.rs` (statement, BEGIN/CASE/IF … END, kurung ≥ 3 baris, komentar); baris tersembunyi dikempiskan di layouter (`window_egui/editor_folds_ui.rs`); bookmark di `src/editor_bookmarks.rs`; disimpan per tab di sesi.
 - [ ] **D6. Vim mode** · P4 · XL · Belum
   Normal/Insert/Visual/Visual Line/Replace/Command, motions, text objects, register, marks, macro.
-- [ ] **D7. Query parameters sebagai prepared statement** · P4 · M · Sebagian
+- [x] **D7. Query parameters sebagai prepared statement** · P4 · M · Selesai
+  Status 2026-12-29: sudah bind native di PostgreSQL/MySQL/SQLite/SQL Server (ADR 0021); literal hanya untuk tab manual-commit dan skrip `GO`. Catatan di bawah adalah riwayat.
   `crates/tabular-core/src/query_params.rs` (2026-11-14): placeholder `:nama`/`$1`/`?` dipindai di luar string,
   komentar, cast `::`, dollar-quote, dan operator jsonb `?|`/`?&`; tiap kemunculan diganti per
   posisi dengan literal ter-escape per dialek (pilihan tipe Auto/Text/Number/NULL/SQL expression).
   Mode keamanan koneksi kini menilai SQL final setelah substitusi (dulu konfirmasi "unsafe DML"
   melewati dialog parameter dan mengirim placeholder mentah). Belum: bind param native per driver.
-- [ ] **D8. SQL Files: buka .sql eksternal sebagai tab dengan deteksi perubahan luar** · P3 · S · Sebagian
+- [x] **D8. SQL Files: buka .sql eksternal sebagai tab dengan deteksi perubahan luar** · P3 · S · Selesai
+  Status 2026-12-29: `window_egui/sql_file_watch.rs` memeriksa mtime tiap 5 detik/saat fokus kembali; reload otomatis atau banner Reload/Keep Mine.
 - [ ] **D9. Row cap dinamis (default 10.000, maks 500.000) + stop fetch dini** · P3 · S · Sebagian
   `max_result_rows` ada; tambah UI per tab dan early termination stream.
 
@@ -136,12 +141,15 @@ Status 2026-09-29: diterapkan di `src/data_table/grid_{model,prefs,state,ui}.rs`
 - [ ] **F4. Scan `.env` / `DATABASE_URL` / project folder jadi koneksi** · P2 · S · Belum
   Bisa memakai `crates/tabular-core/src/repo_scan.rs`.
 - [ ] **F5. SOCKS5 proxy dengan remote DNS** · P3 · M · Belum
-- [ ] **F6. Tunnel Command (kubectl port-forward, AWS SSM, custom)** · P3 · M · Belum
+- [x] **F6. Tunnel Command (kubectl port-forward, AWS SSM, custom)** · P3 · M · Selesai
+  Status 2026-12-29: `crates/tabular-core/src/tunnel_command.rs`, field Tunnel command dengan `{port}` di form koneksi.
   Tambah transport di `crates/tabular-core/src/ssh_tunnel.rs`.
-- [ ] **F7. Cloudflare Tunnel (cloudflared access)** · P4 · S · Belum
-- [ ] **F8. Cloud SQL Auth Proxy** · P4 · S · Belum
-- [ ] **F9. AWS IAM auth untuk RDS/Aurora + import instance dari AWS** · P3 · M · Belum
-- [ ] **F10. Resolusi kredensial eksternal: 1Password, HashiCorp Vault, AWS Secrets Manager, shell command** · P3 · M · Sebagian
+- [x] **F7. Cloudflare Tunnel (cloudflared access)** · P4 · S · Selesai (lewat Tunnel command)
+- [x] **F8. Cloud SQL Auth Proxy** · P4 · S · Selesai (lewat Tunnel command)
+- [ ] **F9. AWS IAM auth untuk RDS/Aurora + import instance dari AWS** · P3 · M · Sebagian
+  Status 2026-12-29: token IAM lewat Password command profil kredensial (`aws rds generate-db-auth-token`). Belum: import instance dari AWS.
+- [x] **F10. Resolusi kredensial eksternal: 1Password, HashiCorp Vault, AWS Secrets Manager, shell command** · P3 · M · Selesai
+  Status 2026-12-29: Password command di profil kredensial (`crates/tabular-core/src/credential_command.rs`).
   Sekarang OS keychain + encrypted file.
 - [ ] **F11. Identity file + SSH agent IdentitiesOnly, TOTP prompt** · P4 · S · Sebagian
 - [x] **F12. Connection URL paste (postgres://..., mysql://...) di form koneksi** · P2 · S · Selesai

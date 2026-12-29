@@ -356,6 +356,8 @@ pub async fn fetch_databases_background_task(
                 replication_master_id: None,
                 ssh_profile_id: None,
                 credential_profile_id: None,
+                password_command: String::new(),
+                tunnel_command: String::new(),
             }
         }
         _ => {

@@ -1450,6 +1450,8 @@ mod tests {
             plugin_options,
             ssh_profile_id: None,
             credential_profile_id: None,
+            password_command: String::new(),
+            tunnel_command: String::new(),
         }
     }
 
@@ -1739,6 +1741,8 @@ mod tests {
                 replication_master_id: None,
                 ssh_profile_id: None,
                 credential_profile_id: None,
+                password_command: String::new(),
+                tunnel_command: String::new(),
             }];
             zip.start_file("connections/connections.json", opts)
                 .unwrap();
@@ -1946,6 +1950,8 @@ mod tests {
             replication_master_id: None,
             ssh_profile_id: None,
             credential_profile_id: None,
+            password_command: String::new(),
+            tunnel_command: String::new(),
         };
         tabular.connections.push(conn.clone());
         tabular.connection_folders.push("Development".to_string());
@@ -2233,6 +2239,8 @@ mod tests {
                 replication_master_id: None,
                 ssh_profile_id: None,
                 credential_profile_id: None,
+                password_command: String::new(),
+                tunnel_command: String::new(),
             }];
             let conns_json = serde_json::to_string_pretty(&conns).unwrap();
             zip.start_file("connections/connections.json", file_opts)

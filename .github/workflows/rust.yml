@@ -84,7 +84,7 @@ jobs:
       - name: Clippy (aarch64-apple-ios)
         run: cargo clippy -p tabular --target aarch64-apple-ios -- -D warnings
 
-  # Tes terhadap PostgreSQL dan MySQL sungguhan (`connection/live_db_tests.rs`, di
+  # Tes terhadap PostgreSQL, MySQL, MongoDB, Redis dan SQL Server sungguhan (`connection/live_db_tests.rs`, di
   # `src/` atau, setelah pemecahan workspace, di `crates/tabular-core/src/`):
   # simpan grid atomik dan daftar tabel sidebar. Tanpa env, tes ini lulus kosong.
   drivers:
@@ -115,10 +115,29 @@ jobs:
         options: >-
           --health-cmd "mongosh --quiet --eval 'db.runCommand({ping: 1}).ok'"
           --health-interval 5s --health-timeout 5s --health-retries 30
+      # Tes Redis sudah ada di live_db_tests.rs, tapi tanpa service ini selalu
+      # lulus kosong.
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Tabular_Test1
+        ports: ["1433:1433"]
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Tabular_Test1 -Q 'SELECT 1' || exit 1"
+          --health-interval 10s --health-timeout 10s --health-retries 30
     env:
       TABULAR_TEST_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/tabular
       TABULAR_TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306/tabular
       TABULAR_TEST_MONGO_URL: mongodb://127.0.0.1:27017
+      TABULAR_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+      TABULAR_TEST_MSSQL_URL: mssql://sa:Tabular_Test1@127.0.0.1:1433/master
     steps:
       - uses: actions/checkout@v4
         with:

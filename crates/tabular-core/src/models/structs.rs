@@ -2362,6 +2362,10 @@ pub struct QueryResult {
     pub statement_type: StatementType,
     #[serde(default)]
     pub affected_rows: Option<usize>,
+    /// Hasil yang di-pin tidak dibuang saat query di tab yang sama dijalankan
+    /// ulang; dipakai untuk membandingkan hasil sebelum/sesudah perubahan.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 // ─── AI Assistant chat ──────────────────────────────────────────────────────
@@ -2648,6 +2652,16 @@ pub struct ConnectionConfig {
     /// Profil kredensial (username + password) yang dipakai.
     #[serde(default)]
     pub credential_profile_id: Option<i64>,
+    /// Perintah yang mencetak password (dari profil kredensial; lihat
+    /// `credential_command`). Tidak diserialisasi: nilainya selalu berasal
+    /// dari profil yang ditautkan.
+    #[serde(skip)]
+    pub password_command: String,
+    /// Perintah yang membuka tunnel ke database dengan placeholder `{port}`
+    /// (`kubectl port-forward`, AWS SSM, `cloudflared`); menggantikan tunnel
+    /// SSH. Lihat `tunnel_command`.
+    #[serde(default)]
+    pub tunnel_command: String,
 }
 
 /// Nilai bawaan tidak ditulis, supaya file diagram tanpa flow card tetap
@@ -2692,6 +2706,8 @@ impl Default for ConnectionConfig {
             plugin_options: std::collections::BTreeMap::new(),
             ssh_profile_id: None,
             credential_profile_id: None,
+            password_command: String::new(),
+            tunnel_command: String::new(),
         }
     }
 }

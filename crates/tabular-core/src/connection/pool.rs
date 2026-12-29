@@ -126,6 +126,13 @@ async fn wait_for_cancel(flag: Arc<AtomicBool>) {
 pub fn resolve_connection_target(
     connection: &models::structs::ConnectionConfig,
 ) -> Result<(String, String), String> {
+    if crate::tunnel_command::is_enabled(connection) {
+        if connection.connection_type == models::enums::DatabaseType::SQLite {
+            return Err("A tunnel is not supported for SQLite connections".to_string());
+        }
+        let port = crate::tunnel_command::ensure(connection).map_err(|e| e.to_string())?;
+        return Ok(("127.0.0.1".to_string(), port.to_string()));
+    }
     if connection.ssh_enabled {
         match connection.connection_type {
             models::enums::DatabaseType::SQLite => {
@@ -147,6 +154,19 @@ pub fn resolve_connection_target(
 pub async fn resolve_connection_target_async(
     connection: &models::structs::ConnectionConfig,
 ) -> Result<(String, String), String> {
+    if crate::tunnel_command::is_enabled(connection) {
+        if connection.connection_type == models::enums::DatabaseType::SQLite {
+            return Err("A tunnel is not supported for SQLite connections".to_string());
+        }
+        let conn = connection.clone();
+        // Proses tunnel dijalankan dan ditunggu di thread blocking.
+        return match tokio::task::spawn_blocking(move || crate::tunnel_command::ensure(&conn)).await
+        {
+            Ok(Ok(port)) => Ok(("127.0.0.1".to_string(), port.to_string())),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(e) => Err(format!("Tunnel task failed: {e}")),
+        };
+    }
     if !connection.ssh_enabled {
         return Ok((connection.host.clone(), connection.port.clone()));
     }
@@ -170,7 +190,11 @@ pub async fn create_connection_pool_for_config(
     connection: &models::structs::ConnectionConfig,
 ) -> Result<models::enums::DatabasePool, String> {
     let attempt = async {
-        match tokio::time::timeout(
+        // Password dari perintah (1Password, Vault, IAM) diambil sebelum
+        // timeout connect dimulai: `op` bisa menunggu konfirmasi user.
+        let resolved = crate::credential_command::resolve(connection).await?;
+        let connection = resolved.as_ref().unwrap_or(connection);
+        let res = match tokio::time::timeout(
             CONNECT_TIMEOUT,
             create_connection_pool_for_config_inner(connection),
         )
@@ -187,7 +211,13 @@ pub async fn create_connection_pool_for_config(
                 debug!("⏰ {}", msg);
                 Err(msg)
             }
+        };
+        // Password dari cache mungkin sudah diputar: percobaan berikutnya
+        // menjalankan perintahnya lagi.
+        if res.is_err() && resolved.is_some() {
+            crate::credential_command::forget(Some(connection.password_command.trim()));
         }
+        res
     };
 
     // Saved connections can be cancelled; ad-hoc configs without an id (test
@@ -1040,6 +1070,8 @@ pub async fn load_connection_by_id(
         replication_master_id: None,
         ssh_profile_id: None,
         credential_profile_id: None,
+        password_command: String::new(),
+        tunnel_command: String::new(),
     };
     if let Some(cid) = id
         && connection.connection_type.has_stored_options()
@@ -1189,6 +1221,8 @@ pub async fn create_connection_pool_by_id(
         replication_master_id: None,
         ssh_profile_id: None,
         credential_profile_id: None,
+        password_command: String::new(),
+        tunnel_command: String::new(),
     };
     if connection.connection_type.has_stored_options() {
         connection.plugin_options =

@@ -980,6 +980,13 @@ impl Tabular {
             }
         });
 
+        section(ui, "Custom theme", |ui| {
+            if super::user_theme_ui::render_prefs(self, ui) {
+                self.save_prefs_now();
+                ctx.request_repaint();
+            }
+        });
+
         section(ui, "Interface", |ui| {
             let modes = [
                 (

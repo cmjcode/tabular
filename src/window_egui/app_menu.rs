@@ -97,6 +97,8 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Color Theme…", "Preferences: Color Theme", None),
         Item("Match System Appearance", "View: Match System Appearance", None),
         Item("Liquid Glass", "View: Toggle Liquid Glass", None),
+        Item("Open Themes Folder", "View: Open Themes Folder", None),
+        Item("Reload Custom Theme", "View: Reload Custom Theme", None),
         Separator,
         Item("Zoom In", "View: Zoom In", None),
         Item("Zoom Out", "View: Zoom Out", None),
@@ -115,6 +117,9 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Redis Pub/Sub Monitor", "Redis: Pub/Sub Monitor", None),
         Separator,
         Item("Run Query", "Query: Run", Some(Action::RunQuery)),
+        Item("Run Statement at Cursor", "Query: Run Statement at Cursor", None),
+        Item("Run All", "Query: Run All", None),
+        Item("Run Without Row Limit", "Query: Run Without Row Limit", None),
         Item("Explain Query", "Query: Explain", Some(Action::ExplainQuery)),
         Item("Stop Fetching", "Query: Stop Fetching", Some(Action::StopQuery)),
         Item("Toggle Manual Commit", "Transaction: Begin / Toggle", Some(Action::ToggleTransactionMode)),
@@ -675,6 +680,14 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
         "View: Toggle Liquid Glass",
         "Turn the translucent glass look on or off",
     ),
+    (
+        "View: Open Themes Folder",
+        "Open the folder with custom theme JSON files",
+    ),
+    (
+        "View: Reload Custom Theme",
+        "Read the selected custom theme file again",
+    ),
     ("Settings: Search", "Search all preferences by name"),
     ("Help: Welcome", "Open the Welcome tab"),
     (
@@ -1176,6 +1189,9 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "Query: Stop Fetching" => {
             t.stop_active_tab_jobs();
         }
+        "Query: Run Statement at Cursor" => crate::editor::run_statement_at_cursor(t),
+        "Query: Run All" => crate::editor::run_all(t),
+        "Query: Run Without Row Limit" => crate::editor::run_without_row_limit(t),
         "Database: New Connection" => {
             t.new_connection.folder = Some("Default".to_string());
             t.show_add_connection = true;
@@ -1600,6 +1616,8 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             t.follow_system_theme = !t.follow_system_theme;
             t.prefs_dirty = true;
         }
+        "View: Open Themes Folder" => super::user_theme_ui::open_folder(t),
+        "View: Reload Custom Theme" => super::user_theme_ui::reload(t),
         "View: Toggle Liquid Glass" => {
             // Diterapkan `window_chrome::sync_glass` + `apply_theme` di frame berikutnya.
             t.liquid_glass = !t.liquid_glass;
@@ -1962,6 +1980,11 @@ mod tests {
         "Diagram: Show All Columns",
         "Diagram: Minimap",
         "Query: Stop Fetching",
+        "Query: Run Statement at Cursor",
+        "Query: Run All",
+        "Query: Run Without Row Limit",
+        "View: Open Themes Folder",
+        "View: Reload Custom Theme",
         "Git: Cancel Network Operation",
         "Diagram: Export as PNG…",
         "Diagram: Export as PDF…",
