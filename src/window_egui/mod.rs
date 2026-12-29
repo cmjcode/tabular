@@ -877,6 +877,8 @@ pub struct Tabular {
     /// Id tema buatan user yang dipilih (kosong = tema bawaan); lihat `user_theme_ui`.
     pub custom_theme: String,
     pub(crate) user_themes: user_theme_ui::UserThemeState,
+    /// Item activity bar yang disembunyikan (lihat `activity_bar::is_hidden`).
+    pub hidden_activity_items: String,
     /// Jendela Notifications (riwayat toast) terbuka.
     pub show_notification_center: bool,
     /// Jendela Background Tasks dari status bar terbuka.

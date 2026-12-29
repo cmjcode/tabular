@@ -4622,6 +4622,7 @@ impl Tabular {
                     last_seen_version: self.last_seen_version.clone(),
                     liquid_glass: self.liquid_glass,
                     custom_theme: self.custom_theme.clone(),
+                    hidden_activity_items: self.hidden_activity_items.clone(),
                     sidebar_menu: self.selected_menu.clone(),
                     sidebar_visible: self.intended_sidebar_visible(),
                 };

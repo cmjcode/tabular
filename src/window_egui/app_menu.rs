@@ -77,6 +77,11 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Toggle Terminal", "View: Toggle Terminal", Some(Action::ToggleTerminal)),
         Item("Toggle Auto-Hide Menu Bar", "View: Toggle Auto-Hide Menu Bar", None),
         Item("Toggle Status Bar", "View: Toggle Status Bar", None),
+        Item(
+            "Show All Activity Bar Items",
+            "View: Show All Activity Bar Items",
+            None,
+        ),
         Item("Notifications", "View: Notifications", None),
         Item("Background Tasks", "View: Background Tasks", None),
         Item("Query Insights", "Query: Insights (Most Run / Slowest)", None),
@@ -561,6 +566,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
         "Automatically hide the top menu bar until hovered",
     ),
     ("View: Toggle Status Bar", "Show or hide the status bar"),
+    (
+        "View: Show All Activity Bar Items",
+        "Show the activity bar items you hid (right-click the bar to hide)",
+    ),
     ("Git: Fetch", "Fetch the current repository"),
     ("Git: Pull", "Pull the current branch"),
     ("Git: Push", "Push the current branch"),
@@ -1618,6 +1627,12 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         }
         "View: Open Themes Folder" => super::user_theme_ui::open_folder(t),
         "View: Reload Custom Theme" => super::user_theme_ui::reload(t),
+        "View: Show All Activity Bar Items" => {
+            if !t.hidden_activity_items.is_empty() {
+                t.hidden_activity_items.clear();
+                t.prefs_dirty = true;
+            }
+        }
         "View: Toggle Liquid Glass" => {
             // Diterapkan `window_chrome::sync_glass` + `apply_theme` di frame berikutnya.
             t.liquid_glass = !t.liquid_glass;
@@ -1985,6 +2000,7 @@ mod tests {
         "Query: Run Without Row Limit",
         "View: Open Themes Folder",
         "View: Reload Custom Theme",
+        "View: Show All Activity Bar Items",
         "Git: Cancel Network Operation",
         "Diagram: Export as PNG…",
         "Diagram: Export as PDF…",

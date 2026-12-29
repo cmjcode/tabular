@@ -734,6 +734,10 @@ pub struct AppPreferences {
     /// Tema buatan user (`user_theme`, nama file tanpa `.json`); kosong = tidak ada.
     #[serde(default)]
     pub custom_theme: String,
+    /// Item activity bar yang disembunyikan user (kunci panel/perintah,
+    /// dipisah koma); kosong = semua tampil.
+    #[serde(default)]
+    pub hidden_activity_items: String,
 }
 
 fn default_system_light_theme() -> AppTheme {
@@ -843,6 +847,7 @@ impl Default for AppPreferences {
             last_seen_version: String::new(),
             liquid_glass: true,
             custom_theme: String::new(),
+            hidden_activity_items: String::new(),
         }
     }
 }
@@ -967,6 +972,7 @@ pub fn apply_kv_pair(
         "last_seen_version" => prefs.last_seen_version = v.trim().to_string(),
         "liquid_glass" => prefs.liquid_glass = v != "0",
         "custom_theme" => prefs.custom_theme = v.trim().to_string(),
+        "hidden_activity_items" => prefs.hidden_activity_items = v.trim().to_string(),
         "sidebar_menu" if !v.is_empty() => prefs.sidebar_menu = v.to_string(),
         "sidebar_visible" => prefs.sidebar_visible = v != "0",
         "ai_panel_width" => {
@@ -1159,6 +1165,7 @@ impl ConfigStore {
                 last_seen_version: String::new(),
                 liquid_glass: true,
                 custom_theme: String::new(),
+                hidden_activity_items: String::new(),
             };
 
             // Set when a legacy plaintext AI key was migrated to the secret
@@ -1280,7 +1287,7 @@ impl ConfigStore {
             let terminal_height_str = prefs.terminal_height.to_string();
             let ui_scale_str = prefs.ui_scale.to_string();
             let notify_threshold_secs = prefs.notify_threshold_secs.to_string();
-            let entries: [(&str, &str); 51] = [
+            let entries: [(&str, &str); 52] = [
                 ("theme", prefs.theme.as_str()),
                 ("ui_mode", prefs.ui_mode.as_str()),
                 (
@@ -1427,6 +1434,10 @@ impl ConfigStore {
                 ("last_seen_version", prefs.last_seen_version.as_str()),
                 ("liquid_glass", if prefs.liquid_glass { "1" } else { "0" }),
                 ("custom_theme", prefs.custom_theme.as_str()),
+                (
+                    "hidden_activity_items",
+                    prefs.hidden_activity_items.as_str(),
+                ),
             ];
 
             let mut first_error: Option<String> = None;

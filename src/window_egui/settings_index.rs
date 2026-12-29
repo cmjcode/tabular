@@ -179,6 +179,12 @@ pub(crate) const SETTINGS: &[SettingEntry] = &[
         "",
         "custom theme json colors colours nord palette accent background user",
     ),
+    e(
+        PrefTab::ApplicationTheme,
+        "Activity bar",
+        "",
+        "activity bar rail hide show icons tools sidebar simplify declutter",
+    ),
     e(PrefTab::ApplicationTheme, "Interface", "", ""),
     e(
         PrefTab::ApplicationTheme,

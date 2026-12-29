@@ -987,6 +987,18 @@ impl Tabular {
             }
         });
 
+        section(ui, "Activity bar", |ui| {
+            ui.label(
+                egui::RichText::new(
+                    "Hide the tools you do not use. You can also right-click the activity bar.",
+                )
+                .weak(),
+            );
+            if super::activity_bar::render_visibility_checkboxes(self, ui) {
+                self.save_prefs_now();
+            }
+        });
+
         section(ui, "Interface", |ui| {
             let modes = [
                 (

@@ -11,6 +11,12 @@ Use the activity bar on the left to switch tools. Press Cmd+P (or Cmd+K) to
 search tables, queries, requests, repositories, test suites, settings and every
 menu command in one place. Help > What's New lists recent changes.
 
+To keep the activity bar short, right-click it and untick the tools you do not
+use (Team, Security Audit, Data Health and so on); the same list is under
+**Preferences > Appearance > Activity bar**. Hidden tools stay in the menu bar
+and the command palette. **View > Show All Activity Bar Items** brings them
+back. Databases is always shown.
+
 In a database diagram, Cmd Z undoes the last change and Cmd Shift Z redoes it
 (also in the **Diagram** menu). Cmd F searches the diagram, H toggles the hand
 tool and L shows or hides relationship lines.

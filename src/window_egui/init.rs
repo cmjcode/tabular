@@ -79,6 +79,7 @@ impl super::Tabular {
         self.last_seen_version = prefs.last_seen_version.clone();
         self.liquid_glass = prefs.liquid_glass;
         self.custom_theme = prefs.custom_theme.clone();
+        self.hidden_activity_items = prefs.hidden_activity_items.clone();
         self.selected_menu = prefs.sidebar_menu.clone();
         self.sidebar_visible = prefs.sidebar_visible;
         crate::schema_objects::set_show_system_objects(prefs.show_system_objects);
@@ -682,6 +683,7 @@ impl super::Tabular {
             liquid_glass: fast_prefs.liquid_glass,
             custom_theme: fast_prefs.custom_theme.clone(),
             user_themes: Default::default(),
+            hidden_activity_items: fast_prefs.hidden_activity_items.clone(),
             show_notification_center: false,
             show_tasks_popup: false,
             menu_bar_revealed: false,
