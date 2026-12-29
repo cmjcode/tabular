@@ -90,3 +90,36 @@ fn no_new_are_you_sure_dialogs() {
     }
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
+
+/// Jendela ad hoc berjudul "Drop …"/"Delete …"/"Truncate …" adalah konfirmasi
+/// destruktif buatan sendiri: pakai `style::sql_confirm_dialog` (ada perintah
+/// yang dijalankan), `style::confirm_dialog` atau `style::type_to_confirm`.
+/// Pengecualian: alur yang sengaja khusus, dengan alasannya.
+const DESTRUCTIVE_WINDOW_ALLOWED: &[&str] = &[
+    // Ketik email untuk konfirmasi + progres hapus di server.
+    "Delete Account",
+];
+
+#[test]
+fn destructive_confirmations_use_the_shared_dialogs() {
+    let mut problems = Vec::new();
+    for (_, rel, text) in src_files() {
+        let prod = text.split("#[cfg(test)]\nmod ").next().unwrap_or(&text);
+        for (n, line) in prod.lines().enumerate() {
+            let Some(rest) = line.split("Window::new(\"").nth(1) else {
+                continue;
+            };
+            let title = rest.split('"').next().unwrap_or("");
+            let destructive = ["Drop ", "Delete ", "Truncate "]
+                .iter()
+                .any(|p| title.starts_with(p));
+            if destructive && !DESTRUCTIVE_WINDOW_ALLOWED.contains(&title) {
+                problems.push(format!(
+                    "{rel}:{}: ad hoc destructive window \"{title}\"; use style::sql_confirm_dialog or style::confirm_dialog",
+                    n + 1
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}

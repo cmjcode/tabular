@@ -2395,63 +2395,46 @@ pub(crate) fn render_drop_column_confirmation(
     }
     let col_name = tabular.pending_drop_column_name.clone().unwrap();
     let stmt = tabular.pending_drop_column_stmt.clone().unwrap();
-    let mut close = false;
-    crate::window_egui::style::render_modal_backdrop(ctx, "drop_column_backdrop", true);
-
-    egui::Window::new("Drop Column?")
-        .title_bar(false)
-        .frame(crate::window_egui::style::modal_window_frame(ctx))
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_width(440.0)
-        .show(ctx, |ui| {
-            crate::window_egui::style::render_modal_header(ui, "Drop Column?", &mut close);
-            ui.add_space(8.0);
-
-            crate::window_egui::style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                ui.label(format!("Column: {}", col_name));
-                ui.add_space(4.0);
-                ui.code(&stmt);
-            });
-
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let confirm_btn = egui::Button::new(
-                        egui::RichText::new("Confirm").color(egui::Color32::WHITE),
-                    )
-                    .fill(crate::window_egui::style::theme_danger(ui.ctx()));
-
-                    if ui.add(confirm_btn).clicked() {
-                        if let Some(conn_id) = tabular.current_connection_id
-                            && !stmt.starts_with("--")
-                        {
-                            let victim = col_name.clone();
-                            run_structure_statement(
-                                tabular,
-                                conn_id,
-                                stmt.clone(),
-                                "Failed to drop column",
-                                move |tabular| {
-                                    tabular.structure_columns.retain(|it| it.name != victim);
-                                    tabular.request_structure_refresh = true;
-                                    load_structure_info_for_current_table(tabular);
-                                    crate::sidebar_database::refresh_connections_tree(tabular);
-                                },
-                            );
-                        }
-                        tabular.pending_drop_column_name = None;
-                        tabular.pending_drop_column_stmt = None;
-                    }
-                });
-            });
-        });
-
-    if close {
-        tabular.pending_drop_column_name = None;
-        tabular.pending_drop_column_stmt = None;
+    let body = format!(
+        "Column \"{col_name}\" and every value stored in it will be permanently removed from the table."
+    );
+    let choice = crate::window_egui::style::sql_confirm_dialog(
+        ctx,
+        "drop_column",
+        &crate::window_egui::style::SqlConfirmSpec {
+            title: "Drop column?",
+            object: &col_name,
+            body: &body,
+            command: &stmt,
+            action_label: "Drop Column",
+        },
+    );
+    match choice {
+        crate::window_egui::style::ConfirmChoice::Pending => return,
+        crate::window_egui::style::ConfirmChoice::Cancelled => {}
+        crate::window_egui::style::ConfirmChoice::Confirmed => {
+            // Pernyataan `--` berarti engine ini tidak mendukung; tidak dijalankan.
+            if let Some(conn_id) = tabular.current_connection_id
+                && !stmt.starts_with("--")
+            {
+                let victim = col_name.clone();
+                run_structure_statement(
+                    tabular,
+                    conn_id,
+                    stmt.clone(),
+                    "Failed to drop column",
+                    move |tabular| {
+                        tabular.structure_columns.retain(|it| it.name != victim);
+                        tabular.request_structure_refresh = true;
+                        load_structure_info_for_current_table(tabular);
+                        crate::sidebar_database::refresh_connections_tree(tabular);
+                    },
+                );
+            }
+        }
     }
+    tabular.pending_drop_column_name = None;
+    tabular.pending_drop_column_stmt = None;
 }
 
 fn commit_new_column(tabular: &mut window_egui::Tabular) {
@@ -2822,62 +2805,45 @@ pub(crate) fn render_drop_index_confirmation(
     }
     let idx_name = tabular.pending_drop_index_name.clone().unwrap();
     let stmt = tabular.pending_drop_index_stmt.clone().unwrap();
-    let mut close = false;
-    crate::window_egui::style::render_modal_backdrop(ctx, "drop_index_backdrop", true);
-
-    egui::Window::new("Drop Index?")
-        .title_bar(false)
-        .frame(crate::window_egui::style::modal_window_frame(ctx))
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_width(420.0)
-        .show(ctx, |ui| {
-            crate::window_egui::style::render_modal_header(ui, "Drop Index?", &mut close);
-            ui.add_space(8.0);
-
-            crate::window_egui::style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                ui.label(format!("Index: {}", idx_name));
-                ui.add_space(4.0);
-                ui.code(&stmt);
-            });
-
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let confirm_btn = egui::Button::new(
-                        egui::RichText::new("Confirm").color(egui::Color32::WHITE),
-                    )
-                    .fill(crate::window_egui::style::theme_danger(ui.ctx()));
-
-                    if ui.add(confirm_btn).clicked() {
-                        if let Some(conn_id) = tabular.current_connection_id
-                            && !stmt.starts_with("--")
-                        {
-                            let victim = idx_name.clone();
-                            run_structure_statement(
-                                tabular,
-                                conn_id,
-                                stmt.clone(),
-                                "Failed to drop index",
-                                move |tabular| {
-                                    tabular.structure_indexes.retain(|it| it.name != victim);
-                                    tabular.request_structure_refresh = true;
-                                    load_structure_info_for_current_table(tabular);
-                                },
-                            );
-                        }
-                        tabular.pending_drop_index_name = None;
-                        tabular.pending_drop_index_stmt = None;
-                    }
-                });
-            });
-        });
-
-    if close {
-        tabular.pending_drop_index_name = None;
-        tabular.pending_drop_index_stmt = None;
+    let body = format!(
+        "Index \"{idx_name}\" will be removed. Queries that rely on it may get slower; the table data is kept."
+    );
+    let choice = crate::window_egui::style::sql_confirm_dialog(
+        ctx,
+        "drop_index",
+        &crate::window_egui::style::SqlConfirmSpec {
+            title: "Drop index?",
+            object: &idx_name,
+            body: &body,
+            command: &stmt,
+            action_label: "Drop Index",
+        },
+    );
+    match choice {
+        crate::window_egui::style::ConfirmChoice::Pending => return,
+        crate::window_egui::style::ConfirmChoice::Cancelled => {}
+        crate::window_egui::style::ConfirmChoice::Confirmed => {
+            // Pernyataan `--` berarti engine ini tidak mendukung; tidak dijalankan.
+            if let Some(conn_id) = tabular.current_connection_id
+                && !stmt.starts_with("--")
+            {
+                let victim = idx_name.clone();
+                run_structure_statement(
+                    tabular,
+                    conn_id,
+                    stmt.clone(),
+                    "Failed to drop index",
+                    move |tabular| {
+                        tabular.structure_indexes.retain(|it| it.name != victim);
+                        tabular.request_structure_refresh = true;
+                        load_structure_info_for_current_table(tabular);
+                    },
+                );
+            }
+        }
     }
+    tabular.pending_drop_index_name = None;
+    tabular.pending_drop_index_stmt = None;
 }
 
 // Handle directory picker dialog
