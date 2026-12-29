@@ -4709,6 +4709,7 @@ impl App for Tabular {
         // Event Pub/Sub ke tab-nya; langganan tanpa tab dilepas.
         super::redis_pubsub_ui::pump(self);
         self.window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        super::sql_file_watch::tick(self);
 
         // Track user interaction for idle detection (> 3 min)
         let has_user_input = ctx.input(|i| {

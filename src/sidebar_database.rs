@@ -988,6 +988,7 @@ pub(crate) fn load_connections(tabular: &mut window_egui::Tabular) {
                         replication_master_id,
                         ssh_profile_id: None,
                         credential_profile_id: None,
+                        password_command: String::new(),
                     })
                 })
                 .collect();
@@ -1897,6 +1898,7 @@ pub(crate) fn initialize_database_background() -> Option<DatabaseInitResult> {
                     replication_master_id,
                     ssh_profile_id: None,
                     credential_profile_id: None,
+                    password_command: String::new(),
                 })
             })
             .collect();

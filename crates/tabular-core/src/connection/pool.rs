@@ -170,7 +170,11 @@ pub async fn create_connection_pool_for_config(
     connection: &models::structs::ConnectionConfig,
 ) -> Result<models::enums::DatabasePool, String> {
     let attempt = async {
-        match tokio::time::timeout(
+        // Password dari perintah (1Password, Vault, IAM) diambil sebelum
+        // timeout connect dimulai: `op` bisa menunggu konfirmasi user.
+        let resolved = crate::credential_command::resolve(connection).await?;
+        let connection = resolved.as_ref().unwrap_or(connection);
+        let res = match tokio::time::timeout(
             CONNECT_TIMEOUT,
             create_connection_pool_for_config_inner(connection),
         )
@@ -187,7 +191,13 @@ pub async fn create_connection_pool_for_config(
                 debug!("⏰ {}", msg);
                 Err(msg)
             }
+        };
+        // Password dari cache mungkin sudah diputar: percobaan berikutnya
+        // menjalankan perintahnya lagi.
+        if res.is_err() && resolved.is_some() {
+            crate::credential_command::forget(Some(connection.password_command.trim()));
         }
+        res
     };
 
     // Saved connections can be cancelled; ad-hoc configs without an id (test
@@ -1040,6 +1050,7 @@ pub async fn load_connection_by_id(
         replication_master_id: None,
         ssh_profile_id: None,
         credential_profile_id: None,
+        password_command: String::new(),
     };
     if let Some(cid) = id
         && connection.connection_type.has_stored_options()
@@ -1189,6 +1200,7 @@ pub async fn create_connection_pool_by_id(
         replication_master_id: None,
         ssh_profile_id: None,
         credential_profile_id: None,
+        password_command: String::new(),
     };
     if connection.connection_type.has_stored_options() {
         connection.plugin_options =

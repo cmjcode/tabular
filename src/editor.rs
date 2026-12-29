@@ -10301,6 +10301,41 @@ pub(crate) fn execute_query_with_text(tabular: &mut window_egui::Tabular, select
     execute_query_internal(tabular, query);
 }
 
+/// Jalankan hanya statement di posisi kursor, mengabaikan seleksi.
+pub(crate) fn run_statement_at_cursor(tabular: &mut window_egui::Tabular) {
+    let query = extract_query_from_cursor(tabular);
+    if query.trim().is_empty() {
+        tabular.toasts.info("There is no statement at the cursor");
+        return;
+    }
+    tabular.pending_query.clear();
+    tabular.query_execution_in_progress = true;
+    execute_query_with_text(tabular, query);
+}
+
+/// Jalankan seluruh isi editor sebagai satu batch, mengabaikan seleksi dan
+/// posisi kursor.
+pub(crate) fn run_all(tabular: &mut window_egui::Tabular) {
+    let text = tabular.editor.text.trim().to_string();
+    if text.is_empty() {
+        tabular.toasts.info("The editor is empty");
+        return;
+    }
+    tabular.pending_query.clear();
+    tabular.query_execution_in_progress = true;
+    execute_query_with_text(tabular, text);
+}
+
+/// Seperti Run (seleksi > statement di kursor > seluruh editor), tapi batas
+/// baris preferensi dinaikkan ke `UNCAPPED_RUN_MAX_ROWS` untuk run ini saja.
+/// Bila koneksi belum siap, run ditunda dan override tidak dipakai.
+pub(crate) fn run_without_row_limit(tabular: &mut window_egui::Tabular) {
+    tabular.next_run_max_rows = Some(crate::config::UNCAPPED_RUN_MAX_ROWS);
+    tabular.query_execution_in_progress = true;
+    execute_query(tabular);
+    tabular.next_run_max_rows = None;
+}
+
 /// Run the engine-appropriate EXPLAIN for the current statement
 /// (selection > statement at cursor > full editor text). The plan comes
 /// back through the normal result grid.
@@ -10795,7 +10830,8 @@ pub(crate) fn execute_bound_bypass_checks(
     tabular.sort_column = None;
     tabular.current_base_query.clear();
     if let Some(tab) = tabular.query_tabs.get_mut(tabular.active_tab_index) {
-        tab.results.clear();
+        // Result yang di-pin bertahan; result batch baru ditambahkan di belakangnya.
+        tab.results.retain(|r| r.pinned);
         tab.active_result_index = 0;
         tab.mongo_find = None;
     }
@@ -10981,7 +11017,8 @@ pub(crate) fn execute_query_bypass_checks(tabular: &mut window_egui::Tabular, qu
 
         // Clear existing results in the active tab since we are running a new batch
         if let Some(tab) = tabular.query_tabs.get_mut(tabular.active_tab_index) {
-            tab.results.clear();
+            // Result yang di-pin bertahan; result batch baru ditambahkan di belakangnya.
+            tab.results.retain(|r| r.pinned);
             tab.active_result_index = 0;
             // Kunci dokumen hasil find lama tidak boleh dipakai untuk grid baru.
             tab.mongo_find = None;

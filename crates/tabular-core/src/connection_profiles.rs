@@ -40,6 +40,10 @@ pub struct CredentialProfile {
     pub username: String,
     /// Hanya di memori; di disk lewat secret store.
     pub password: String,
+    /// Perintah yang mencetak password ke stdout (1Password, Vault, token IAM
+    /// RDS). Bila diisi, menggantikan `password`. Bukan rahasia, jadi
+    /// disimpan apa adanya di `credential_profiles`.
+    pub password_command: String,
 }
 
 fn mask(s: &str) -> &'static str {
@@ -71,6 +75,7 @@ impl std::fmt::Debug for CredentialProfile {
             .field("name", &self.name)
             .field("username", &self.username)
             .field("password", &mask(&self.password))
+            .field("password_command", &self.password_command)
             .finish()
     }
 }
@@ -132,6 +137,7 @@ pub async fn ensure_schema(pool: &SqlitePool) {
     for sql in [
         "ALTER TABLE connections ADD COLUMN ssh_profile_id INTEGER DEFAULT NULL",
         "ALTER TABLE connections ADD COLUMN credential_profile_id INTEGER DEFAULT NULL",
+        "ALTER TABLE credential_profiles ADD COLUMN password_command TEXT NOT NULL DEFAULT ''",
     ] {
         let _ = sqlx::query(sql).execute(pool).await;
     }
@@ -301,7 +307,8 @@ pub async fn list_credential_profiles_with(
 ) -> Result<Vec<CredentialProfile>, String> {
     ensure_schema(pool).await;
     let rows = sqlx::query(
-        "SELECT id, name, username, password FROM credential_profiles ORDER BY name COLLATE NOCASE",
+        "SELECT id, name, username, password, COALESCE(password_command, '') AS password_command \
+         FROM credential_profiles ORDER BY name COLLATE NOCASE",
     )
     .fetch_all(pool)
     .await
@@ -316,6 +323,7 @@ pub async fn list_credential_profiles_with(
                 name: r.get("name"),
                 username: r.get("username"),
                 password: resolve(&credential_secret_name(id), &stored),
+                password_command: r.get("password_command"),
             }
         })
         .collect())
@@ -339,20 +347,26 @@ pub async fn save_credential_profile_with(
     }
     let id = match p.id {
         Some(id) => {
-            sqlx::query("UPDATE credential_profiles SET name = ?, username = ? WHERE id = ?")
-                .bind(p.name.trim())
-                .bind(p.username.trim())
-                .bind(id)
+            sqlx::query(
+                "UPDATE credential_profiles SET name = ?, username = ?, password_command = ? \
+                 WHERE id = ?",
+            )
+            .bind(p.name.trim())
+            .bind(p.username.trim())
+            .bind(p.password_command.trim())
+            .bind(id)
                 .execute(pool)
                 .await
                 .map_err(|e| e.to_string())?;
             id
         }
         None => sqlx::query(
-            "INSERT INTO credential_profiles (name, username, password) VALUES (?, ?, '')",
+            "INSERT INTO credential_profiles (name, username, password, password_command) \
+             VALUES (?, ?, '', ?)",
         )
         .bind(p.name.trim())
         .bind(p.username.trim())
+        .bind(p.password_command.trim())
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?
@@ -427,6 +441,8 @@ pub fn apply_profiles(
     if let Some(c) = cred {
         cfg.username = c.username.clone();
         cfg.password = c.password.clone();
+        // Password dari perintah diambil saat pool dibuat (`credential_command`).
+        cfg.password_command = c.password_command.trim().to_string();
     }
     if let Some(p) = ssh
         && p.auth_method == SshAuthMethod::Password

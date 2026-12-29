@@ -252,7 +252,10 @@ impl super::Tabular {
         };
         let new_index = active_tab.results.len();
         let row_count = rows.len();
-        let display_rows = (new_index == 0).then(|| rows.clone());
+        // Result pertama batch ini ditampilkan. Result yang di-pin dari run
+        // sebelumnya tetap di depan daftar, jadi indeksnya belum tentu 0.
+        let is_first_of_batch = active_tab.results.iter().all(|r| r.pinned);
+        let display_rows = is_first_of_batch.then(|| rows.clone());
         active_tab.results.push(models::structs::QueryResult {
             headers: message.headers.clone(),
             rows: Vec::new(),
@@ -276,6 +279,7 @@ impl super::Tabular {
             executed_sql: message.query.clone(),
             statement_type: stmt_type,
             affected_rows: message.affected_rows,
+            pinned: false,
         });
         if let Some(messages) = &extra_messages {
             active_tab.results.push(messages_result(
@@ -287,7 +291,7 @@ impl super::Tabular {
         }
 
         if let Some(display_rows) = display_rows {
-            active_tab.active_result_index = 0;
+            active_tab.active_result_index = new_index;
             editor::process_query_result(
                 self,
                 &message.query,
@@ -370,7 +374,15 @@ impl super::Tabular {
             tab.last_affected_rows = message.affected_rows;
 
             let pushes_result = !(was_paginated && message.success);
-            let is_primary = was_paginated || tab.results.len() + usize::from(pushes_result) <= 1;
+            // Result yang di-pin dari run sebelumnya tidak dihitung: result
+            // pertama batch ini tetap menjadi tampilan utama tab.
+            let unpinned = tab.results.iter().filter(|r| !r.pinned).count();
+            let is_primary = was_paginated || unpinned + usize::from(pushes_result) <= 1;
+            let primary_index = if pushes_result {
+                tab.results.len()
+            } else {
+                tab.active_result_index
+            };
             if pushes_result {
                 let new_index = tab.results.len();
                 // `rows` (potongan halaman) tidak pernah dibaca dari daftar
@@ -384,8 +396,10 @@ impl super::Tabular {
                     headers: message.headers.clone(),
                     rows: Vec::new(),
                     all_rows,
+                    // Sama dengan jalur tab aktif: komentar baris pertama jadi judul.
                     table_name: if message.success {
-                        format!("Result {}", new_index + 1)
+                        connection::sql::result_title_from_query(&message.query)
+                            .unwrap_or_else(|| format!("Result {}", new_index + 1))
                     } else {
                         "Error".to_string()
                     },
@@ -401,6 +415,7 @@ impl super::Tabular {
                     executed_sql: message.query.clone(),
                     statement_type: stmt_type,
                     affected_rows: message.affected_rows,
+                    pinned: false,
                 });
                 if let Some(messages) = &extra_messages {
                     let page_size = tab.page_size;
@@ -411,7 +426,7 @@ impl super::Tabular {
                         stmt_type,
                     ));
                 }
-                if new_index > 0 {
+                if !is_primary {
                     // Statement berikutnya dalam batch hanya menambah tab hasil.
                     tab.active_result_index = tab.active_result_index.min(new_index);
                 }
@@ -419,7 +434,7 @@ impl super::Tabular {
 
             if is_primary {
                 let rows = rows.take().unwrap_or_default();
-                tab.active_result_index = 0;
+                tab.active_result_index = primary_index;
                 tab.result_headers = message.headers.clone();
                 // `result_rows` menjadi halaman yang tampil saat user kembali ke
                 // tab ini: untuk server pagination `rows` sudah satu halaman,
@@ -1103,6 +1118,38 @@ impl super::Tabular {
         true
     }
 
+    /// Batas baris untuk job yang sedang disiapkan: override sekali pakai
+    /// dari "Run Without Row Limit", selain itu preferensi `max_result_rows`.
+    pub(crate) fn effective_max_rows(&self) -> usize {
+        self.next_run_max_rows
+            .unwrap_or(self.max_result_rows)
+            .max(1) as usize
+    }
+
+    /// Id job milik tab aktif (job yang belum terpetakan ke tab ikut dihitung,
+    /// sama seperti `stop_active_tab_jobs`).
+    pub(crate) fn active_tab_job_ids(&self) -> Vec<u64> {
+        let active_tab = self.query_tabs.get(self.active_tab_index).map(|t| t.id);
+        self.jobs
+            .active
+            .keys()
+            .copied()
+            .filter(|id| match self.jobs.tab_of.get(id) {
+                Some(tab) => Some(*tab) == active_tab,
+                None => true,
+            })
+            .collect()
+    }
+
+    /// Tombol Run yang sedang menjadi Stop: job yang membaca baris dihentikan
+    /// dengan baris yang sudah terbaca tetap ditampilkan; job lain dibatalkan.
+    pub(crate) fn halt_active_tab_jobs(&mut self) -> usize {
+        let ids = self.active_tab_job_ids();
+        ids.into_iter()
+            .filter(|id| self.stop_query_job(*id) || self.cancel_active_query_job(*id))
+            .count()
+    }
+
     /// Stop untuk semua job tab aktif (menu Query > Stop Fetching).
     pub(crate) fn stop_active_tab_jobs(&mut self) -> usize {
         let active_tab = self.query_tabs.get(self.active_tab_index).map(|t| t.id);
@@ -1364,6 +1411,7 @@ fn messages_result(
         executed_sql: sql.to_string(),
         statement_type,
         affected_rows: None,
+        pinned: false,
     }
 }
 

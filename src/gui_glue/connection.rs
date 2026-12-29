@@ -537,7 +537,7 @@ pub fn spawn_session(
     // Sama dengan `prepare_query_job`: tanpa ini mode manual-commit membaca
     // seluruh result set ke memori dan tidak pernah timeout.
     let limits = SessionLimits {
-        max_rows: tabular.max_result_rows.max(1) as usize,
+        max_rows: tabular.effective_max_rows(),
         timeout: (tabular.query_timeout_secs > 0)
             .then(|| std::time::Duration::from_secs(tabular.query_timeout_secs as u64)),
     };
@@ -793,7 +793,7 @@ pub(crate) fn prepare_query_job(
         job_id,
         query_timeout: (tabular.query_timeout_secs > 0)
             .then(|| std::time::Duration::from_secs(tabular.query_timeout_secs as u64)),
-        max_rows: tabular.max_result_rows.max(1) as usize,
+        max_rows: tabular.effective_max_rows(),
         backend_pids: tabular.jobs.backend_pids.clone(),
         read_only: false,
         stop: Default::default(),

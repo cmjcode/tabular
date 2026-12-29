@@ -108,6 +108,8 @@ mod redis_edit_jobs;
 mod redis_preview_jobs;
 pub(crate) mod redis_pubsub_ui;
 pub mod render_dialogs;
+pub(crate) mod result_tabs;
+pub(crate) mod sql_file_watch;
 pub mod repo_setup_jobs;
 pub mod schema_actions;
 pub mod schema_compare_jobs;
@@ -742,6 +744,11 @@ pub struct Tabular {
     pub query_timeout_secs: u32,
     /// Jumlah baris maksimum yang disimpan dari satu result set tanpa paginasi.
     pub max_result_rows: u32,
+    /// Batas baris sekali pakai untuk run berikutnya ("Run Without Row
+    /// Limit"); dikembalikan ke `None` setelah job dikirim.
+    pub next_run_max_rows: Option<u32>,
+    /// Pemeriksa file `.sql` tab yang berubah di luar Tabular.
+    pub(crate) sql_file_watch: sql_file_watch::SqlFileWatch,
     /// Notifikasi OS saat query panjang selesai dan jendela tidak fokus (I4).
     pub notify_long_queries: bool,
     /// Ambang durasi (detik) untuk notifikasi OS.

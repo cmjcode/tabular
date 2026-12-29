@@ -586,6 +586,8 @@ impl super::Tabular {
             enable_debug_logging: false, // Default to false
             query_timeout_secs: 0,
             max_result_rows: crate::config::DEFAULT_MAX_RESULT_ROWS,
+            next_run_max_rows: None,
+            sql_file_watch: Default::default(),
             notify_long_queries: true,
             notify_threshold_secs: crate::os_notify::DEFAULT_THRESHOLD_SECS,
             window_focused: true,

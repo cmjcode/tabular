@@ -115,6 +115,9 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Redis Pub/Sub Monitor", "Redis: Pub/Sub Monitor", None),
         Separator,
         Item("Run Query", "Query: Run", Some(Action::RunQuery)),
+        Item("Run Statement at Cursor", "Query: Run Statement at Cursor", None),
+        Item("Run All", "Query: Run All", None),
+        Item("Run Without Row Limit", "Query: Run Without Row Limit", None),
         Item("Explain Query", "Query: Explain", Some(Action::ExplainQuery)),
         Item("Stop Fetching", "Query: Stop Fetching", Some(Action::StopQuery)),
         Item("Toggle Manual Commit", "Transaction: Begin / Toggle", Some(Action::ToggleTransactionMode)),
@@ -1176,6 +1179,9 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "Query: Stop Fetching" => {
             t.stop_active_tab_jobs();
         }
+        "Query: Run Statement at Cursor" => crate::editor::run_statement_at_cursor(t),
+        "Query: Run All" => crate::editor::run_all(t),
+        "Query: Run Without Row Limit" => crate::editor::run_without_row_limit(t),
         "Database: New Connection" => {
             t.new_connection.folder = Some("Default".to_string());
             t.show_add_connection = true;
@@ -1962,6 +1968,9 @@ mod tests {
         "Diagram: Show All Columns",
         "Diagram: Minimap",
         "Query: Stop Fetching",
+        "Query: Run Statement at Cursor",
+        "Query: Run All",
+        "Query: Run Without Row Limit",
         "Git: Cancel Network Operation",
         "Diagram: Export as PNG…",
         "Diagram: Export as PDF…",
