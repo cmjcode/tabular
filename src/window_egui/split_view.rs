@@ -128,8 +128,11 @@ pub(crate) fn focused_tab_index(t: &Tabular) -> usize {
     }
 }
 
-/// Tab dengan id ini sedang tampil (panel utama atau panel kanan).
+/// Tab dengan id ini sedang tampil (panel utama, panel kanan, atau jendela sendiri).
 pub(crate) fn is_tab_visible(t: &Tabular, tab_id: usize) -> bool {
+    if super::tab_windows::is_detached(t, tab_id) {
+        return true;
+    }
     if t.query_tabs
         .get(t.active_tab_index)
         .is_some_and(|q| q.id == tab_id)
@@ -271,7 +274,7 @@ pub(crate) fn render_body(t: &mut Tabular, ui: &mut egui::Ui) {
     prune(t);
     let (Some(split), Some(sec_idx)) = (t.split.clone(), secondary_index(t)) else {
         t.split_inset = 0.0;
-        t.render_tab_body(ui);
+        render_primary(t, ui);
         return;
     };
     let full = ui.available_rect_before_wrap();
@@ -323,7 +326,7 @@ pub(crate) fn render_body(t: &mut Tabular, ui: &mut egui::Ui) {
         let mut child = ui.new_child(pane_builder(ui.id(), pane, rect));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         match pane {
-            SplitPane::Primary => t.render_tab_body(&mut child),
+            SplitPane::Primary => render_primary(t, &mut child),
             SplitPane::Secondary => {
                 // Index bisa bergeser selama render panel utama.
                 if let Some(idx) = t.query_tabs.iter().position(|q| q.id == secondary_id) {
@@ -347,6 +350,13 @@ pub(crate) fn render_body(t: &mut Tabular, ui: &mut egui::Ui) {
         }
     }
     ui.advance_cursor_after_rect(full);
+}
+
+/// Panel utama: isi tab aktif, atau penanda bila tab itu ada di jendela sendiri.
+fn render_primary(t: &mut Tabular, ui: &mut egui::Ui) {
+    if !super::tab_windows::render_placeholder(t, ui) {
+        t.render_tab_body(ui);
+    }
 }
 
 /// Garis pemisah yang bisa diseret; klik ganda mengembalikan rasio bawaan.
@@ -436,33 +446,38 @@ fn render_secondary_pane(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
     let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
     body_ui.set_clip_rect(body.intersect(ui.clip_rect()));
     body_ui.push_id(("split_secondary", tab_id), |ui| {
-        let tab = &t.query_tabs[idx];
-        if tab.http_client_state.is_some() {
-            t.render_http_tab(ui, idx);
-        } else if tab.diagram_state.is_some() {
-            t.render_diagram_tab(ui, idx);
-        } else if tab.git_state.is_some() {
-            crate::window_egui::git_view::render_git_tab(t, ui, idx);
-        } else if tab.compare_state.is_some() {
-            crate::window_egui::multi_compare_ui::render_tab(t, ui, idx);
-        } else if tab.schema_compare_state.is_some() {
-            crate::window_egui::schema_compare_ui::render_tab(t, ui, idx);
-        } else if tab.integration_test_state.is_some() {
-            crate::window_egui::integration_test_ui::render_tab(t, ui, idx);
-        } else if tab.security_audit_state.is_some() {
-            crate::window_egui::security_audit_ui::render_tab(t, ui, idx);
-        } else if tab.migrations_state.is_some() {
-            crate::window_egui::migrations_ui::render_tab(t, ui, idx);
-        } else if tab.mock_server_state.is_some() {
-            crate::window_egui::mock_server_ui::render_tab(t, ui, idx);
-        } else if tab.file_viewer_state.is_some() {
-            crate::window_egui::file_viewer_ui::render_tab(t, ui, idx);
-        }
+        render_pane_body(t, ui, idx)
     });
     if close {
         t.split = None;
     } else if swap {
         swap_panes(t);
+    }
+}
+
+/// Isi tab pane-capable `idx` (panel kanan split dan jendela tab sendiri).
+pub(crate) fn render_pane_body(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
+    let tab = &t.query_tabs[idx];
+    if tab.http_client_state.is_some() {
+        t.render_http_tab(ui, idx);
+    } else if tab.diagram_state.is_some() {
+        t.render_diagram_tab(ui, idx);
+    } else if tab.git_state.is_some() {
+        crate::window_egui::git_view::render_git_tab(t, ui, idx);
+    } else if tab.compare_state.is_some() {
+        crate::window_egui::multi_compare_ui::render_tab(t, ui, idx);
+    } else if tab.schema_compare_state.is_some() {
+        crate::window_egui::schema_compare_ui::render_tab(t, ui, idx);
+    } else if tab.integration_test_state.is_some() {
+        crate::window_egui::integration_test_ui::render_tab(t, ui, idx);
+    } else if tab.security_audit_state.is_some() {
+        crate::window_egui::security_audit_ui::render_tab(t, ui, idx);
+    } else if tab.migrations_state.is_some() {
+        crate::window_egui::migrations_ui::render_tab(t, ui, idx);
+    } else if tab.mock_server_state.is_some() {
+        crate::window_egui::mock_server_ui::render_tab(t, ui, idx);
+    } else if tab.file_viewer_state.is_some() {
+        crate::window_egui::file_viewer_ui::render_tab(t, ui, idx);
     }
 }
 
@@ -492,6 +507,7 @@ pub(crate) fn split_right(t: &mut Tabular) {
                     crate::editor::switch_to_tab(t, idx);
                 }
             }
+            super::tab_windows::bring_back(t, pick.secondary_id);
             t.split = Some(SplitView {
                 secondary_tab_id: pick.secondary_id,
                 focus: SplitPane::Secondary,
@@ -504,6 +520,7 @@ pub(crate) fn split_right(t: &mut Tabular) {
 
 /// Menu tab "Open to the Side": tab `tab_id` tampil di panel kanan.
 pub(crate) fn open_to_side(t: &mut Tabular, tab_id: usize) {
+    super::tab_windows::bring_back(t, tab_id);
     let ratio = t.split.as_ref().map_or(DEFAULT_RATIO, |s| s.ratio);
     t.split = Some(SplitView {
         secondary_tab_id: tab_id,

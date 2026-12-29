@@ -691,6 +691,7 @@ impl super::Tabular {
             vim_mode: fast_prefs.vim_mode,
             vim: Default::default(),
             result_windows: Vec::new(),
+            tab_windows: Vec::new(),
             next_result_window_id: 0,
             // `TABULAR_PERF_OVERLAY=1`: mulai dengan overlay menyala (sesi profiling).
             show_perf_overlay: fast_prefs.perf_overlay

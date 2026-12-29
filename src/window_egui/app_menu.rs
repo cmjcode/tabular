@@ -90,6 +90,7 @@ const MENUS: &[(&str, &[Entry])] = &[
             "View: Open Result in New Window",
             None,
         ),
+        Item("Move Tab to New Window", "View: Move Tab to New Window", None),
         Item("Notifications", "View: Notifications", None),
         Item("Background Tasks", "View: Background Tasks", None),
         Item("Query Insights", "Query: Insights (Most Run / Slowest)", None),
@@ -585,6 +586,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "View: Open Result in New Window",
         "Open the current result as a snapshot in its own window",
+    ),
+    (
+        "View: Move Tab to New Window",
+        "Show the current HTTP, diagram, Git, test or file tab in its own window",
     ),
     ("Git: Fetch", "Fetch the current repository"),
     ("Git: Pull", "Pull the current branch"),
@@ -1645,6 +1650,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "View: Reload Custom Theme" => super::user_theme_ui::reload(t),
         "View: Toggle Performance Overlay" => super::perf_overlay::toggle(t),
         "View: Open Result in New Window" => super::result_windows::open_active(t),
+        "View: Move Tab to New Window" => super::tab_windows::move_active_to_window(t),
         "View: Show All Activity Bar Items" => {
             if !t.hidden_activity_items.is_empty() {
                 t.hidden_activity_items.clear();
@@ -2021,6 +2027,7 @@ mod tests {
         "View: Show All Activity Bar Items",
         "View: Toggle Performance Overlay",
         "View: Open Result in New Window",
+        "View: Move Tab to New Window",
         "Git: Cancel Network Operation",
         "Diagram: Export as PNG…",
         "Diagram: Export as PDF…",

@@ -163,6 +163,15 @@ tab closes. It has a row filter, **Copy as TSV**, and Copy Value / Copy Row on
 right-click. A snapshot keeps at most 100,000 rows. These windows are not
 restored with the session.
 
+**View > Move Tab to New Window** (or **Move to New Window** in a tab's
+right-click menu) shows an HTTP request, diagram, Git, compare, test, audit,
+migrations, mock server or file tab in its own window, live, so you can keep
+it on another screen while you work in the main window. The tab stays in the
+tab bar; selecting it in the main window offers **Bring Back** and **Show
+Window**. Closing the window, or opening the tab to the side, brings it back.
+Query tabs stay in the main window (use **Open Result in New Window** for
+their results). Tab windows are not restored with the session.
+
 ### Vim mode
 
 Turn it on with **Edit > Vim Mode** (or **Preferences > Editor > Vim mode**,

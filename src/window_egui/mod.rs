@@ -28,6 +28,7 @@ pub(crate) mod connection_selector;
 pub mod data_health_ui;
 pub mod db_context_bar;
 pub mod db_jobs;
+pub(crate) mod dev_commands;
 pub mod dev_toolbox_ui;
 pub mod device_profile;
 pub mod diagnostics_jobs;
@@ -133,6 +134,7 @@ pub(crate) mod sql_file_watch;
 mod status_bar;
 pub mod style;
 pub mod sync_tick;
+pub(crate) mod tab_windows;
 pub mod table_group_dialog;
 pub mod table_wizard;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -893,6 +895,8 @@ pub struct Tabular {
     pub(crate) vim: crate::editor::vim::Vim,
     /// Hasil yang dibuka di jendela sendiri (`result_windows`); tidak disimpan.
     pub(crate) result_windows: Vec<result_windows::ResultWindow>,
+    /// Tab pane-capable di jendela sendiri (`tab_windows`); tidak disimpan.
+    pub(crate) tab_windows: Vec<tab_windows::TabWindow>,
     pub(crate) next_result_window_id: u64,
     /// Jendela Notifications (riwayat toast) terbuka.
     pub show_notification_center: bool,

@@ -3173,6 +3173,7 @@ impl Tabular {
                                             .map(|i| self.query_tabs[i].id);
                                         let mut to_focus_secondary = false;
                                         let mut to_open_side: Option<usize> = None;
+                                        let mut to_open_window: Option<usize> = None;
                                         let mut to_close_split = false;
 
                                         if self.last_active_tab_index != Some(self.active_tab_index) {
@@ -3515,6 +3516,12 @@ impl Tabular {
                                                     && ui.button(format!("{} Open to the Side", egui_icons::icons::ICON_VERTICAL_SPLIT.codepoint)).clicked()
                                                 {
                                                     to_open_side = Some(tab.id);
+                                                    ui.close();
+                                                }
+                                                if crate::window_egui::split_view::pane_capable(tab)
+                                                    && ui.button(format!("{} Move to New Window", egui_icons::icons::ICON_OPEN_IN_NEW.codepoint)).clicked()
+                                                {
+                                                    to_open_window = Some(tab.id);
                                                     ui.close();
                                                 }
                                                 if is_secondary && ui.button(format!("{} Close Split", egui_icons::icons::ICON_CLOSE.codepoint)).clicked() {
@@ -3876,6 +3883,10 @@ impl Tabular {
                                         }
                                         if let Some(id) = to_open_side {
                                             crate::window_egui::split_view::open_to_side(self, id);
+                                            any_tab_action = true;
+                                        }
+                                        if let Some(id) = to_open_window {
+                                            crate::window_egui::tab_windows::detach(self, id);
                                             any_tab_action = true;
                                         }
                                         if to_close_split {
@@ -6200,7 +6211,9 @@ impl App for Tabular {
                 "FIRST egui frame render COMPLETED — window is ready and interactive!",
             );
         }
+        super::dev_commands::tick(self);
         super::result_windows::render(self, ctx);
+        super::tab_windows::render(self, ctx);
         super::perf_overlay::render(self, ctx);
         super::perf_overlay::record_frame(self, frame_started);
     } // end update
