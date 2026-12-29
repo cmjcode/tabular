@@ -9167,6 +9167,8 @@ mod tests {
     #[test]
     fn test_notes_render_and_arrange() {
         let ctx = egui::Context::default();
+        // Header jendela catatan memakai font ikon (tombol tutup).
+        ctx.add_font(egui_icons::font_insert());
         let mut state = focus_fixture();
         state.is_centered = true;
         state.notes = vec![
