@@ -1,5 +1,46 @@
 # What's New in Tabular
 
+## 2.2.0
+
+### Editor
+
+- **Vim mode** (Edit > Vim Mode, or Preferences > Labs): Normal, Insert,
+  Visual and Visual Line modes, motions with counts, operators with motions
+  and text objects (`ciw`, `di(`, `ca"`), named registers and the system
+  clipboard (`"+y`), and `.` to repeat the last change.
+- **Run variants**: run without the row limit, run with EXPLAIN, and run
+  statements in a new result tab.
+- Result tabs: open a query result in its own window as a snapshot, with a
+  filter and Copy as TSV.
+
+### Windows and layout
+
+- **Move Tab to New Window**: HTTP, diagram, Git, compare, test, audit,
+  migrations, mock server and file tabs can live in their own window, for
+  example on a second screen.
+- Hide the activity bar tools you don't use (right-click the activity bar).
+- Every dialog now has the same frame, title and close button, and Esc
+  closes it.
+
+### Preferences
+
+- **Labs** page for features that are new or still changing.
+- **Custom themes** from JSON files in the themes folder.
+- **Performance Overlay** (View menu) shows how long each UI update takes;
+  the setting is remembered.
+
+### Connections
+
+- Credential profiles can run a password command (1Password, Vault, RDS IAM).
+- Connections can use a tunnel command (kubectl, SSM, cloudflared) instead of
+  SSH.
+
+### Fixes
+
+- Formatting a large SQL file is about 5 times faster.
+- `cw` on a one-letter word no longer changes the next word too.
+- Moving a line with Alt+Up/Down next to non-ASCII text moves the right line.
+
 ## 1.18.0
 
 ### Liquid Glass
