@@ -56,6 +56,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Separator,
         Item("Toggle Word Wrap", "Editor: Toggle Word Wrap", None),
         Item("Toggle Line Numbers", "Editor: Toggle Line Numbers", None),
+        Item("Vim Mode", "Editor: Toggle Vim Mode", None),
         Separator,
         Item("Fold / Unfold at Cursor", "Editor: Toggle Fold", Some(Action::ToggleFold)),
         Item("Fold All", "Editor: Fold All", Some(Action::FoldAll)),

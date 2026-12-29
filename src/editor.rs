@@ -19,6 +19,8 @@ mod pre_keys;
 mod render_tests;
 mod shortcuts;
 mod text_index;
+pub mod vim;
+pub(crate) mod vim_input;
 use text_index::{line_bounds, to_byte_index, to_char_index};
 
 /// Pindahkan filter global (WHERE + visual filter) ke tab aktif dan kosongkan
@@ -1640,6 +1642,11 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
     let mut request_scroll_to_cursor = false;
     let mut inserted_newline_this_frame = false;
     let editor_id = editor_widget_id(tabular);
+    // Mode Vim lebih dulu: di normal mode ia memakan tombol biasa sebelum
+    // shortcut editor dan TextEdit melihatnya.
+    if vim_input::handle(tabular, ui, editor_id) {
+        request_scroll_to_cursor = true;
+    }
 
     // Shortcut sebelum widget dibangun (lihat `shortcuts`).
     if shortcuts::handle(tabular, ui, editor_id) {
@@ -2867,7 +2874,6 @@ pub(crate) fn render_advanced_editor(tabular: &mut window_egui::Tabular, ui: &mu
         cursor_range,
         ..
     } = text_output;
-
     // Fix: Check response immediately after widget interaction
     if response.gained_focus() && tabular.spreadsheet_state.editing_cell.is_some() {
         log::debug!("⎋ Editor gained focus (click) while cell editing -> Cancelling cell edit");
@@ -8668,6 +8674,7 @@ pub(crate) fn execute_command(tabular: &mut window_egui::Tabular, command: &str)
         "Editor: Toggle Line Numbers" => {
             tabular.advanced_editor.show_line_numbers = !tabular.advanced_editor.show_line_numbers;
         }
+        "Editor: Toggle Vim Mode" => vim_input::toggle(tabular),
         "Data: Export CSV" => {
             crate::export::export_to_csv(
                 &tabular.all_table_data,

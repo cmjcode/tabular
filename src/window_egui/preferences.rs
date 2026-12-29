@@ -1248,6 +1248,20 @@ impl Tabular {
             ) {
                 self.save_prefs_now();
             }
+            divider(ui);
+            let mut vim = self.vim_mode;
+            if toggle_row(
+                ui,
+                &mut vim,
+                "Vim mode",
+                Some(
+                    "Normal and insert modes: hjkl, w/b/e, gg/G, x, dd, yy, p, d/c/y with a motion \
+                     and counts. The current mode shows in the status bar.",
+                ),
+            ) {
+                crate::editor::vim_input::toggle(self);
+                self.save_prefs_now();
+            }
         });
 
         section(ui, "Error checking", |ui| {

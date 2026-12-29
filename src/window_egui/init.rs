@@ -80,6 +80,7 @@ impl super::Tabular {
         self.liquid_glass = prefs.liquid_glass;
         self.custom_theme = prefs.custom_theme.clone();
         self.hidden_activity_items = prefs.hidden_activity_items.clone();
+        self.vim_mode = prefs.vim_mode;
         self.selected_menu = prefs.sidebar_menu.clone();
         self.sidebar_visible = prefs.sidebar_visible;
         crate::schema_objects::set_show_system_objects(prefs.show_system_objects);
@@ -685,6 +686,8 @@ impl super::Tabular {
             user_themes: Default::default(),
             hidden_activity_items: fast_prefs.hidden_activity_items.clone(),
             frame_stats: Default::default(),
+            vim_mode: fast_prefs.vim_mode,
+            vim: Default::default(),
             // `TABULAR_PERF_OVERLAY=1`: mulai dengan overlay menyala (sesi profiling).
             show_perf_overlay: std::env::var_os("TABULAR_PERF_OVERLAY").is_some_and(|v| v != "0"),
             show_notification_center: false,

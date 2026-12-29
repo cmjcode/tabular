@@ -148,6 +148,26 @@ follow the editor theme, not the custom theme.
 
 ## Running SQL queries
 
+### Vim mode
+
+Turn it on with **Edit > Vim Mode** (or **Preferences > Editor > Vim mode**).
+The status bar shows `NORMAL` or `INSERT`, plus a pending count or operator
+such as `NORMAL 2d`; click it to turn Vim mode off.
+
+| Keys | Action |
+|---|---|
+| `h j k l`, `w b e`, `0 ^ $`, `gg`, `G`, `5G` | Move (counts work: `3j`, `2w`) |
+| `i a I A o O` | Insert before / after / line start / line end / new line below / above |
+| `Esc` | Back to normal mode (also closes the completion popup) |
+| `x X`, `D`, `dd`, `d` + motion (`dw`, `de`, `d$`) | Delete |
+| `C`, `cc`, `c` + motion (`cw`, `c$`) | Change (delete, then insert) |
+| `yy`, `Y`, `y` + motion, `p`, `P` | Yank and paste (line-wise or character-wise) |
+| `r` + char, `J` | Replace one character, join the next line |
+| `u`, Ctrl-R | Undo, redo (on Windows and Linux redo is Ctrl+Y, since Ctrl+R is Refresh) |
+
+Cmd/Ctrl shortcuts, arrow keys and function keys keep working in normal mode.
+Visual mode, text objects (`iw`), registers and `.` repeat are not supported.
+
 **Folding.** Hover the line-number gutter to see a chevron next to every
 region that can fold: a statement over several lines, a `BEGIN … END`,
 `CASE … END` or `IF … END IF` block, parentheses spanning three lines or more,

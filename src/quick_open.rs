@@ -1151,6 +1151,11 @@ pub fn load_all_quick_open_items(tabular: &mut Tabular) -> Vec<QuickOpenItem> {
         ),
         ("Editor: Toggle Word Wrap", "Wrap long SQL query lines", ""),
         (
+            "Editor: Toggle Vim Mode",
+            "Vim normal and insert modes in the SQL editor",
+            "",
+        ),
+        (
             "Editor: Toggle Line Numbers",
             "Show or hide editor line numbers",
             "",

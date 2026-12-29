@@ -139,3 +139,57 @@ fn alt_down_after_non_ascii_text_moves_the_right_line() {
     h.key(egui::Key::ArrowDown, egui::Modifiers::ALT);
     assert_eq!(h.text(), "é\ny\nx");
 }
+
+fn vim_harness(text: &str) -> Harness {
+    let mut h = Harness::new(text);
+    h.t.vim_mode = true;
+    h
+}
+
+fn type_text(h: &mut Harness, s: &str) {
+    h.frame(vec![egui::Event::Text(s.to_string())]);
+}
+
+#[test]
+fn vim_normal_mode_keys_do_not_type() {
+    let mut h = vim_harness("select 1");
+    h.select(0, 0);
+    type_text(&mut h, "w");
+    assert_eq!(h.text(), "select 1");
+    assert_eq!(h.t.cursor_position, 7, "w jumps to the next word");
+}
+
+#[test]
+fn vim_dd_deletes_the_line() {
+    let mut h = vim_harness("a\nb\nc");
+    h.select(2, 2);
+    type_text(&mut h, "d");
+    type_text(&mut h, "d");
+    assert_eq!(h.text(), "a\nc");
+}
+
+#[test]
+fn vim_insert_types_and_escape_returns_to_normal_with_focus() {
+    let mut h = vim_harness("ab");
+    h.select(0, 0);
+    type_text(&mut h, "i");
+    assert_eq!(h.t.vim.mode, vim::Mode::Insert);
+    type_text(&mut h, "x");
+    assert_eq!(h.text(), "xab");
+    h.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(h.t.vim.mode, vim::Mode::Normal);
+    let id = editor_widget_id(&h.t);
+    assert!(
+        h.ctx.memory(|m| m.has_focus(id)),
+        "Esc must not drop editor focus"
+    );
+    type_text(&mut h, "x");
+    assert_eq!(h.text(), "ab", "back in normal mode x deletes");
+}
+
+#[test]
+fn vim_off_types_normally() {
+    let mut h = Harness::new("");
+    type_text(&mut h, "dd");
+    assert_eq!(h.text(), "dd");
+}

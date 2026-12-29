@@ -71,6 +71,8 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let terminal_visible = t.terminal.visible;
     let mut open_home = false;
+    let vim_label = crate::editor::vim_input::mode_label(t);
+    let mut toggle_vim = false;
     let panel_fill = root_ui.ctx().global_style().visuals.panel_fill;
     // Margin vertikal nol: isi harus muat di STATUS_BAR_HEIGHT. Bila isi lebih
     // tinggi, egui menumbuhkan frame ke bawah dan bagian bawahnya terpotong
@@ -114,6 +116,17 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
                 }
                 if let Some(p) = &env_project {
                     select_env = super::project_ui::status_env_pill(ui, p);
+                }
+                if let Some(label) = &vim_label
+                    && ui
+                        .add(
+                            egui::Button::new(egui::RichText::new(label).small().strong())
+                                .frame(false),
+                        )
+                        .on_hover_text("Vim mode: click to turn it off")
+                        .clicked()
+                {
+                    toggle_vim = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let bell = if unread > 0 {
@@ -174,6 +187,9 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
     }
     if toggle_notes {
         toggle_notification_center(t);
+    }
+    if toggle_vim {
+        crate::editor::vim_input::toggle(t);
     }
     if open_home {
         crate::editor::execute_command(t, "Project: Home");

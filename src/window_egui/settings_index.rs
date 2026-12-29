@@ -234,6 +234,12 @@ pub(crate) const SETTINGS: &[SettingEntry] = &[
     e(PrefTab::EditorTheme, "Text", "Font size", "text size zoom"),
     e(PrefTab::EditorTheme, "Text", "Line numbers", "gutter"),
     e(PrefTab::EditorTheme, "Text", "Word wrap", "wrap lines"),
+    e(
+        PrefTab::EditorTheme,
+        "Text",
+        "Vim mode",
+        "vim vi modal normal insert hjkl keybindings neovim",
+    ),
     e(PrefTab::EditorTheme, "Error checking", "", ""),
     e(
         PrefTab::EditorTheme,

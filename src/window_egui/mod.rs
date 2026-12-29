@@ -884,6 +884,10 @@ pub struct Tabular {
     pub(crate) frame_stats: crate::frame_stats::FrameStats,
     /// View > Performance Overlay.
     pub(crate) show_perf_overlay: bool,
+    /// Preferensi mode Vim di editor SQL.
+    pub vim_mode: bool,
+    /// Keadaan Vim (mode, operator tertunda, register); tidak disimpan.
+    pub(crate) vim: crate::editor::vim::Vim,
     /// Jendela Notifications (riwayat toast) terbuka.
     pub show_notification_center: bool,
     /// Jendela Background Tasks dari status bar terbuka.
