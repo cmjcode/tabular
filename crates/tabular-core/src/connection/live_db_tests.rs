@@ -1157,10 +1157,12 @@ async fn mssql_grid_save_and_table_listing() {
     let tables = crate::driver_mssql::list_mssql_tables(inner, &config.database, "table")
         .await
         .expect("list tables");
+    // Daftar tabel MsSQL memakai bentuk berkurung: `[dbo].[nama]`.
     assert!(
-        tables
-            .iter()
-            .any(|t| t == &table || t.ends_with(&format!(".{table}"))),
+        tables.iter().any(|t| {
+            let t = t.replace(['[', ']'], "");
+            t == table || t.ends_with(&format!(".{table}"))
+        }),
         "{table} missing from {tables:?}"
     );
 
