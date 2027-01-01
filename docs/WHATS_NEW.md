@@ -1,5 +1,20 @@
 # What's New in Tabular
 
+## 2.3.0
+
+### Query results
+
+- **Pin a result**: click the pin in the bar under the grid, or use
+  **Database > Pin Result**. A pinned result stays when you run another query,
+  and the new result opens in its own tab next to it, so you can compare the
+  two.
+- Results that load page by page, and tables opened from the sidebar, can be
+  pinned too: the page in view is kept when the next query or a refresh
+  replaces it.
+- Running a query from Quick Open, a foreign key link or a Redis key now
+  replaces the previous result of that tab, as the Run button does, unless it
+  is pinned.
+
 ## 2.2.0
 
 ### Editor
