@@ -167,3 +167,20 @@ are the two Apple named specifically.
 5. Reply to the rejection with the long version, answering all six points in
    the order Apple asked them.
 6. Submit.
+
+---
+
+## iPad device checks (F0)
+
+Fill in on a physical iPad before the first upload. Nothing below has been run on a device yet.
+
+| ID | Check | iPadOS | Result |
+|---|---|---|---|
+| F0-1 | Return and Tab from the on-screen keyboard, in the SQL editor and in a dialog | | |
+| F0-2 | One finger scrolls a 500-row result both ways; **Select** mode still selects cells | | |
+| F0-3 | The keyboard does not cover the AI chat box, find bar or connection dialog | | |
+| F0-4 | Cmd+Enter, Cmd+S, Cmd+F, arrows, Esc, and Cmd+C/V to and from another app | | |
+| F0-5 | Open Result / Move Tab to Floating Panel can be moved, resized and closed | | |
+| F0-6 | Type a query, go Home, close the app from the App Switcher, reopen: the text is back | | |
+| F0-7 | Export CSV opens the share sheet; a picked folder still opens after a restart | | |
+| F0-8 | Split View 1/2 and 1/3, Slide Over and Stage Manager resizing keep every control reachable | | |

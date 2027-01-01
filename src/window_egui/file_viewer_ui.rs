@@ -172,6 +172,8 @@ fn text_hash(text: &str) -> u64 {
 
 impl FileViewerTabState {
     /// Lepas tekstur halaman PDF; halaman yang terlihat dirender ulang saat digambar.
+    /// Dipanggil saat iOS memberi peringatan memori.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     pub(crate) fn release_textures(&mut self) {
         if let Body::Pdf(pdf) = &mut self.body {
             pdf.pages.clear();

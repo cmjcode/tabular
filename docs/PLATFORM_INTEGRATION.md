@@ -271,15 +271,28 @@ Right-click a connection and choose **Environment** to set Production, Staging, 
 
 ## iPad layout
 
-When the window is narrower than 700 pt (Slide Over, or Split View at 1/3 or 1/2), Tabular hides the sidebar and the AI panel. They come back when the window is wide enough again.
+When the window is narrower than 700 pt (Slide Over, Split View or a small Stage Manager window), Tabular hides the sidebar and the AI panel and folds the menus into one button. Below 500 pt the activity bar moves to the bottom edge. Everything comes back when the window is wide enough again.
 
-The sidebar and the Preferences dialog are limited to the window width. You can still open the sidebar by hand while the window is narrow.
+The sidebar, dialogs and Preferences are limited to the window width. You can still open the sidebar by hand while the window is narrow. Opening a result or tab "in a floating panel" keeps it inside the app window; iPadOS windows are not created.
 
-## iPad files and keyboard
+## iPad input
 
-- **Open / Import** uses the system document picker (Files, iCloud Drive, external drives). Picked files are copied into the app sandbox, so the original is never modified. Folder pickers (for example a Git repository or a data directory) keep access to the chosen folder for the rest of the session.
-- **Save / Export** does not show a picker. The file is written to **Files › On My iPad › Tabular** under the name shown in the dialog; an existing name gets a ` (2)`, ` (3)` suffix. From there you can share, move or AirDrop it with the Files app.
-- The on-screen keyboard supports autocorrect, predictive text, dictation and CJK composition in the SQL editor. The keyboard avoids the caret, so the line you are typing stays visible.
+- **Touch**: one finger scrolls lists and the result grid. Tap **Select** in the grid toolbar to drag across cells or add rows. Long-press opens the same menu as a right click.
+- **Hardware keyboard**: the shortcuts from Help > Keyboard Shortcuts work, including arrows, Esc and held-down keys.
+- **On-screen keyboard**: a row with Tab, Esc, arrows and SQL symbols sits above it (Preferences > Show key row above keyboard). The keyboard pushes the content up, so the field you type in stays visible. Autocorrect and smart quotes are off in the SQL editor; dictation and CJK composition work.
+- **Trackpad and mouse**: pointer, two-finger scrolling and right click are supported.
+
+## iPad files
+
+- **Open / Import** uses the system document picker (Files, iCloud Drive, external drives). Picked files are copied into the app, so the original is never modified. Folders you pick (for example a data directory) stay available after the app restarts, until you move or delete them.
+- **Save / Export** writes the file to **Files › On My iPad › Tabular** and then opens the share sheet, so you can send it to another app, AirDrop it or save it elsewhere. An existing name gets a ` (2)`, ` (3)` suffix.
+- **Background**: open tabs and unsaved queries are saved when you leave the app, because iPadOS may close it at any time.
+
+## Not available on iPad
+
+iPadOS does not let an app start other programs, so these features exist only on a computer and are not listed in the iPad menus: the terminal, SSH file browser, SSH tunnels and tunnel commands, password commands, local Git repositories, CLI AI agents, the mock server, the MCP server, and backup or restore of anything except SQLite. Pull and merge request review over the GitHub and GitLab APIs, HTTP requests and the HTTP API AI backends do work.
+
+For a database behind a bastion, use a VPN. A built-in tunnel is proposed in `docs/adr/0075-in-process-ssh-tunnel-ipad.md`.
 
 ## Accessibility
 

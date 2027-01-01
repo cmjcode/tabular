@@ -35,6 +35,23 @@
 - Connections can use a tunnel command (kubectl, SSM, cloudflared) instead of
   SSH.
 
+### iPad
+
+- Hardware keyboard shortcuts, arrow keys and Esc work, and copy and paste go
+  through the iPad clipboard.
+- **Touch key row** above the on-screen keyboard with Tab, arrows and SQL
+  symbols (Preferences > Editor). Autocorrect no longer changes your SQL, and
+  the keyboard no longer covers the field you type in.
+- One finger scrolls the result grid; selecting cells is a separate mode.
+  Menus, tab buttons and resize handles are large enough for a finger.
+- Trackpad and mouse: pointer, scrolling and right click.
+- Exports open the share sheet, and folders you picked stay available after a
+  restart.
+- Your tabs and unsaved queries are saved when the app goes to the background.
+- Narrow windows (Split View, Slide Over, Stage Manager) get a compact layout.
+- Commands that need a computer, such as the terminal or local Git, are no
+  longer listed.
+
 ### Fixes
 
 - Formatting a large SQL file is about 5 times faster.

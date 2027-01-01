@@ -9,6 +9,23 @@ Xcode. Setiap temuan diberi tanda:
 
 Nomor baris bisa bergeser; cari ulang dengan simbol yang disebut sebelum mengedit.
 
+## Status (2027-01-01)
+
+Kode semua tugas di bawah sudah ada di branch `build/ipad-release-script`, **kecuali yang disebut
+di sini**. Semuanya baru diperiksa dengan kompilasi, clippy target iOS, dan tes di desktop; belum
+ada yang dijalankan di iPad.
+
+| Tugas | Status |
+|---|---|
+| IN-1 … IN-7, TC-1 … TC-5, LY-1, FS-1 … FS-3, LC-1, LC-2, PX-1, BR-3, BR-4 | kode selesai, uji perangkat belum |
+| F0-1 … F0-6 | **belum**: butuh iPad fisik. Dugaan [D] diperbaiki tanpa pembuktian lebih dulu |
+| LY-2 | hanya label: eframe menanam jendela tambahan di dalam aplikasi pada iOS |
+| PF-1 | selesai, kecuali polling 50 ms saat menyambung yang dibiarkan karena hanya aktif sebentar |
+| PX-2 | ADR 0075 berstatus usulan; kode menunggu persetujuan pemilik repo |
+| BR-1 | skrip ada, belum pernah dijalankan dengan Xcode sungguhan |
+| BR-2 | `Tabular.xcodeproj` dipilih; penghapusan `ios/Xcode` dan `build_runner_ipad.sh` menunggu konfirmasi karena memuat identitas aplikasi lain (`id.tabular.database.ios`) |
+| BR-5 | workflow ditulis di branch lokal `ci/ipad-build`; push butuh kredensial dengan scope `workflow` |
+
 ## 0. Aturan kerja
 
 Ikuti `AGENTS.md`. Yang paling sering dilanggar di pekerjaan ini:
