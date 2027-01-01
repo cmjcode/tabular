@@ -2,6 +2,8 @@
 //! yang benar-benar menjalankan `/bin/sh -c` dengan `HOME` sementara. Kanal
 //! ber-PTY hanya memantulkan input (tanpa PTY sungguhan).
 
+#![cfg(test)]
+
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

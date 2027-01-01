@@ -99,9 +99,10 @@ async fn refused_or_changed_host_key_stops_before_login() {
     let e = error_of(connect(s.target(), known.path().to_path_buf(), no).await);
     assert_eq!(e, SshError::HostKeyRejected("127.0.0.1".into()));
     // Kunci tersimpan berbeda: ditolak tanpa bertanya.
-    known_hosts::KnownHosts::in_dir(known.path())
-        .trust("127.0.0.1", s.port, "SHA256:old")
-        .expect("trust");
+    let other = new_key().public_key().to_openssh().expect("key");
+    let file = known.path().join(crate::ssh_host_keys::FILE_NAME);
+    let id = crate::ssh_host_keys::host_id("127.0.0.1", s.port);
+    crate::ssh_host_keys::trust_in(&file, &id, &other).expect("trust");
     let (yes, log) = ask_with(true, &[]);
     let e = error_of(connect(s.target(), known.path().to_path_buf(), yes).await);
     assert!(matches!(e, SshError::HostKeyChanged { .. }), "{e}");
@@ -145,8 +146,13 @@ async fn encrypted_key_asks_for_its_passphrase() {
         .expect("encrypt")
         .to_openssh(LineEnding::LF)
         .expect("pem");
-    check_private_key(&pem).expect("encrypted key is accepted for import");
-    let target = || s.target_with(SshAuth::Key(pem.to_string().into()));
+    let with = |passphrase: Option<&str>| {
+        s.target_with(SshAuth::Key {
+            pem: pem.to_string().into(),
+            passphrase: passphrase.map(|p| p.to_string().into()),
+        })
+    };
+    let target = || with(None);
     let (ask, log) = ask_with(true, &["wrong", "open sesame"]);
     connect(target(), known.path().to_path_buf(), ask)
         .await
@@ -155,6 +161,20 @@ async fn encrypted_key_asks_for_its_passphrase() {
         log.lock().expect("lock")[1..],
         ["passphrase retry=false", "passphrase retry=true"]
     );
+    // Passphrase dari profil dipakai tanpa bertanya; yang salah ditanyakan.
+    let (ask, log) = ask_with(true, &["open sesame"]);
+    connect(
+        with(Some("open sesame")),
+        known.path().to_path_buf(),
+        ask.clone(),
+    )
+    .await
+    .expect("saved passphrase");
+    assert!(log.lock().expect("lock").is_empty());
+    connect(with(Some("stale")), known.path().to_path_buf(), ask)
+        .await
+        .expect("asked");
+    assert_eq!(log.lock().expect("lock").len(), 1);
     // Dialog dibatalkan.
     let (ask, _) = ask_with(true, &[]);
     let e = error_of(connect(target(), known.path().to_path_buf(), ask).await);

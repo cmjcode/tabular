@@ -5,6 +5,7 @@
 //! lagi. Modul ini juga menangani konfirmasi saat menutup tab yang punya
 //! perubahan belum disimpan dan saat keluar aplikasi.
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
@@ -648,11 +649,26 @@ pub fn tick(tabular: &mut Tabular, ctx: &egui::Context) {
     if !tabular.restore_session || !tabular.session_restore_done {
         return;
     }
+    // iPadOS boleh mematikan aplikasi kapan saja di latar belakang: simpan sekarang dan
+    // tunggu sampai tertulis.
+    #[cfg(target_os = "ios")]
+    if crate::platform_ios::take_flush_request() {
+        save_now(tabular, Some(ctx));
+        crate::platform_ios::flush_finished();
+        tabular.session_last_check = None;
+        return;
+    }
     let now = Instant::now();
-    if tabular
+    if let Some(wait) = tabular
         .session_last_check
-        .is_some_and(|last| now.duration_since(last) < SAVE_INTERVAL)
+        .and_then(|last| SAVE_INTERVAL.checked_sub(now.duration_since(last)))
+        .filter(|wait| !wait.is_zero())
     {
+        // Ketikan terakhir sebelum diam juga harus tersimpan; tanpa input tidak ada
+        // frame berikutnya yang memeriksanya.
+        if ctx.input(|i| !i.events.is_empty()) {
+            ctx.request_repaint_after(wait);
+        }
         return;
     }
     tabular.session_last_check = Some(now);
@@ -1256,7 +1272,7 @@ pub fn render_close_tab_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(380.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(ui, "Unsaved Changes", &mut close);
             ui.add_space(8.0);
 
@@ -1432,7 +1448,7 @@ pub fn render_quit_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(400.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(ui, "Quit Tabular?", &mut cancel);
             ui.add_space(8.0);
 

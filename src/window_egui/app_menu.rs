@@ -19,7 +19,20 @@ enum Entry {
     Separator,
 }
 
+use crate::platform_caps::{self, Capability, MOBILE};
 use Entry::{Item, Separator};
+
+/// Tanpa multi-viewport (iPad) egui menanam jendela tambahan di dalam aplikasi.
+const RESULT_WINDOW_LABEL: &str = if MOBILE {
+    "Open Result in Floating Panel"
+} else {
+    "Open Result in New Window"
+};
+const TAB_WINDOW_LABEL: &str = if MOBILE {
+    "Move Tab to Floating Panel"
+} else {
+    "Move Tab to New Window"
+};
 
 /// Struktur menu. Label diakhiri "…" bila membuka dialog.
 #[rustfmt::skip]
@@ -79,6 +92,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Toggle Terminal", "View: Toggle Terminal", Some(Action::ToggleTerminal)),
         Item("Toggle Auto-Hide Menu Bar", "View: Toggle Auto-Hide Menu Bar", None),
         Item("Toggle Status Bar", "View: Toggle Status Bar", None),
+        Item("Toggle Key Row Above Keyboard", "View: Toggle Touch Key Row", None),
         Item(
             "Show All Activity Bar Items",
             "View: Show All Activity Bar Items",
@@ -86,11 +100,12 @@ const MENUS: &[(&str, &[Entry])] = &[
         ),
         Item("Performance Overlay", "View: Toggle Performance Overlay", None),
         Item(
-            "Open Result in New Window",
+            RESULT_WINDOW_LABEL,
             "View: Open Result in New Window",
             None,
         ),
-        Item("Move Tab to New Window", "View: Move Tab to New Window", None),
+        Item(TAB_WINDOW_LABEL, "View: Move Tab to New Window", None),
+        Item("Grid Select Mode", "Grid: Toggle Select Mode", None),
         Item("Notifications", "View: Notifications", None),
         Item("Background Tasks", "View: Background Tasks", None),
         Item("Query Insights", "Query: Insights (Most Run / Slowest)", None),
@@ -319,6 +334,62 @@ pub(crate) fn command_keys() -> impl Iterator<Item = &'static str> {
             Separator => None,
         })
         .chain(PALETTE_COMMANDS.iter().map(|(key, _)| *key))
+}
+
+/// Kemampuan platform yang dibutuhkan sebuah perintah; `None` berarti jalan di mana saja.
+/// Fitur yang hanya sebagian butuh proses (backup, audit, review PR lewat REST) tidak
+/// disebut di sini: bagian yang tidak tersedia melapor sendiri.
+fn command_capability(key: &str) -> Option<Capability> {
+    Some(match key {
+        "View: Toggle Terminal" | "Tools: New SSH Session" => Capability::Terminal,
+        // Shell lokal.
+        "Tools: New Terminal" => Capability::SpawnProcess,
+        "Tools: Browse Files over SSH" => Capability::Sftp,
+        "Tools: Agent Access" => Capability::McpServer,
+        "HTTP: Mock Server" => Capability::LocalServer,
+        "Project: Quick Test from Repository" => Capability::SpawnProcess,
+        "Project: Set Up from Git Folder" => Capability::Git,
+        "Help: Check for Updates" => Capability::SelfUpdate,
+        // Daftar PR/MR lewat REST dan tampilan diff-nya tidak butuh program git.
+        // Merge & Fix/Repair di iPad berjalan di repair host.
+        "Git: Merge Requests Assigned to Me"
+        | "Git: Merge Selected Merge Requests…"
+        | "Git: Close Selected Merge Requests…"
+        | "Git: Merge and Repair Merge Request"
+        | "Git: Repair Host"
+        | "Git: Toggle Syntax Highlighting in Diffs"
+        | "Git: Toggle Changed-Word Highlighting" => return None,
+        k if k.starts_with("Git: ") => Capability::Git,
+        k if k.starts_with("Shell Command: ") => Capability::ShellCommand,
+        _ => return None,
+    })
+}
+
+fn command_available_on(key: &str, mobile: bool) -> bool {
+    command_capability(key).is_none_or(|c| platform_caps::available(c, mobile))
+}
+
+/// Apakah perintah ini bisa dipakai di platform yang sedang berjalan.
+pub(crate) fn command_available(key: &str) -> bool {
+    command_available_on(key, MOBILE)
+}
+
+/// Entri menu yang tampil; separator di tepi atau berurutan dibuang.
+fn visible_entries(entries: &'static [Entry], mobile: bool) -> Vec<&'static Entry> {
+    let mut out: Vec<&'static Entry> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let keep = match entry {
+            Item(_, key, _) => command_available_on(key, mobile),
+            Separator => out.last().is_some_and(|e| matches!(e, Item(..))),
+        };
+        if keep {
+            out.push(entry);
+        }
+    }
+    if matches!(out.last(), Some(Separator)) {
+        out.pop();
+    }
+    out
 }
 
 pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
@@ -596,6 +667,14 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
         "Automatically hide the top menu bar until hovered",
     ),
     ("View: Toggle Status Bar", "Show or hide the status bar"),
+    (
+        "Grid: Toggle Select Mode",
+        "Tap or drag to select several rows or cells in the result grid",
+    ),
+    (
+        "View: Toggle Touch Key Row",
+        "Tab, Esc, arrows and SQL symbols above the on-screen keyboard (iPhone, iPad)",
+    ),
     (
         "View: Show All Activity Bar Items",
         "Show the activity bar items you hid (right-click the bar to hide)",
@@ -905,23 +984,41 @@ impl Tabular {
         target
     }
 
+    /// Auto-hide butuh pointer yang melayang di tepi atas; dengan jari menu tidak akan
+    /// pernah muncul, jadi di mode sentuh preferensinya diabaikan.
+    fn menu_bar_auto_hides(&self) -> bool {
+        self.auto_hide_menu_bar && !super::device_profile::is_touch_first(self.ui_mode)
+    }
+
     /// Gambar menu bar. Dipanggil sekali per frame dari `ui()`.
     pub(crate) fn render_app_menu_bar(&mut self, root_ui: &mut egui::Ui) {
         let mut chosen: Option<&'static str> = None;
 
         let ctx = root_ui.ctx().clone();
 
+        // Ponsel lanskap dengan keyboard: sisa layar hanya cukup untuk tab dan editor.
+        if super::device_profile::typing_only(&ctx) {
+            return;
+        }
         if crate::window_chrome::integrated_title_bar() {
             // macOS: baris menu sekaligus title bar, tempat traffic lights.
             self.render_integrated_header(root_ui, &ctx, &mut chosen);
-        } else if !self.auto_hide_menu_bar {
+        } else if !self.menu_bar_auto_hides() {
             egui::Panel::top("app_menu_bar")
                 .resizable(false)
                 .show(root_ui, |ui| {
-                    self.render_menu_bar_content(ui, true, &mut chosen);
+                    if super::device_profile::collapsed_chrome(&ctx) {
+                        ui.horizontal(|ui| {
+                            crate::window_egui::project_ui::render_switcher(self, ui);
+                            self.render_menu_bar_content(ui, true, &mut chosen);
+                        });
+                    } else {
+                        self.render_menu_bar_content(ui, true, &mut chosen);
+                    }
                 });
         } else {
             let hover_pos = ctx.input(|i| i.pointer.hover_pos());
+            let top = ctx.content_rect().top();
             // Alt/F10 milik shell saat terminal tersemat fokus.
             let alt_pressed = !self.terminal_focused()
                 && ctx.input(|i| {
@@ -933,8 +1030,8 @@ impl Tabular {
             }
 
             let any_popup_open = egui::Popup::is_any_open(&ctx);
-            let in_trigger_zone = hover_pos.is_some_and(|p| p.y <= 6.0);
-            let in_menu_bar_zone = hover_pos.is_some_and(|p| p.y <= 36.0);
+            let in_trigger_zone = hover_pos.is_some_and(|p| p.y <= top + 6.0);
+            let in_menu_bar_zone = hover_pos.is_some_and(|p| p.y <= top + 36.0);
 
             if in_trigger_zone {
                 self.menu_bar_revealed = true;
@@ -949,7 +1046,7 @@ impl Tabular {
             if self.menu_bar_revealed {
                 egui::Area::new(egui::Id::new("app_menu_bar_overlay"))
                     .order(egui::Order::Foreground)
-                    .fixed_pos(egui::pos2(0.0, 0.0))
+                    .fixed_pos(ctx.content_rect().min)
                     .show(&ctx, |ui| {
                         let screen_width = ctx.content_rect().width();
                         let visuals = ui.visuals().clone();
@@ -988,7 +1085,7 @@ impl Tabular {
         use crate::window_chrome;
 
         let height = window_chrome::header_height(ctx);
-        if self.auto_hide_menu_bar {
+        if self.menu_bar_auto_hides() {
             // Option polos tidak dipakai di macOS: tombol itu terus dipakai
             // di editor (lompat kata, karakter khusus). F10 membuka/menutup.
             let keyboard_id = egui::Id::new("app_menu_header_revealed_by_keyboard");
@@ -1007,7 +1104,7 @@ impl Tabular {
             self.menu_bar_revealed = state.revealed;
             ctx.data_mut(|d| d.insert_temp(keyboard_id, state.by_keyboard));
         }
-        let show_menus = header_shows_menus(self.auto_hide_menu_bar, self.menu_bar_revealed);
+        let show_menus = header_shows_menus(self.menu_bar_auto_hides(), self.menu_bar_revealed);
 
         const SIDE_MARGIN: i8 = 8;
         let panel_fill = ctx.global_style().visuals.panel_fill;
@@ -1071,29 +1168,58 @@ impl Tabular {
     ) {
         egui::MenuBar::new().ui(ui, |ui| {
             let menus: &[(&str, &[Entry])] = if show_menus { MENUS } else { &[] };
-            for (title, entries) in menus {
-                ui.menu_button(*title, |ui| {
-                    ui.set_min_width(220.0);
-                    for entry in entries.iter() {
-                        match entry {
-                            Separator => {
-                                ui.separator();
-                            }
-                            Item(label, command, shortcut) => {
-                                let mut button = egui::Button::new(*label);
-                                if let Some(action) = shortcut {
-                                    button = button.shortcut_text(self.keymap.label(*action));
-                                }
-                                if ui.add(button).clicked() {
-                                    *chosen = Some(command);
-                                    ui.close();
-                                }
-                            }
-                        }
+            // Jendela sempit (Split View, Slide Over): satu tombol dengan menu bertingkat.
+            let collapsed = super::device_profile::collapsed_chrome(ui.ctx());
+            if collapsed && !menus.is_empty() {
+                let title = format!("{} Menu", egui_icons::icons::ICON_MENU.codepoint);
+                ui.menu_button(title, |ui| {
+                    for (title, entries) in menus {
+                        ui.menu_button(*title, |ui| self.render_menu_entries(ui, entries, chosen));
                     }
                 });
+                return;
+            }
+            for (title, entries) in menus {
+                ui.menu_button(*title, |ui| self.render_menu_entries(ui, entries, chosen));
             }
         });
+    }
+
+    fn render_menu_entries(
+        &self,
+        ui: &mut egui::Ui,
+        entries: &'static [Entry],
+        chosen: &mut Option<&'static str>,
+    ) {
+        let mut list = |ui: &mut egui::Ui| {
+            ui.set_min_width(220.0);
+            for entry in visible_entries(entries, MOBILE) {
+                match entry {
+                    Separator => {
+                        ui.separator();
+                    }
+                    Item(label, command, shortcut) => {
+                        let mut button = egui::Button::new(*label);
+                        if let Some(action) = shortcut {
+                            button = button.shortcut_text(self.keymap.label(*action));
+                        }
+                        if ui.add(button).clicked() {
+                            *chosen = Some(command);
+                            ui.close();
+                        }
+                    }
+                }
+            }
+        };
+        if super::device_profile::touch_first(ui.ctx()) {
+            // Baris setinggi jari membuat menu panjang melewati tepi layar iPad.
+            let max_height = (ui.ctx().content_rect().height() - 120.0).max(160.0);
+            egui::ScrollArea::vertical()
+                .max_height(max_height)
+                .show(ui, list);
+        } else {
+            list(ui);
+        }
     }
 }
 
@@ -1697,6 +1823,18 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                 t.prefs_dirty = true;
             }
         }
+        "Grid: Toggle Select Mode" => {
+            t.grid_select_mode = !t.grid_select_mode;
+        }
+        "View: Toggle Touch Key Row" => {
+            t.touch_key_row = !t.touch_key_row;
+            t.prefs_dirty = true;
+            t.toasts.info(if t.touch_key_row {
+                "The key row is shown above the on-screen keyboard."
+            } else {
+                "The key row above the on-screen keyboard is hidden."
+            });
+        }
         "View: Toggle Liquid Glass" => {
             // Diterapkan `window_chrome::sync_glass` + `apply_theme` di frame berikutnya.
             t.liquid_glass = !t.liquid_glass;
@@ -1769,9 +1907,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             );
         }
         "View: Command Palette" => {
-            t.show_command_palette = true;
-            t.command_palette_input.clear();
-            t.command_palette_selected_index = 0;
+            crate::quick_open::open_quick_open(t);
         }
         "Help: Documentation" => {
             if let Err(e) = crate::url_opener::open_url(DOCS_URL) {
@@ -2318,6 +2454,47 @@ mod tests {
         assert!(!state.next(reveal(false, false, false, false)).revealed);
         // Menu popup yang terbuka menahan header saat pointer turun ke popup.
         assert!(state.next(reveal(false, false, false, true)).revealed);
+    }
+
+    #[test]
+    fn mobile_menus_hide_only_what_needs_a_computer() {
+        let shown = |mobile| -> Vec<&str> {
+            MENUS
+                .iter()
+                .flat_map(|(_, entries)| visible_entries(entries, mobile))
+                .filter_map(|e| match e {
+                    Item(_, key, _) => Some(*key),
+                    Separator => None,
+                })
+                .collect()
+        };
+        let desktop = shown(false);
+        let mobile = shown(true);
+        for key in ["Tools: New Terminal", "Git: Push", "Tools: Agent Access"] {
+            assert!(desktop.contains(&key), "{key}");
+            assert!(!mobile.contains(&key), "{key}");
+        }
+        for key in [
+            "Git: Merge Requests Assigned to Me",
+            "Git: Repair Host",
+            "Git: Merge and Repair Merge Request",
+            "View: Toggle Terminal",
+            "Tools: New SSH Session",
+            "Query: New Tab",
+            "Preferences: Settings",
+        ] {
+            assert!(mobile.contains(&key), "{key}");
+        }
+        for (title, entries) in MENUS {
+            let list = visible_entries(entries, true);
+            assert!(!list.is_empty(), "{title} is empty on iPad");
+            assert!(matches!(list.first(), Some(Item(..))), "{title}");
+            assert!(matches!(list.last(), Some(Item(..))), "{title}");
+            assert!(
+                !list.windows(2).any(|w| matches!(w, [Separator, Separator])),
+                "{title} has a double separator"
+            );
+        }
     }
 
     #[test]

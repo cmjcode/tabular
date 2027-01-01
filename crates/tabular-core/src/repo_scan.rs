@@ -97,7 +97,7 @@ pub enum RepoScanError {
     Unsupported(String),
     #[error("Folder not found: {0}")]
     NotFound(String),
-    #[error("git is not installed or not found in PATH")]
+    #[error("{}", crate::platform_caps::GIT_MISSING_MESSAGE)]
     GitMissing,
     #[error("git {action} failed: {detail}")]
     Git {

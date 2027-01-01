@@ -1,6 +1,7 @@
 //! Jendela "Cookie Jar": lihat, saring, hapus cookie tiap koleksi HTTP.
 //! Muat dan simpan jar lewat task latar; render hanya membaca jar di memori.
 
+use crate::window_egui::style::WindowFit as _;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -133,7 +134,7 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
         .default_size([640.0, 360.0])
         .resizable(true)
         .collapsible(false)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(ui, "Cookie Jar", &mut header_close);
             if header_close {

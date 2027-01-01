@@ -610,9 +610,9 @@ iPad, iPhone and Android apps, where it is the only kind of terminal.
   server's before you choose **Trust and connect**. If the key changes later, Tabular
   refuses to connect; when the server really was replaced, use **Forget Host Key** in
   the profile.
-- **Import Private Key…** in the profile stores a key in the secret store. Use it on
-  iPad, where there is no `~/.ssh` folder. The passphrase of a key is asked for each
-  new session and never saved.
+- On iPhone and iPad, add the private key in the profile with **Choose File…** or
+  **Paste**; it is kept in the Keychain. If the profile has no passphrase for an
+  encrypted key, Tabular asks for it and does not save your answer.
 - When the connection drops, **Reconnect** starts the session again. Run `tmux` on the
   host to keep programs running meanwhile.
 - On touch devices a bar above the keyboard has Esc, Tab, Ctrl, the arrows and Paste.
@@ -694,6 +694,10 @@ instead of trying an empty password.
 When an import brings SSH tunnels, Tabular links each one to an SSH profile with
 the same host, port and user, or creates one profile per bastion (named
 `<user>@<host>`), so ten connections behind one bastion share one profile.
+
+On iPhone and iPad, choose the private key with **Choose File…** or **Paste**
+instead of typing a path; see "Not available on iPhone and iPad" in
+`PLATFORM_INTEGRATION.md` for what else differs there.
 
 ## SSH File Browser
 

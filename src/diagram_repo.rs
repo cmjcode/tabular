@@ -8,6 +8,7 @@
 //! dari `Tabular`); modul ini hanya membaca/menulis `DiagramState`.
 
 pub use crate::diagram_layout::add_tables_to_group;
+use crate::window_egui::style::WindowFit as _;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -433,7 +434,7 @@ pub fn render_group_repo_editor(
         .resizable(false)
         .fixed_size(egui::vec2(win_w, 0.0))
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_width(win_w);
             style::render_modal_header(ui, format!("Repository for {group_title}"), &mut close);
             ui.label(
@@ -580,7 +581,7 @@ pub fn render_group_table_suggestions(
         .resizable(false)
         .fixed_size(egui::vec2(win_w, 0.0))
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_width(win_w);
             style::render_modal_header(
                 ui,
@@ -895,7 +896,7 @@ pub fn render_group_table_picker(
         .resizable(false)
         .fixed_size(egui::vec2(win_w, 0.0))
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_width(win_w);
             style::render_modal_header(
                 ui,

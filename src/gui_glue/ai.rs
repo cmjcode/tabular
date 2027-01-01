@@ -214,7 +214,12 @@ pub fn backend_ready_for(tabular: &Tabular, target: ChatTarget) -> Result<(), St
             }
         }
         ChatTarget::Cli(kind) => {
-            if harness::is_app_sandboxed() {
+            if let Err(e) = crate::platform_caps::require(
+                crate::platform_caps::Capability::SpawnProcess,
+                "Running a CLI agent",
+            ) {
+                Err(e)
+            } else if harness::is_app_sandboxed() {
                 Err(harness::SANDBOX_UNAVAILABLE_MESSAGE.to_string())
             } else {
                 let profile = tabular.cli_profile(kind);

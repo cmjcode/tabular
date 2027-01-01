@@ -68,6 +68,7 @@ pub mod sidebar_history;
 pub mod sidebar_query;
 pub mod spreadsheet;
 pub mod sync;
+pub mod touch_input;
 pub mod ui_models;
 pub mod user_manager;
 // Unified syntax / parsing module (legacy highlighter + optional tree-sitter parsing)
@@ -195,6 +196,8 @@ pub fn run() -> Result<(), eframe::Error> {
     vector_index::register_sqlite_vec();
     dotenvy::dotenv().ok();
     log_startup_step("dotenv loaded");
+    #[cfg(target_os = "ios")]
+    platform_ios::restore_folder_access();
     config::init_data_dir();
     log_startup_step("init_data_dir completed");
     platform_prefs::load_from_disk();
@@ -323,6 +326,11 @@ fn build_native_options() -> eframe::NativeOptions {
         options.viewport.inner_size = Some(egui::vec2(geometry.width, geometry.height));
         options.viewport.maximized = Some(geometry.maximized);
     }
+    if let Some(size) = window_egui::phone_sim::size() {
+        options.viewport.inner_size = Some(size);
+        options.viewport.min_inner_size = Some(size);
+        options.viewport.maximized = Some(false);
+    }
     if let Some(icon) = modules::load_icon() {
         options.viewport.icon = Some(std::sync::Arc::new(icon));
     }
@@ -373,7 +381,8 @@ fn app_creator() -> eframe::AppCreator<'static> {
         // Delegate winit sudah ada di sini; di iOS closure ini berjalan di
         // dalam didFinishLaunching sehingga URL cold-start tidak hilang.
         #[cfg(target_os = "ios")]
-        platform_ios::install_url_receivers();
+        platform_ios::install(&cc.egui_ctx);
+        window_egui::phone_sim::install(&cc.egui_ctx);
         #[cfg(target_os = "macos")]
         platform_macos::install_handoff_receiver();
         cc.egui_ctx

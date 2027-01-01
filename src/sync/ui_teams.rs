@@ -2,6 +2,7 @@
 
 use super::api_client::{AddTeamMemberReq, CreateTeamReq, CreateTeamRoomReq, RemoteTeam};
 use crate::window_egui::Tabular;
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 
 /// Inline sidebar section for Teams — accordion version
@@ -671,8 +672,8 @@ pub fn render_share_folder_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .default_width(380.0)
-        .show(ctx, |ui| {
-            ui.set_width(380.0);
+        .show_fit(ctx, |ui| {
+            ui.set_width(crate::window_egui::style::fit_width(ui.ctx(), 380.0));
             crate::window_egui::style::render_modal_header(
                 ui,
                 "Share Folder to Team",
@@ -1124,8 +1125,8 @@ pub fn render_add_member_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .default_width(380.0)
-        .show(ctx, |ui| {
-            ui.set_width(380.0);
+        .show_fit(ctx, |ui| {
+            ui.set_width(crate::window_egui::style::fit_width(ui.ctx(), 380.0));
             crate::window_egui::style::render_modal_header(
                 ui,
                 format!("Add Member to {}", team_name),
@@ -1458,8 +1459,8 @@ pub fn render_report_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .default_width(420.0)
-        .show(ctx, |ui| {
-            ui.set_min_width(400.0);
+        .show_fit(ctx, |ui| {
+            ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 400.0));
             crate::window_egui::style::render_modal_header(ui, "Report Member", &mut close);
             ui.add_space(8.0);
 
@@ -1547,8 +1548,8 @@ pub fn render_block_user_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .default_width(420.0)
-        .show(ctx, |ui| {
-            ui.set_min_width(400.0);
+        .show_fit(ctx, |ui| {
+            ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 400.0));
             crate::window_egui::style::render_modal_header(ui, "Block Member", &mut close);
             ui.add_space(8.0);
 

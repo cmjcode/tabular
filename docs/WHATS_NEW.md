@@ -50,16 +50,55 @@
 
 - **Tools > New SSH Session…** opens a saved SSH profile in the terminal panel,
   also on iPad, iPhone and Android.
-- SSH profiles can hold an imported private key.
 
 ### Connections
 
 - Credential profiles can run a password command (1Password, Vault, RDS IAM).
 - Connections can use a tunnel command (kubectl, SSM, cloudflared) instead of
   SSH.
+- SSH tunnels work on iPhone and iPad, with a password or a private key
+  (Ed25519, ECDSA or RSA, with or without a passphrase) and through jump hosts.
+  Import the key from Files or paste it; it is kept in the Keychain. Tabular
+  shows a server's fingerprint before it connects the first time and stops when
+  the key has changed.
+
+### iPhone
+
+- Tabular now runs on iPhone. The activity bar moves to the bottom, and the
+  sidebar and the AI Assistant open as full pages that close when you pick
+  something.
+- Dialogs fit the screen and scroll when they are longer than it. Toolbars,
+  the result footer and wide tool tabs scroll sideways.
+- In landscape with the keyboard open, only the tabs, the editor and the touch
+  key row stay on screen.
+
+### iPad
+
+- Hardware keyboard shortcuts, arrow keys and Esc work, and copy and paste go
+  through the iPad clipboard.
+- **Touch key row** above the on-screen keyboard with Tab, arrows and SQL
+  symbols (Preferences > Editor). Autocorrect no longer changes your SQL, and
+  the keyboard no longer covers the field you type in.
+- One finger scrolls the result grid; selecting cells is a separate mode.
+  Menus, tab buttons and resize handles are large enough for a finger.
+- Trackpad and mouse: pointer, scrolling and right click.
+- Exports open the share sheet, and folders you picked stay available after a
+  restart.
+- Your tabs and unsaved queries are saved when the app goes to the background.
+- Narrow windows (Split View, Slide Over, Stage Manager) get a compact layout.
+- In portrait, the sidebar and the AI Assistant take turns, so the editor keeps
+  a usable width.
+- Commands that need a computer, such as the terminal or local Git, are no
+  longer listed.
 
 ### Fixes
 
+- View > Command Palette opens the full list again; it used to open empty.
+- Dev Toolbox shows its fields below the tool title again instead of to the
+  right of it.
+- New query tabs opened from the menu or the palette have a title.
+- Opening a table while its connection is still being made loads the rows; the
+  tab used to stay empty until you refreshed it.
 - Formatting a large SQL file is about 5 times faster.
 - AI reviews through an API key are no longer cut off after about 1,000 tokens
   or 30 seconds.

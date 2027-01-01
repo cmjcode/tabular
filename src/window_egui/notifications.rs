@@ -72,6 +72,18 @@ struct Toast {
     message: String,
     created: Instant,
     ttl: Option<Duration>,
+    /// iPad: berkas yang baru disimpan; notifikasinya mendapat tombol Share.
+    share: Option<std::path::PathBuf>,
+}
+
+/// Berkas ekspor yang disebut `message`. Di desktop pengguna sudah memilih lokasinya.
+fn exported_file(kind: ToastKind, message: &str) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "ios")]
+    if matches!(kind, ToastKind::Success | ToastKind::Info) {
+        return crate::platform_ios_dialogs::saved_file_in(message);
+    }
+    let _ = (kind, message);
+    None
 }
 
 impl Toast {
@@ -169,11 +181,18 @@ impl ToastManager {
         {
             return;
         }
+        let share = exported_file(kind, &message);
         self.toasts.push(Toast {
             kind,
             message,
             created: Instant::now(),
-            ttl: kind.default_ttl(),
+            // Beri waktu untuk menekan Share.
+            ttl: if share.is_some() {
+                Some(Duration::from_secs(12))
+            } else {
+                kind.default_ttl()
+            },
+            share,
         });
         // Evict oldest dismissible toast(s) when over capacity.
         while self.toasts.len() > MAX_TOASTS {
@@ -235,12 +254,21 @@ impl ToastManager {
         }
 
         let mut dismiss: Option<usize> = None;
+        // Ponsel: di atas, di bawah tab bar, supaya tombol Run dan activity bar tetap bebas.
+        let (corner, offset) = if super::device_profile::phone(ctx) {
+            (egui::Align2::CENTER_TOP, egui::vec2(0.0, 92.0))
+        } else {
+            (
+                egui::Align2::RIGHT_BOTTOM,
+                egui::vec2(-18.0, -18.0 - super::device_profile::bottom_inset(ctx)),
+            )
+        };
         egui::Area::new(egui::Id::new("tabular_toasts"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-18.0, -18.0))
+            .anchor(corner, offset)
             .interactable(true)
             .show(ctx, |ui| {
-                ui.set_max_width(380.0);
+                ui.set_max_width(380.0_f32.min(ctx.content_rect().width() - 64.0));
                 for (idx, toast) in self.toasts.iter().enumerate() {
                     let accent = toast.kind.accent(ctx);
                     let dark = ui.visuals().dark_mode;
@@ -271,13 +299,23 @@ impl ToastManager {
                                     .color(accent)
                                     .strong(),
                             );
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&toast.message)
-                                        .size(super::style::tokens::TEXT_BODY),
-                                )
-                                .wrap(),
-                            );
+                            ui.scope(|ui| {
+                                // Sisakan tempat untuk tombol tutup.
+                                ui.set_max_width((ui.available_width() - 32.0).max(80.0));
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&toast.message)
+                                            .size(super::style::tokens::TEXT_BODY),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                            if let Some(path) = &toast.share
+                                && ui.button("Share…").clicked()
+                                && let Err(e) = crate::url_opener::open_url(&path.to_string_lossy())
+                            {
+                                log::warn!("[IOS] cannot share {}: {e}", path.display());
+                            }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                                 if super::style::render_close_icon_button(ui).clicked() {
                                     dismiss = Some(idx);

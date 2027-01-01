@@ -728,6 +728,9 @@ pub struct AppPreferences {
     /// Versi aplikasi terakhir yang What's New-nya sudah ditampilkan.
     #[serde(default)]
     pub last_seen_version: String,
+    /// Baris tombol Tab/Esc/panah/simbol di atas keyboard layar (iPad).
+    #[serde(default = "default_true")]
+    pub touch_key_row: bool,
     /// Tampilan Liquid Glass: chrome tembus-blur di macOS, bentuk kaca di semua platform.
     #[serde(default = "default_true")]
     pub liquid_glass: bool,
@@ -785,10 +788,19 @@ fn default_redis_browser_auto_refresh_seconds() -> u32 {
     5
 }
 
-pub const DEFAULT_MAX_RESULT_ROWS: u32 = 50_000;
+/// Lebih rendah di tablet: iPadOS mematikan aplikasi yang memorinya melewati batas.
+pub const DEFAULT_MAX_RESULT_ROWS: u32 = if tabular_base::platform_caps::MOBILE {
+    10_000
+} else {
+    50_000
+};
 /// Batas baris untuk "Run Without Row Limit": tetap ada batas agar satu
 /// result set raksasa tidak menghabiskan memori, tapi 20x batas default.
-pub const UNCAPPED_RUN_MAX_ROWS: u32 = 1_000_000;
+pub const UNCAPPED_RUN_MAX_ROWS: u32 = if tabular_base::platform_caps::MOBILE {
+    200_000
+} else {
+    1_000_000
+};
 
 fn default_max_result_rows() -> u32 {
     DEFAULT_MAX_RESULT_ROWS
@@ -851,6 +863,7 @@ impl Default for AppPreferences {
             ui_scale: default_ui_scale(),
             show_welcome_on_startup: true,
             last_seen_version: String::new(),
+            touch_key_row: true,
             liquid_glass: true,
             custom_theme: String::new(),
             hidden_activity_items: String::new(),
@@ -978,6 +991,7 @@ pub fn apply_kv_pair(
         "ui_scale" => prefs.ui_scale = clamp_ui_scale(v.parse().unwrap_or(1.0)),
         "show_welcome_on_startup" => prefs.show_welcome_on_startup = v != "0",
         "last_seen_version" => prefs.last_seen_version = v.trim().to_string(),
+        "touch_key_row" => prefs.touch_key_row = v != "0",
         "liquid_glass" => prefs.liquid_glass = v != "0",
         "custom_theme" => prefs.custom_theme = v.trim().to_string(),
         "hidden_activity_items" => prefs.hidden_activity_items = v.trim().to_string(),
@@ -1173,6 +1187,7 @@ impl ConfigStore {
                 ui_scale: default_ui_scale(),
                 show_welcome_on_startup: true,
                 last_seen_version: String::new(),
+                touch_key_row: true,
                 liquid_glass: true,
                 custom_theme: String::new(),
                 hidden_activity_items: String::new(),
@@ -1299,7 +1314,7 @@ impl ConfigStore {
             let terminal_height_str = prefs.terminal_height.to_string();
             let ui_scale_str = prefs.ui_scale.to_string();
             let notify_threshold_secs = prefs.notify_threshold_secs.to_string();
-            let entries: [(&str, &str); 54] = [
+            let entries: [(&str, &str); 55] = [
                 ("theme", prefs.theme.as_str()),
                 ("ui_mode", prefs.ui_mode.as_str()),
                 (
@@ -1444,6 +1459,7 @@ impl ConfigStore {
                     },
                 ),
                 ("last_seen_version", prefs.last_seen_version.as_str()),
+                ("touch_key_row", if prefs.touch_key_row { "1" } else { "0" }),
                 ("liquid_glass", if prefs.liquid_glass { "1" } else { "0" }),
                 ("custom_theme", prefs.custom_theme.as_str()),
                 (
@@ -1642,7 +1658,7 @@ pub fn get_local_data_dir() -> PathBuf {
 }
 
 /// Get the default tabular directory in home folder (or Documents on iOS)
-fn get_default_tabular_dir() -> PathBuf {
+pub fn get_default_tabular_dir() -> PathBuf {
     #[cfg(target_os = "ios")]
     {
         if let Some(doc) = dirs::document_dir() {
@@ -1656,6 +1672,15 @@ fn get_default_tabular_dir() -> PathBuf {
     } else {
         PathBuf::from(".tabular")
     }
+}
+
+/// Folder awal untuk backup dan ekspor: Downloads, atau di iOS `Documents/` yang
+/// terlihat di aplikasi Files (sandbox tidak punya Downloads).
+pub fn default_export_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "ios") {
+        return dirs::document_dir();
+    }
+    dirs::download_dir().or_else(home_dir)
 }
 
 /// Save the current data directory location to ~/.tabular/config_location.txt
@@ -1694,7 +1719,14 @@ fn load_config_location() -> Option<String> {
     if config_file.exists() {
         match fs::read_to_string(&config_file) {
             Ok(content) => {
-                let path_str = content.trim();
+                // iOS: UUID sandbox berganti saat aplikasi diperbarui.
+                let rebased = home_dir().and_then(|home| {
+                    tabular_base::platform_caps::rebase_container_path(
+                        content.trim(),
+                        &home.to_string_lossy(),
+                    )
+                });
+                let path_str = rebased.as_deref().unwrap_or(content.trim());
                 let path = PathBuf::from(path_str);
                 if !path_str.is_empty() && path.exists() {
                     // Check if path is actually accessible and writable.
@@ -1895,6 +1927,12 @@ mod tests {
         let p = preferences_from_kv([("system_light_theme", "DARK"), ("ui_scale", "9")]);
         assert_eq!(p.system_light_theme, AppTheme::Light);
         assert_eq!(p.ui_scale, 2.0);
+    }
+
+    #[test]
+    fn touch_key_row_defaults_on_and_reads_off() {
+        assert!(AppPreferences::default().touch_key_row);
+        assert!(!preferences_from_kv([("touch_key_row", "0")]).touch_key_row);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Dialog Git Graph: input/konfirmasi aksi riwayat, kelola remote, dan detail
 //! tag. Semua memakai gaya modal aplikasi (backdrop + kartu).
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 
 use super::git_graph_jobs::{GraphDialog, GraphState, RemoteForm, rev_label};
@@ -367,7 +368,7 @@ fn modal<R>(
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(width)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             style::render_modal_header(ui, title, close);
             add(ui)
         })
@@ -391,7 +392,7 @@ pub(super) fn render(
         let mut confirm = false;
         modal(ctx, "git_graph_dialog", title, 440.0, &mut close, |ui| {
             style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                ui.set_min_width(400.0);
+                ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 400.0));
                 ui.spacing_mut().item_spacing.y = 6.0;
                 body(ui, &mut d, &remotes, &current);
             });
@@ -440,7 +441,7 @@ pub(super) fn render(
             &mut close,
             |ui| {
                 style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                    ui.set_min_width(380.0);
+                    ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 380.0));
                     egui::Grid::new("gg_tag_grid")
                         .num_columns(2)
                         .spacing([8.0, 4.0])
@@ -479,7 +480,7 @@ fn render_remotes(t: &mut Tabular, ctx: &egui::Context, g: &mut GraphState, acts
         &mut close,
         |ui| {
             style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-            ui.set_min_width(520.0);
+            ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 520.0));
             if remotes.is_empty() {
                 ui.label(
                     egui::RichText::new("No remotes configured.")

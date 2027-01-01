@@ -82,7 +82,7 @@ pub fn os_prefers_dark() -> Option<bool> {
 }
 
 pub fn integrated_title_bar() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(target_os = "macos") && crate::window_egui::phone_sim::size().is_none()
 }
 
 /// Tambahkan opsi jendela untuk title bar terintegrasi. Di luar macOS

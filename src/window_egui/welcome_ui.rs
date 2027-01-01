@@ -708,9 +708,13 @@ pub(crate) fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
                     );
 
                     section_title(ui, "Start");
+                    let start: Vec<&StartAction> = START_ACTIONS
+                        .iter()
+                        .filter(|a| super::app_menu::command_available(a.key))
+                        .collect();
                     let cols = columns_for(w, 250.0, 3);
-                    if let Some(i) = card_grid(ui, START_ACTIONS.len(), cols, START_CARD_HEIGHT, |ui, rect, i| {
-                        let a = &START_ACTIONS[i];
+                    if let Some(i) = card_grid(ui, start.len(), cols, START_CARD_HEIGHT, |ui, rect, i| {
+                        let a = start[i];
                         paint_icon_card(
                             ui,
                             rect,
@@ -722,7 +726,7 @@ pub(crate) fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
                             40.0,
                         )
                     }) {
-                        action = Some(WelcomeAction::Command(START_ACTIONS[i].key));
+                        action = Some(WelcomeAction::Command(start[i].key));
                     }
 
                     if !recent.is_empty() {

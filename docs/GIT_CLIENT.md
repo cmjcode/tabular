@@ -417,8 +417,8 @@ A repair host is another machine, reached over SSH, that has a clone of the repo
 it up once per repository with the server icon next to **Merge & Fix/Repair**, or with
 **Git: Repair Host…**:
 
-- **SSH profile**: a profile from Database > SSH & Credential Profiles. On iPad, use
-  **Import Private Key…** there to add a key.
+- **SSH profile**: a profile from Database > SSH & Credential Profiles. On iPad, add
+  the private key there with **Choose File…** or **Paste**.
 - **Folder on the host**: the clone, for example `~/code/my-app`.
 - **Claude Code**: `claude`, or its full path on the host.
 - **Use this host although the repository is also on this computer**: without it, a desktop

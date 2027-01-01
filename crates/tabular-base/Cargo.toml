@@ -63,7 +63,6 @@ portable-pty = "0.9"
 # Pinned to the versions winit already pulls in (see patches/winit/Cargo.toml) so
 # the iOS build does not end up compiling two objc2 trees.
 objc2 = "0.5.3"
-block2 = "0.5.1"
 # Fitur tambahan (NSRunLoop/NSDate/NSThread/dispatch, UIDocumentPicker, UIAlert,
 # UTType) dipakai src/platform_ios_dialogs.rs: pengganti `rfd` di iPadOS.
 objc2-foundation = { version = "0.2.2", features = [
@@ -76,11 +75,9 @@ objc2-foundation = { version = "0.2.2", features = [
        "NSRunLoop",
        "NSThread",
        "NSObject",
-       "NSNotification",
-       "NSOperation",
-       "NSValue",
        "NSGeometry",
-       "block2",
+       "NSData",
+       "NSError",
        "dispatch",
 ] }
 # `block2` gates -[UIApplication openURL:options:completionHandler:]; without it
@@ -94,9 +91,6 @@ objc2-ui-kit = { version = "0.2.2", features = [
        "UIWindow",
        "UIDocumentPickerViewController",
        "UIAlertController",
-       "UIPasteboard",
-       "UIGeometry",
-       "UIScreen",
        "objc2-uniform-type-identifiers",
 ] }
 objc2-uniform-type-identifiers = { version = "0.2.2", features = [

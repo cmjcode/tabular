@@ -20,17 +20,9 @@ impl super::Tabular {
         );
 
         if let Some(connection_id) = connection_id {
-            // Check if connection pool is being created to avoid infinite retry loops
-            if self.pending_connection_pools.contains(&connection_id) {
-                debug!(
-                    "⏳ Connection pool creation in progress for connection {}, skipping pagination for now",
-                    connection_id
-                );
-                self.query_execution_in_progress = false;
-                self.extend_query_icon_hold();
-                return;
-            }
-
+            // Koneksi yang masih dibuat tidak boleh membuang query ini: pool bisa
+            // siap di frame yang sama (SQLite), dan bila belum siap jalur
+            // `run_query_with_callback` di bawah mengantrekannya.
             let offset = self.current_page * self.page_size;
             debug!(
                 "🔥 About to build paginated query with offset={}, page_size={}, connection_id={}",
@@ -91,16 +83,30 @@ impl super::Tabular {
             // Job tidak bisa dimulai sekarang (biasanya pool belum siap). Jangan
             // jatuh ke eksekusi sinkron yang memblokir UI: antrekan halaman ini
             // dan terapkan hasilnya begitu koneksi siap.
-            self.run_query_with_callback(connection_id, paginated_query, |tabular, message| {
-                if message.success {
-                    tabular.apply_paginated_query_result(message);
-                } else {
-                    tabular.toasts.error(format!(
-                        "Failed to load page: {}",
-                        message.error.clone().unwrap_or_default()
-                    ));
-                }
-            });
+            let tab_id = self.query_tabs.get(self.active_tab_index).map(|t| t.id);
+            self.run_query_with_callback(
+                connection_id,
+                paginated_query,
+                move |tabular, message| {
+                    // Pengguna sudah pindah tab selama koneksi dibuat: jangan
+                    // tampilkan baris ini di tab yang salah.
+                    let active_id = tabular
+                        .query_tabs
+                        .get(tabular.active_tab_index)
+                        .map(|t| t.id);
+                    if active_id != tab_id {
+                        return;
+                    }
+                    if message.success {
+                        tabular.apply_paginated_query_result(message);
+                    } else {
+                        tabular.toasts.error(format!(
+                            "Failed to load page: {}",
+                            message.error.clone().unwrap_or_default()
+                        ));
+                    }
+                },
+            );
             return;
         } else {
             debug!("🔥 No connection_id available in active tab for paginated query");
@@ -392,4 +398,31 @@ impl super::Tabular {
 /// Quote identifier kolom sesuai dialek untuk klausa ORDER BY paginasi.
 fn quote_ident_for(db_type: &models::enums::DatabaseType, name: &str) -> String {
     crate::schema_objects::sql::quote_ident(db_type, name)
+}
+
+#[cfg(test)]
+mod tests {
+    /// Halaman yang diminta saat koneksi masih dibuat harus diantrekan, bukan
+    /// dibuang tanpa pesan.
+    #[test]
+    fn a_page_requested_while_connecting_is_queued() {
+        let mut t = crate::window_egui::Tabular::new();
+        crate::editor::create_new_tab_with_connection(
+            &mut t,
+            "Table: customers".to_string(),
+            String::new(),
+            Some(987_654),
+        );
+        t.pending_connection_pools.insert(987_654);
+
+        t.initialize_server_pagination("SELECT * FROM `customers`".to_string());
+
+        assert_eq!(t.jobs.deferred_callbacks.len(), 1);
+        assert!(
+            t.jobs.deferred_callbacks[0]
+                .sql
+                .contains("SELECT * FROM `customers`")
+        );
+        assert!(t.query_execution_in_progress);
+    }
 }

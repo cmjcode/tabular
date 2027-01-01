@@ -12,6 +12,7 @@ use crate::models::enums::DatabaseType;
 use crate::schema_objects::catalog::{self, RoutineKind};
 use crate::schema_objects::sql::{self, MaintenanceOp, RenameTarget, SchemaGrant, TypeEdit};
 use crate::schema_objects::{ResultSet, run_in_database};
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 
@@ -1045,7 +1046,6 @@ impl Tabular {
         }
     }
 
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     fn export_source_to_file(&mut self, name: &str, source: &str) {
         let file_name: String = name
             .chars()
@@ -1057,7 +1057,7 @@ impl Tabular {
                 }
             })
             .collect();
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::rfd::FileDialog::new()
             .add_filter("SQL", &["sql"])
             .set_file_name(format!("{}.sql", file_name.trim_matches('_')))
             .save_file()
@@ -1071,12 +1071,6 @@ impl Tabular {
                 self.toasts.error(format!("Could not save file: {}", e));
             }
         }
-    }
-
-    #[cfg(any(target_os = "ios", target_os = "android"))]
-    fn export_source_to_file(&mut self, _name: &str, _source: &str) {
-        self.toasts
-            .warning("Saving files is not available on this device".to_string());
     }
 
     fn render_schema_dialog(&mut self, ctx: &egui::Context) {
@@ -1120,11 +1114,11 @@ impl Tabular {
             .default_width(560.0)
             .frame(super::style::modal_window_frame(ctx))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 super::style::render_modal_header(ui, &title, &mut close);
                 ui.add_space(6.0);
                 super::style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                    ui.set_min_width(520.0);
+                    ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 520.0));
                     if dialog.prepare.is_some() {
                         ui.horizontal(|ui| {
                             ui.add(egui::Spinner::new());
@@ -1167,7 +1161,7 @@ impl Tabular {
                 }
 
                 ui.add_space(10.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_egui::style::trailing_row(ui, |ui| {
                     let running = dialog.run.is_some();
                     let can_run = built.is_ok() && !running && dialog.prepare.is_none();
                     let label = if dialog.is_destructive() {

@@ -815,6 +815,9 @@ impl super::Tabular {
 
         for connection_id in connection_click_requests {
             let is_api_http = self.open_connection_tab(connection_id);
+            if !is_api_http {
+                self.keep_sidebar_for_active_tab();
+            }
 
             // If connection had previously failed, clear error and retry connecting
             if self.connection_errors.contains_key(&connection_id) {
@@ -2478,12 +2481,12 @@ impl super::Tabular {
                                 icon_response = Some(ui.add(
                                     egui::Image::new(texture)
                                         .fit_to_exact_size(egui::Vec2::splat(21.0))
-                                        .sense(egui::Sense::click_and_drag()),
+                                        .sense(super::device_profile::item_sense(ui.ctx(), false)),
                                 ));
                             } else {
                                 icon_response = Some(ui.add(
                                     egui::Label::new(db_type.icon())
-                                        .sense(egui::Sense::click_and_drag()),
+                                        .sense(super::device_profile::item_sense(ui.ctx(), false)),
                                 ));
                             }
                         }
@@ -2525,7 +2528,7 @@ impl super::Tabular {
                     let name_response = ui.add(
                         egui::Label::new(egui::RichText::new(name_text).color(status_color))
                             .truncate()
-                            .sense(egui::Sense::click_and_drag()),
+                            .sense(super::device_profile::item_sense(ui.ctx(), false)),
                     );
                     // Union response so click/drag on icon works too
                     let mut combined = name_response;
@@ -2625,7 +2628,6 @@ impl super::Tabular {
                     );
                     ui.painter().rect_filled(row_rect, 3.0, bg);
                     ui.painter().rect_filled(bar_rect, 1.0, accent_color);
-                    ui.ctx().request_repaint();
                 }
 
                 // Tooltip for connection status
@@ -4353,7 +4355,6 @@ impl super::Tabular {
                     );
                     ui.painter().rect_filled(row_rect, 3.0, bg);
                     ui.painter().rect_filled(bar_rect, 1.0, accent_color);
-                    ui.ctx().request_repaint();
                 }
                 resp
             };

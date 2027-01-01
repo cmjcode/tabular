@@ -1,4 +1,4 @@
-# ADR 0075: Paritas Merge Review dengan ekstensi GitMerge Review
+# ADR 0077: Paritas Merge Review dengan ekstensi GitMerge Review
 
 Tanggal: 2027-01-01 · Status: Diterima, diterapkan 2027-01-01
 

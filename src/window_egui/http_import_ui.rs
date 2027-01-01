@@ -5,6 +5,7 @@
 //! `Tabular::spawn_then` (dengan `spawn_blocking` untuk I/O); hanya picker
 //! `rfd` yang berjalan di thread UI, seperti import lama.
 
+use crate::window_egui::style::WindowFit as _;
 use std::path::PathBuf;
 
 use eframe::egui;
@@ -522,7 +523,7 @@ fn render_url_dialog(t: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(440.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             style::render_modal_header(ui, "Import OpenAPI from URL", &mut close);
             style::modal_card_frame(ui.ctx()).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -543,7 +544,7 @@ fn render_url_dialog(t: &mut Tabular, ctx: &egui::Context) {
                 );
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let ok = is_url(&url);
                 if ui
                     .add_enabled(ok, style::btn_primary_ctx(ctx, "Import"))
@@ -579,7 +580,7 @@ fn render_export_dialog(t: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(400.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             style::render_modal_header(ui, title.as_str(), &mut close);
             style::modal_card_frame(ui.ctx()).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -605,7 +606,7 @@ fn render_export_dialog(t: &mut Tabular, ctx: &egui::Context) {
                 }
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 if ui.add(style::btn_primary_ctx(ctx, "Export…")).clicked() {
                     go = true;
                 }

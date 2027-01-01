@@ -207,6 +207,12 @@ pub(crate) const SETTINGS: &[SettingEntry] = &[
     e(
         PrefTab::ApplicationTheme,
         "Interface",
+        "Show key row above keyboard",
+        "ipad touch tab esc arrows symbols on-screen keyboard",
+    ),
+    e(
+        PrefTab::ApplicationTheme,
+        "Interface",
         "Show Welcome on startup",
         "start page home getting started",
     ),

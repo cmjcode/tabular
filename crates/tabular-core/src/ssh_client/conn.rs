@@ -7,12 +7,12 @@ use std::time::Duration;
 
 use russh::ChannelMsg;
 use russh::client::{self, Handle};
-use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
-use super::known_hosts::{HostKeyCheck, KnownHosts};
 use super::{Ask, SshAuth, SshError, SshQuestion, SshTarget};
+use crate::ssh_host_keys::{self, Verdict};
 
 const TCP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Termasuk waktu pengguna menjawab dialog host key.
@@ -26,33 +26,37 @@ const MAX_EXEC_OUTPUT: usize = 1024 * 1024;
 pub(super) struct Verifier {
     host: String,
     port: u16,
-    known: KnownHosts,
+    /// File kunci host yang dipercaya.
+    known: PathBuf,
     ask: Ask,
     /// Alasan penolakan: russh sendiri hanya melapor "unknown key".
     refused: Arc<Mutex<Option<SshError>>>,
 }
 
 impl Verifier {
-    async fn verify(&self, algorithm: String, fingerprint: String) -> Result<(), SshError> {
-        match self.known.check(&self.host, self.port, &fingerprint)? {
-            HostKeyCheck::Known => Ok(()),
-            HostKeyCheck::Changed { old } => Err(SshError::HostKeyChanged {
+    /// `key` = kunci publik format OpenSSH.
+    async fn verify(&self, key: &str) -> Result<(), SshError> {
+        let id = ssh_host_keys::host_id(&self.host, self.port);
+        let fingerprint = ssh_host_keys::fingerprint(key);
+        match ssh_host_keys::check_in(&self.known, &id, key).map_err(SshError::Io)? {
+            Verdict::Trusted => Ok(()),
+            Verdict::Changed { previous } => Err(SshError::HostKeyChanged {
                 host: self.host.clone(),
-                old,
+                old: ssh_host_keys::fingerprint(&previous),
                 new: fingerprint,
             }),
-            HostKeyCheck::Unknown => {
+            Verdict::Unknown => {
                 let (reply, answer) = oneshot::channel();
                 (self.ask)(SshQuestion::HostKey {
-                    host: format!("{}:{}", self.host, self.port),
-                    algorithm,
-                    fingerprint: fingerprint.clone(),
+                    host: id.clone(),
+                    algorithm: ssh_host_keys::algorithm(key).to_string(),
+                    fingerprint,
                     reply,
                 });
                 if answer.await != Ok(true) {
                     return Err(SshError::HostKeyRejected(self.host.clone()));
                 }
-                self.known.trust(&self.host, self.port, &fingerprint)
+                ssh_host_keys::trust_in(&self.known, &id, key).map_err(SshError::Io)
             }
         }
     }
@@ -65,17 +69,17 @@ impl client::Handler for Verifier {
         &mut self,
         key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let (algorithm, fingerprint) = match key {
-            PublicKeyOrCertificate::PublicKey { key, .. } => (
-                key.algorithm().to_string(),
-                key.fingerprint(HashAlg::Sha256).to_string(),
-            ),
-            PublicKeyOrCertificate::Certificate(c) => (
-                c.algorithm().to_string(),
-                c.public_key().fingerprint(HashAlg::Sha256).to_string(),
-            ),
+        let text = match key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.to_openssh(),
+            PublicKeyOrCertificate::Certificate(c) => {
+                PublicKey::from(c.public_key().clone()).to_openssh()
+            }
         };
-        match self.verify(algorithm, fingerprint).await {
+        let verdict = match text {
+            Ok(text) => self.verify(&text).await,
+            Err(e) => Err(SshError::Io(e.to_string())),
+        };
+        match verdict {
             Ok(()) => Ok(true),
             Err(e) => {
                 if let Ok(mut slot) = self.refused.lock() {
@@ -111,11 +115,15 @@ pub async fn connect(target: SshTarget, known_dir: PathBuf, ask: Ask) -> Result<
     let mut config = client::Config::default();
     config.keepalive_interval = Some(KEEPALIVE);
     config.keepalive_max = 3;
+    let known = known_dir.join(ssh_host_keys::FILE_NAME);
+    let id = ssh_host_keys::host_id(&target.host, target.port);
+    let trusted = ssh_host_keys::known_key_in(&known, &id).map_err(SshError::Io)?;
+    config.preferred = ssh_host_keys::preferred(trusted.as_deref());
     let refused = Arc::new(Mutex::new(None));
     let verifier = Verifier {
         host: target.host.clone(),
         port: target.port,
-        known: KnownHosts::in_dir(&known_dir),
+        known,
         ask: ask.clone(),
         refused: refused.clone(),
     };
@@ -135,8 +143,8 @@ pub async fn connect(target: SshTarget, known_dir: PathBuf, ask: Ask) -> Result<
                 .authenticate_password(user, p.as_str())
                 .await
                 .map_err(|e| failed(e.to_string())),
-            SshAuth::Key(pem) => {
-                let key = unlock_key(pem, &label, &ask).await?;
+            SshAuth::Key { pem, passphrase } => {
+                let key = unlock_key(pem, passphrase, &label, &ask).await?;
                 let hash = match handle.best_supported_rsa_hash().await {
                     Ok(Some(h)) => h,
                     _ => Some(HashAlg::Sha256),
@@ -158,16 +166,19 @@ pub async fn connect(target: SshTarget, known_dir: PathBuf, ask: Ask) -> Result<
     Ok(SshConn { handle, label })
 }
 
-/// Buka kunci privat; passphrase ditanyakan bila perlu dan tidak disimpan.
+/// Buka kunci privat dengan passphrase dari profil; bila tidak ada atau salah,
+/// ditanyakan dan tidak disimpan.
 async fn unlock_key(
     pem: Zeroizing<String>,
+    saved: Option<Zeroizing<String>>,
     label: &str,
     ask: &Ask,
 ) -> Result<PrivateKey, SshError> {
     let pem = Arc::new(pem);
-    let mut passphrase: Option<Zeroizing<String>> = None;
+    let mut passphrase = saved;
+    let mut asked = false;
     for attempt in 0..=MAX_PASSPHRASE_TRIES {
-        let asked = passphrase.is_some();
+        let had = passphrase.is_some();
         let pem = pem.clone();
         // bcrypt-pbkdf lambat dengan sengaja: jangan tahan thread runtime.
         let decoded = tokio::task::spawn_blocking(move || {
@@ -178,7 +189,7 @@ async fn unlock_key(
         match decoded {
             Ok(k) => return Ok(k),
             Err(russh::keys::Error::KeyIsEncrypted) => {}
-            Err(_) if asked => {}
+            Err(_) if had => {}
             Err(_) => return Err(SshError::Key("unknown or damaged key format".into())),
         }
         if attempt == MAX_PASSPHRASE_TRIES {
@@ -191,6 +202,7 @@ async fn unlock_key(
             reply,
         });
         passphrase = Some(answer.await.map_err(|_| SshError::Cancelled)?);
+        asked = true;
     }
     Err(SshError::Key("wrong passphrase".into()))
 }

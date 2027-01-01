@@ -3,6 +3,7 @@
 //! Semua akses database dan file lewat `spawn_then`; hasil diterapkan ke tab
 //! lewat id tab. Logika ada di `crate::migrations` (headless).
 
+use crate::window_egui::style::WindowFit as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -944,7 +945,7 @@ fn render_run_confirm(ctx: &egui::Context, salt: &str, c: &RunConfirm) -> Option
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(460.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             style::render_modal_header(ui, title, &mut close);
             let mut typed_ok = c.expected_name.is_none();
             style::modal_card_frame(ui.ctx()).show(ui, |ui| {
@@ -970,7 +971,7 @@ fn render_run_confirm(ctx: &egui::Context, salt: &str, c: &RunConfirm) -> Option
                 }
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let label = match c.plan.direction {
                     Direction::Up => format!("Apply {} Migrations", c.plan.versions.len()),
                     Direction::Down => "Roll Back".to_string(),
@@ -1009,7 +1010,7 @@ fn render_new_migration(ctx: &egui::Context, salt: &str, name: &mut String) -> O
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(380.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             style::render_modal_header(ui, title, &mut close);
             style::modal_card_frame(ui.ctx()).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -1032,7 +1033,7 @@ fn render_new_migration(ctx: &egui::Context, salt: &str, name: &mut String) -> O
                 );
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 if ui.add(style::btn_primary_ctx(ui.ctx(), "Create")).clicked() {
                     result = Some(true);
                 }

@@ -1,6 +1,7 @@
 //! Bagian editor Integration Tests untuk kondisi skip, retry, data set, dan
 //! kontrak OpenAPI (ADR 0012: UI baru di modul terpisah).
 
+use crate::window_egui::style::WindowFit as _;
 use std::collections::BTreeMap;
 
 use eframe::egui;
@@ -27,8 +28,6 @@ pub(crate) struct DataPreview {
 /// Aksi dari jendela data set; dijalankan di luar render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DataAction {
-    // Hanya dibuat oleh tombol "Choose file…" yang tidak ada di iOS.
-    #[cfg_attr(target_os = "ios", allow(dead_code))]
     PickFile,
     ClearData,
     Preview,
@@ -378,7 +377,7 @@ pub(crate) fn data_set_window(
         .default_width(520.0)
         .default_pos(ctx.content_rect().center() - egui::vec2(260.0, 160.0))
         .collapsible(false)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,
@@ -419,7 +418,6 @@ pub(crate) fn data_set_window(
             }
             ui.add_space(tokens::SPACE_SM);
             ui.horizontal(|ui| {
-                #[cfg(not(target_os = "ios"))]
                 if ui
                     .button(format!("{} Choose file…", ic::ICON_FOLDER_OPEN.codepoint))
                     .on_hover_text("A .csv file with a header row, or a .json array of objects")
@@ -512,8 +510,6 @@ fn preview_table(ui: &mut egui::Ui, p: &DataPreview) {
 /// Aksi dari jendela kontrak OpenAPI; dijalankan di luar render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ContractAction {
-    // Hanya dibuat oleh tombol "Choose file…" yang tidak ada di iOS.
-    #[cfg_attr(target_os = "ios", allow(dead_code))]
     PickFile,
     Remove,
     Validate,
@@ -556,7 +552,7 @@ pub(crate) fn contract_window(
         .default_width(480.0)
         .default_pos(ctx.content_rect().center() - egui::vec2(240.0, 120.0))
         .collapsible(false)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,
@@ -594,7 +590,6 @@ pub(crate) fn contract_window(
             }
             ui.add_space(tokens::SPACE_SM);
             ui.horizontal(|ui| {
-                #[cfg(not(target_os = "ios"))]
                 if ui
                     .button(format!("{} Choose file…", ic::ICON_FOLDER_OPEN.codepoint))
                     .on_hover_text("An OpenAPI or Swagger document in JSON or YAML")

@@ -46,7 +46,17 @@ pub fn render(
     content_rect: egui::Rect,
     metrics: &DeviceUiMetrics,
 ) {
-    if !tab_uses_db_context(t) || content_rect.width() < 120.0 {
+    if !tab_uses_db_context(t)
+        || content_rect.width() < 120.0
+        || super::device_profile::pane_covered(ui.ctx())
+        // Tab tabel: koneksinya sudah pasti, dan kartunya menutupi Data/Structure.
+        || (super::device_profile::collapsed_chrome(ui.ctx())
+            && t.query_tabs.get(t.active_tab_index).is_some_and(|tab| {
+                ["Table:", "View:", "Collection:"]
+                    .iter()
+                    .any(|p| tab.title.starts_with(p))
+            }))
+    {
         return;
     }
 

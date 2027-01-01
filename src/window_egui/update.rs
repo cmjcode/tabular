@@ -1,5 +1,6 @@
 use crate::auto_updater::UpdateStage;
 use crate::models;
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
@@ -60,7 +61,7 @@ impl super::Tabular {
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .default_width(620.0)
             .default_height(480.0)
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 crate::window_egui::style::render_modal_header(ui, "Software Update", &mut close);
                 ui.add_space(8.0);
 

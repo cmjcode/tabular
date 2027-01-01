@@ -54,9 +54,10 @@ help:
 	@echo "  build-windows      Build Windows (x86_64 + aarch64)"
 	@echo "  bundle-macos       Create .app (codesign/notarize optional)"
 	@echo "  pkg-macos-store    Create signed .pkg (App Store / distribution)"
-	@echo "  build-ipad         Build iPad XCFramework and test binary"
-	@echo "  archive-ipad       Archive TabulariOS Xcode project for iPad"
+	@echo "  build-ipad         Compile the iPad app (unsigned check)"
+	@echo "  archive-ipad       Archive the iPad app (build number +1)"
 	@echo "  ipa-ipad           Export signed .ipa for iPad"
+	@echo "  release-ipad       Archive, export and upload the iPad app in one go"
 	@echo "  publish-ipad       Upload .ipa to App Store Connect / TestFlight"
 	@echo "  xcode-assets       Generate Assets.xcassets catalog"
 	@echo "  xcode-project      Generate Tabular.xcodeproj (iOS & macOS)"
@@ -350,11 +351,11 @@ notarize-check:
 
 # ─── iPad / iPadOS Targets ────────────────────────────────────────────────────
 build-ipad:
-	@echo "📱 Building iPad XCFramework and checking build..."
+	@echo "📱 Compiling the iPad app (unsigned)..."
 	bash build_ipad.sh build
 
 archive-ipad:
-	@echo "📦 Archiving TabulariOS Xcode project for iPad..."
+	@echo "📦 Archiving the iPad app..."
 	bash build_ipad.sh archive
 
 ipa-ipad:
@@ -364,6 +365,10 @@ ipa-ipad:
 publish-ipad:
 	@echo "🚀 Publishing Tabular iPad app to App Store Connect / TestFlight..."
 	bash build_ipad.sh publish
+
+release-ipad:
+	@echo "🚀 Archive, export and upload the iPad app..."
+	bash build_ipad.sh release
 
 # ─── Unified Xcode Integration Targets ────────────────────────────────────────
 .PHONY: xcode-project xcode-assets xcode-archive-ios xcode-archive-macos xcode-publish-ios xcode-publish-macos xcode-publish-all

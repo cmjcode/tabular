@@ -35,7 +35,7 @@ pub mod worktree;
 /// Error domain git client.
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
-    #[error("git is not installed or not found in PATH")]
+    #[error("{}", crate::platform_caps::GIT_MISSING_MESSAGE)]
     GitMissing,
     #[error("Not a git repository: {0}")]
     NotARepo(String),

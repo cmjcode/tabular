@@ -56,6 +56,10 @@ declare_class!(
                 }),
             );
             let _: () = unsafe { msg_send![super(self), becomeKeyWindow] };
+            // Hardware key presses are only delivered to the first responder.
+            if let Some(view) = self.rootViewController().and_then(|c| c.view()) {
+                let _: bool = unsafe { msg_send![&view, becomeFirstResponder] };
+            }
         }
 
         #[method(resignKeyWindow)]
@@ -383,25 +387,15 @@ impl Inner {
         ));
     }
 
-    /// Show / hide the keyboard. To show the keyboard, we call `becomeFirstResponder`,
-    /// requesting focus for the [WinitView]. Since [WinitView] implements
-    /// [objc2_ui_kit::UIKeyInput], the keyboard will be shown.
-    /// <https://developer.apple.com/documentation/uikit/uiresponder/1621113-becomefirstresponder>
+    /// Show / hide the on-screen keyboard. The [WinitView] stays first responder in both
+    /// cases so hardware keyboard shortcuts keep arriving; hiding swaps in an empty
+    /// `inputView`. TABULAR local patch, see `TABULAR_PATCHES.md`.
     pub fn set_ime_allowed(&self, allowed: bool) {
-        if allowed {
-            unsafe {
-                self.view.becomeFirstResponder();
-            }
-        } else {
-            unsafe {
-                self.view.resignFirstResponder();
-            }
-        }
+        self.view.set_ime_enabled(allowed);
     }
 
-    /// Only `ImePurpose::Terminal` has an effect: it turns autocorrection off.
-    pub fn set_ime_purpose(&self, purpose: ImePurpose) {
-        self.view.set_terminal_input(purpose == ImePurpose::Terminal);
+    pub fn set_ime_purpose(&self, _purpose: ImePurpose) {
+        warn!("`Window::set_ime_purpose` is ignored on iOS")
     }
 
     pub fn focus_window(&self) {

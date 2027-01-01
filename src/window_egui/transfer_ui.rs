@@ -7,6 +7,7 @@
 //! aktif. Pekerjaan berat berjalan di runtime lewat [`Slot`]; logikanya ada di
 //! `crate::data_transfer` (headless).
 
+use crate::window_egui::style::WindowFit as _;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -168,7 +169,7 @@ pub(super) fn modal(
     } else {
         window.fixed_size(egui::vec2(width, (screen.height() - 32.0).min(size.y)))
     };
-    window.show(ctx, |ui| {
+    window.show_fit(ctx, |ui| {
         if auto_height {
             ui.set_width(width);
         } else {
@@ -945,7 +946,7 @@ impl Tabular {
                     error_label(ui, error);
                 }
                 ui.add_space(10.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_egui::style::trailing_row(ui, |ui| {
                     if ui
                         .add_enabled(
                             pass_problem.is_none(),
@@ -1181,7 +1182,7 @@ impl Tabular {
                 ui.add_space(6.0);
                 ui.checkbox(&mut null_as_sql_null, "Treat the text NULL as SQL NULL");
                 ui.add_space(10.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_egui::style::trailing_row(ui, |ui| {
                     if ui
                         .add_enabled(
                             !job.passphrase.is_empty(),
@@ -1261,7 +1262,7 @@ impl Tabular {
                     error_label(ui, error);
                 }
                 ui.add_space(10.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_egui::style::trailing_row(ui, |ui| {
                     if ui
                         .add_enabled(
                             dialog.path.is_some() && !dialog.passphrase.is_empty(),

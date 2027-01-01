@@ -31,7 +31,9 @@ const WHEEL_LINES: usize = 3;
 /// Selang pemeriksaan status sesi saat panel tersembunyi.
 const HIDDEN_POLL: Duration = Duration::from_secs(1);
 /// Tanpa shell lokal; input lewat keyboard layar dan sentuhan.
-const MOBILE: bool = cfg!(any(target_os = "ios", target_os = "android"));
+const MOBILE: bool = crate::platform_caps::MOBILE;
+/// Keyboard Apple: Cmd milik aplikasi, Option mengetik karakter.
+const MAC_KEYS: bool = cfg!(any(target_os = "macos", target_os = "ios"));
 /// Panjang judul tab di header sebelum dipotong.
 const TAB_TITLE_CHARS: usize = 32;
 
@@ -173,7 +175,7 @@ pub fn capture_input(t: &mut Tabular, ctx: &egui::Context) {
     if !(t.terminal.visible && t.terminal.has_focus) {
         return;
     }
-    let is_mac = cfg!(target_os = "macos");
+    let is_mac = MAC_KEYS;
     let keymap = &t.keymap;
     let mut taken = Vec::new();
     let mods = ctx.input_mut(|i| {
@@ -336,7 +338,7 @@ pub(crate) fn egui_to_term(ev: &egui::Event, app_cursor: bool) -> Option<TermInp
             // juga: di Windows itu AltGr, dan karakternya (@, {, ...) tiba
             // sebagai Text. Option+huruf di macOS mengetik karakter khusus
             // (seperti Terminal.app), jadi juga lewat Text.
-            let mac = cfg!(target_os = "macos");
+            let mac = MAC_KEYS;
             if matches!(tk, TermKey::Char(_)) && (mods.ctrl == mods.alt || (mac && mods.alt)) {
                 return None;
             }
@@ -625,20 +627,6 @@ pub fn render_panel(t: &mut Tabular, root_ui: &mut egui::Ui) {
         Palette::light()
     };
     let max_height = (ctx.content_rect().height() * 0.8).max(MIN_HEIGHT + 1.0);
-    #[cfg(target_os = "ios")]
-    if t.terminal.has_focus {
-        // Keyboard layar menutupi bagian bawah jendela; tinggi berubah tanpa
-        // event, jadi diperiksa beberapa kali per detik selama fokus.
-        ctx.request_repaint_after(Duration::from_millis(250));
-        let covered = crate::platform_ios_dialogs::keyboard_height() / ctx.zoom_factor();
-        if covered > 0.0 {
-            egui::Panel::bottom("terminal_keyboard_space")
-                .resizable(false)
-                .frame(egui::Frame::NONE)
-                .exact_size(covered)
-                .show(root_ui, |_| {});
-        }
-    }
     let panel = egui::Panel::bottom("terminal_panel")
         .resizable(true)
         .default_size(t.terminal.height)
@@ -793,8 +781,7 @@ fn accessory_bar(ui: &mut egui::Ui, term: &mut TerminalUi) {
     let Some(session) = tab.session.as_ref() else {
         return;
     };
-    let (app_cursor, bracketed) =
-        session.with_screen(|s| (s.application_cursor(), s.bracketed_paste()));
+    let app_cursor = session.with_screen(|s| s.application_cursor());
     let mut out: Vec<u8> = Vec::new();
     let mut used = false;
     ui.horizontal(|ui| {
@@ -832,12 +819,8 @@ fn accessory_bar(ui: &mut egui::Ui, term: &mut TerminalUi) {
         }
         if ui.button("Paste").clicked() {
             used = true;
-            match system_clipboard_text() {
-                Some(text) => out.extend(keys::encode_paste(&text, bracketed)),
-                None => ui
-                    .ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste),
-            }
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
         }
     });
     if !out.is_empty() {
@@ -863,20 +846,6 @@ fn with_sticky_ctrl(sticky: &mut bool, bytes: Vec<u8>) -> Vec<u8> {
         }
         _ => bytes,
     }
-}
-
-/// Clipboard sistem bila egui tidak terhubung ke sana (iOS).
-fn system_clipboard_text() -> Option<String> {
-    #[cfg(target_os = "ios")]
-    return crate::platform_ios_dialogs::pasteboard_text();
-    #[cfg(not(target_os = "ios"))]
-    None
-}
-
-fn copy_text(ctx: &egui::Context, text: String) {
-    #[cfg(target_os = "ios")]
-    crate::platform_ios_dialogs::set_pasteboard_text(&text);
-    ctx.copy_text(text);
 }
 
 /// Lukis satu sesi dan proses inputnya. Mengembalikan (fokus, disalin, ukuran grid).
@@ -1029,8 +998,7 @@ fn body(
         // Text yang ikut Ctrl (atau Alt di Windows/Linux) dibuang karena Key
         // membawanya; AltGr (Ctrl+Alt) tetap lewat Text.
         let m = ctl.mods;
-        let ctrl_held =
-            !m.mac_cmd && ((m.ctrl && !m.alt) || (m.alt && !m.ctrl && !cfg!(target_os = "macos")));
+        let ctrl_held = !m.mac_cmd && ((m.ctrl && !m.alt) || (m.alt && !m.ctrl && !MAC_KEYS));
         for ev in &events {
             if ctrl_held && matches!(ev, egui::Event::Text(_)) {
                 continue;
@@ -1046,7 +1014,7 @@ fn body(
             match copy_action(&mut tab.selection, cfg!(target_os = "macos")) {
                 CopyAction::Copy(sel) => {
                     let text = session.with_screen(|s| screen::selected_text(s, &sel));
-                    copy_text(ui.ctx(), text);
+                    ui.ctx().copy_text(text);
                     copied = true;
                 }
                 CopyAction::Interrupt => out.push(0x03),
@@ -1147,7 +1115,7 @@ fn body(
         {
             if let Some(sel) = &tab.selection {
                 let text = session.with_screen(|s| screen::selected_text(s, sel));
-                copy_text(ui.ctx(), text);
+                ui.ctx().copy_text(text);
                 copied = true;
             }
             ui.close();
@@ -1156,15 +1124,8 @@ fn body(
             // Clipboard dibaca oleh egui-winit; hasilnya tiba sebagai
             // Event::Paste di frame berikutnya, saat terminal masih fokus.
             response.request_focus();
-            match system_clipboard_text() {
-                Some(text) => {
-                    let bracketed = session.with_screen(|s| s.bracketed_paste());
-                    session.write(keys::encode_paste(&text, bracketed));
-                }
-                None => ui
-                    .ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste),
-            }
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             ui.close();
         }
         if ui.button("Clear").clicked() {

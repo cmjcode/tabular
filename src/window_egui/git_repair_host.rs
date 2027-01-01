@@ -1,6 +1,7 @@
 //! Dialog "Repair host": mesin SSH dan folder clone tempat Merge & Fix/Repair
 //! berjalan untuk satu repository. Tersimpan di `git_repos.json`.
 
+use crate::window_egui::style::WindowFit as _;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -107,7 +108,7 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(480.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             style::render_modal_header(ui, "Repair host", &mut close);
             ui.add_space(tokens::SPACE_SM);
             body(t, ui, &mut d, &mut act);

@@ -222,7 +222,7 @@ pub(crate) fn toggle(tabular: &mut window_egui::Tabular) {
 /// Teks clipboard sistem untuk `"+p`. Dibaca hanya saat perintah itu diketik
 /// (panggilan OS lokal, bukan jaringan).
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-fn read_clipboard() -> Option<String> {
+pub(crate) fn read_clipboard() -> Option<String> {
     match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
         Ok(t) => Some(t),
         Err(e) => {
@@ -232,7 +232,12 @@ fn read_clipboard() -> Option<String> {
     }
 }
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
-fn read_clipboard() -> Option<String> {
+#[cfg(target_os = "ios")]
+pub(crate) fn read_clipboard() -> Option<String> {
+    crate::platform_ios::clipboard_text()
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn read_clipboard() -> Option<String> {
     None
 }

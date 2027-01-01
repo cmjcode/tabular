@@ -34,8 +34,8 @@ by integer offsets, and sensible defaults for geometry queries. Mapping to winit
   `unmarkText` / `insertText:` while composing -> `Ime::Preedit("")` + `Ime::Commit(text)`
   (mirrors the macOS backend);
 - `replaceRange:withText:` (autocorrect) -> N x Backspace key events + the new text;
-- `becomeFirstResponder` / `resignFirstResponder` -> `Ime::Enabled` / `Ime::Disabled`,
-  and the proxy buffer is cleared on resign;
+- `Window::set_ime_allowed` -> `Ime::Enabled` / `Ime::Disabled` (see 4), and the proxy buffer
+  is cleared when the keyboard is hidden or the view resigns;
 - `Window::set_ime_cursor_area` (was a warning-only no-op on iOS) now stores the logical
   caret rect in the view, returned from `caretRectForPosition:` / `firstRectForRange:`.
 
@@ -44,18 +44,29 @@ of `objc2-ui-kit` (needed for the `UITextInput` bindings). No crate versions wer
 Limitations: `closestPositionToPoint:` / `characterRangeAtPoint:` return the current caret
 (no layout info), `selectionRectsForRange:` is empty, writing direction is always natural.
 
-## 4. `src/platform_impl/ios/view.rs` + `window.rs` + `Cargo.toml` — keys for the terminal and editors
+## 4. `src/platform_impl/ios/{hid,view,window}.rs`, `src/platform/ios.rs`, `Cargo.toml` — hardware keyboard, pointer, plain text traits
 
-- Return and Tab typed on the on-screen keyboard arrive through `insertText:` as `\n` / `\t`.
-  Upstream sends them as `Key::Character`, which egui drops; they are now `NamedKey::Enter` /
-  `NamedKey::Tab`.
-- `pressesBegan:withEvent:` forwards hardware keys that never become text: Esc, Tab, arrows,
-  Home/End/PageUp/PageDown/Delete, F1-F12 and Ctrl+character. Each press is sent as modifiers,
-  press, release, modifiers reset. UIKit does not repeat these while the key is held. Ordinary
-  typing, composition and Cmd shortcuts still go to UIKit.
-- `UITextInputTraits`: no automatic capitalization, smart quotes or smart dashes (they corrupt
-  SQL and shell commands); `Window::set_ime_purpose(ImePurpose::Terminal)` also turns
-  autocorrection off.
+Upstream's iOS backend only knows fingers and `insertText:`.
 
-`Cargo.toml` enables `UICommand`, `UIKey`, `UIKeyConstants`, `UIPress` and `UIPressesEvent` of
-`objc2-ui-kit`. Compile-checked only; needs a run on a device after a winit bump.
+- `hid.rs` (new, pure tables, tested by Tabular's `tests/ios_winit_keys.rs`): Return, Tab and
+  Space from `insertText:` become `NamedKey`s (they were `Key::Character("\n")`, which egui
+  drops), plus HID usage -> key tables.
+- `pressesBegan/Ended/Cancelled:` send `ModifiersChanged` and `KeyboardInput` for shortcuts
+  (Cmd/Ctrl held) and keys without text (arrows, Esc, F-keys, ...). Everything else goes to
+  `super`, so UIKit still calls `insertText:`; `hid::handles_press` decides, exactly one path
+  runs. No key repeat is synthesised here (Tabular does it in `src/touch_input.rs`).
+- Cmd is reported as `CONTROL`: egui-winit ignores `SUPER` outside macOS and would type the
+  letter of Cmd+C. `platform::ios::command_key_held()` tells them apart.
+- The view is first responder all the time. `set_ime_allowed(false)` swaps in an empty
+  `inputView` instead of resigning, otherwise shortcuts die when no text field has focus.
+  `canPerformAction:withSender:` returns `false` so UIKit's menu does not take Cmd+C/Z/A.
+- `platform::ios::take_paste_shortcut()`: Cmd+V was pressed (egui-winit swallows it on iOS);
+  `take_keyboard_dismissed()`: the user hid the keyboard while a text field had focus.
+- `UIHoverGestureRecognizer` -> `CursorMoved` / `CursorLeft`; scroll-only
+  `UIPanGestureRecognizer` -> `MouseWheel(PixelDelta)`; touches of type `IndirectPointer` ->
+  `CursorMoved` + `MouseInput` (left / right). Needs `UIApplicationSupportsIndirectInputEvents`
+  in Info.plist.
+- `UITextInputTraits`: autocorrect, capitalisation, spelling, smart quotes/dashes/spacing off.
+
+Extra `objc2-ui-kit` features: `UICommand`, `UIHoverGestureRecognizer`, `UIKey`,
+`UIKeyConstants`, `UIPress`, `UIPressesEvent`.

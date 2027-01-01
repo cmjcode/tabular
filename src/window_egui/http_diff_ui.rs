@@ -1,6 +1,7 @@
 //! Jendela perbandingan dua respons HTTP dari riwayat. Diff dihitung di
 //! thread latar (`http_response_diff::diff`), jendela hanya merender hasil.
 
+use crate::window_egui::style::WindowFit as _;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -125,7 +126,7 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
         .default_size([720.0, 480.0])
         .resizable(true)
         .collapsible(false)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,

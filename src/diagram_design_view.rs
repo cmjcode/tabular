@@ -2,6 +2,7 @@
 //! `diagram_relation_editor`: draft disimpan di `DiagramState::design_editor`,
 //! dirender tiap frame, dan diterapkan lewat `diagram_design` (headless).
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 
 use crate::diagram_design::{self};
@@ -82,7 +83,7 @@ pub fn render_design_editor(ctx: &egui::Context, state: &mut DiagramState) {
         .resizable(false)
         .fixed_size(egui::vec2(win_w, 0.0))
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_width(win_w);
             style::render_modal_header(ui, title, &mut close);
             if draft.is_new {

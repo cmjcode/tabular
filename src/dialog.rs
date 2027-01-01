@@ -1,3 +1,4 @@
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use log::error;
 
@@ -92,7 +93,7 @@ pub(crate) fn render_about_dialog(tabular: &mut window_egui::Tabular, ctx: &egui
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .default_width(420.0)
             .frame(window_egui::style::modal_window_frame(ctx))
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 window_egui::style::render_modal_header(
                     ui,
                     "About Tabular",
@@ -146,7 +147,9 @@ pub(crate) fn render_about_dialog(tabular: &mut window_egui::Tabular, ctx: &egui
                         ui.add_space(10.0);
 
                         // Update check button
-                        if ui.button("🔄 Check for Updates").clicked() {
+                        if crate::self_update::SELF_UPDATE_SUPPORTED
+                            && ui.button("🔄 Check for Updates").clicked()
+                        {
                             should_check_updates = true;
                         }
                         ui.add_space(8.0);
@@ -188,7 +191,7 @@ pub(crate) fn render_error_dialog(tabular: &mut window_egui::Tabular, ctx: &egui
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .default_width(400.0)
             .frame(window_egui::style::modal_window_frame(ctx))
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 window_egui::style::render_modal_header(
                     ui,
                     egui::RichText::new("⚠️ Error").color(window_egui::style::theme_danger(ctx)),
@@ -223,7 +226,7 @@ pub(crate) fn render_save_dialog(tabular: &mut window_egui::Tabular, ctx: &egui:
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .default_width(480.0)
             .frame(window_egui::style::modal_window_frame(ctx))
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 window_egui::style::render_modal_header(ui, "💾 Save Query", &mut close);
                 ui.add_space(12.0);
 
@@ -274,7 +277,7 @@ pub(crate) fn render_save_dialog(tabular: &mut window_egui::Tabular, ctx: &egui:
                 ui.add_space(14.0);
 
                 // Action button: Save only (X on top-right handles cancel)
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_egui::style::trailing_row(ui, |ui| {
                     let can_save = !tabular.save_filename.trim().is_empty();
                     ui.add_enabled_ui(can_save, |ui| {
                         if ui
@@ -333,7 +336,7 @@ pub(crate) fn render_index_dialog(tabular: &mut window_egui::Tabular, ctx: &egui
         .default_width(480.0)
         .frame(window_egui::style::modal_window_frame(ctx))
         .open(&mut open_flag)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             window_egui::style::render_modal_header(
                 ui,
                 "Generate Query Index",
@@ -639,7 +642,7 @@ pub(crate) fn render_index_dialog(tabular: &mut window_egui::Tabular, ctx: &egui
             });
 
             ui.add_space(14.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let big_btn = window_egui::style::btn_primary_ctx(ui.ctx(), "Open in Editor")
                     .min_size(egui::vec2(140.0, 30.0));
                 if ui.add(big_btn).clicked() {
@@ -736,11 +739,11 @@ pub(crate) fn render_create_table_dialog(tabular: &mut window_egui::Tabular, ctx
         .resizable(true)
         .title_bar(false)
         .default_width(680.0)
-        .min_width(640.0)
+        .min_width(crate::window_egui::style::fit_width(ctx, 640.0))
         .min_height(420.0)
         .frame(window_egui::style::modal_window_frame(ctx))
         .open(&mut keep_open)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             window_egui::style::render_modal_header(ui, "Create Table Wizard", &mut close);
             ui.add_space(12.0);
 
@@ -1981,14 +1984,14 @@ pub(crate) fn render_csv_import_dialog(tabular: &mut window_egui::Tabular, ctx: 
         .title_bar(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(740.0)
-        .min_width(580.0)
+        .min_width(crate::window_egui::style::fit_width(ctx, 580.0))
         .max_width(960.0)
         .default_height(560.0)
         .min_height(380.0)
         .max_height(780.0)
         .frame(window_egui::style::modal_window_frame(ctx))
         .open(&mut open_flag)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             window_egui::style::render_modal_header(ui, &title, &mut should_close);
             ui.add_space(12.0);
 
@@ -2729,7 +2732,7 @@ pub(crate) fn render_parameter_dialog(tabular: &mut window_egui::Tabular, ctx: &
         .default_width(dialog_width)
         .max_width(dialog_width)
         .frame(window_egui::style::modal_window_frame(ctx))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_width(dialog_width);
             window_egui::style::render_modal_header(ui, "Parameter Bindings Required", &mut close);
             ui.add_space(12.0);
@@ -2824,7 +2827,7 @@ pub(crate) fn render_parameter_dialog(tabular: &mut window_egui::Tabular, ctx: &
 
             ui.add_space(14.0);
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 if ui
                     .add(window_egui::style::btn_primary_ctx(
                         ui.ctx(),
@@ -2923,7 +2926,7 @@ fn show_unsafe_dml_modal(
         .default_width(dialog_width)
         .max_width(dialog_width)
         .frame(window_egui::style::modal_window_frame(ctx))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_width(dialog_width);
             window_egui::style::render_modal_header(
                 ui,
@@ -2982,7 +2985,7 @@ fn show_unsafe_dml_modal(
 
             ui.add_space(14.0);
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let run_btn = egui::Button::new(
                     egui::RichText::new("Yes, Run It")
                         .strong()
@@ -3072,14 +3075,14 @@ pub(crate) fn render_close_tx_tab_dialog(tabular: &mut window_egui::Tabular, ctx
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(440.0)
         .frame(window_egui::style::modal_window_frame(ctx))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             window_egui::style::render_modal_header(ui, "Uncommitted transaction", &mut close);
             ui.add_space(8.0);
             ui.label(format!(
                 "\"{title}\" has an open transaction. Closing the tab rolls back every change made since BEGIN."
             ));
             ui.add_space(12.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let btn = egui::Button::new(
                     egui::RichText::new("Roll Back and Close")
                         .strong()

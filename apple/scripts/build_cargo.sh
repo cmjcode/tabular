@@ -67,6 +67,10 @@ BUILD_SUBDIR="release"
 
 if [ "${CONFIGURATION}" = "Debug" ] && [ "${ACTION}" != "install" ]; then
     BUILD_SUBDIR="debug"
+elif [ "${PLATFORM_NAME}" = "iphoneos" ]; then
+    # Release + tabel nomor baris untuk dSYM (lihat Cargo.toml).
+    BUILD_SUBDIR="ios-release"
+    CARGO_FLAGS="$CARGO_FLAGS --profile ios-release"
 else
     CARGO_FLAGS="$CARGO_FLAGS --release"
 fi
@@ -92,7 +96,17 @@ if [ -n "$BUILT_PRODUCTS_DIR" ] && [ -n "$EXECUTABLE_PATH" ]; then
     if [ -n "$DWARF_DSYM_FOLDER_PATH" ] && [ -n "$DWARF_DSYM_FILE_NAME" ] && command -v dsymutil &>/dev/null; then
         echo "🔍 Generating dSYM at $DWARF_DSYM_FOLDER_PATH/$DWARF_DSYM_FILE_NAME"
         mkdir -p "$DWARF_DSYM_FOLDER_PATH"
-        dsymutil "$SOURCE_BIN" -o "$DWARF_DSYM_FOLDER_PATH/$DWARF_DSYM_FILE_NAME" 2>/dev/null || true
+        if [ -d "$SOURCE_BIN.dSYM" ]; then
+            # Sudah dibuat cargo (split-debuginfo = packed); -L karena berupa symlink.
+            rm -rf "${DWARF_DSYM_FOLDER_PATH:?}/$DWARF_DSYM_FILE_NAME"
+            cp -RL "$SOURCE_BIN.dSYM" "$DWARF_DSYM_FOLDER_PATH/$DWARF_DSYM_FILE_NAME"
+        else
+            dsymutil "$SOURCE_BIN" -o "$DWARF_DSYM_FOLDER_PATH/$DWARF_DSYM_FILE_NAME" 2>/dev/null || true
+        fi
+    fi
+    if [ "$BUILD_SUBDIR" = "ios-release" ]; then
+        # Debuginfo ada di dSYM; nama fungsi tetap di biner untuk laporan crash.
+        strip -S "$DEST_BIN"
     fi
 
     # 6. Copy application assets if present
@@ -101,10 +115,12 @@ if [ -n "$BUILT_PRODUCTS_DIR" ] && [ -n "$EXECUTABLE_PATH" ]; then
         APP_DIR="$(dirname "$APP_DIR")/Resources"
     fi
     mkdir -p "$APP_DIR"
-    if [ -d "$CLIENT_DIR/assets" ]; then
+    # Di iOS logo sudah tertanam di biner dan path relatif `assets/` tidak pernah
+    # menunjuk ke bundle, jadi salinannya hanya memperbesar .ipa.
+    if [ -d "$CLIENT_DIR/assets" ] && [[ "$PLATFORM_NAME" == "macosx" ]]; then
         cp -r "$CLIENT_DIR/assets" "$APP_DIR/assets" 2>/dev/null || true
         # Clean non-runtime design files & OS metadata
-        find "$APP_DIR/assets" \( -name "*.afdesign" -o -name ".DS_Store" \) -delete 2>/dev/null || true
+        find "$APP_DIR/assets" \( -name "*.afdesign" -o -name ".DS_Store" -o -name "._*" \) -delete 2>/dev/null || true
     fi
 
     # 7. Strip extended attributes (com.apple.quarantine, etc.) & .DS_Store from the app bundle
@@ -121,7 +137,7 @@ if [ -n "$BUILT_PRODUCTS_DIR" ] && [ -n "$EXECUTABLE_PATH" ]; then
     if [ -n "$TARGET_APP_BUNDLE" ] && [ -d "$TARGET_APP_BUNDLE" ]; then
         echo "🧹 Sanitizing app bundle extended attributes & .DS_Store ($TARGET_APP_BUNDLE)..."
         xattr -cr "$TARGET_APP_BUNDLE" 2>/dev/null || true
-        find "$TARGET_APP_BUNDLE" -name ".DS_Store" -delete 2>/dev/null || true
+        find "$TARGET_APP_BUNDLE" \( -name ".DS_Store" -o -name "._*" \) -delete 2>/dev/null || true
     fi
 fi
 

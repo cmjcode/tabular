@@ -267,7 +267,11 @@ fn main_pane_width(full_width: f32, ratio: f32) -> f32 {
 }
 
 const DIVIDER_W: f32 = 6.0;
-const HEADER_H: f32 = 24.0;
+
+/// Tinggi header panel kanan; tombolnya harus bisa ditekan jari.
+fn header_height(ctx: &egui::Context) -> f32 {
+    style::icon_button_size(ctx).y
+}
 
 /// Dipanggil dari render_central_panel setelah tab bar; menggambar body utama dan (bila ada) panel kanan.
 pub(crate) fn render_body(t: &mut Tabular, ui: &mut egui::Ui) {
@@ -355,14 +359,34 @@ pub(crate) fn render_body(t: &mut Tabular, ui: &mut egui::Ui) {
 /// Panel utama: isi tab aktif, atau penanda bila tab itu ada di jendela sendiri.
 fn render_primary(t: &mut Tabular, ui: &mut egui::Ui) {
     if !super::tab_windows::render_placeholder(t, ui) {
-        t.render_tab_body(ui);
+        let tool_tab = t.query_tabs.get(t.active_tab_index).is_some_and(|tab| {
+            tab.dba_monitor_state.is_some()
+                || tab.user_manager_state.is_some()
+                || tab.git_state.is_some()
+                || tab.compare_state.is_some()
+                || tab.schema_compare_state.is_some()
+                || tab.integration_test_state.is_some()
+                || tab.security_audit_state.is_some()
+                || tab.project_home_state.is_some()
+                || tab.migrations_state.is_some()
+                || tab.mock_server_state.is_some()
+                || tab.env_matrix_state.is_some()
+                || tab.redis_pubsub_state.is_some()
+                || tab.redis_browser_state.is_some()
+        });
+        if tool_tab {
+            super::device_profile::wide_body(ui, |ui| t.render_tab_body(ui));
+        } else {
+            t.render_tab_body(ui);
+        }
     }
 }
 
 /// Garis pemisah yang bisa diseret; klik ganda mengembalikan rasio bawaan.
 fn render_divider(t: &mut Tabular, ui: &mut egui::Ui, full: egui::Rect, divider: egui::Rect) {
+    let grab = super::device_profile::grab_width(ui.ctx(), DIVIDER_W);
     let resp = ui.interact(
-        divider,
+        divider.expand2(egui::vec2((grab - DIVIDER_W) / 2.0, 0.0)),
         ui.id().with("split_divider"),
         egui::Sense::click_and_drag(),
     );
@@ -401,7 +425,7 @@ fn render_secondary_pane(t: &mut Tabular, ui: &mut egui::Ui, idx: usize) {
         .is_some_and(pane_capable);
     let header = egui::Rect::from_min_size(
         ui.max_rect().min,
-        egui::vec2(ui.max_rect().width(), HEADER_H),
+        egui::vec2(ui.max_rect().width(), header_height(ui.ctx())),
     );
     let mut swap = false;
     let mut close = false;

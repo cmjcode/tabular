@@ -2,6 +2,7 @@
 //! penautan profil SSH saat impor. Penyimpanan ada di
 //! [`crate::connection_profiles`]; semua akses database lewat job latar.
 
+use crate::window_egui::style::WindowFit as _;
 use std::collections::HashMap;
 
 use eframe::egui;
@@ -21,17 +22,6 @@ enum DeleteTarget {
     Credential(i64, String),
 }
 
-/// Kunci privat impor untuk form profil SSH yang terbuka.
-#[derive(Default)]
-struct KeyDraft {
-    /// Profil ini sudah punya kunci di secret store.
-    saved: bool,
-    /// Dipilih dari file, disimpan bersama profil.
-    picked: Option<zeroize::Zeroizing<String>>,
-    /// Hapus kunci yang tersimpan saat profil disimpan.
-    remove: bool,
-}
-
 /// State profil di UI.
 #[derive(Default)]
 pub struct ProfilesUi {
@@ -45,7 +35,6 @@ pub struct ProfilesUi {
     credential_draft: Option<CredentialProfile>,
     confirm_delete: Option<DeleteTarget>,
     saving: bool,
-    key: KeyDraft,
 }
 
 /// Muat daftar profil di latar bila belum dimuat.
@@ -234,7 +223,10 @@ pub(crate) fn ssh_readonly_rows(ui: &mut egui::Ui, cfg: &ConnectionConfig) {
         ("SSH Port:", cfg.ssh_port.as_str()),
         ("SSH Username:", cfg.ssh_username.as_str()),
         ("SSH Auth Method:", auth),
-        ("SSH Key Path:", cfg.ssh_private_key.as_str()),
+        (
+            "SSH Key:",
+            super::ssh_tunnel_ui::key_label(&cfg.ssh_private_key),
+        ),
         ("SSH Jump Host:", cfg.ssh_jump_host.as_str()),
     ] {
         ui.label(label);
@@ -305,8 +297,6 @@ enum Act {
     SaveSsh(SshProfile),
     SaveCredential(CredentialProfile),
     AskDelete(DeleteTarget),
-    EditSsh(SshProfile),
-    PickKey,
     ForgetHost(SshProfile),
 }
 
@@ -346,8 +336,8 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
         .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("connection_profiles_window"))
         .default_size([560.0, 480.0])
-        .min_width(440.0)
-        .show(ctx, |ui| {
+        .min_width(crate::window_egui::style::fit_width(ctx, 440.0))
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,
@@ -391,8 +381,6 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
             Act::SaveSsh(p) => save_ssh(t, p),
             Act::SaveCredential(p) => save_credential(t, p),
             Act::AskDelete(target) => ask_delete(t, target),
-            Act::EditSsh(p) => edit_ssh(t, p),
-            Act::PickKey => pick_key(t),
             Act::ForgetHost(p) => forget_host(t, p),
         }
     }
@@ -428,7 +416,6 @@ fn body(
     ui.add_space(tokens::SPACE_MD);
 
     if list_header_with_add(ui, "SSH profiles", "Add SSH Profile") {
-        st.key = KeyDraft::default();
         st.ssh_draft = Some(SshProfile {
             port: "22".into(),
             ..Default::default()
@@ -460,7 +447,7 @@ fn body(
                     .on_hover_text("Edit")
                     .clicked()
                 {
-                    acts.push(Act::EditSsh(p.clone()));
+                    st.ssh_draft = Some(p.clone());
                 }
                 if ui
                     .button(i::ICON_LOCK_RESET.codepoint)
@@ -513,11 +500,13 @@ fn body(
                     ui.end_row();
                     match d.auth_method {
                         SshAuthMethod::Key => {
-                            ui.label("Key Path:");
-                            ui.text_edit_singleline(&mut d.private_key_path);
-                            ui.end_row();
-                            ui.label("Imported Key:").on_hover_text(IMPORTED_KEY_HINT);
-                            imported_key_row(ui, &mut st.key, acts);
+                            super::ssh_tunnel_ui::private_key_rows(
+                                ui,
+                                "Key Path:",
+                                &mut d.private_key_path,
+                                &mut d.password,
+                                egui::Id::new("ssh_profile_password_reveal"),
+                            );
                         }
                         SshAuthMethod::Password => {
                             ui.label("Password:");
@@ -526,9 +515,9 @@ fn body(
                                 &mut d.password,
                                 egui::Id::new("ssh_profile_password_reveal"),
                             );
+                            ui.end_row();
                         }
                     }
-                    ui.end_row();
                     ui.label("Jump Host:");
                     ui.add(
                         egui::TextEdit::singleline(&mut d.jump_host)
@@ -536,7 +525,10 @@ fn body(
                     );
                     ui.end_row();
                     ui.label("Options:");
-                    ui.checkbox(&mut d.accept_unknown_host_keys, "Allow unknown host keys");
+                    ui.checkbox(
+                        &mut d.accept_unknown_host_keys,
+                        super::ssh_tunnel_ui::accept_label(),
+                    );
                     ui.end_row();
                 });
             ui.horizontal(|ui| {
@@ -667,83 +659,18 @@ fn after_save(t: &mut Tabular, ssh_id: Option<i64>, cred_id: Option<i64>) {
     reload(t);
 }
 
-const IMPORTED_KEY_HINT: &str = "Used by SSH sessions in the Terminal and by Merge & Fix/Repair on a \
-remote host. Kept in the secret store and used instead of the key path. Needed on iPad, where files have no fixed path.";
-
-fn imported_key_row(ui: &mut egui::Ui, key: &mut KeyDraft, acts: &mut Vec<Act>) {
-    ui.horizontal(|ui| {
-        let has = key.picked.is_some() || (key.saved && !key.remove);
-        ui.label(match (&key.picked, has) {
-            (Some(_), _) => "Ready to save",
-            (None, true) => "Saved",
-            (None, false) => "None",
-        });
-        if ui.button("Import Private Key…").clicked() {
-            acts.push(Act::PickKey);
-        }
-        if has && ui.button("Remove").clicked() {
-            key.picked = None;
-            key.remove = key.saved;
-        }
-    });
-}
-
-/// Buka form untuk `p`; ada tidaknya kunci impor dibaca di latar.
-fn edit_ssh(t: &mut Tabular, p: SshProfile) {
-    let id = p.id;
-    t.profiles.key = KeyDraft::default();
-    t.profiles.ssh_draft = Some(p);
-    let Some(id) = id else { return };
-    t.spawn_then(
-        async move {
-            tokio::task::spawn_blocking(move || {
-                crate::secrets::get_secret(&connection_profiles::ssh_key_secret_name(id)).is_some()
-            })
-            .await
-            .unwrap_or(false)
-        },
-        move |t: &mut Tabular, saved| {
-            if t.profiles.ssh_draft.as_ref().and_then(|d| d.id) == Some(id) {
-                t.profiles.key.saved = saved;
-            }
-        },
-    );
-}
-
-fn pick_key(t: &mut Tabular) {
-    let Some(path) = crate::rfd::FileDialog::new().pick_file() else {
-        return;
-    };
-    t.spawn_then(
-        async move {
-            let text = tokio::fs::read_to_string(&path)
-                .await
-                .map(zeroize::Zeroizing::new)
-                .map_err(|e| format!("Could not read the key file: {e}"))?;
-            crate::ssh_client::check_private_key(&text).map_err(|e| e.to_string())?;
-            Ok(text)
-        },
-        |t: &mut Tabular, res: Result<zeroize::Zeroizing<String>, String>| match res {
-            Ok(text) => t.profiles.key.picked = Some(text),
-            Err(e) => t.toasts.error(e),
-        },
-    );
-}
-
 /// Lupakan sidik jari host profil ini (kunci server memang diganti).
 fn forget_host(t: &mut Tabular, p: SshProfile) {
-    let dir = crate::config::get_data_dir();
     let host = p.host.trim().to_string();
     let port = p.port.trim().parse().unwrap_or(22);
     let name = host.clone();
     t.spawn_then(
         async move {
             tokio::task::spawn_blocking(move || {
-                crate::ssh_client::known_hosts::KnownHosts::in_dir(&dir).forget(&host, port)
+                crate::ssh_host_keys::forget(&crate::ssh_host_keys::host_id(&host, port))
             })
             .await
             .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())
         },
         move |t: &mut Tabular, res: Result<bool, String>| match res {
             Ok(true) => t.toasts.success(format!(
@@ -757,57 +684,20 @@ fn forget_host(t: &mut Tabular, p: SshProfile) {
     );
 }
 
-/// Simpan profil lalu kunci imporannya (perlu id profil).
-async fn store_ssh(
-    pool: &sqlx::SqlitePool,
-    p: &SshProfile,
-    picked: Option<zeroize::Zeroizing<String>>,
-    remove: bool,
-) -> Result<(i64, Option<String>), String> {
-    let id = connection_profiles::save_ssh_profile(pool, p).await?;
-    let key_error = tokio::task::spawn_blocking(move || match picked {
-        Some(pem) => crate::ssh_client::save_imported_key(id, &pem)
-            .err()
-            .map(|e| e.to_string()),
-        None => {
-            if remove {
-                crate::secrets::delete_secret(&connection_profiles::ssh_key_secret_name(id));
-            }
-            None
-        }
-    })
-    .await
-    .unwrap_or_else(|e| Some(e.to_string()));
-    Ok((id, key_error))
-}
-
 fn save_ssh(t: &mut Tabular, p: SshProfile) {
     let Some(pool) = t.db_pool.clone() else {
         t.toasts
             .error("Could not save the SSH profile: the local database is not available.");
         return;
     };
-    let picked = t.profiles.key.picked.clone();
-    let remove = t.profiles.key.remove;
     t.profiles.saving = true;
     t.spawn_then(
-        async move { store_ssh(&pool, &p, picked, remove).await },
+        async move { connection_profiles::save_ssh_profile(&pool, &p).await },
         |t: &mut Tabular, res| {
             t.profiles.saving = false;
             match res {
-                // Profil tersimpan, kuncinya tidak: form tetap terbuka dengan id
-                // barunya supaya Save berikutnya tidak membuat profil kedua.
-                Ok((id, Some(e))) => {
-                    if let Some(d) = t.profiles.ssh_draft.as_mut() {
-                        d.id = Some(id);
-                    }
-                    t.toasts
-                        .error(format!("The SSH profile was saved without its key: {e}"));
-                    after_save(t, Some(id), None);
-                }
-                Ok((id, None)) => {
+                Ok(id) => {
                     t.profiles.ssh_draft = None;
-                    t.profiles.key = KeyDraft::default();
                     t.toasts.success("SSH profile saved".to_string());
                     after_save(t, Some(id), None);
                 }

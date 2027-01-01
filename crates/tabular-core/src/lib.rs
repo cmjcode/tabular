@@ -171,6 +171,9 @@ pub mod shell_command;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod single_instance;
 pub mod ssh_client;
+pub mod ssh_host_keys;
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+mod ssh_native;
 pub mod ssh_tunnel;
 pub mod test_data;
 pub mod tunnel_command;

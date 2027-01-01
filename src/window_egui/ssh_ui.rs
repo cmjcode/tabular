@@ -4,6 +4,7 @@
 //! Tugas jaringan mengirim [`SshQuestion`] lewat kanal dan menunggu; dialog
 //! dilukis dari loop utama. Menutup dialog menjatuhkan `reply` = menolak.
 
+use crate::window_egui::style::WindowFit as _;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
@@ -118,7 +119,7 @@ fn window(
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(420.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             style::render_modal_header(ui, title, &mut close);
             ui.add_space(tokens::SPACE_MD);
             body(ui);

@@ -136,8 +136,7 @@ pub fn start(auth: HttpAuthExtra, settings: Arc<ClientSettings>) -> OAuthFlowJob
 
 /// Petunjuk iPad: tidak ada callback loopback dari browser.
 #[cfg(target_os = "ios")]
-pub const IOS_HINT: &str =
-    "Sign-in with a browser callback is not available on iPad; paste an access token instead.";
+pub const IOS_HINT: &str = "Sign-in with a browser callback is not available on iPhone and iPad; paste an access token instead.";
 
 /// Refresh manual ("Refresh Now") di thread latar.
 pub fn start_refresh(auth: HttpAuthExtra, settings: Arc<ClientSettings>) -> OAuthFlowJob {

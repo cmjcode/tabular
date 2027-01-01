@@ -188,19 +188,19 @@ percent-encoding = "2.3"
 base64 = "0.23"
 # Tanda tangan JWT RS*/ES*; sudah ada di tree lewat rustls-webpki.
 ring = "0.17"
-# Klien SSH tanpa proses `ssh` (Terminal SSH dan Merge & Fix/Repair di iPad).
-# Backend `ring` saja: aws-lc-rs tidak dipakai supaya build iOS tetap sederhana.
-# Tanpa `key-dsa` dan cipher lama.
+# Klien SSH di dalam proses: tunnel di iOS/Android (ADR 0075), terminal SSH dan repair
+# di semua platform (ADR 0076). Tanpa 3DES, CBC untuk sesi, DSA, dan SHA-1;
+# `key-encryption` untuk membuka kunci privat berpassphrase.
 russh = { version = "0.67.1", default-features = false, features = [
        "ring",
-       "flate2",
        "cipher-aes-ctr",
        "cipher-aes-gcm",
+       "kex-dh",
        "kex-ecdh",
        "kex-mlkem",
        "key-ecdsa",
-       "key-rsa",
        "key-encryption",
+       "key-rsa",
 ] }
 rand = { version = "0.10" } # AES-GCM nonce generation
 argon2 = { version = "0.6", features = [
@@ -361,6 +361,7 @@ objc2-foundation = { version = "0.2.2", features = [
        "NSDate",
        "NSRunLoop",
        "NSThread",
+       "NSGeometry",
        "NSObject",
        "dispatch",
 ] }
@@ -463,6 +464,14 @@ codegen-units = 1
 # `strip = true` backtrace di laporan crash hanya berisi alamat tanpa nama
 # fungsi, sehingga tidak bisa dipakai untuk mencari penyebabnya.
 strip = "debuginfo"
+
+# Dipakai apple/scripts/build_cargo.sh untuk arsip iPad: dSYM memuat nomor baris
+# supaya crash log TestFlight terbaca, lalu skrip itu membuang debuginfo dari biner.
+[profile.ios-release]
+inherits = "release"
+debug = "line-tables-only"
+split-debuginfo = "packed"
+strip = "none"
 
 # Proc-macro dan build script dikompilasi sebagai dylib yang di-dlopen oleh rustc.
 # `strip = true` (strip simbol penuh) memakai `strip` dari Xcode 27 yang membuat

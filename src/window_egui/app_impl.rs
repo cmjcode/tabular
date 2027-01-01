@@ -1,4 +1,5 @@
 use super::{Tabular, style};
+use crate::window_egui::style::WindowFit as _;
 use chrono::{DateTime, Duration, Utc};
 use eframe::{App, Frame, egui};
 use log::debug;
@@ -34,7 +35,7 @@ impl Tabular {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .default_width(320.0)
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     crate::window_egui::style::render_modal_header(
                         ui,
                         "Auto Refresh Interval",
@@ -102,7 +103,7 @@ impl Tabular {
                 .title_bar(false)
                 .frame(crate::window_egui::style::modal_window_frame(ctx))
                 .default_width(400.0)
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     let mut close_dialog = false;
                     crate::window_egui::style::render_modal_header(
                         ui,
@@ -1077,13 +1078,54 @@ impl Tabular {
         // Tab Integration Testing menyembunyikan sidebar (user tetap bisa membukanya).
         crate::window_egui::integration_test_ui::sync_sidebar(self);
         crate::window_egui::activity_bar::render_activity_bar(self, root_ui);
-        if self.sidebar_visible {
+        self.sync_single_pane(ctx);
+        if !self.sidebar_visible {
+            return;
+        }
+        if super::device_profile::single_pane(ctx) {
+            super::device_profile::full_pane("sidebar_pane", root_ui, |ui| {
+                self.render_sidebar_panel(ui);
+            });
+        } else {
+            self.render_sidebar_panel(root_ui);
+        }
+    }
+
+    /// Layar sempit: sidebar dan panel AI bergantian, yang baru dibuka menang.
+    fn sync_single_pane(&mut self, ctx: &egui::Context) {
+        if super::device_profile::one_side_panel(ctx) {
+            let id = egui::Id::new("side_panels_state");
+            let now = (self.sidebar_visible, self.show_ai_panel);
+            let before = ctx.data(|d| d.get_temp(id)).unwrap_or(now);
+            (self.sidebar_visible, self.show_ai_panel) =
+                super::device_profile::exclusive_panels(before, now);
+            ctx.data_mut(|d| d.insert_temp(id, (self.sidebar_visible, self.show_ai_panel)));
+        }
+        super::device_profile::publish_pane_covered(
+            ctx,
+            super::device_profile::single_pane(ctx) && (self.sidebar_visible || self.show_ai_panel),
+        );
+    }
+
+    fn render_sidebar_panel(&mut self, root_ui: &mut egui::Ui) {
+        let ctx = &root_ui.ctx().clone();
+        {
             // Batas mengikuti lebar jendela supaya panel tengah tidak terjepit
             // di iPad Split View / Slide Over (M11).
             let width = ctx.content_rect().width();
-            let max_sidebar = (width * 0.85).clamp(200.0, 600.0);
-            let min_sidebar = 260.0_f32.min(max_sidebar);
-            egui::Panel::left("sidebar")
+            let full = super::device_profile::single_pane(ctx);
+            let max_sidebar = if full {
+                root_ui.available_width()
+            } else {
+                (width * 0.85).clamp(200.0, 600.0)
+            };
+            let min_sidebar = if full {
+                max_sidebar
+            } else {
+                260.0_f32.min(max_sidebar)
+            };
+            // Id terpisah: lebar penuh di ponsel tidak boleh menimpa lebar pilihan pengguna.
+            egui::Panel::left(if full { "sidebar_full" } else { "sidebar" })
                 .resizable(true)
                 .default_size(340.0_f32.min(max_sidebar))
                 .min_size(min_sidebar)
@@ -1183,7 +1225,7 @@ impl Tabular {
                                             self.show_add_connection = true;
                                             ui.close();
                                         }
-                                        if ui
+                                        if crate::platform_caps::has(crate::platform_caps::Capability::Git) && ui
                                             .button(format!(
                                                 "{} Add from Git Folder…",
                                                 egui_icons::icons::ICON_AUTO_AWESOME.codepoint
@@ -1407,7 +1449,7 @@ impl Tabular {
                                                         self.new_connection = models::structs::ConnectionConfig::default();
                                                         self.show_add_connection = true;
                                                     }
-                                                    if ui
+                                                    if crate::platform_caps::has(crate::platform_caps::Capability::Git) && ui
                                                         .button(format!(
                                                             "{} Add from Git Folder…",
                                                             egui_icons::icons::ICON_AUTO_AWESOME.codepoint
@@ -1540,7 +1582,17 @@ impl Tabular {
     /// Render panel kanan AI Assistant.
     fn render_ai_right_panel(&mut self, root_ui: &mut egui::Ui) {
         let ctx = &root_ui.ctx().clone();
-        if self.show_ai_panel {
+        if self.show_ai_panel && super::device_profile::single_pane(ctx) {
+            super::device_profile::full_pane("ai_pane", root_ui, |ui| {
+                let size = ui.available_size();
+                egui::Frame::new()
+                    .fill(super::style::ai_panel_bg(ctx))
+                    .show(ui, |ui| {
+                        ui.set_min_size(size);
+                        editor::render_ai_panel(self, ui);
+                    });
+            });
+        } else if self.show_ai_panel {
             self.ai_panel_width = self.ai_panel_width.clamp(280.0, 800.0);
             let panel_id = egui::Id::new("ai_right_panel");
 
@@ -3089,6 +3141,16 @@ impl Tabular {
                         left_width = 180.0;
                         selectors_width = (available_width - left_width).max(280.0);
                     }
+                    // Jendela sempit: switcher project pindah ke baris menu, alat project ada
+                    // di activity bar; grup kanan tinggal AI dan akun.
+                    // iPad dengan kedua panel samping terbuka: ruang tengahnya sesempit itu juga.
+                    let narrow = super::device_profile::collapsed_chrome(ctx)
+                        || (available_width < 520.0
+                            && super::device_profile::touch_first(ctx));
+                    if narrow {
+                        selectors_width = 116.0_f32.min(available_width);
+                        left_width = available_width - selectors_width;
+                    }
                     if crate::window_chrome::integrated_title_bar() {
                         // macOS: switcher project dan akun ada di header; grup
                         // kanan tinggal tombol AI (Integration Testing dan Security Audit
@@ -3209,6 +3271,8 @@ impl Tabular {
                                         let mouse_released = ui.ctx().input(|inp| inp.pointer.button_released(egui::PointerButton::Primary));
 
                                         let mut tab_rects = Vec::with_capacity(tab_count);
+                                        let touch_first =
+                                            super::device_profile::touch_first(ui.ctx());
 
                                         for (i, tab) in self.query_tabs.iter().enumerate() {
                                             let active = i == self.active_tab_index;
@@ -3273,9 +3337,11 @@ impl Tabular {
                                             // Slot setinggi bar penuh; kotak tab digambar 4 px lebih
                                             // pendek dari atas supaya jedanya di atas dan tab menempel
                                             // ke garis bawah bar (tanpa celah dengan area editor).
+                                            // Sentuh: geseran di tab lain menggulir bilah tab; hanya
+                                            // tab aktif yang diseret untuk diurutkan.
                                             let (slot_rect, tab_resp) = ui.allocate_exact_size(
                                                 egui::vec2(tab_width, top_bar_height),
-                                                egui::Sense::click_and_drag(),
+                                                super::device_profile::item_sense(ui.ctx(), active),
                                             );
                                             let mut tab_rect = slot_rect;
                                             tab_rect.min.y += 4.0;
@@ -3426,8 +3492,10 @@ impl Tabular {
                                                     }
                                                 }
 
-                                                // Quick pin button: allocate interactively whenever tab is not being dragged
-                                                if !is_being_dragged {
+                                                // Quick pin button: allocate interactively whenever tab is not being dragged.
+                                                // Tanpa hover (sentuh) ikonnya selalu tampil di tab aktif, dan tab
+                                                // lain tidak punya tombol tak terlihat yang bisa tertekan.
+                                                if !is_being_dragged && (active || !touch_first) {
                                                     let quick_pin_resp = ui.interact(
                                                         hover_pin_hit_rect,
                                                         ui.id().with(("tab_quick_pin", i)),
@@ -3448,7 +3516,7 @@ impl Tabular {
                                                     }
 
                                                     // Render pin icon when tab or button is hovered
-                                                    if is_tab_hovered || pin_hovered {
+                                                    if is_tab_hovered || pin_hovered || touch_first {
                                                         let icon_color = if pin_hovered {
                                                             text_color
                                                         } else {
@@ -3473,7 +3541,9 @@ impl Tabular {
 
                                             let right_margin = if tab.is_pinned {
                                                 close_size + 12.0
-                                            } else if is_tab_hovered && !is_being_dragged {
+                                            } else if (is_tab_hovered || (touch_first && active))
+                                                && !is_being_dragged
+                                            {
                                                 close_size + pin_size + 16.0
                                             } else {
                                                 close_size + 12.0
@@ -3946,7 +4016,9 @@ impl Tabular {
                             if !crate::window_chrome::integrated_title_bar() {
                                 self.render_account_button(ui, &metrics);
                                 // Security Audit dan Integration Testing di samping avatar.
-                                self.render_project_tool_buttons(ui, &metrics);
+                                if !narrow {
+                                    self.render_project_tool_buttons(ui, &metrics);
+                                }
                                 add_divider(ui);
                             }
 
@@ -3992,7 +4064,7 @@ impl Tabular {
 
                             // 3. Switcher project (paling kiri di grup kanan). Picker koneksi/database
                             // kini ada di kartu melayang pojok kanan atas editor (db_context_bar).
-                            if !crate::window_chrome::integrated_title_bar() {
+                            if !crate::window_chrome::integrated_title_bar() && !narrow {
                                 crate::window_egui::project_ui::render_switcher(self, ui);
                             }
 
@@ -4356,7 +4428,7 @@ impl Tabular {
                 .frame(crate::window_egui::style::modal_window_frame(ctx))
                 .resizable(true)
                 .default_size(egui::vec2(520.0, 320.0))
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     let mut header_close = false;
                     crate::window_egui::style::render_modal_header(
                         ui,
@@ -4636,6 +4708,7 @@ impl Tabular {
                     ui_scale: self.ui_scale,
                     show_welcome_on_startup: self.show_welcome_on_startup,
                     last_seen_version: self.last_seen_version.clone(),
+                    touch_key_row: self.touch_key_row,
                     liquid_glass: self.liquid_glass,
                     custom_theme: self.custom_theme.clone(),
                     hidden_activity_items: self.hidden_activity_items.clone(),
@@ -4731,6 +4804,10 @@ impl App for Tabular {
         // Compute adaptive device UI metrics (touch vs desktop) based on preferences and platform
         let metrics =
             crate::window_egui::device_profile::DeviceUiMetrics::compute(ctx, self.ui_mode);
+        super::device_profile::publish_touch_first(
+            ctx,
+            super::device_profile::is_touch_first(self.ui_mode),
+        );
         // Ensure theme/style is applied for current `app_theme` and `ui_mode` each frame (idempotent)
         self.sync_system_theme(ctx);
         // Tema buatan user dimuat di latar; `apply_theme` membacanya dari style.
@@ -4955,7 +5032,9 @@ impl App for Tabular {
                         }
                     };
 
-                    if should_run {
+                    // Selama koneksi masih dibuat, lewati putaran ini supaya query yang
+                    // sama tidak menumpuk di antrean.
+                    if should_run && !self.pending_connection_pools.contains(&conn_id) {
                         debug!(
                             "[auto-refresh] firing run: conn_id={:?}, len(query)={}, active_tab_index={}",
                             conn_id,
@@ -5814,6 +5893,7 @@ impl App for Tabular {
 
         // Centered loading overlay when waiting for connection pool
         self.render_connecting_overlay(ctx);
+        self.render_ssh_host_key_dialog(ctx);
 
         // Drain any native file/directory picker channels into state.
         self.process_file_picker_results();
@@ -5867,12 +5947,15 @@ impl App for Tabular {
             let download_started = self.update_download_started;
             let mut keep_open = true;
             egui::Window::new("Update Notification")
-                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
+                .anchor(
+                    egui::Align2::RIGHT_BOTTOM,
+                    egui::vec2(-16.0, -16.0 - super::device_profile::bottom_inset(ctx)),
+                )
                 .collapsible(false)
                 .resizable(false)
                 .title_bar(false)
                 .frame(egui::Frame::window(&ctx.global_style()))
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     if let Some(info) = &info_clone {
                         if downloading {
                             ui.vertical(|ui| match &self.update_stage {
@@ -6118,6 +6201,8 @@ impl App for Tabular {
         self.flush_debounced_prefs(ctx);
         self.try_save_prefs();
 
+        #[cfg(target_os = "ios")]
+        self.handle_memory_warning(ctx);
         // M11: Split View / Slide Over iPad — sembunyikan panel samping saat sempit.
         self.apply_adaptive_layout(root_ui.ctx());
         // Menu bar di atas semua panel: pintu masuk tunggal untuk setiap fitur.
@@ -6127,6 +6212,22 @@ impl App for Tabular {
             ctx,
             crate::window_chrome::header_height(ctx),
         );
+        // iPad: panel tidak boleh masuk ke bawah bar status, home indicator, atau
+        // keyboard layar. Di desktop kedua rect sama dan `root_ui` dipakai langsung.
+        let mut safe_ui;
+        let root_ui = if ctx.content_rect() == root_ui.max_rect() {
+            root_ui
+        } else {
+            let fill = ctx.global_style().visuals.panel_fill;
+            root_ui
+                .painter()
+                .rect_filled(ctx.viewport_rect(), egui::CornerRadius::ZERO, fill);
+            safe_ui = root_ui.new_child(egui::UiBuilder::new().max_rect(ctx.content_rect()));
+            &mut safe_ui
+        };
+        if super::touch_keys::show(self, root_ui) {
+            crate::editor::execute_command(self, "Query: Run");
+        }
         self.render_app_menu_bar(root_ui);
         crate::window_egui::status_bar::render_status_bar(self, root_ui);
         self.render_left_sidebar(root_ui);
@@ -6199,7 +6300,7 @@ impl App for Tabular {
                 "FIRST egui frame render COMPLETED — window is ready and interactive!",
             );
         }
-        super::dev_commands::tick(self);
+        super::dev_commands::tick(self, ctx);
         super::result_windows::render(self, ctx);
         super::tab_windows::render(self, ctx);
         super::perf_overlay::render(self, ctx);

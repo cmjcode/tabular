@@ -10,6 +10,7 @@
 //! pernah dihapus otomatis. Diagram hanya disimpan ke file lokal; penyimpanan
 //! ke tabel `diagram_by_tabular` di database target tetap menunggu user.
 
+use crate::window_egui::style::WindowFit as _;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -2007,7 +2008,7 @@ fn render_review(t: &mut Tabular, ctx: &egui::Context) {
         .id(egui::Id::new("repo_setup_review"))
         .collapsible(false)
         .default_width(620.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,
@@ -2099,7 +2100,7 @@ fn render_details(t: &mut Tabular, ctx: &egui::Context) {
         .id(egui::Id::new("repo_setup_details"))
         .collapsible(false)
         .default_width(620.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,

@@ -5,6 +5,7 @@
 //! [`git_jobs::answer_ask`]; tidak ada I/O di sini. Isi kolom tidak pernah
 //! di-log dan ditimpa nol setelah dikirim.
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use egui_icons::icons as i;
 
@@ -96,7 +97,7 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(420.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             style::render_modal_header(ui, title.as_str(), &mut close);
             ui.add_space(tokens::SPACE_MD);
             let muted = style::theme_muted_text(ui.ctx());
@@ -149,7 +150,7 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
                 .color(muted),
             );
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let primary = if kind == PromptKind::HostKey {
                     "Trust and connect"
                 } else {

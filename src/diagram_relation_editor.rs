@@ -1,6 +1,7 @@
 //! Modal "Edit relation": dibuka dengan double-click garis relasi virtual.
 //! Tabel kedua ujung tetap; user memilih ulang kolom child dan parent.
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 
 use crate::models::structs::{
@@ -122,7 +123,7 @@ pub fn render_relation_editor(ctx: &egui::Context, state: &mut DiagramState) {
         .resizable(false)
         .fixed_size(egui::vec2(win_w, 0.0))
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_width(win_w);
             style::render_modal_header(ui, "Edit relation", &mut close);
             ui.label(
@@ -174,7 +175,7 @@ pub fn render_relation_editor(ctx: &egui::Context, state: &mut DiagramState) {
             ui.add_space(10.0);
             let changed = draft.child_column != draft.original.child_column
                 || draft.parent_column != draft.original.parent_column;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 if ui
                     .add_enabled(
                         changed,

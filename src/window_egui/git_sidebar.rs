@@ -7,6 +7,7 @@
 //! yang ditambahkan di Git (lihat [`git_jobs::collect_sources`]); repository di
 //! luar project aktif ada di section "Other repositories".
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use egui_icons::icons as i;
 
@@ -1829,14 +1830,14 @@ pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .default_width(460.0)
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 let mut close = false;
                 style::render_modal_header(ui, "Clone repository", &mut close);
                 if close {
                     cancel = true;
                 }
                 style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                    ui.set_min_width(420.0);
+                    ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 420.0));
                     ui.label("Repository URL");
                     let before = dlg.url.clone();
                     style::render_text_field(
@@ -1887,7 +1888,7 @@ pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
                     );
                 });
                 ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_egui::style::trailing_row(ui, |ui| {
                     if ui.add(style::btn_primary_ctx(ui.ctx(), "Clone")).clicked() {
                         start = true;
                     }

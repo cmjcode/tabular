@@ -5008,6 +5008,8 @@ checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
 dependencies = [
  "num-integer",
  "num-traits",
+ "rand 0.10.3",
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -6983,7 +6985,6 @@ dependencies = [
  "ed25519-dalek",
  "elliptic-curve",
  "enum_dispatch",
- "flate2",
  "futures",
  "getrandom 0.4.3",
  "ghash",
@@ -6996,6 +6997,7 @@ dependencies = [
  "md5",
  "ml-kem",
  "module-lattice",
+ "num-bigint 0.5.1",
  "p256",
  "p384",
  "p521",
@@ -8427,7 +8429,6 @@ name = "tabular-base"
 version = "2.2.0"
 dependencies = [
  "base64 0.23.1",
- "block2 0.5.1",
  "bytes",
  "chrono",
  "encoding_rs",

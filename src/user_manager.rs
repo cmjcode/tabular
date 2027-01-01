@@ -1,4 +1,5 @@
 use crate::models::enums::{DatabasePool, DatabaseType};
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
@@ -4098,7 +4099,7 @@ fn render_modals(
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .default_width(380.0)
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 crate::window_egui::style::render_modal_header(
                     ui,
                     "Change User Password",

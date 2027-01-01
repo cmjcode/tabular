@@ -2,7 +2,7 @@
 
 Status: **SELESAI** di branch `feat/merge-review-parity` (WP1 sampai WP12), kecuali uji manual di
 iPad asli dan bagian opsional 7c (review lewat API yang mengalir per potongan). Matriks di bawah
-menggambarkan keadaan sebelum pengerjaan. Keputusan akhir: ADR 0075 dan ADR 0076.
+menggambarkan keadaan sebelum pengerjaan. Keputusan akhir: ADR 0077 dan ADR 0076.
 Tanggal: 2027-01-01 · Basis Tabular: `main@8243243d` (v2.1.5)
 Sumber acuan: `vscode-gitmerge-review` v0.3.3, commit `ddd54ff`
 (lokal: `/Users/jayuda/Documents/PROJECT/VSCODE-GITMERGE`, remote: `github.com/Jayuda/vscode-gitmerge-review`).
@@ -982,7 +982,7 @@ pada MR percobaan, aplikasi ke latar belakang 1 menit lalu Reconnect.
   "What is sent where" dan kurangi "Not included yet" bila ada butir yang kini tersedia.
 - `docs/WHATS_NEW.md`: butir di bagian versi rilis berikutnya. Jangan menaikkan versi tanpa
   diminta. Sebut perubahan nilai awal filter repositori (D3).
-- ADR baru `docs/adr/0075-merge-review-parity-bulk-and-repair.md` (format ADR 0036, Bahasa
+- ADR baru `docs/adr/0077-merge-review-parity-bulk-and-repair.md` (format ADR 0036, Bahasa
   Indonesia): konteks, keputusan D1 sampai D10, konsekuensi.
 - `AGENTS.md`, baris "Git client": tambah `review/{bulk,repo_match,search,repair}.rs`,
   `window_egui/git_review_repair.rs`, dan satu kalimat tentang Merge & Fix/Repair. Baris

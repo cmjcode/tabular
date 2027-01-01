@@ -1029,14 +1029,14 @@ fn quote_object(text: &str, pos: usize, q: char, inner: bool) -> Option<Range<us
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|p| (p[0], p[1]))
+        .map(|&[s, e]| (s, e))
         .find(|&(s, e)| s <= pos && pos <= e)
         .or_else(|| {
             quotes
                 .as_chunks::<2>()
                 .0
                 .iter()
-                .map(|p| (p[0], p[1]))
+                .map(|&[s, e]| (s, e))
                 .find(|&(s, _)| s > pos)
         })?;
     let qlen = q.len_utf8();

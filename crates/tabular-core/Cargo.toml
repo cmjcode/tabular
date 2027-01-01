@@ -152,6 +152,10 @@ keyring = { version = "4", optional = true }
 [target.'cfg(unix)'.dependencies]
 # SIGHUP ke grup foreground PTY saat terminal tersemat ditutup.
 libc = "0.2"
+
+# Bukan untuk iOS: di sana native-tls memakai Security.framework, jadi OpenSSL hanya
+# memperlama build.
+[target.'cfg(all(unix, not(target_os = "ios")))'.dependencies]
 # Tidak ada `openssl::` di kode: dependensi ini ada hanya untuk menyalakan
 # fitur `vendored`. Di Linux `sqlx` (tls-native-tls) -> native-tls -> openssl-sys,
 # dan lewat penyatuan fitur Cargo baris ini membuat OpenSSL dikompilasi dan

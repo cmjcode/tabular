@@ -1,3 +1,4 @@
+use crate::window_egui::style::WindowFit as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -40,9 +41,7 @@ impl Default for ExportAllDialogState {
     fn default() -> Self {
         let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
         let default_filename = format!("tabular_backup_{}.zip", timestamp);
-        let default_path = dirs::download_dir()
-            .or_else(dirs::home_dir)
-            .map(|p| p.join(default_filename));
+        let default_path = crate::config::default_export_dir().map(|p| p.join(default_filename));
 
         Self {
             target_file: default_path,
@@ -115,7 +114,7 @@ pub fn render_export_all_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .collapsible(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(
                 ui,
                 "Export App Data (ZIP)",
@@ -417,7 +416,7 @@ pub fn render_import_all_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .collapsible(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(
                 ui,
                 "Import App Data (ZIP)",

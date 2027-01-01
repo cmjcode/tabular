@@ -1,4 +1,6 @@
 pub use crate::connections_db::*;
+use crate::platform_caps as caps;
+use crate::window_egui::style::WindowFit as _;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -158,6 +160,7 @@ pub(crate) fn render_connection_dialog(
 
     crate::window_egui::style::render_modal_backdrop(ctx, "modal_backdrop_connection", should_show);
 
+    let dialog_width = crate::window_egui::style::fit_width(ctx, CONNECTION_DIALOG_WIDTH);
     egui::Window::new(title)
         .title_bar(false)
         .frame(crate::window_egui::style::modal_window_frame(ctx))
@@ -165,20 +168,22 @@ pub(crate) fn render_connection_dialog(
         // Lebar dikunci: header dan baris tombol memakai layout right-to-left
         // yang melebar ke seluruh area tersedia, sehingga tanpa batas atas
         // window ikut melar selebar layar.
-        .default_width(CONNECTION_DIALOG_WIDTH)
-        .min_width(CONNECTION_DIALOG_WIDTH)
-        .max_width(CONNECTION_DIALOG_WIDTH)
+        // +40: margin bingkai, supaya isi selebar `dialog_width` muat tanpa digulir
+        // menyamping di layar sempit (di layar lebar `max_width` yang berlaku).
+        .default_width(dialog_width + 40.0)
+        .min_width(dialog_width)
+        .max_width(dialog_width)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .collapsible(false)
-        .show(ctx, |ui| {
-            ui.set_width(CONNECTION_DIALOG_WIDTH);
+        .show_fit(ctx, |ui| {
+            ui.set_width(dialog_width);
             let mut close_dialog = false;
             crate::window_egui::style::render_modal_header(ui, title, &mut close_dialog);
             if close_dialog {
                 open = false;
             }
 
-            if !is_edit_mode {
+            if !is_edit_mode && caps::has(caps::Capability::Git) {
                 // Pilihan sumber: isi koneksi manual, atau bentuk semuanya
                 // dari folder git (koneksi, API, diagram) di sebuah project.
                 ui.horizontal(|ui| {
@@ -509,6 +514,10 @@ pub(crate) fn render_connection_dialog(
 
                         // SSH Tunnel section: not applicable for API-HTTP connections
                         if connection_data.connection_type != models::enums::DatabaseType::ApiHttp {
+                        // Perintah tunnel butuh proses lain; yang sudah tersimpan tetap
+                        // tampil supaya bisa dihapus.
+                        let commands_here = !crate::window_egui::ssh_tunnel_ui::in_process()
+                            || !connection_data.tunnel_command.trim().is_empty();
                         ui.label("SSH Tunnel:");
                         let mut ssh_checkbox_value = connection_data.ssh_enabled;
                         // Tunnel perintah dan tunnel SSH saling meniadakan.
@@ -538,8 +547,7 @@ pub(crate) fn render_connection_dialog(
                             ui.add_enabled(false, egui::Label::new("Not available for SQLite"));
                         }
                         ui.end_row();
-
-                        if ssh_supported && !connection_data.ssh_enabled {
+                        if commands_here && ssh_supported && !connection_data.ssh_enabled {
                             ui.label("Tunnel command:").on_hover_text(TUNNEL_COMMAND_HINT);
                             ui.add(
                                 egui::TextEdit::singleline(&mut connection_data.tunnel_command)
@@ -610,9 +618,13 @@ pub(crate) fn render_connection_dialog(
 
                             match connection_data.ssh_auth_method {
                                 models::enums::SshAuthMethod::Key => {
-                                    ui.label("SSH Key Path:");
-                                    ui.text_edit_singleline(&mut connection_data.ssh_private_key);
-                                    ui.end_row();
+                                    crate::window_egui::ssh_tunnel_ui::private_key_rows(
+                                        ui,
+                                        "SSH Key Path:",
+                                        &mut connection_data.ssh_private_key,
+                                        &mut connection_data.ssh_password,
+                                        connection_password_reveal_id(is_edit_mode, true),
+                                    );
                                 }
                                 models::enums::SshAuthMethod::Password => {
                                     ui.label("SSH Password:");
@@ -635,17 +647,12 @@ pub(crate) fn render_connection_dialog(
                             ui.label("SSH Options:");
                             ui.checkbox(
                                 &mut connection_data.ssh_accept_unknown_host_keys,
-                                "Allow unknown host keys",
+                                crate::window_egui::ssh_tunnel_ui::accept_label(),
                             );
                             ui.end_row();
 
                             ui.label("");
-                            ui.label(
-                                egui::RichText::new(
-                                    "Requires local ssh binary. Password mode expects sshpass to be installed.",
-                                )
-                                .italics(),
-                            );
+                            crate::window_egui::ssh_tunnel_ui::hint(ui);
                             ui.end_row();
                             } // end else (SSH fields without a profile)
                         }
@@ -1845,6 +1852,13 @@ pub(crate) fn initialize_database_background() -> Option<DatabaseInitResult> {
 
         // iOS only, and only when it has never been seeded: gives a first-time
         // user something to open without a file picker, which iOS does not have.
+        #[cfg(target_os = "ios")]
+        if let Some(home) = dirs::home_dir()
+            && let Err(e) =
+                crate::sample_data::rebase_sqlite_connections(&pool, &home.to_string_lossy()).await
+        {
+            log::warn!("[IOS] cannot update SQLite paths: {e}");
+        }
         crate::sample_data::ensure_sample_database(&pool).await;
     });
 
@@ -3151,7 +3165,7 @@ pub(crate) fn render_create_subfolder_dialog(
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .collapsible(false)
         .open(&mut open)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(ui, &title, &mut close_dialog);
 
             crate::window_egui::style::modal_card_frame(ui.ctx()).show(ui, |ui| {
@@ -3211,7 +3225,7 @@ pub(crate) fn render_rename_connection_folder_dialog(
         .default_width(340.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .collapsible(false)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(
                 ui,
                 "✏️ Rename Folder",

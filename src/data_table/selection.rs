@@ -13,6 +13,16 @@ pub(crate) fn clear_table_selection(tabular: &mut window_egui::Tabular) {
     tabular.table_dragging = false;
 }
 
+/// Modifier sebuah ketukan baris. Di Select mode ketukan berlaku seperti Cmd+klik:
+/// menambah atau mengeluarkan satu baris dari seleksi.
+pub(crate) fn click_modifiers(pressed: egui::Modifiers, select_mode: bool) -> egui::Modifiers {
+    if select_mode && !pressed.shift {
+        pressed | egui::Modifiers::COMMAND
+    } else {
+        pressed
+    }
+}
+
 pub(crate) fn handle_row_click(
     tabular: &mut window_egui::Tabular,
     row_index: usize,
@@ -395,6 +405,20 @@ pub(crate) fn export_selected_to_markdown(tabular: &window_egui::Tabular) {
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_mode_collects_rows_without_a_modifier() {
+        let mut t = window_egui::Tabular::new();
+        for row in [1, 4, 7, 4] {
+            let m = click_modifiers(egui::Modifiers::NONE, true);
+            handle_row_click(&mut t, row, m);
+        }
+        let mut rows: Vec<usize> = t.selected_rows.iter().copied().collect();
+        rows.sort_unstable();
+        assert_eq!(rows, [1, 7]);
+        let plain = click_modifiers(egui::Modifiers::NONE, false);
+        assert_eq!(plain, egui::Modifiers::NONE);
+    }
 
     fn create_test_tabular() -> window_egui::Tabular {
         let mut tab = window_egui::Tabular::default();

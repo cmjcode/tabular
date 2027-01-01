@@ -1288,7 +1288,8 @@ pub fn load_all_quick_open_items(tabular: &mut Tabular) -> Vec<QuickOpenItem> {
 
     let menu_commands = crate::window_egui::app_menu::PALETTE_COMMANDS
         .iter()
-        .map(|(title, sub)| (*title, *sub, ""));
+        .map(|(title, sub)| (*title, *sub, ""))
+        .filter(|(title, ..)| crate::window_egui::app_menu::command_available(title));
     for (cmd_title, cmd_sub, sc) in commands.into_iter().chain(menu_commands) {
         // Label shortcut diambil dari keymap agar selalu sesuai binding aktif.
         let bound = command_shortcut_action(cmd_title).map(|a| tabular.keymap.label(a));
@@ -2136,8 +2137,9 @@ pub fn render_quick_open(tabular: &mut Tabular, ctx: &egui::Context) {
 
     let screen_rect = ctx.content_rect();
     let modal_width = 680.0_f32.min(screen_rect.width() - 32.0);
-    let modal_x = (screen_rect.width() - modal_width) / 2.0;
-    let base_y = (screen_rect.height() * 0.12).max(60.0);
+    let modal_x = screen_rect.center().x - modal_width / 2.0;
+    let (base_y, _) =
+        window_egui::style::spotlight_metrics(ctx, (screen_rect.height() * 0.12).max(60.0));
     let animated_y = base_y + (1.0 - progress) * -25.0;
 
     let is_dark = ctx.global_style().visuals.dark_mode;
@@ -2242,6 +2244,19 @@ pub fn render_quick_open(tabular: &mut Tabular, ctx: &egui::Context) {
                                 egui::Color32::from_rgb(240, 243, 250)
                             })
                             .show(ui, |ui| {
+                                // Layar sempit: deretan chip digulir, bukan melebarkan kartu.
+                                let max_w = if modal_width < 680.0 {
+                                    modal_width - 28.0
+                                } else {
+                                    f32::INFINITY
+                                };
+                                egui::ScrollArea::horizontal()
+                                    .id_salt("quick_open_categories")
+                                    .max_width(max_w)
+                                    .scroll_bar_visibility(
+                                        egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                    )
+                                    .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
                                     let categories: &[(Option<QuickOpenKind>, &str, &str)] = &[
                                         (None, "All", egui_icons::icons::ICON_SELECT_ALL.codepoint),
@@ -2302,6 +2317,7 @@ pub fn render_quick_open(tabular: &mut Tabular, ctx: &egui::Context) {
                                         }
                                     }
                                 });
+                                });
                             });
 
                         // 1px Border line
@@ -2314,7 +2330,10 @@ pub fn render_quick_open(tabular: &mut Tabular, ctx: &egui::Context) {
                         ui.add_space(2.0);
 
                         // ─── SEARCH RESULTS LIST (VIRTUALIZED WITH show_rows) ───────
-                        let list_height = 360.0_f32.min(screen_rect.height() * 0.5);
+                        // Ponsel lanskap: kolom cari, chip, dan footer memakan sekitar 190 pt.
+                        let list_height = 360.0_f32
+                            .min(screen_rect.height() * 0.5)
+                            .min((screen_rect.height() - 190.0).max(90.0));
                         let row_height = 44.0_f32;
                         let total_count = tabular.quick_open_state.filtered_items.len();
 
@@ -2479,6 +2498,10 @@ pub fn render_quick_open(tabular: &mut Tabular, ctx: &egui::Context) {
                                             .color(accent_color),
                                     );
 
+                                    // Petunjuk tombol keyboard tidak muat dan tidak berguna di ponsel.
+                                    if modal_width < 500.0 {
+                                        return;
+                                    }
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         window_egui::style::render_shortcut_badge(ui, "Esc");
                                         ui.label(egui::RichText::new("Close").size(11.0).color(ui.visuals().text_color().linear_multiply(0.6)));

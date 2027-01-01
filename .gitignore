@@ -7,7 +7,6 @@ data/connections copy.db
 .DS_Store
 dist/
 build_apple.sh
-build_ipad.sh
 notarize-simple.sh
 notarize.sh
 .flatpak-builder/
@@ -27,7 +26,6 @@ localhost
 *.log
 
 # iOS & Xcode build artifacts
-ios/Xcode/TabulariOS/Generated/
 build/
 *.xcarchive
 *.xcuserstate

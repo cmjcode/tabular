@@ -78,10 +78,49 @@
 //! [app-delegate]: https://developer.apple.com/documentation/uikit/uiapplicationdelegate?language=objc
 
 use std::os::raw::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::event_loop::EventLoop;
 use crate::monitor::{MonitorHandle, VideoModeHandle};
 use crate::window::{Window, WindowAttributes};
+
+static PASTE_SHORTCUT: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn note_paste_shortcut() {
+    PASTE_SHORTCUT.store(true, Ordering::Relaxed);
+}
+
+/// Whether Cmd+V was pressed since the last call (TABULAR local patch).
+///
+/// egui-winit has no system clipboard on iOS and swallows the shortcut, so the application
+/// asks here and reads `UIPasteboard` itself.
+pub fn take_paste_shortcut() -> bool {
+    PASTE_SHORTCUT.swap(false, Ordering::Relaxed)
+}
+
+static COMMAND_KEY: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn note_command_key(held: bool) {
+    COMMAND_KEY.store(held, Ordering::Relaxed);
+}
+
+/// Whether the Cmd key of a hardware keyboard is down (TABULAR local patch). Events report it
+/// as Control, see `TABULAR_PATCHES.md`.
+pub fn command_key_held() -> bool {
+    COMMAND_KEY.load(Ordering::Relaxed)
+}
+
+static KEYBOARD_DISMISSED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn note_keyboard_dismissed() {
+    KEYBOARD_DISMISSED.store(true, Ordering::Relaxed);
+}
+
+/// Whether the user hid the on-screen keyboard while text input was allowed (TABULAR local
+/// patch). The application should drop text focus, so that tapping the field shows it again.
+pub fn take_keyboard_dismissed() -> bool {
+    KEYBOARD_DISMISSED.swap(false, Ordering::Relaxed)
+}
 
 /// Additional methods on [`EventLoop`] that are specific to iOS.
 pub trait EventLoopExtIOS {

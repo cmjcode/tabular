@@ -10,6 +10,7 @@
 //! itu dikenal oleh CLI (per-invocation untuk Claude Code, registrasi global
 //! untuk agy / Gemini).
 
+use crate::platform_caps::{self, Capability};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -1619,7 +1620,8 @@ fn candidate_names(name: &str) -> Vec<String> {
 /// Cari binary: path eksplisit → PATH → direktori umum → `$SHELL -lc command -v`.
 pub fn resolve_binary(name: &str) -> Option<PathBuf> {
     let name = name.trim();
-    if name.is_empty() {
+    // Sandbox iPad/Android tidak mengizinkan proses anak: tidak ada yang bisa ditemukan.
+    if name.is_empty() || !platform_caps::has(Capability::SpawnProcess) {
         return None;
     }
     let direct = Path::new(name);
@@ -1751,6 +1753,7 @@ pub fn spawn_stream(
     cfg: &CliAgentConfig,
     req: AgentRequest,
 ) -> Result<(mpsc::Receiver<AgentEvent>, CancelHandle), String> {
+    platform_caps::require(Capability::SpawnProcess, "Running a CLI agent")?;
     if is_app_sandboxed() {
         return Err(SANDBOX_UNAVAILABLE_MESSAGE.to_string());
     }

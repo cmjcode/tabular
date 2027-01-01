@@ -1659,7 +1659,7 @@ impl Tabular {
                     });
 
                 ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_egui::style::trailing_row(ui, |ui| {
                     let compare_btn_label = match (dialog.mode, all_tables) {
                         (CompareMode::Structure, true) => "Compare All Tables",
                         (CompareMode::Structure, false) => "Compare Structure",

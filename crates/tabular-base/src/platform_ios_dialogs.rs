@@ -16,18 +16,22 @@
 //! * Berkas yang dipilih diminta `asCopy: true`, sehingga UIKit menyalinnya ke
 //!   sandbox dan kita tidak perlu mengelola security-scoped bookmark. Folder tidak
 //!   bisa disalin, jadi akses security-scoped dibuka dan sengaja tidak ditutup
-//!   selama proses hidup (pemanggil menyimpan path, bukan URL).
+//!   selama proses hidup (pemanggil menyimpan path, bukan URL). Bookmark folder
+//!   disimpan supaya aksesnya pulih setelah aplikasi dibuka lagi
+//!   ([`restore_folder_access`]).
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-use objc2::rc::Retained;
-use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{ClassType, DeclaredClass, declare_class, msg_send_id, mutability};
+use objc2::rc::{Allocated, Retained};
+use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{ClassType, DeclaredClass, class, declare_class, msg_send, msg_send_id, mutability};
 use objc2_foundation::{
-    MainThreadMarker, NSArray, NSDate, NSDefaultRunLoopMode, NSRunLoop, NSString, NSURL,
+    CGPoint, CGRect, CGSize, MainThreadMarker, NSArray, NSData, NSDate, NSDefaultRunLoopMode,
+    NSRunLoop, NSString, NSURL, NSURLBookmarkCreationOptions, NSURLBookmarkResolutionOptions,
     run_on_main,
 };
 use objc2_ui_kit::{
@@ -70,8 +74,12 @@ declare_class!(
                 .filter_map(|url| unsafe {
                     // Folder dipilih tanpa `asCopy`, jadi butuh akses security-scoped.
                     // Sengaja tidak di-stop: pemanggil hanya menyimpan `PathBuf`.
-                    let _ = url.startAccessingSecurityScopedResource();
-                    url.path().map(|p| PathBuf::from(p.to_string()))
+                    let scoped = url.startAccessingSecurityScopedResource();
+                    let path = url.path().map(|p| PathBuf::from(p.to_string()))?;
+                    if scoped && path.is_dir() {
+                        remember_folder(url, &path);
+                    }
+                    Some(path)
                 })
                 .collect();
             self.finish(paths);
@@ -317,7 +325,239 @@ impl FileDialog {
         }
         let path = unique_path(&dir, &name);
         log::info!("[IOS] save_file resolved to {}", path.display());
+        let mut saved = SAVED_FILES.lock().unwrap_or_else(|e| e.into_inner());
+        if saved.len() >= MAX_SAVED_FILES {
+            saved.remove(0);
+        }
+        saved.push(path.clone());
         Some(path)
+    }
+}
+
+/// Path yang baru diberikan `save_file`, terbaru di belakang.
+static SAVED_FILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+const MAX_SAVED_FILES: usize = 16;
+
+/// Berkas hasil ekspor yang disebut `message` dan sudah tertulis, untuk tombol Share di
+/// notifikasi "Saved to ...".
+pub fn saved_file_in(message: &str) -> Option<PathBuf> {
+    let saved = SAVED_FILES.lock().unwrap_or_else(|e| e.into_inner());
+    saved
+        .iter()
+        .rev()
+        .find(|p| {
+            let name = p.file_name().and_then(|n| n.to_str());
+            name.is_some_and(|n| message.contains(n)) && p.is_file()
+        })
+        .cloned()
+}
+
+/// Buka share sheet untuk berkas atau folder. Tidak menunggu pengguna selesai.
+pub fn share_file(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("File not found: {}", path.display()));
+    }
+    let path = path.to_string_lossy().into_owned();
+    run_on_main(move |mtm| {
+        let presenter = presenting_controller(mtm)
+            .ok_or_else(|| "No window to show the share sheet".to_string())?;
+        let url = unsafe { NSURL::fileURLWithPath(&NSString::from_str(&path)) };
+        let items = NSArray::from_vec(vec![url]);
+        let view = presenter
+            .view()
+            .ok_or_else(|| "No window to show the share sheet".to_string())?;
+        unsafe {
+            let none: *mut AnyObject = std::ptr::null_mut();
+            let sheet: Allocated<UIViewController> =
+                msg_send_id![class!(UIActivityViewController), alloc];
+            let sheet: Retained<UIViewController> = msg_send_id![
+                sheet,
+                initWithActivityItems: &*items,
+                applicationActivities: none
+            ];
+            // Wajib di iPad: tanpa jangkar popover UIKit melempar exception.
+            let popover: *mut AnyObject = msg_send![&sheet, popoverPresentationController];
+            if !popover.is_null() {
+                let bounds: CGRect = msg_send![&view, bounds];
+                let anchor = CGRect::new(
+                    CGPoint::new(bounds.size.width / 2.0, bounds.size.height / 2.0),
+                    CGSize::new(1.0, 1.0),
+                );
+                let _: () = msg_send![popover, setSourceView: &*view];
+                let _: () = msg_send![popover, setSourceRect: anchor];
+                let _: () = msg_send![popover, setPermittedArrowDirections: 0usize];
+            }
+            presenter.presentViewController_animated_completion(&sheet, true, None);
+        }
+        Ok(())
+    })
+}
+
+/// Lihat `platform_caps::keep_picked_file`.
+pub(crate) fn keep_picked_file(path: PathBuf) -> PathBuf {
+    let temporary = std::env::temp_dir();
+    let is_temporary = [&path, &path.canonicalize().unwrap_or_default()]
+        .iter()
+        .any(|p| p.starts_with(&temporary) || p.to_string_lossy().contains("-Inbox/"));
+    let (Some(documents), Some(name)) = (documents_dir(), path.file_name()) else {
+        return path;
+    };
+    if !is_temporary {
+        return path;
+    }
+    let dir = documents.join("Imported");
+    let target = unique_path(&dir, &name.to_string_lossy());
+    let moved = std::fs::create_dir_all(&dir)
+        .and_then(|_| std::fs::rename(&path, &target).or_else(|_| copy_file(&path, &target)));
+    match moved {
+        Ok(()) => target,
+        Err(e) => {
+            crate::persist_notice::report(
+                "ios-import",
+                crate::persist_notice::Level::Warning,
+                format!("Could not keep a copy of the chosen file: {e}. The system may remove it."),
+            );
+            path
+        }
+    }
+}
+
+fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::copy(from, to).map(|_| ())
+}
+
+// ----------------- Bookmark folder -----------------
+
+/// Satu folder yang pernah dipilih; `data` = bookmark UIKit dalam base64.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct FolderBookmark {
+    path: PathBuf,
+    data: String,
+}
+
+/// Folder terlama dibuang di atas batas ini; sistem membatasi jumlah akses scoped.
+const MAX_BOOKMARKS: usize = 64;
+static BOOKMARKS: Mutex<()> = Mutex::new(());
+
+/// Selalu di lokasi bawaan: data dir sendiri bisa berada di folder yang dipilih.
+fn bookmarks_path() -> Option<PathBuf> {
+    Some(documents_dir()?.join(".tabular").join("ios_bookmarks.json"))
+}
+
+fn read_bookmarks() -> Vec<FolderBookmark> {
+    let Some(text) = bookmarks_path().and_then(|p| std::fs::read_to_string(p).ok()) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&text).unwrap_or_else(|e| {
+        log::warn!("[IOS] unreadable folder bookmarks: {e}");
+        Vec::new()
+    })
+}
+
+fn write_bookmarks(list: &[FolderBookmark]) -> Result<(), String> {
+    let path = bookmarks_path().ok_or("no Documents folder")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_vec(list).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json)
+        .and_then(|_| std::fs::rename(&tmp, &path))
+        .map_err(|e| e.to_string())
+}
+
+fn bookmark_data(url: &NSURL) -> Result<String, String> {
+    use base64::Engine;
+    let data = unsafe {
+        url.bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(
+            NSURLBookmarkCreationOptions(0),
+            None,
+            None,
+        )
+    }
+    .map_err(|e| e.localizedDescription().to_string())?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(data.bytes()))
+}
+
+fn remember_folder(url: &NSURL, path: &Path) {
+    let saved = bookmark_data(url).and_then(|data| {
+        let _guard = BOOKMARKS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = read_bookmarks();
+        list.retain(|b| b.path != path);
+        list.push(FolderBookmark {
+            path: path.to_path_buf(),
+            data,
+        });
+        let excess = list.len().saturating_sub(MAX_BOOKMARKS);
+        list.drain(..excess);
+        write_bookmarks(&list)
+    });
+    if let Err(e) = saved {
+        crate::persist_notice::report(
+            "ios-bookmark",
+            crate::persist_notice::Level::Warning,
+            format!(
+                "Access to {} lasts only until Tabular closes: {e}",
+                path.display()
+            ),
+        );
+    }
+}
+
+/// Buka lagi akses ke folder yang dipilih di sesi sebelumnya.
+pub fn restore_folder_access() {
+    use base64::Engine;
+    let _guard = BOOKMARKS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list = read_bookmarks();
+    let mut refreshed = false;
+    for bookmark in &mut list {
+        let name = bookmark.path.display().to_string();
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&bookmark.data) else {
+            log::warn!("[IOS] damaged bookmark for {name}");
+            continue;
+        };
+        let mut stale = Bool::NO;
+        let resolved = unsafe {
+            NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
+                &NSData::with_bytes(&bytes),
+                NSURLBookmarkResolutionOptions(0),
+                None,
+                &mut stale,
+            )
+        };
+        let url = match resolved {
+            Ok(url) => url,
+            Err(e) => {
+                // Dibiarkan di daftar: provider (iCloud, server) mungkin hanya sedang offline.
+                crate::persist_notice::report(
+                    &format!("ios-bookmark:{name}"),
+                    crate::persist_notice::Level::Warning,
+                    format!(
+                        "Cannot open the folder {name}: {}. Choose it again if it was moved.",
+                        e.localizedDescription()
+                    ),
+                );
+                continue;
+            }
+        };
+        // Sengaja tidak di-stop, sama seperti saat folder dipilih.
+        if !unsafe { url.startAccessingSecurityScopedResource() } {
+            log::warn!("[IOS] no security-scoped access to {name}");
+        }
+        if let Some(now) = unsafe { url.path() }.map(|p| PathBuf::from(p.to_string()))
+            && now != bookmark.path
+        {
+            log::warn!("[IOS] folder {name} is now at {}", now.display());
+        }
+        if stale.as_bool()
+            && let Ok(data) = bookmark_data(&url)
+        {
+            bookmark.data = data;
+            refreshed = true;
+        }
+    }
+    if refreshed && let Err(e) = write_bookmarks(&list) {
+        log::warn!("[IOS] cannot refresh folder bookmarks: {e}");
     }
 }
 
@@ -368,72 +608,4 @@ impl MessageDialog {
             }
         });
     }
-}
-
-/// Teks di clipboard sistem. egui di iOS hanya punya clipboard internal. Panggil
-/// dari thread utama; iOS bisa menampilkan izin tempel.
-pub fn pasteboard_text() -> Option<String> {
-    unsafe {
-        objc2_ui_kit::UIPasteboard::generalPasteboard()
-            .string()
-            .map(|s| s.to_string())
-    }
-}
-
-/// Salin teks ke clipboard sistem (thread utama).
-pub fn set_pasteboard_text(text: &str) {
-    let text = objc2_foundation::NSString::from_str(text);
-    unsafe { objc2_ui_kit::UIPasteboard::generalPasteboard().setString(Some(&text)) };
-}
-
-/// Tinggi bagian bawah layar yang tertutup keyboard layar (point), 0 bila
-/// tersembunyi atau mengambang. UIKit tidak menggeser isi aplikasi sendiri,
-/// jadi panel di bawah layar harus menyediakan ruang ini. Panggil dari thread
-/// utama; pengamat dipasang pada panggilan pertama.
-pub fn keyboard_height() -> f32 {
-    use std::sync::Once;
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static HEIGHT: AtomicU32 = AtomicU32::new(0);
-    static OBSERVE: Once = Once::new();
-    OBSERVE.call_once(|| {
-        use objc2_foundation::{NSNotification, NSNotificationCenter, NSValue};
-        use objc2_ui_kit::NSValueUIGeometryExtensions;
-        let block = block2::RcBlock::new(|note: std::ptr::NonNull<NSNotification>| {
-            let Some(mtm) = objc2_foundation::MainThreadMarker::new() else {
-                return;
-            };
-            // SAFETY: `UIKeyboardFrameEndUserInfoKey` selalu NSValue berisi CGRect.
-            let height = unsafe {
-                let frame = note.as_ref().userInfo().and_then(|info| {
-                    info.objectForKey(objc2_ui_kit::UIKeyboardFrameEndUserInfoKey)
-                        .map(|v| {
-                            let value: *const NSValue = objc2::rc::Retained::as_ptr(&v).cast();
-                            (*value).CGRectValue()
-                        })
-                });
-                #[allow(deprecated)]
-                let screen = objc2_ui_kit::UIScreen::mainScreen(mtm).bounds();
-                frame.map_or(0.0, |f| {
-                    let docked = f.origin.y + f.size.height >= screen.size.height - 1.0;
-                    if docked {
-                        (screen.size.height - f.origin.y).max(0.0)
-                    } else {
-                        0.0
-                    }
-                })
-            };
-            HEIGHT.store((height as f32).to_bits(), Ordering::Relaxed);
-        });
-        // SAFETY: pengamat hidup selama proses; blok hanya menyentuh atomik.
-        let observer = unsafe {
-            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-                Some(objc2_ui_kit::UIKeyboardWillChangeFrameNotification),
-                None,
-                None,
-                &block,
-            )
-        };
-        std::mem::forget(observer);
-    });
-    f32::from_bits(HEIGHT.load(Ordering::Relaxed))
 }

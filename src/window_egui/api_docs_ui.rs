@@ -4,6 +4,7 @@
 //! Bahan dokumen di-snapshot dari `Tabular` sebelum job dimulai; job (memuat
 //! business flow, menyusun dokumen, menulis berkas) tidak menyentuh `Tabular`.
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 
 use super::preferences::{Tone, callout};
@@ -155,7 +156,6 @@ fn preview(t: &mut Tabular) {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
 fn export(t: &mut Tabular) {
     let Some(inputs) = snapshot_inputs(t, &t.api_docs) else {
         t.toasts
@@ -202,12 +202,6 @@ fn export(t: &mut Tabular) {
     if !started {
         t.toasts.info("An export is already running");
     }
-}
-
-#[cfg(target_os = "ios")]
-fn export(t: &mut Tabular) {
-    t.toasts
-        .info("Exporting documentation is available in the desktop app");
 }
 
 /// Buka hasil ekspor terakhir: HTML di browser, format lain di File Viewer.
@@ -279,7 +273,7 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .collapsible(false)
         .default_width(420.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,

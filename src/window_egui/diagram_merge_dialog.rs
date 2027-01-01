@@ -2,6 +2,7 @@
 //! pada entitas yang sama. User memilih versi per item (seperti resolve
 //! konflik di git) atau semua sekaligus.
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 
 use crate::diagram_sync::Side;
@@ -41,8 +42,8 @@ impl super::Tabular {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .default_width(560.0)
-            .show(ctx, |ui| {
-                ui.set_min_width(540.0);
+            .show_fit(ctx, |ui| {
+                ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 540.0));
                 style::render_modal_header(ui, "Diagram changed in the database", &mut close);
                 ui.add_space(6.0);
 
@@ -92,7 +93,7 @@ impl super::Tabular {
                                     let theirs = c.describe(Side::Remote);
                                     ui.horizontal(|ui| {
                                         ui.vertical(|ui| {
-                                            ui.set_width(330.0);
+                                            ui.set_width(crate::window_egui::style::fit_width(ui.ctx(), 330.0));
                                             ui.label(&c.label);
                                             ui.label(
                                                 egui::RichText::new(format!(

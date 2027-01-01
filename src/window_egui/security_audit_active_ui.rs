@@ -2,6 +2,7 @@
 //! environment, persetujuan dengan mengetik nama environment, akun kedua,
 //! dan target probe. Murni render: mengembalikan aksi, tanpa I/O.
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use egui_icons::icons as ic;
 
@@ -322,7 +323,7 @@ pub(crate) fn active_section(
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ui.ctx(), |ui| {
+            .show_fit(ui.ctx(), |ui| {
                 let mut header_close = false;
                 crate::window_egui::style::render_modal_header(
                     ui,

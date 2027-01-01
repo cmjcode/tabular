@@ -3,6 +3,7 @@
 //! diisi job latar; pembuatan dan push juga berjalan di job. Token hanya
 //! dibaca lewat `ProviderAccess` (keychain, `crate::secrets`).
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use egui_icons::icons as i;
 
@@ -304,10 +305,10 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(560.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             style::render_modal_header(ui, "Create Pull Request", &mut close);
             style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                ui.set_min_width(520.0);
+                ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 520.0));
                 let muted = style::theme_muted_text(ui.ctx());
                 ui.horizontal(|ui| {
                     ui.label(
@@ -404,7 +405,7 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
                 }
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let ready = !dlg.busy
                     && !dlg.loading
                     && !dlg.title.trim().is_empty()

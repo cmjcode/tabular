@@ -45,23 +45,10 @@ if [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
     exit 0
 fi
 
+# iPad punya satu jalur saja: build_ipad.sh (nomor build naik sendiri, upload
+# ke App Store Connect). Fungsi di sini hanya meneruskan.
 archive_ios() {
-    echo "📱 [Xcode Build] Archiving Tabular-iOS (iPadOS)..."
-    local archive_path="$DIST_DIR/Tabular-iOS.xcarchive"
-    rm -rf "$archive_path"
-    
-    xcodebuild archive \
-        -project "$PROJECT_FILE" \
-        -scheme "Tabular-iOS" \
-        -destination "generic/platform=iOS" \
-        -archivePath "$archive_path" \
-        -configuration Release
-        
-    echo "🧹 Sanitizing iOS archive extended attributes & metadata..."
-    xattr -cr "$archive_path" 2>/dev/null || true
-    find "$archive_path" -name ".DS_Store" -delete 2>/dev/null || true
-
-    echo "✅ iOS Archive created at: $archive_path"
+    "$CLIENT_DIR/build_ipad.sh" archive
 }
 
 archive_macos() {
@@ -84,40 +71,7 @@ archive_macos() {
 }
 
 upload_ios() {
-    archive_ios
-    local archive_path="$DIST_DIR/Tabular-iOS.xcarchive"
-    local ipa_dir="$DIST_DIR/ios-export"
-    mkdir -p "$ipa_dir"
-    
-    # Create standard exportOptions for App Store
-    cat << EOF > "$DIST_DIR/ExportOptions-iOS.plist"
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>method</key>
-    <string>app-store</string>
-    <key>uploadSymbols</key>
-    <true/>
-    <key>manageAppVersionAndBuildNumber</key>
-    <false/>
-</dict>
-</plist>
-EOF
-
-    echo "📤 Exporting & Uploading iOS IPA via xcodebuild..."
-    xcodebuild -exportArchive \
-        -archivePath "$archive_path" \
-        -exportOptionsPlist "$DIST_DIR/ExportOptions-iOS.plist" \
-        -exportPath "$ipa_dir" \
-        -allowProvisioningUpdates || {
-            echo "⚠️ xcodebuild auto-upload requires Xcode accounts. Archive is ready in Organizer: $archive_path"
-            echo "ℹ️  You can open Xcode -> Window -> Organizer -> Distribute App to upload with 1 click."
-        }
-    if [ -d "$ipa_dir" ]; then
-        xattr -cr "$ipa_dir" 2>/dev/null || true
-        find "$ipa_dir" -name ".DS_Store" -delete 2>/dev/null || true
-    fi
+    "$CLIENT_DIR/build_ipad.sh" release
 }
 
 upload_macos() {

@@ -6,7 +6,6 @@
 //! [`Ask`]; menjatuhkan `reply` berarti menolak.
 
 mod conn;
-pub mod known_hosts;
 #[cfg(all(test, unix))]
 #[path = "tests.rs"]
 mod server_tests;
@@ -61,8 +60,11 @@ pub enum SshError {
 
 pub enum SshAuth {
     Password(Zeroizing<String>),
-    /// Isi kunci privat (OpenSSH/PEM), bukan path-nya.
-    Key(Zeroizing<String>),
+    /// `pem` = isi kunci privat (OpenSSH/PEM), bukan path-nya.
+    Key {
+        pem: Zeroizing<String>,
+        passphrase: Option<Zeroizing<String>>,
+    },
 }
 
 /// Tujuan sambungan. Sengaja tanpa `Debug`: memuat rahasia.
@@ -135,7 +137,11 @@ pub fn target_from_profile(p: &SshProfile) -> Result<SshTarget, SshError> {
     };
     let auth = match p.auth_method {
         SshAuthMethod::Password => SshAuth::Password(Zeroizing::new(p.password.clone())),
-        SshAuthMethod::Key => SshAuth::Key(private_key_of(p)?),
+        SshAuthMethod::Key => SshAuth::Key {
+            pem: private_key_of(p)?,
+            // Dengan kunci, kolom password berisi passphrase-nya (bila disimpan).
+            passphrase: (!p.password.is_empty()).then(|| Zeroizing::new(p.password.clone())),
+        },
     };
     Ok(SshTarget {
         host: p.host.trim().to_string(),
@@ -145,14 +151,11 @@ pub fn target_from_profile(p: &SshProfile) -> Result<SshTarget, SshError> {
     })
 }
 
-/// Kunci yang diimpor ke secret store, atau isi file `private_key_path`.
+/// Isi kunci privat profil: kunci yang diimpor (sudah dibaca dari secret store oleh
+/// `connection_profiles`), atau isi file di `private_key_path`.
 fn private_key_of(p: &SshProfile) -> Result<Zeroizing<String>, SshError> {
-    let saved = p
-        .id
-        .and_then(|id| crate::secrets::get_secret(&connection_profiles::ssh_key_secret_name(id)))
-        .filter(|k| !k.trim().is_empty());
-    if let Some(k) = saved {
-        return Ok(Zeroizing::new(k));
+    if crate::ssh_tunnel::is_key_text(&p.private_key_path) {
+        return Ok(Zeroizing::new(p.private_key_path.clone()));
     }
     let path = p.private_key_path.trim();
     if path.is_empty() {
@@ -167,28 +170,6 @@ fn private_key_of(p: &SshProfile) -> Result<Zeroizing<String>, SshError> {
     std::fs::read_to_string(&full)
         .map(Zeroizing::new)
         .map_err(|e| SshError::Key(format!("{}: {e}", full.display())))
-}
-
-/// Simpan kunci privat yang diimpor untuk profil `id` ke secret store.
-pub fn save_imported_key(id: i64, pem: &str) -> Result<(), SshError> {
-    check_private_key(pem)?;
-    if crate::secrets::set_secret(&connection_profiles::ssh_key_secret_name(id), pem) {
-        Ok(())
-    } else {
-        Err(SshError::Io(
-            "The private key could not be saved to the secret store".into(),
-        ))
-    }
-}
-
-/// Terima hanya teks yang benar-benar kunci privat (boleh terenkripsi).
-pub fn check_private_key(pem: &str) -> Result<(), SshError> {
-    match russh::keys::decode_secret_key(pem, None) {
-        Ok(_) | Err(russh::keys::Error::KeyIsEncrypted) => Ok(()),
-        Err(_) => Err(SshError::Key(
-            "the file is not a private key in OpenSSH or PEM format".into(),
-        )),
-    }
 }
 
 /// Kutip satu argumen untuk shell POSIX.
@@ -250,8 +231,18 @@ mod tests {
     }
 
     #[test]
-    fn error_messages_carry_no_secret() {
-        let e = check_private_key("-----BEGIN hunter2").expect_err("not a key");
-        assert!(!e.to_string().contains("hunter2"), "{e}");
+    fn an_imported_key_is_used_with_its_saved_passphrase() {
+        let mut p = profile();
+        p.auth_method = SshAuthMethod::Key;
+        p.private_key_path = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc".into();
+        p.password = "open sesame".into();
+        let Ok(t) = target_from_profile(&p) else {
+            panic!("target");
+        };
+        let SshAuth::Key { pem, passphrase } = t.auth else {
+            panic!("key auth");
+        };
+        assert_eq!(*pem, p.private_key_path);
+        assert_eq!(passphrase.as_deref(), Some(&p.password));
     }
 }

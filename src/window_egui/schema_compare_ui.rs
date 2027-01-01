@@ -2,6 +2,7 @@
 //! belakang, tinjau perubahan per objek, lalu lihat/salin/simpan/terapkan
 //! skrip maju (Up) atau rollback (Down).
 
+use crate::window_egui::style::WindowFit as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -552,7 +553,7 @@ fn render_side(
     side: &mut CompareSide,
 ) {
     ui.vertical(|ui| {
-        ui.set_width(380.0);
+        ui.set_width(crate::window_egui::style::fit_width(ui.ctx(), 380.0));
         ui.label(egui::RichText::new(title).strong().size(tokens::TEXT_BODY));
         ui.add_space(tokens::SPACE_XS);
         pick.ui(ui, t, &salt);
@@ -883,7 +884,6 @@ fn render_body(
             if button.clicked() {
                 a.apply = true;
             }
-            #[cfg(not(target_os = "ios"))]
             if ui
                 .add(style::btn_secondary(format!(
                     "{} Save Script…",
@@ -992,7 +992,7 @@ fn render_confirm(ctx: &egui::Context, tab_id: usize, c: &ApplyConfirm) -> Optio
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(460.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             style::render_modal_header(ui, title, &mut close);
             let mut typed_ok = !c.preflight.has_drops;
             style::modal_card_frame(ui.ctx()).show(ui, |ui| {
@@ -1021,7 +1021,7 @@ fn render_confirm(ctx: &egui::Context, tab_id: usize, c: &ApplyConfirm) -> Optio
                 }
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let label = format!("Run {} Statements", c.preflight.statement_count);
                 if ui
                     .add_enabled(typed_ok, style::btn_danger_ctx(ui.ctx(), label))
@@ -1173,7 +1173,6 @@ fn apply_actions(t: &mut Tabular, ctx: &egui::Context, tab_id: usize, a: Actions
         // Tab editor baru sudah aktif; jangan proses aksi lain untuk tab ini.
         return;
     }
-    #[cfg(not(target_os = "ios"))]
     if a.save {
         save_script(t, text.clone(), down);
     }
@@ -1234,7 +1233,7 @@ fn render_migration_dialog(
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(420.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             style::render_modal_header(ui, title, &mut close);
             style::modal_card_frame(ui.ctx()).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -1254,7 +1253,7 @@ fn render_migration_dialog(
                 );
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 if ui
                     .add_enabled(dir.is_some(), style::btn_primary_ctx(ui.ctx(), "Save"))
                     .clicked()
@@ -1340,7 +1339,6 @@ fn save_as_migration(t: &mut Tabular, tab_id: usize, name: String) {
     );
 }
 
-#[cfg(not(target_os = "ios"))]
 fn save_script(t: &mut Tabular, text: String, down: bool) {
     let name = if down {
         "schema-rollback.sql"

@@ -2,6 +2,7 @@
 //! jumlah task latar yang berjalan (membuka daftar task, juga saat sidebar
 //! disembunyikan) dan lonceng riwayat notifikasi.
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use egui_icons::icons;
 
@@ -26,9 +27,23 @@ pub(crate) fn status_context_label(conn: Option<&str>, db: Option<&str>) -> Stri
 }
 
 /// Tinggi status bar (termasuk margin).
-const STATUS_BAR_HEIGHT: f32 = 24.0;
+fn status_bar_height(ctx: &egui::Context) -> f32 {
+    if super::device_profile::touch_first(ctx) {
+        30.0
+    } else {
+        24.0
+    }
+}
 
 pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
+    // Ponsel: baris ini terlalu mahal di layar pendek; isinya ada di menu dan tab.
+    if super::device_profile::phone(root_ui.ctx()) {
+        if !t.sidebar_visible {
+            super::db_jobs::sync_db_jobs(t);
+        }
+        render_popups(t, root_ui.ctx());
+        return;
+    }
     if !t.show_status_bar {
         render_popups(t, root_ui.ctx());
         return;
@@ -72,7 +87,7 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
     let vim_label = crate::editor::vim_input::mode_label(t);
     let mut toggle_vim = false;
     let panel_fill = root_ui.ctx().global_style().visuals.panel_fill;
-    // Margin vertikal nol: isi harus muat di STATUS_BAR_HEIGHT. Bila isi lebih
+    // Margin vertikal nol: isi harus muat di `height`. Bila isi lebih
     // tinggi, egui menumbuhkan frame ke bawah dan bagian bawahnya terpotong
     // tepi jendela (teks status bar dulu terpotong separuh).
     let frame = egui::Frame::side_top_panel(&root_ui.ctx().global_style())
@@ -81,17 +96,18 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
             0,
         ))
         .fill(super::style::chrome_fill(root_ui.ctx(), panel_fill));
+    let height = status_bar_height(root_ui.ctx());
     egui::Panel::bottom("status_bar")
         .resizable(false)
-        .exact_size(STATUS_BAR_HEIGHT)
+        .exact_size(height)
         .frame(frame)
         .show(root_ui, |ui| {
-            ui.set_max_height(STATUS_BAR_HEIGHT);
+            ui.set_max_height(height);
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 // Tombol tanpa frame tetap memakai tinggi interaksi minimum;
                 // perkecil supaya pas di satu baris status.
-                ui.spacing_mut().interact_size.y = STATUS_BAR_HEIGHT - 4.0;
+                ui.spacing_mut().interact_size.y = height - 4.0;
                 ui.spacing_mut().button_padding = egui::vec2(4.0, 0.0);
                 ui.small(format!("{} {}", icons::ICON_DATABASE.codepoint, context));
                 if let Some(project) = &project
@@ -212,7 +228,7 @@ fn render_popups(t: &mut Tabular, ctx: &egui::Context) {
             .frame(crate::window_egui::style::modal_window_frame(ctx))
             .default_width(420.0)
             .collapsible(false)
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 let mut header_close = false;
                 crate::window_egui::style::render_modal_header(
                     ui,
@@ -235,7 +251,7 @@ fn render_popups(t: &mut Tabular, ctx: &egui::Context) {
             .frame(crate::window_egui::style::modal_window_frame(ctx))
             .default_width(380.0)
             .collapsible(false)
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 let mut header_close = false;
                 crate::window_egui::style::render_modal_header(
                     ui,

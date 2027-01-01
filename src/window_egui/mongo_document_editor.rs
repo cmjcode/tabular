@@ -3,6 +3,7 @@
 //! (bukan dari teks grid yang diratakan), setiap tulisan dinilai
 //! `connection_safety::assess`, lalu query tab dijalankan ulang.
 
+use crate::window_egui::style::WindowFit as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use eframe::egui;
@@ -422,7 +423,7 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
         .resizable(true)
         .default_width(560.0)
         .default_height(520.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,

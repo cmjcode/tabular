@@ -4,6 +4,7 @@
 //! membaca state. Production dan Read-only ditolak (D2); tidak tersedia
 //! untuk agent MCP.
 
+use crate::window_egui::style::WindowFit as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -402,7 +403,7 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
         .resizable(true)
         .default_width(640.0)
         .default_height(560.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,

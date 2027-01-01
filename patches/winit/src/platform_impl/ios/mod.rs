@@ -2,6 +2,7 @@
 
 mod app_state;
 mod event_loop;
+pub(crate) mod hid;
 mod monitor;
 mod notification_center;
 mod view;

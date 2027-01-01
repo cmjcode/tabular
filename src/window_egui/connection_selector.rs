@@ -1,4 +1,5 @@
 use crate::window_egui::Tabular;
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 
 use crate::gui_glue::connection::ensure_background_pool_creation;
@@ -26,7 +27,7 @@ pub(crate) fn render_connection_selector(tabular: &mut Tabular, ctx: &egui::Cont
             .title_bar(false)
             .frame(crate::window_egui::style::modal_window_frame(ctx))
             .default_width(380.0)
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 crate::window_egui::style::render_modal_header(
                     ui,
                     "No Connections Available",
@@ -73,7 +74,7 @@ pub(crate) fn render_connection_selector(tabular: &mut Tabular, ctx: &egui::Cont
         .title_bar(false)
         .frame(crate::window_egui::style::modal_window_frame(ctx))
         .default_width(460.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(
                 ui,
                 "Connection Selector",

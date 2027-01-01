@@ -9,6 +9,7 @@
 //! Penyimpanan dan aturan keputusan ada di `crate::agent::access` (headless);
 //! modul ini hanya state UI dan gambar.
 
+use crate::window_egui::style::WindowFit as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -264,7 +265,7 @@ impl Tabular {
             .resizable(true)
             .default_width(560.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
 let mut header_close = false;
 crate::window_egui::style::render_modal_header(ui, "Agent wants to run SQL", &mut header_close);
 if header_close { decision = Some(ApprovalStatus::Denied); }
@@ -390,7 +391,7 @@ if header_close { decision = Some(ApprovalStatus::Denied); }
             .default_width(760.0)
             .default_height(480.0)
             .resizable(true)
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 let mut header_close = false;
                 crate::window_egui::style::render_modal_header(
                     ui,

@@ -9,6 +9,7 @@ use crate::plugin_runtime::templates::{
     OrmTarget, WAT_ORM_STARTER, WAT_PARQUET_STARTER, generate_orm_code,
 };
 use crate::rfd;
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 
 /// Extract table schema from Tabular table state
@@ -243,12 +244,9 @@ pub fn render_plugin_panel(
             {
                 let path = crate::config::get_data_dir().join("plugins");
                 let _ = std::fs::create_dir_all(&path);
-                #[cfg(target_os = "macos")]
-                let _ = std::process::Command::new("open").arg(&path).spawn();
-                #[cfg(target_os = "linux")]
-                let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
-                #[cfg(target_os = "windows")]
-                let _ = std::process::Command::new("explorer").arg(&path).spawn();
+                if let Err(e) = crate::url_opener::open_folder(&path) {
+                    log::warn!("[PLUGINS] cannot open {}: {e}", path.display());
+                }
             }
 
             let reload_btn = egui::Button::new(
@@ -445,7 +443,7 @@ pub fn render_plugin_modal(
         .resizable(true)
         .default_size([modal_width, modal_height])
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(ui, &window_title, &mut close_dialog);
             ui.add_space(8.0);
             render_plugin_panel(

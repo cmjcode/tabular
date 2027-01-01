@@ -271,6 +271,13 @@ pub fn spawn_check(p: &CodeFixProposal) -> mpsc::Receiver<Result<String, String>
         let _ = tx.send(Err("No build check is known for this project".into()));
         return rx;
     };
+    if let Err(e) = crate::platform_caps::require(
+        crate::platform_caps::Capability::SpawnProcess,
+        "Running a build check",
+    ) {
+        let _ = tx.send(Err(e));
+        return rx;
+    }
     let dir = p.check_dir.clone();
     std::thread::spawn(move || {
         let label = cmd.join(" ");

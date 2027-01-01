@@ -2,6 +2,7 @@
 //! `window_egui::diagram_flow_jobs`; jendela ini hanya membaca dan menulis
 //! [`FlowGenWindow`] (batal, sembunyikan, tutup).
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 
 use crate::diagram_repo::{accent_button, render_job_progress};
@@ -110,7 +111,7 @@ pub fn render_flow_gen_window(ctx: &egui::Context, state: &mut DiagramState) {
         .resizable(false)
         .fixed_size(egui::vec2(win_w, 0.0))
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_width(win_w);
             style::render_modal_header(
                 ui,

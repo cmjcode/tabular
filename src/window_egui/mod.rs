@@ -102,6 +102,7 @@ pub mod notifications;
 pub mod pagination;
 pub(crate) mod perf_overlay;
 mod persist_notices;
+pub(crate) mod phone_sim;
 pub mod platform_ui;
 pub(crate) mod plugin_connection_form;
 pub(crate) mod plugin_tree;
@@ -136,6 +137,7 @@ pub(crate) mod shell_command_ui;
 pub mod sidebar_tree;
 pub(crate) mod split_view;
 pub(crate) mod sql_file_watch;
+pub(crate) mod ssh_tunnel_ui;
 pub mod ssh_ui;
 mod status_bar;
 pub mod style;
@@ -145,6 +147,7 @@ pub mod table_group_dialog;
 pub mod table_wizard;
 pub mod terminal_ui;
 pub mod test_data_ui;
+pub(crate) mod touch_keys;
 pub mod trail_ui;
 pub(crate) mod transfer_compare_ui;
 pub(crate) mod transfer_dialogs;
@@ -884,6 +887,10 @@ pub struct Tabular {
     pub show_welcome_on_startup: bool,
     /// Versi terakhir yang What's New-nya sudah ditampilkan.
     pub last_seen_version: String,
+    /// Select mode grid hasil: ketukan dan seretan menyeleksi tanpa Cmd/Shift. Tidak disimpan.
+    pub grid_select_mode: bool,
+    /// Baris tombol bantu di atas keyboard layar (lihat `touch_keys`).
+    pub touch_key_row: bool,
     /// Preferensi Liquid Glass (lihat `window_chrome::glass`).
     pub liquid_glass: bool,
     /// Id tema buatan user yang dipilih (kosong = tema bawaan); lihat `user_theme_ui`.

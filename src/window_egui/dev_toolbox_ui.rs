@@ -621,39 +621,58 @@ pub fn render_active_tab(t: &mut Tabular, ui: &mut egui::Ui) {
             .request_repaint_after(std::time::Duration::from_secs(secs.unsigned_abs()));
     }
     let mut copied = false;
-    ui.horizontal_top(|ui| {
-        ui.allocate_ui_with_layout(
-            egui::vec2(RAIL_WIDTH, ui.available_height()),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_width(RAIL_WIDTH);
-                ui.add_space(tokens::SPACE_MD);
+    let narrow = ui.available_width() < 3.0 * RAIL_WIDTH;
+    if narrow {
+        // Ponsel: daftar alat menjadi satu pilihan di atas isi.
+        let text = |tool: Tool| format!("{}  {}", tool.icon(), tool.label());
+        ui.add_space(tokens::SPACE_MD);
+        egui::ComboBox::from_id_salt("dev_toolbox_tool")
+            .width(ui.available_width() - 2.0 * ui.spacing().button_padding.x - tokens::SPACE_MD)
+            .selected_text(text(state.tool))
+            .show_ui(ui, |ui| {
                 for tool in Tool::ALL {
-                    let text = format!("{}  {}", tool.icon(), tool.label());
-                    if ui
-                        .add_sized(
-                            [RAIL_WIDTH - tokens::SPACE_MD, 26.0],
-                            egui::Button::selectable(state.tool == tool, text),
-                        )
-                        .clicked()
-                    {
-                        state.tool = tool;
-                    }
+                    ui.selectable_value(&mut state.tool, tool, text(tool));
                 }
-            },
-        );
-        ui.separator();
+            });
+    }
+    ui.horizontal_top(|ui| {
+        if !narrow {
+            ui.allocate_ui_with_layout(
+                egui::vec2(RAIL_WIDTH, ui.available_height()),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(RAIL_WIDTH);
+                    ui.add_space(tokens::SPACE_MD);
+                    for tool in Tool::ALL {
+                        let text = format!("{}  {}", tool.icon(), tool.label());
+                        if ui
+                            .add_sized(
+                                [RAIL_WIDTH - tokens::SPACE_MD, 26.0],
+                                egui::Button::selectable(state.tool == tool, text),
+                            )
+                            .clicked()
+                        {
+                            state.tool = tool;
+                        }
+                    }
+                },
+            );
+            ui.separator();
+        }
         egui::ScrollArea::vertical()
             .id_salt("dev_toolbox_pane")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width() - tokens::SPACE_LG);
-                let tool = state.tool;
-                style::section_header(ui, tool.icon(), tool.label(), Some(tool.hint()));
-                render_inputs(state, ui);
-                state.refresh();
-                ui.add_space(tokens::SPACE_MD);
-                copied = render_output(state, ui);
+                // ScrollArea mewarisi arah mendatar dari induknya.
+                ui.vertical(|ui| {
+                    let tool = state.tool;
+                    style::section_header(ui, tool.icon(), tool.label(), Some(tool.hint()));
+                    render_inputs(state, ui);
+                    state.refresh();
+                    ui.add_space(tokens::SPACE_MD);
+                    copied = render_output(state, ui);
+                });
             });
     });
     if copied {

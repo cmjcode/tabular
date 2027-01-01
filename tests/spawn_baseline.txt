@@ -1,0 +1,20 @@
+# Jumlah `Command::new(` per file (lihat tests/ios_capabilities.rs).
+# Semua pemanggil ini tidak jalan di iPad; jalurnya dijaga `platform_caps` atau `cfg`.
+crates/tabular-base/src/managed_policy.rs 1
+crates/tabular-base/src/os_notify.rs 3
+crates/tabular-base/src/terminal/pty.rs 1
+crates/tabular-base/src/url_opener.rs 6
+crates/tabular-core/src/agent/cli.rs 1
+crates/tabular-core/src/agent/harness.rs 4
+crates/tabular-core/src/auto_updater.rs 11
+crates/tabular-core/src/backup_restore.rs 18
+crates/tabular-core/src/credential_command.rs 2
+crates/tabular-core/src/driver_api/sidecar.rs 1
+crates/tabular-core/src/git/cli.rs 3
+crates/tabular-core/src/http_test_codefix.rs 1
+crates/tabular-core/src/http_tests.rs 1
+crates/tabular-core/src/outside_mcp_client.rs 1
+crates/tabular-core/src/sftp/batch.rs 1
+crates/tabular-core/src/shell_command.rs 1
+crates/tabular-core/src/ssh_tunnel.rs 4
+crates/tabular-core/src/tunnel_command.rs 2
