@@ -1,6 +1,8 @@
 # Rencana: paritas Merge Review Tabular dengan ekstensi GitMerge Review
 
-Status: **SIAP DIKERJAKAN.** Belum ada kode yang ditulis.
+Status: **SELESAI** di branch `feat/merge-review-parity` (WP1 sampai WP12), kecuali uji manual di
+iPad asli dan bagian opsional 7c (review lewat API yang mengalir per potongan). Matriks di bawah
+menggambarkan keadaan sebelum pengerjaan. Keputusan akhir: ADR 0075 dan ADR 0076.
 Tanggal: 2027-01-01 · Basis Tabular: `main@8243243d` (v2.1.5)
 Sumber acuan: `vscode-gitmerge-review` v0.3.3, commit `ddd54ff`
 (lokal: `/Users/jayuda/Documents/PROJECT/VSCODE-GITMERGE`, remote: `github.com/Jayuda/vscode-gitmerge-review`).

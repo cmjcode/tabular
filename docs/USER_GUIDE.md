@@ -572,7 +572,8 @@ File Viewer does the same for the file you are looking at.
 
 View > Toggle Terminal (Ctrl+Backtick, Cmd+Backtick on macOS, or the terminal
 button in the status bar) shows a terminal panel under the editor. Tools > New
-Terminal opens another session.
+Terminal opens another session, and Tools > New SSH Session… opens one on another
+machine.
 
 - A new terminal starts your login shell in the first cloned repository of the
   active project. A project without a cloned repository starts in your home
@@ -598,7 +599,25 @@ Terminal opens another session.
   shell it started.
 
 The panel height is remembered; sessions are not restored after a restart.
-The terminal is not available in the mobile apps.
+
+### SSH sessions
+
+**Tools > New SSH Session…** opens a saved SSH profile (see "SSH and credential
+profiles") in the terminal panel. It needs no `ssh` program, so it also works in the
+iPad, iPhone and Android apps, where it is the only kind of terminal.
+
+- The first connection to a host shows its key fingerprint. Compare it with the
+  server's before you choose **Trust and connect**. If the key changes later, Tabular
+  refuses to connect; when the server really was replaced, use **Forget Host Key** in
+  the profile.
+- **Import Private Key…** in the profile stores a key in the secret store. Use it on
+  iPad, where there is no `~/.ssh` folder. The passphrase of a key is asked for each
+  new session and never saved.
+- When the connection drops, **Reconnect** starts the session again. Run `tmux` on the
+  host to keep programs running meanwhile.
+- On touch devices a bar above the keyboard has Esc, Tab, Ctrl, the arrows and Paste.
+
+Jump hosts, two-factor sign-in and ssh-agent keys are not supported in these sessions.
 
 ## Importing connections
 

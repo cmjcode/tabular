@@ -310,10 +310,16 @@ first-parent only, reflog commits, muted merge commits) and in Preferences > Git
    Tokens are stored in the OS keychain.
 2. Open a repository section and choose **Review**. **This repository** lists the
    requests of that repository. **Assigned to me** lists open requests where you are a
-   requested reviewer, an assignee or the author, across all repositories. **View >
-   Merge Requests Assigned to Me** opens that list from anywhere.
+   requested reviewer, an assignee or the author. It starts with only the repositories
+   listed in the Git sidebar; the filter icon in the list header (or Preferences > Git)
+   shows every request. **View > Merge Requests Assigned to Me** opens that list from
+   anywhere.
 3. Click a request to open it in the editor area: changed files, side-by-side diff,
-   description, labels and reviewers.
+   description, labels and reviewers. **Search files & content…** filters the files by
+   name or by text in their diff and highlights the matches. Drag the dividers to resize
+   the file list, the two sides of the diff, the AI panel and the comment box;
+   double-click a divider to reset it. The button in the AI panel's header moves the panel
+   to the bottom or to the right.
 4. **Review checks** run as soon as the files are loaded. The card above the diff shows:
    - **Merge**: whether the request merges cleanly into its target, the conflicting
      files, and how many commits it is ahead and behind. Tabular fetches the request into
@@ -349,7 +355,13 @@ first-parent only, reflog commits, muted merge commits) and in Preferences > Git
    CLI agents run without such limits, so they, like the API backend, get only the diff
    and Tabular's checks. The **Analyze** button waits until Tabular's checks finish. The
    language is set in Preferences > Git.
-6. Comment (Markdown, with preview), use the AI review as a comment, **Merge** (merge
+
+   If the backend fails before it has written anything (for example a quota error), the
+   review goes on with the next backend you have enabled, and the panel says so. A review
+   that started on a local provider never moves to another one, so the code stays on your
+   computer.
+6. Comment (Markdown, with preview, format buttons, and Cmd+Enter or Ctrl+Enter to post),
+   use the AI review as a comment, **Merge** (merge
    commit, squash, or rebase on GitHub) or **Close**. Merge and close ask for
    confirmation. Draft requests cannot be merged.
 7. **Approve** or **Request changes** submits your review on GitHub or GitLab, with the
@@ -360,6 +372,65 @@ first-parent only, reflog commits, muted merge commits) and in Preferences > Git
 
 The list refreshes every 5 minutes by default; change it or turn it off in
 Preferences > Git.
+
+### Merge or close several requests
+
+Cmd/Ctrl-click adds a request to the selection, Shift-click selects a range. Right-click
+the selection, or open the menu in the list header, to merge or close all of them.
+Right-click a repository in the list for every open request in it. The same actions are in
+the command palette as **Git: Merge Selected Merge Requests…** and **Git: Close Selected
+Merge Requests…**.
+
+The confirmation lists every request. They run one after another, each with a merge commit
+and without deleting the source branch. Draft requests are skipped and reported. **Cancel**
+finishes the current request and then stops. At the end Tabular shows how many succeeded
+and why the others failed.
+
+### Merge & Fix/Repair
+
+**Merge & Fix/Repair** merges the request, pulls its target branch and lets Claude Code fix
+the findings of the AI review. Run **Analyze with AI** first.
+
+1. Tabular checks the clone and Claude Code before it changes anything: the folder must be a
+   clone of the request's repository, without uncommitted changes and not in the middle of a
+   merge or rebase.
+2. You confirm. Tabular merges the request with the merge method chosen in the tab.
+3. It checks out the target branch and pulls it with `--ff-only`.
+4. Claude Code opens in the Terminal panel with the review as its task. It runs
+   interactively with its normal permission prompts, and is told not to commit or push: you
+   review the changes and commit them.
+
+The merge cannot be undone from here. If a later step fails, the message says that the
+request is merged and which step did not run.
+
+Where it runs:
+
+| | Merge & Fix/Repair runs | Terminal panel |
+|---|---|---|
+| macOS, Windows, Linux | In your local clone, or on a repair host | Local shells and SSH sessions |
+| iPad, iPhone, Android | On a repair host | SSH sessions |
+| Mac App Store version | On a repair host | SSH sessions, and local shells limited by the App Sandbox |
+
+#### Repair host
+
+A repair host is another machine, reached over SSH, that has a clone of the repository. Set
+it up once per repository with the server icon next to **Merge & Fix/Repair**, or with
+**Git: Repair Host…**:
+
+- **SSH profile**: a profile from Database > SSH & Credential Profiles. On iPad, use
+  **Import Private Key…** there to add a key.
+- **Folder on the host**: the clone, for example `~/code/my-app`.
+- **Claude Code**: `claude`, or its full path on the host.
+- **Use this host although the repository is also on this computer**: without it, a desktop
+  uses the local clone when there is one.
+
+**Test** connects and checks the folder, its remote and Claude Code. On the host you need:
+
+- a clone of the repository in which `git pull` works without asking for a password,
+- Claude Code, installed and signed in,
+- `tmux` (recommended). With it Claude keeps working when the connection drops, which
+  happens on iPad when Tabular goes to the background; **Reconnect** returns to the same
+  session. Without it, the session ends with the connection.
 
 ### Create a pull request
 
@@ -417,11 +488,24 @@ not refreshed. Re-running jobs is not available; **Details** opens the provider 
   status refresh of an open, visible Merge Review tab while its checks are running.
 - Tokens are read from the OS keychain (Preferences > Git) and never appear in logs,
   error messages or AI prompts.
+- When a review moves to the next backend after a failure, that backend gets the same diff
+  and checks. Only backends you enabled are used.
+- Merge & Fix/Repair gives Claude Code a file with the review, the request's title and
+  branches, and the list of changed files. It is kept in the `git_repair` folder in the
+  Tabular data folder, or in `~/.tabular/git_repair` on a repair host, readable only by you
+  on macOS and Linux.
+  Tokens are never sent to a repair host; git there uses the host's own sign-in.
 - Author avatars are initials by default. If you choose **Gravatar** in Preferences >
   Git, an MD5 hash of each author's email is sent to gravatar.com; the images are
   cached in the `git_avatars` folder in the Tabular data folder.
 
 ## Not included yet
+
+For repair hosts and SSH sessions: jump hosts, two-factor (keyboard-interactive) sign-in,
+keys from ssh-agent, and port or agent forwarding.
+
+AI reviews through an API key arrive in one piece instead of appearing word by word; CLI
+agents do stream.
 
 Suggested changes and multi-line comment ranges, CI status in branch and request lists,
 re-running CI jobs, Bitbucket, blame of an older revision, line history (`git log -L`), the `edit` and `break` steps

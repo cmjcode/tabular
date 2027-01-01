@@ -29,6 +29,29 @@
 - **Performance Overlay** (View menu) shows how long each UI update takes;
   the setting is remembered.
 
+### Merge Review
+
+- **Merge & Fix/Repair**: merges the request, pulls the target branch and opens
+  Claude Code in the Terminal panel to fix the findings of the AI review. It can
+  also run on another machine over SSH (**Git: Repair Host…**), which is how it
+  works on iPad.
+- Select several requests with Cmd/Ctrl and Shift and merge or close them
+  together.
+- **Changed default:** "Assigned to me" now lists only requests of repositories
+  in your Git sidebar. Click the filter icon in the list header to see all.
+- Search the contents of the diff, drag the panels to resize them, and move the
+  AI panel to the bottom.
+- AI reviews describe each finding in full: where, when it happens, its impact,
+  how to fix it and how to verify the fix. If a backend fails, the next one you
+  enabled takes over.
+- Format buttons and Cmd+Enter / Ctrl+Enter in the comment boxes.
+
+### SSH sessions in the terminal
+
+- **Tools > New SSH Session…** opens a saved SSH profile in the terminal panel,
+  also on iPad, iPhone and Android.
+- SSH profiles can hold an imported private key.
+
 ### Connections
 
 - Credential profiles can run a password command (1Password, Vault, RDS IAM).
@@ -38,6 +61,10 @@
 ### Fixes
 
 - Formatting a large SQL file is about 5 times faster.
+- AI reviews through an API key are no longer cut off after about 1,000 tokens
+  or 30 seconds.
+- Clicking the title of a merge request in the list opens it.
+- Self-hosted GitLab addresses with a port are matched to your local clone.
 - `cw` on a one-letter word no longer changes the next word too.
 - Moving a line with Alt+Up/Down next to non-ASCII text moves the right line.
 

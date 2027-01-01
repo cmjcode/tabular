@@ -124,6 +124,12 @@ pub fn write_prompt(
     analysis: &str,
 ) -> Result<PathBuf, GitError> {
     std::fs::create_dir_all(dir)?;
+    // Isinya review kode: pengguna lain di mesin ini tidak boleh membacanya.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
     let path = dir.join(prompt_file_name(&mr.repo_full_name, mr.number));
     let text = build_repair_prompt(mr, files, analysis);
     crate::diagram_arrange::write_atomic(&path, text.as_bytes())?;
@@ -372,6 +378,12 @@ mod tests {
         let mr = sample_mr(Provider::GitHub, "o/r", 3);
         let p = write_prompt(&dir.0.join("git_repair"), &mr, &[], "fix me").expect("write");
         assert!(p.ends_with("git_repair/o_r-3.md"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = std::fs::metadata(dir.0.join("git_repair")).expect("meta");
+            assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        }
         assert!(std::fs::read_to_string(p).expect("read").contains("fix me"));
     }
 }
