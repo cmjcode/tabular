@@ -1541,7 +1541,8 @@ impl super::Tabular {
 
         if show_bottom {
             let handle_id = ui.make_persistent_id(format!("editor_table_splitter_{}", context_id));
-            let desired_h = 6.0;
+            let touch = crate::window_egui::device_profile::touch_first(ui.ctx());
+            let desired_h = if touch { 16.0 } else { 6.0 };
             let available_w = ui.available_width();
             let (rect, resp) = ui.allocate_at_least(
                 egui::vec2(available_w, desired_h),
@@ -1550,6 +1551,14 @@ impl super::Tabular {
             let stroke =
                 egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.fg_stroke.color);
             ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+            if touch {
+                // Pegangan: dengan jari tidak ada kursor resize sebagai petunjuk.
+                ui.painter().rect_filled(
+                    egui::Rect::from_center_size(rect.center(), egui::vec2(48.0, 5.0)),
+                    crate::window_egui::style::tokens::RADIUS_SM,
+                    stroke.color,
+                );
+            }
             if resp.dragged() {
                 let drag_delta = resp.drag_delta().y;
                 if avail > 0.0 {

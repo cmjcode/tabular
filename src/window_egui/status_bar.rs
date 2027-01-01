@@ -26,7 +26,13 @@ pub(crate) fn status_context_label(conn: Option<&str>, db: Option<&str>) -> Stri
 }
 
 /// Tinggi status bar (termasuk margin).
-const STATUS_BAR_HEIGHT: f32 = 24.0;
+fn status_bar_height(ctx: &egui::Context) -> f32 {
+    if super::device_profile::touch_first(ctx) {
+        30.0
+    } else {
+        24.0
+    }
+}
 
 pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
     if !t.show_status_bar {
@@ -74,7 +80,7 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
     let vim_label = crate::editor::vim_input::mode_label(t);
     let mut toggle_vim = false;
     let panel_fill = root_ui.ctx().global_style().visuals.panel_fill;
-    // Margin vertikal nol: isi harus muat di STATUS_BAR_HEIGHT. Bila isi lebih
+    // Margin vertikal nol: isi harus muat di `height`. Bila isi lebih
     // tinggi, egui menumbuhkan frame ke bawah dan bagian bawahnya terpotong
     // tepi jendela (teks status bar dulu terpotong separuh).
     let frame = egui::Frame::side_top_panel(&root_ui.ctx().global_style())
@@ -83,17 +89,18 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
             0,
         ))
         .fill(super::style::chrome_fill(root_ui.ctx(), panel_fill));
+    let height = status_bar_height(root_ui.ctx());
     egui::Panel::bottom("status_bar")
         .resizable(false)
-        .exact_size(STATUS_BAR_HEIGHT)
+        .exact_size(height)
         .frame(frame)
         .show(root_ui, |ui| {
-            ui.set_max_height(STATUS_BAR_HEIGHT);
+            ui.set_max_height(height);
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 // Tombol tanpa frame tetap memakai tinggi interaksi minimum;
                 // perkecil supaya pas di satu baris status.
-                ui.spacing_mut().interact_size.y = STATUS_BAR_HEIGHT - 4.0;
+                ui.spacing_mut().interact_size.y = height - 4.0;
                 ui.spacing_mut().button_padding = egui::vec2(4.0, 0.0);
                 ui.small(format!("{} {}", icons::ICON_DATABASE.codepoint, context));
                 if let Some(project) = &project

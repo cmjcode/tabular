@@ -430,6 +430,21 @@ pub fn apply_theme(
         };
         style.spacing.indent = if metrics.is_touch { 18.0 } else { 16.0 };
         style.spacing.interact_size = metrics.min_touch_size;
+        // Jari tidak setepat pointer: widget kecil (tutup tab, panah pohon) tetap digambar
+        // kecil tetapi menerima ketukan di sekitarnya; egui memilih yang terdekat.
+        let defaults = egui::style::Interaction::default();
+        let (near, side, corner) = if metrics.is_touch {
+            (12.0, 14.0, 18.0)
+        } else {
+            (
+                defaults.interact_radius,
+                defaults.resize_grab_radius_side,
+                defaults.resize_grab_radius_corner,
+            )
+        };
+        style.interaction.interact_radius = near;
+        style.interaction.resize_grab_radius_side = side;
+        style.interaction.resize_grab_radius_corner = corner;
         style.spacing.scroll.bar_width = metrics.scrollbar_width;
 
         // Rounded widgets across the app.
@@ -1432,13 +1447,22 @@ pub fn reset_password_reveal(ctx: &egui::Context, reveal_id: egui::Id) {
 }
 
 /// Tombol ikon tanpa bingkai (bingkai hanya muncul saat hover), ukuran seragam.
+/// Ukuran minimum tombol ikon-saja.
+pub fn icon_button_size(ctx: &egui::Context) -> egui::Vec2 {
+    if super::device_profile::touch_first(ctx) {
+        egui::vec2(36.0, 36.0)
+    } else {
+        egui::vec2(26.0, 24.0)
+    }
+}
+
 pub fn ai_icon_button(ui: &mut egui::Ui, icon: &str, tooltip: &str) -> egui::Response {
     let muted = theme_muted_text(ui.ctx());
     ui.add(
         egui::Button::new(egui::RichText::new(icon).size(15.0).color(muted))
             .frame_when_inactive(false)
             .corner_radius(5.0)
-            .min_size(egui::vec2(26.0, 24.0)),
+            .min_size(icon_button_size(ui.ctx())),
     )
     .on_hover_text(tooltip)
 }
@@ -1505,7 +1529,7 @@ pub fn icon_toggle(ui: &mut egui::Ui, icon: &str, tooltip: &str, active: bool) -
     )
     .frame_when_inactive(active)
     .corner_radius(5.0)
-    .min_size(egui::vec2(26.0, 24.0));
+    .min_size(icon_button_size(&ctx));
     if active {
         btn = btn
             .fill(nav_raised(&ctx))

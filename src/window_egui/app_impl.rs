@@ -3209,6 +3209,8 @@ impl Tabular {
                                         let mouse_released = ui.ctx().input(|inp| inp.pointer.button_released(egui::PointerButton::Primary));
 
                                         let mut tab_rects = Vec::with_capacity(tab_count);
+                                        let touch_first =
+                                            super::device_profile::touch_first(ui.ctx());
 
                                         for (i, tab) in self.query_tabs.iter().enumerate() {
                                             let active = i == self.active_tab_index;
@@ -3273,9 +3275,11 @@ impl Tabular {
                                             // Slot setinggi bar penuh; kotak tab digambar 4 px lebih
                                             // pendek dari atas supaya jedanya di atas dan tab menempel
                                             // ke garis bawah bar (tanpa celah dengan area editor).
+                                            // Sentuh: geseran di tab lain menggulir bilah tab; hanya
+                                            // tab aktif yang diseret untuk diurutkan.
                                             let (slot_rect, tab_resp) = ui.allocate_exact_size(
                                                 egui::vec2(tab_width, top_bar_height),
-                                                egui::Sense::click_and_drag(),
+                                                super::device_profile::item_sense(ui.ctx(), active),
                                             );
                                             let mut tab_rect = slot_rect;
                                             tab_rect.min.y += 4.0;
@@ -3426,8 +3430,10 @@ impl Tabular {
                                                     }
                                                 }
 
-                                                // Quick pin button: allocate interactively whenever tab is not being dragged
-                                                if !is_being_dragged {
+                                                // Quick pin button: allocate interactively whenever tab is not being dragged.
+                                                // Tanpa hover (sentuh) ikonnya selalu tampil di tab aktif, dan tab
+                                                // lain tidak punya tombol tak terlihat yang bisa tertekan.
+                                                if !is_being_dragged && (active || !touch_first) {
                                                     let quick_pin_resp = ui.interact(
                                                         hover_pin_hit_rect,
                                                         ui.id().with(("tab_quick_pin", i)),
@@ -3448,7 +3454,7 @@ impl Tabular {
                                                     }
 
                                                     // Render pin icon when tab or button is hovered
-                                                    if is_tab_hovered || pin_hovered {
+                                                    if is_tab_hovered || pin_hovered || touch_first {
                                                         let icon_color = if pin_hovered {
                                                             text_color
                                                         } else {
@@ -3473,7 +3479,9 @@ impl Tabular {
 
                                             let right_margin = if tab.is_pinned {
                                                 close_size + 12.0
-                                            } else if is_tab_hovered && !is_being_dragged {
+                                            } else if (is_tab_hovered || (touch_first && active))
+                                                && !is_being_dragged
+                                            {
                                                 close_size + pin_size + 16.0
                                             } else {
                                                 close_size + 12.0
@@ -4740,6 +4748,10 @@ impl App for Tabular {
         // Compute adaptive device UI metrics (touch vs desktop) based on preferences and platform
         let metrics =
             crate::window_egui::device_profile::DeviceUiMetrics::compute(ctx, self.ui_mode);
+        super::device_profile::publish_touch_first(
+            ctx,
+            super::device_profile::is_touch_first(self.ui_mode),
+        );
         // Ensure theme/style is applied for current `app_theme` and `ui_mode` each frame (idempotent)
         self.sync_system_theme(ctx);
         // Tema buatan user dimuat di latar; `apply_theme` membacanya dari style.

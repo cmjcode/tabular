@@ -216,6 +216,19 @@ pub(crate) fn render_grid_action_bar(t: &mut Tabular, ui: &mut egui::Ui, req: &m
             }
         }
 
+        // Dengan jari, geseran menggulir grid; seleksi banyak lewat sakelar ini.
+        if crate::window_egui::device_profile::touch_first(ui.ctx())
+            && ui
+                .selectable_label(
+                    t.grid_select_mode,
+                    format!("{} Select", egui_icons::icons::ICON_CHECKLIST.codepoint),
+                )
+                .on_hover_text("Tap row numbers to add rows, or drag across cells")
+                .clicked()
+        {
+            t.grid_select_mode = !t.grid_select_mode;
+        }
+
         let columns_label = if hidden.is_empty() {
             format!("{} Columns", egui_icons::icons::ICON_VIEW_COLUMN.codepoint)
         } else {

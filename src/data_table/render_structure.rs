@@ -490,7 +490,7 @@ pub(crate) fn render_structure_view(tabular: &mut window_egui::Tabular, ui: &mut
                                                 h_text_col,
                                             );
                                             let handle = egui::Rect::from_min_max(
-                                                egui::pos2(rect.max.x - 4.0, rect.min.y),
+                                                egui::pos2(rect.max.x - crate::window_egui::device_profile::grab_width(ui.ctx(), 4.0), rect.min.y),
                                                 rect.max,
                                             );
                                             let rh = ui.interact(
@@ -555,7 +555,7 @@ pub(crate) fn render_structure_view(tabular: &mut window_egui::Tabular, ui: &mut
                                                 let w = widths[i];
                                                 let (rect, resp) = ui.allocate_exact_size(
                                                     egui::vec2(w, row_h),
-                                                    egui::Sense::click_and_drag(),
+                                                    crate::window_egui::device_profile::item_sense(ui.ctx(), false),
                                                 );
                                                 // Alternating row bg
                                                 if idx % 2 == 1 {
@@ -1263,7 +1263,11 @@ pub(crate) fn render_structure_columns_editor(
                     );
                     // simple resize region
                     let handle = egui::Rect::from_min_max(
-                        egui::pos2(rect.max.x - 4.0, rect.min.y),
+                        egui::pos2(
+                            rect.max.x
+                                - crate::window_egui::device_profile::grab_width(ui.ctx(), 4.0),
+                            rect.min.y,
+                        ),
                         rect.max,
                     );
                     let rh = ui.interact(
@@ -1534,7 +1538,7 @@ pub(crate) fn render_structure_columns_editor(
                             } else {
                                 ui.allocate_exact_size(
                                     egui::vec2(w, row_h),
-                                    egui::Sense::click_and_drag(),
+                                    crate::window_egui::device_profile::item_sense(ui.ctx(), false),
                                 )
                             };
                             if idx % 2 == 1 {

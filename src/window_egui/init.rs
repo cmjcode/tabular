@@ -685,6 +685,7 @@ impl super::Tabular {
             ui_scale_settling: false,
             show_welcome_on_startup: fast_prefs.show_welcome_on_startup,
             last_seen_version: fast_prefs.last_seen_version.clone(),
+            grid_select_mode: false,
             touch_key_row: fast_prefs.touch_key_row,
             liquid_glass: fast_prefs.liquid_glass,
             custom_theme: fast_prefs.custom_theme.clone(),

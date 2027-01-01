@@ -1583,7 +1583,7 @@ pub fn render_autocomplete(app: &mut Tabular, ui: &mut egui::Ui, pos: egui::Pos2
     let screen = ui.ctx().content_rect();
     let font_id = egui::TextStyle::Monospace.resolve(ui.style());
     let small_font_id = egui::TextStyle::Small.resolve(ui.style());
-    let row_height = if metrics.is_touch { 32.0 } else { 22.0 };
+    let row_height = if metrics.is_touch { 40.0 } else { 22.0 };
 
     let suggestions = app.autocomplete_suggestions.clone();
     let kinds = app.autocomplete_kinds.clone();

@@ -335,7 +335,11 @@ pub(crate) fn render_footer_view_buttons(tabular: &mut window_egui::Tabular, ui:
         );
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let button_height = 20.0;
+            let button_height = if window_egui::device_profile::touch_first(ui.ctx()) {
+                36.0
+            } else {
+                20.0
+            };
 
             // Show Details (Lint Issue) Button
             if has_lint {

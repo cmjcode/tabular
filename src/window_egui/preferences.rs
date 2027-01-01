@@ -1077,14 +1077,18 @@ impl Tabular {
             );
 
             ui.add_space(8.0);
-            if toggle_row(
-                ui,
-                &mut self.auto_hide_menu_bar,
-                "Auto-hide menu bar",
-                Some(
-                    "Hide the top menu bar automatically; reveal by hovering top edge or pressing Alt.",
-                ),
-            ) {
+            // Tidak berlaku dengan jari, lihat `menu_bar_auto_hides`.
+            let pointer_first = !super::device_profile::is_touch_first(self.ui_mode);
+            if pointer_first
+                && toggle_row(
+                    ui,
+                    &mut self.auto_hide_menu_bar,
+                    "Auto-hide menu bar",
+                    Some(
+                        "Hide the top menu bar automatically; reveal by hovering top edge or pressing Alt.",
+                    ),
+                )
+            {
                 self.save_prefs_now();
             }
             if toggle_row(

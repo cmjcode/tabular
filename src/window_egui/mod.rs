@@ -880,6 +880,8 @@ pub struct Tabular {
     pub show_welcome_on_startup: bool,
     /// Versi terakhir yang What's New-nya sudah ditampilkan.
     pub last_seen_version: String,
+    /// Select mode grid hasil: ketukan dan seretan menyeleksi tanpa Cmd/Shift. Tidak disimpan.
+    pub grid_select_mode: bool,
     /// Baris tombol bantu di atas keyboard layar (lihat `touch_keys`).
     pub touch_key_row: bool,
     /// Preferensi Liquid Glass (lihat `window_chrome::glass`).

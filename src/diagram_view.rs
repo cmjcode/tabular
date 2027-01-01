@@ -1079,7 +1079,7 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
     if response.drag_started_by(egui::PointerButton::Primary)
         && !pointer_in_minimap
         && !state.hand_tool
-        && ui.input(|i| i.modifiers.shift && !i.key_down(egui::Key::Space))
+        && ui.input(|i| (i.modifiers.shift || state.select_tool) && !i.key_down(egui::Key::Space))
         && let Some(origin) = ui.input(|i| i.pointer.press_origin())
     {
         let o = screen_to_diagram(origin, state.pan, state.zoom);
@@ -1312,6 +1312,10 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
             let esc = !state.show_search && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
             if i.consume_key(egui::Modifiers::NONE, egui::Key::V) || esc {
                 state.hand_tool = false;
+            }
+            if esc {
+                state.select_tool = false;
+                state.link_tool = false;
             }
             // Esc juga keluar dari mode fokus dan menghentikan aliran data.
             if esc {
@@ -2353,7 +2357,10 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
 
         if !is_hand_mode && node_response.clicked() {
             node_clicked = true;
-            click_select = Some((node.id.clone(), ui.input(|i| i.modifiers.command)));
+            click_select = Some((
+                node.id.clone(),
+                ui.input(|i| i.modifiers.command) || state.select_tool,
+            ));
         }
         // Double-click judul tabel: pusatkan & zoom, lalu animasikan relasinya.
         if !is_hand_mode
@@ -2940,12 +2947,12 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                 }
             }
 
-            let is_link_target_hover = (ctrl_down || shift_down)
+            let is_link_target_hover = (ctrl_down || shift_down || state.link_tool)
                 && response.hovered()
                 && selected_column.as_ref().is_some_and(|(t, _)| *t != node.id);
 
             if !is_hand_mode && response.clicked() {
-                let modifier_active = ctrl_down || shift_down;
+                let modifier_active = ctrl_down || shift_down || state.link_tool;
                 match selected_column.as_ref() {
                     // Ada kolom terpilih di tabel lain:
                     Some((sel_table, sel_col)) if *sel_table != node.id => {
@@ -3545,6 +3552,34 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
                     .clicked()
                 {
                     state.hand_tool = !state.hand_tool;
+                    state.select_tool = false;
+                    state.link_tool = false;
+                }
+                if toolbar_square_button(
+                    ui,
+                    egui_icons::icons::ICON_SELECT_ALL.codepoint,
+                    "Select",
+                    state.select_tool,
+                )
+                    .on_hover_text("Select several tables\nDrag over the canvas to draw a selection box, or click tables to add them.\nWithout this tool: Shift+drag and Cmd/Ctrl+click.")
+                    .clicked()
+                {
+                    state.select_tool = !state.select_tool;
+                    state.hand_tool = false;
+                    state.link_tool = false;
+                }
+                if toolbar_square_button(
+                    ui,
+                    egui_icons::icons::ICON_LINK.codepoint,
+                    "Relate",
+                    state.link_tool,
+                )
+                    .on_hover_text("Draw a relation\nClick a column, then the matching column of another table.\nWithout this tool: Ctrl+click both columns.")
+                    .clicked()
+                {
+                    state.link_tool = !state.link_tool;
+                    state.hand_tool = false;
+                    state.select_tool = false;
                 }
 
                 ui.separator();
@@ -5106,8 +5141,9 @@ fn render_selection_bar(
         ),
     ];
 
-    const H: f32 = 36.0;
-    const BTN: f32 = 26.0;
+    let touch = crate::window_egui::device_profile::touch_first(ui.ctx());
+    let btn: f32 = if touch { 40.0 } else { 26.0 };
+    let h: f32 = btn + 10.0;
     let painter = ui.painter().clone();
     let label = format!("{count} tables");
     let label_g = painter.layout_no_wrap(
@@ -5121,18 +5157,18 @@ fn render_selection_bar(
         + SPACE_MD
         + 1.0
         + SPACE_SM
-        + 8.0 * BTN
+        + 8.0 * btn
         + SPACE_SM
         + 1.0
         + SPACE_SM
         + SPACE_SM;
     let top = below.map_or(rect.top() + 14.0, |r| r.bottom() + SPACE_MD);
     let bar = egui::Rect::from_center_size(
-        egui::pos2(rect.center().x, top + H / 2.0),
-        egui::vec2(width, H),
+        egui::pos2(rect.center().x, top + h / 2.0),
+        egui::vec2(width, h),
     );
     let cy = bar.center().y;
-    let radius = H / 2.0;
+    let radius = h / 2.0;
     // Klik pada badan bilah tidak tembus ke kanvas (tidak mengosongkan seleksi).
     let _ = ui.interact(
         bar,
@@ -5181,7 +5217,7 @@ fn render_selection_bar(
             separator(x);
             x += 1.0 + SPACE_XS;
         }
-        let r = egui::Rect::from_min_size(egui::pos2(x, cy - BTN / 2.0), egui::vec2(BTN, BTN));
+        let r = egui::Rect::from_min_size(egui::pos2(x, cy - btn / 2.0), egui::vec2(btn, btn));
         let resp = chip_button(ui, r, &format!("selection_bar_{i}"), tip);
         painter.text(
             r.center(),
@@ -5193,7 +5229,7 @@ fn render_selection_bar(
         if resp.clicked() {
             clicked = Some(cmd);
         }
-        x += BTN;
+        x += btn;
     }
     if let Some(cmd) = clicked
         && let Some(a) = crate::diagram_commands::apply_to_action(state, cmd, rect.size())

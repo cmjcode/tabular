@@ -21,6 +21,9 @@ enum Entry {
 
 use Entry::{Item, Separator};
 
+/// Di bawah lebar ini deretan menu tidak muat dengan target sentuh.
+const COLLAPSED_MENU_WIDTH: f32 = 700.0;
+
 /// Struktur menu. Label diakhiri "…" bila membuka dialog.
 #[rustfmt::skip]
 const MENUS: &[(&str, &[Entry])] = &[
@@ -92,6 +95,7 @@ const MENUS: &[(&str, &[Entry])] = &[
             None,
         ),
         Item("Move Tab to New Window", "View: Move Tab to New Window", None),
+        Item("Grid Select Mode", "Grid: Toggle Select Mode", None),
         Item("Notifications", "View: Notifications", None),
         Item("Background Tasks", "View: Background Tasks", None),
         Item("Query Insights", "Query: Insights (Most Run / Slowest)", None),
@@ -577,6 +581,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     ),
     ("View: Toggle Status Bar", "Show or hide the status bar"),
     (
+        "Grid: Toggle Select Mode",
+        "Tap or drag to select several rows or cells in the result grid",
+    ),
+    (
         "View: Toggle Touch Key Row",
         "Tab, Esc, arrows and SQL symbols above the on-screen keyboard (iPad)",
     ),
@@ -873,6 +881,12 @@ impl Tabular {
         target
     }
 
+    /// Auto-hide butuh pointer yang melayang di tepi atas; dengan jari menu tidak akan
+    /// pernah muncul, jadi di mode sentuh preferensinya diabaikan.
+    fn menu_bar_auto_hides(&self) -> bool {
+        self.auto_hide_menu_bar && !super::device_profile::is_touch_first(self.ui_mode)
+    }
+
     /// Gambar menu bar. Dipanggil sekali per frame dari `ui()`.
     pub(crate) fn render_app_menu_bar(&mut self, root_ui: &mut egui::Ui) {
         let mut chosen: Option<&'static str> = None;
@@ -882,7 +896,7 @@ impl Tabular {
         if crate::window_chrome::integrated_title_bar() {
             // macOS: baris menu sekaligus title bar, tempat traffic lights.
             self.render_integrated_header(root_ui, &ctx, &mut chosen);
-        } else if !self.auto_hide_menu_bar {
+        } else if !self.menu_bar_auto_hides() {
             egui::Panel::top("app_menu_bar")
                 .resizable(false)
                 .show(root_ui, |ui| {
@@ -890,6 +904,7 @@ impl Tabular {
                 });
         } else {
             let hover_pos = ctx.input(|i| i.pointer.hover_pos());
+            let top = ctx.content_rect().top();
             // Alt/F10 milik shell saat terminal tersemat fokus.
             let alt_pressed = !self.terminal_focused()
                 && ctx.input(|i| {
@@ -901,8 +916,8 @@ impl Tabular {
             }
 
             let any_popup_open = egui::Popup::is_any_open(&ctx);
-            let in_trigger_zone = hover_pos.is_some_and(|p| p.y <= 6.0);
-            let in_menu_bar_zone = hover_pos.is_some_and(|p| p.y <= 36.0);
+            let in_trigger_zone = hover_pos.is_some_and(|p| p.y <= top + 6.0);
+            let in_menu_bar_zone = hover_pos.is_some_and(|p| p.y <= top + 36.0);
 
             if in_trigger_zone {
                 self.menu_bar_revealed = true;
@@ -917,7 +932,7 @@ impl Tabular {
             if self.menu_bar_revealed {
                 egui::Area::new(egui::Id::new("app_menu_bar_overlay"))
                     .order(egui::Order::Foreground)
-                    .fixed_pos(egui::pos2(0.0, 0.0))
+                    .fixed_pos(ctx.content_rect().min)
                     .show(&ctx, |ui| {
                         let screen_width = ctx.content_rect().width();
                         let visuals = ui.visuals().clone();
@@ -956,7 +971,7 @@ impl Tabular {
         use crate::window_chrome;
 
         let height = window_chrome::header_height(ctx);
-        if self.auto_hide_menu_bar {
+        if self.menu_bar_auto_hides() {
             // Option polos tidak dipakai di macOS: tombol itu terus dipakai
             // di editor (lompat kata, karakter khusus). F10 membuka/menutup.
             let keyboard_id = egui::Id::new("app_menu_header_revealed_by_keyboard");
@@ -975,7 +990,7 @@ impl Tabular {
             self.menu_bar_revealed = state.revealed;
             ctx.data_mut(|d| d.insert_temp(keyboard_id, state.by_keyboard));
         }
-        let show_menus = header_shows_menus(self.auto_hide_menu_bar, self.menu_bar_revealed);
+        let show_menus = header_shows_menus(self.menu_bar_auto_hides(), self.menu_bar_revealed);
 
         const SIDE_MARGIN: i8 = 8;
         let panel_fill = ctx.global_style().visuals.panel_fill;
@@ -1039,29 +1054,59 @@ impl Tabular {
     ) {
         egui::MenuBar::new().ui(ui, |ui| {
             let menus: &[(&str, &[Entry])] = if show_menus { MENUS } else { &[] };
-            for (title, entries) in menus {
-                ui.menu_button(*title, |ui| {
-                    ui.set_min_width(220.0);
-                    for entry in entries.iter() {
-                        match entry {
-                            Separator => {
-                                ui.separator();
-                            }
-                            Item(label, command, shortcut) => {
-                                let mut button = egui::Button::new(*label);
-                                if let Some(action) = shortcut {
-                                    button = button.shortcut_text(self.keymap.label(*action));
-                                }
-                                if ui.add(button).clicked() {
-                                    *chosen = Some(command);
-                                    ui.close();
-                                }
-                            }
-                        }
+            // Jendela sempit (Split View, Slide Over): satu tombol dengan menu bertingkat.
+            let collapsed = super::device_profile::touch_first(ui.ctx())
+                && ui.ctx().content_rect().width() < COLLAPSED_MENU_WIDTH;
+            if collapsed && !menus.is_empty() {
+                let title = format!("{} Menu", egui_icons::icons::ICON_MENU.codepoint);
+                ui.menu_button(title, |ui| {
+                    for (title, entries) in menus {
+                        ui.menu_button(*title, |ui| self.render_menu_entries(ui, entries, chosen));
                     }
                 });
+                return;
+            }
+            for (title, entries) in menus {
+                ui.menu_button(*title, |ui| self.render_menu_entries(ui, entries, chosen));
             }
         });
+    }
+
+    fn render_menu_entries(
+        &self,
+        ui: &mut egui::Ui,
+        entries: &'static [Entry],
+        chosen: &mut Option<&'static str>,
+    ) {
+        let mut list = |ui: &mut egui::Ui| {
+            ui.set_min_width(220.0);
+            for entry in entries {
+                match entry {
+                    Separator => {
+                        ui.separator();
+                    }
+                    Item(label, command, shortcut) => {
+                        let mut button = egui::Button::new(*label);
+                        if let Some(action) = shortcut {
+                            button = button.shortcut_text(self.keymap.label(*action));
+                        }
+                        if ui.add(button).clicked() {
+                            *chosen = Some(command);
+                            ui.close();
+                        }
+                    }
+                }
+            }
+        };
+        if super::device_profile::touch_first(ui.ctx()) {
+            // Baris setinggi jari membuat menu panjang melewati tepi layar iPad.
+            let max_height = (ui.ctx().content_rect().height() - 120.0).max(160.0);
+            egui::ScrollArea::vertical()
+                .max_height(max_height)
+                .show(ui, list);
+        } else {
+            list(ui);
+        }
     }
 }
 
@@ -1661,6 +1706,9 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                 t.hidden_activity_items.clear();
                 t.prefs_dirty = true;
             }
+        }
+        "Grid: Toggle Select Mode" => {
+            t.grid_select_mode = !t.grid_select_mode;
         }
         "View: Toggle Touch Key Row" => {
             t.touch_key_row = !t.touch_key_row;

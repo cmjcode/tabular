@@ -1,6 +1,47 @@
 pub use crate::config::UiModePreference;
 use eframe::egui;
 
+const TOUCH_FIRST: &str = "device_touch_first";
+
+/// Jari adalah alat utama: OS mobile, atau pengguna memilih mode Touch. Berbeda dari
+/// `is_touch`, nilainya tidak berkedip saat layar sentuh di laptop sesekali disentuh,
+/// jadi aman untuk mengubah arti gestur (geser = gulir).
+pub fn is_touch_first(preference: UiModePreference) -> bool {
+    match preference {
+        UiModePreference::Desktop => false,
+        UiModePreference::TouchTablet => true,
+        UiModePreference::Auto => cfg!(any(target_os = "ios", target_os = "android")),
+    }
+}
+
+/// Simpan hasil [`is_touch_first`] untuk widget yang tidak memegang `Tabular`.
+pub fn publish_touch_first(ctx: &egui::Context, touch: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(TOUCH_FIRST), touch));
+}
+
+pub fn touch_first(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(egui::Id::new(TOUCH_FIRST)).unwrap_or(false))
+}
+
+/// Sense untuk sel, baris, dan tab yang bisa diseret dengan mouse. Dengan jari, seretan
+/// harus sampai ke `ScrollArea`, jadi widget hanya menerima ketukan kecuali `drag`.
+pub fn item_sense(ctx: &egui::Context, drag: bool) -> egui::Sense {
+    if touch_first(ctx) && !drag {
+        egui::Sense::click()
+    } else {
+        egui::Sense::click_and_drag()
+    }
+}
+
+/// Tebal area seret pemisah yang digambar setebal `drawn`.
+pub fn grab_width(ctx: &egui::Context, drawn: f32) -> f32 {
+    if touch_first(ctx) {
+        drawn.max(28.0)
+    } else {
+        drawn
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DeviceUiMetrics {
     /// True when running in touch/tablet optimized mode
@@ -65,7 +106,7 @@ impl DeviceUiMetrics {
             is_compact_screen: width < 960.0,
             screen_width: width,
             screen_height: height,
-            min_touch_size: egui::vec2(36.0, 32.0),
+            min_touch_size: egui::vec2(44.0, 40.0),
             button_padding: egui::vec2(12.0, 8.0),
             font_body_size: 14.5,
             font_monospace_size: 13.5,
@@ -112,5 +153,31 @@ impl DeviceUiMetrics {
         } else {
             Self::desktop(width, height)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn touch_first_follows_the_preference() {
+        assert!(!is_touch_first(UiModePreference::Desktop));
+        assert!(is_touch_first(UiModePreference::TouchTablet));
+        assert_eq!(
+            is_touch_first(UiModePreference::Auto),
+            cfg!(any(target_os = "ios", target_os = "android"))
+        );
+    }
+
+    #[test]
+    fn touch_leaves_drags_to_the_scroll_area() {
+        let ctx = egui::Context::default();
+        assert!(item_sense(&ctx, false).senses_drag());
+        assert_eq!(grab_width(&ctx, 6.0), 6.0);
+        publish_touch_first(&ctx, true);
+        assert!(!item_sense(&ctx, false).senses_drag());
+        assert!(item_sense(&ctx, true).senses_drag());
+        assert_eq!(grab_width(&ctx, 6.0), 28.0);
     }
 }

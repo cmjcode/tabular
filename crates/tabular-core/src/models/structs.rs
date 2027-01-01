@@ -1449,6 +1449,12 @@ pub struct DiagramState {
     /// Mode navigasi Hand Tool (geser kanvas bebas tanpa memindahkan tabel).
     #[serde(skip)]
     pub hand_tool: bool,
+    /// Mode seleksi: seret menggambar kotak seleksi, ketuk menambah tabel (tanpa Shift/Cmd).
+    #[serde(skip)]
+    pub select_tool: bool,
+    /// Mode relasi manual: ketuk dua kolom untuk menghubungkannya (tanpa Ctrl).
+    #[serde(skip)]
+    pub link_tool: bool,
     /// Database lain yang di-link ke diagram ini. Hanya referensinya yang
     /// disimpan; isi kontainernya dimaterialisasi ulang dari diagram sumber.
     #[serde(default)]
@@ -2150,6 +2156,8 @@ impl Default for DiagramState {
             relation_dest_table: None,
             relation_dest_columns: String::new(),
             hand_tool: false,
+            select_tool: false,
+            link_tool: false,
             linked_databases: Vec::new(),
             linked_relations: Vec::new(),
             show_link_modal: false,

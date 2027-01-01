@@ -280,6 +280,8 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
             }
 
             // Tata letak: sticky header + data scroll + reserved pagination bar.
+            let touch_first = crate::window_egui::device_profile::touch_first(ui.ctx());
+            let select_mode = tabular.grid_select_mode;
             let header_h = if metrics.is_touch { 42.0_f32 } else { 34.0_f32 };
 
             // ── Sticky header row ──────────────────────────────────────────────────
@@ -424,8 +426,8 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                 );
                             }
 
-                            let sort_button_width = if metrics.is_touch { 34.0 } else { 26.0 };
-                            let pin_button_width = if metrics.is_touch { 28.0 } else { 22.0 };
+                            let sort_button_width = if metrics.is_touch { 40.0 } else { 26.0 };
+                            let pin_button_width = if metrics.is_touch { 40.0 } else { 22.0 };
                             let total_buttons_w = sort_button_width + pin_button_width;
 
                             let label_rect = egui::Rect::from_min_max(
@@ -697,11 +699,13 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                             });
 
                             // Resize handle
+                            // Sebagian kecil saja di header: sisanya tombol sort dan pin.
+                            let grab = if touch_first { 16.0 } else { 8.0 };
                             let handle_x = rect.max.x;
                             let handle_y = rect.min.y;
                             let resize_handle_rect = egui::Rect::from_min_size(
-                                egui::pos2(handle_x - 8.0, handle_y),
-                                egui::vec2(8.0, header_h),
+                                egui::pos2(handle_x - grab, handle_y),
+                                egui::vec2(grab, header_h),
                             );
                             let resize_response =
                                 ui.allocate_rect(resize_handle_rect, egui::Sense::drag());
@@ -956,7 +960,10 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                         let resp =
                                             ui.allocate_response(rect.size(), egui::Sense::click());
                                         if resp.clicked() {
-                                            let modifiers = ui.input(|i| i.modifiers);
+                                            let modifiers = super::selection::click_modifiers(
+                                                ui.input(|i| i.modifiers),
+                                                select_mode,
+                                            );
                                             row_sel_requests.push((row_index, modifiers));
                                         }
                                     },
@@ -1126,9 +1133,13 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                             let shown = super::grid_model::display_value(cell);
                                             let (display_text, is_truncated) =
                                                 super::grid_model::truncate_for_cell(&shown, max_chars);
+                                            let mut fk_arrow: Option<egui::Rect> = None;
                                             let cell_response = ui.allocate_response(
                                                 rect.size(),
-                                                egui::Sense::click_and_drag(),
+                                                crate::window_egui::device_profile::item_sense(
+                                                    ui.ctx(),
+                                                    select_mode,
+                                                ),
                                             );
 
                                             // DETACHED double click check
@@ -1151,7 +1162,8 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                                         ));
                                                     }
                                                 } else {
-                                                    let shift = ui.input(|i| i.modifiers.shift);
+                                                    let shift = select_mode
+                                                        || ui.input(|i| i.modifiers.shift);
                                                     if shift {
                                                         if table_sel_anchor.is_none() {
                                                             table_sel_anchor = Some(
@@ -1165,6 +1177,34 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                                         cell_sel_requests.push((row_index, col_index));
                                                         table_sel_anchor = None;
                                                     }
+                                                }
+                                            }
+
+                                            // Tanpa Cmd+klik: panah di sel FK terpilih membuka barisnya.
+                                            if touch_first
+                                                && is_fk_link
+                                                && is_selected_cell
+                                                && let (Some(fk), Some(cid)) = (fk_info, conn_id)
+                                            {
+                                                let side = rect.height();
+                                                let jump = egui::Rect::from_min_max(
+                                                    egui::pos2(rect.right() - side, rect.top()),
+                                                    rect.max,
+                                                );
+                                                let jump_resp = ui.interact(
+                                                    jump,
+                                                    ui.id().with(("fk_jump", row_index, col_index)),
+                                                    egui::Sense::click(),
+                                                );
+                                                fk_arrow = Some(jump);
+                                                if jump_resp.clicked() {
+                                                    fk_nav_request = Some((
+                                                        cid,
+                                                        db_name.clone(),
+                                                        fk.referenced_table_name.clone(),
+                                                        fk.referenced_column_name.clone(),
+                                                        cell.to_string(),
+                                                    ));
                                                 }
                                             }
 
@@ -1199,7 +1239,7 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
 
                                             // Drag-to-select lifecycle
                                             if cell_resp.drag_started() {
-                                                if table_sel_anchor.is_none() {
+                                                if table_sel_anchor.is_none() || select_mode {
                                                     table_sel_anchor =
                                                         Some((row_index, col_index));
                                                 }
@@ -1466,6 +1506,17 @@ pub(crate) fn render_table_data(tabular: &mut window_egui::Tabular, ui: &mut egu
                                                         is_pending_delete,
                                                     );
                                                 }
+                                            }
+                                            if let Some(jump) = fk_arrow {
+                                                ui.painter().text(
+                                                    jump.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    egui_icons::icons::ICON_ARROW_FORWARD.codepoint,
+                                                    egui::FontId::proportional(
+                                                        crate::window_egui::style::tokens::TEXT_HEADING,
+                                                    ),
+                                                    crate::window_egui::style::theme_accent(ui.ctx()),
+                                                );
                                             }
                                             cell_resp.context_menu(|ui| {
                                                 ui.set_min_width(160.0);
