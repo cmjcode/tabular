@@ -2016,6 +2016,10 @@ impl Tabular {
                                 crate::diagram_view::render_explain_plan_viewer(ui, &explain_json);
                             }
                             _ => {
+                                // Layout tab tabel terpisah dari tab query: strip-nya
+                                // juga harus digambar di sini, kalau tidak snapshot
+                                // pinned sebelum refresh tidak bisa dibuka.
+                                super::result_tabs::render(self, ui);
                                 data_table::render_table_data(self, ui);
                             }
                         }

@@ -75,6 +75,10 @@ pub(crate) struct LiveInfo {
 /// tidak dihitung sebagai live view.
 pub(crate) fn live_info(tabular: &Tabular) -> Option<LiveInfo> {
     let tab = tabular.query_tabs.get(tabular.active_tab_index)?;
+    // Grid file CSV/XLSX bukan hasil query: tidak ada run yang menggantikannya.
+    if tab.file_viewer_state.is_some() {
+        return None;
+    }
     if let Some(stash) = &tab.live_stash {
         return Some(LiveInfo {
             sql: live_sql(&stash.base_query, &stash.last_executed_sql),
@@ -109,8 +113,18 @@ fn result_title(r: &QueryResult, index: usize) -> String {
     }
 }
 
-fn live_title(sql: &str) -> String {
-    crate::connection::sql::result_title_from_query(sql).unwrap_or_else(|| "Result".to_string())
+/// Judul live view: komentar pertama SQL, nama objek untuk tab tabel
+/// (`Table: customers` menjadi "customers"), selain itu "Result".
+fn live_title(sql: &str, tab_title: &str) -> String {
+    crate::connection::sql::result_title_from_query(sql)
+        .or_else(|| {
+            ["Table:", "View:", "Collection:"]
+                .iter()
+                .find_map(|p| tab_title.strip_prefix(p))
+                .map(|name| name.trim().to_string())
+                .filter(|name| !name.is_empty())
+        })
+        .unwrap_or_else(|| "Result".to_string())
 }
 
 /// Daftar tab strip: semua result, lalu live view bila ada.
@@ -131,7 +145,7 @@ pub(crate) fn strip_tabs(tab: &QueryTab, live: Option<&LiveInfo>) -> Vec<TabInfo
     if let Some(live) = live {
         tabs.push(TabInfo {
             target: Target::Live,
-            title: live_title(&live.sql),
+            title: live_title(&live.sql, &tab.title),
             pinned: tab.live_pinned,
             is_error: false,
             active: !tab.result_shown,
@@ -553,7 +567,7 @@ fn live_snapshot(tabular: &Tabular) -> Option<(QueryResult, usize)> {
         rows: Vec::new(),
         total_rows: rows.len(),
         all_rows: rows,
-        table_name: live_title(&view.sql),
+        table_name: live_title(&view.sql, &tab.title),
         column_metadata: view.column_metadata.clone(),
         current_page: 0,
         page_size: view.page_size.max(1),
@@ -1089,6 +1103,42 @@ mod tests {
         assert_eq!(frozen.all_rows[0], vec!["live0".to_string()]);
         assert_eq!(frozen.executed_sql, "SELECT * FROM big");
         assert_eq!(frozen.total_rows, 4);
+    }
+
+    #[test]
+    fn refreshing_a_pinned_table_keeps_a_named_snapshot() {
+        let mut t = app();
+        t.query_tabs[0].title = "Table: customers".to_string();
+        load_live(&mut t, 3);
+        toggle_pin_shown(&mut t);
+
+        // Yang dilakukan `refresh_current_table_data` sebelum memuat ulang.
+        return_to_live_view(&mut t);
+        freeze_pinned_live(&mut t);
+
+        let tabs = tabs(&t);
+        assert!(strip_visible(&tabs));
+        assert_eq!(tabs.len(), 2);
+        assert!(tabs.iter().all(|t| t.title == "customers"));
+        assert!(tabs[0].pinned && !tabs[1].pinned && tabs[1].active);
+        // Selama snapshot tampil, tab tetap dikenali sebagai tab tabel.
+        show_result(&mut t, 0);
+        assert!(t.query_tabs[0].is_browse_tab());
+    }
+
+    #[test]
+    fn a_table_file_grid_cannot_be_pinned() {
+        let mut t = app();
+        load_live(&mut t, 3);
+        t.query_tabs[0].file_viewer_state =
+            Some(crate::window_egui::file_viewer_ui::FileViewerTabState::new(
+                "/tmp/a.csv".into(),
+                crate::file_viewer::FileKind::Table,
+                1,
+            ));
+        assert!(shown_pin_state(&t).is_none());
+        toggle_pin_shown(&mut t);
+        assert!(!t.query_tabs[0].live_pinned);
     }
 
     #[test]
