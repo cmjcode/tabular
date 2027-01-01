@@ -1,0 +1,43 @@
+name: iPad build
+
+# Kompilasi app iPad lewat Xcode tanpa signing. Clippy untuk target iOS ada di rust.yml;
+# job ini menangkap yang tidak terlihat di sana: linking, Info.plist, aset, project Xcode.
+# Unggah ke App Store Connect tidak dilakukan di CI (butuh secret).
+on:
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - "src/**"
+      - "crates/**"
+      - "patches/winit/**"
+      - "apple/**"
+      - "Tabular.xcodeproj/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "build_ipad.sh"
+      - ".github/workflows/ipad.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ipad-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (unsigned)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+      # Debug: LTO rilis terlalu lama untuk tiap PR dan tidak menambah pemeriksaan.
+      - name: Build
+        env:
+          IPAD_CONFIGURATION: Debug
+        run: ./build_ipad.sh build
