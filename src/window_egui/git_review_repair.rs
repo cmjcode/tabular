@@ -1,21 +1,27 @@
 //! Merge & Fix/Repair di tab Merge Review: cek syarat, konfirmasi, merge, pull
-//! branch target di clone lokal, lalu Claude Code memperbaiki temuan review AI
-//! di panel Terminal. Semua syarat dicek sebelum merge.
+//! branch target, lalu Claude Code memperbaiki temuan review AI di panel
+//! Terminal. Semua syarat dicek sebelum merge. Pelaksananya clone lokal
+//! (desktop) atau clone di host SSH (`git_repair_host`; satu-satunya jalan di iPad).
 //!
 //! Langkahnya fungsi murni ([`RepairRun::advance`]); modul ini menjalankan
 //! efeknya. Perintah git dan prompt ada di [`crate::git::review::repair`].
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui;
 use egui_icons::icons as i;
 
 use super::git_jobs::{self, GitTabState, GitView, JobResult};
+use super::ssh_ui::{self, SshLaunch};
 use crate::agent::harness;
 use crate::config::CliAgentKind;
 use crate::git::GitError;
 use crate::git::review::repair::{self, RepairBlock};
+use crate::git::review::repair_remote::{RemoteRepair, RepairHost, use_host};
 use crate::git::review::{self, MergeRequest, MrState};
+use crate::ssh_client::SshConn;
 use crate::window_egui::{Tabular, style};
 
 /// Label operasi pull di sidebar Git; juga penanda hasilnya di `git_jobs`.
@@ -32,6 +38,15 @@ pub enum RepairStep {
     Failed,
 }
 
+/// Pelaksana langkah git dan Claude Code.
+#[derive(Debug, Clone)]
+enum Target {
+    /// `claude` diisi hasil pemeriksaan.
+    Local { repo: PathBuf, claude: PathBuf },
+    /// `None` sampai pemeriksaan lulus; dilepas lagi saat alur selesai.
+    Remote(Option<Arc<RemoteRepair>>),
+}
+
 /// Satu alur repair milik sebuah tab MR.
 #[derive(Debug, Clone)]
 pub struct RepairRun {
@@ -39,36 +54,45 @@ pub struct RepairRun {
     /// Merge sudah berhasil: kegagalan sesudahnya tidak mengaktifkan Merge lagi.
     pub merged: bool,
     pub error: Option<String>,
-    pub repo_key: String,
-    pub repo: PathBuf,
-    /// Path binary Claude Code, diisi hasil pemeriksaan.
-    claude: PathBuf,
+    repo_key: String,
+    target: Target,
+    /// `user@host` untuk repair lewat SSH, diisi setelah tersambung.
+    host: Option<String>,
+    cancel: Arc<AtomicBool>,
     /// Teks review saat tombol ditekan; tidak berubah bila review diulang.
     analysis: String,
+}
+
+/// Hasil pemeriksaan yang lulus.
+#[derive(Debug)]
+pub enum Checked {
+    /// Path Claude Code di komputer ini.
+    Local(PathBuf),
+    Remote(Arc<RemoteRepair>),
 }
 
 /// Hasil sebuah langkah.
 #[derive(Debug)]
 pub enum RepairEvent {
-    /// Syarat terpenuhi; isinya path Claude Code.
-    Checked(Result<PathBuf, RepairBlock>),
+    Checked(Result<Checked, RepairBlock>),
     Confirmed,
     Merged(Result<(), String>),
     Pulled(Result<(), String>),
-    /// File prompt sudah ditulis.
-    Prepared(Result<PathBuf, String>),
+    /// File prompt sudah ditulis di path ini (di host untuk repair lewat SSH).
+    Prepared(Result<String, String>),
     Launched(Result<(), String>),
 }
 
 impl RepairRun {
-    fn new(repo_key: String, repo: PathBuf, analysis: String) -> Self {
+    fn new(repo_key: String, target: Target, analysis: String) -> Self {
         Self {
             step: RepairStep::Checking,
             merged: false,
             error: None,
             repo_key,
-            repo,
-            claude: PathBuf::new(),
+            target,
+            host: None,
+            cancel: Arc::new(AtomicBool::new(false)),
             analysis,
         }
     }
@@ -83,8 +107,15 @@ impl RepairRun {
     fn advance(&mut self, ev: RepairEvent) {
         use RepairStep::*;
         match (self.step, ev) {
-            (Checking, RepairEvent::Checked(Ok(claude))) => {
-                self.claude = claude;
+            (Checking, RepairEvent::Checked(Ok(checked))) => {
+                match (checked, &mut self.target) {
+                    (Checked::Local(path), Target::Local { claude, .. }) => *claude = path,
+                    (Checked::Remote(remote), _) => {
+                        self.host = Some(remote.label().to_string());
+                        self.target = Target::Remote(Some(remote));
+                    }
+                    (Checked::Local(_), Target::Remote(_)) => return,
+                }
                 self.step = Confirm;
             }
             (Checking, RepairEvent::Checked(Err(e))) => self.fail(e.to_string()),
@@ -104,15 +135,42 @@ impl RepairRun {
         }
     }
 
+    fn remote(&self) -> Result<Arc<RemoteRepair>, String> {
+        match &self.target {
+            Target::Remote(Some(r)) => Ok(r.clone()),
+            _ => Err("the repair host is not connected".to_string()),
+        }
+    }
+
+    fn is_remote(&self) -> bool {
+        matches!(self.target, Target::Remote(_))
+    }
+
+    /// ` on user@host` untuk repair lewat SSH.
+    fn on_host(&self) -> String {
+        self.host
+            .as_ref()
+            .map_or(String::new(), |h| format!(" on {h}"))
+    }
+
     /// Teks untuk `GitTabState::busy`; `None` bila tidak ada yang berjalan.
-    fn busy_label(&self) -> Option<&'static str> {
+    fn busy_label(&self) -> Option<String> {
         match self.step {
-            RepairStep::Checking => Some("Checking…"),
-            RepairStep::Merging => Some("Merging…"),
-            RepairStep::Pulling => Some("Merged. Pulling…"),
-            RepairStep::Launching => Some("Pulled. Starting Claude Code…"),
+            RepairStep::Checking if self.is_remote() => Some("Checking the repair host…".into()),
+            RepairStep::Checking => Some("Checking…".into()),
+            RepairStep::Merging => Some("Merging…".into()),
+            RepairStep::Pulling => Some(format!("Merged. Pulling{}…", self.on_host())),
+            RepairStep::Launching => Some("Pulled. Starting Claude Code…".into()),
             RepairStep::Confirm | RepairStep::Done | RepairStep::Failed => None,
         }
+    }
+
+    /// Langkah lewat SSH bisa dibatalkan di tab ini; pull lokal dibatalkan di
+    /// sidebar Git seperti operasi jaringan lain.
+    fn cancellable(&self) -> bool {
+        self.is_remote()
+            && matches!(self.step, RepairStep::Checking | RepairStep::Pulling)
+            && !self.cancel.load(Ordering::SeqCst)
     }
 
     /// Baris hasil akhir di atas tombol aksi.
@@ -121,8 +179,10 @@ impl RepairRun {
         match self.step {
             RepairStep::Done => Some((
                 style::Tone::Success,
-                "Merged and pulled. Claude Code is fixing the issues (see the Terminal panel)."
-                    .to_string(),
+                format!(
+                    "Merged and pulled{}. Claude Code is fixing the issues (see the Terminal panel).",
+                    self.on_host()
+                ),
             )),
             RepairStep::Failed if self.merged => Some((
                 style::Tone::Warning,
@@ -153,15 +213,13 @@ fn blocked_reason(
         Some("Wait until the AI review finishes")
     } else if repo_busy {
         Some("A git operation is running in this repository")
-    } else if !local_repair_available() {
-        Some("Needs an SSH repair host")
     } else {
         None
     }
 }
 
 /// Clone dan Claude Code lokal tersedia di platform ini.
-pub fn local_repair_available() -> bool {
+fn local_repair_available() -> bool {
     cfg!(not(any(target_os = "ios", target_os = "android"))) && !harness::is_app_sandboxed()
 }
 
@@ -207,10 +265,55 @@ pub fn button(
     {
         start(t, tab_id, st);
     }
+    if st.repair.as_ref().is_some_and(RepairRun::cancellable) {
+        if ui.button("Cancel").clicked() {
+            cancel(st);
+        }
+    } else if ui
+        .add(style::btn_secondary(i::ICON_DNS.codepoint))
+        .on_hover_text("Repair host: run Merge & Fix/Repair on another machine over SSH")
+        .clicked()
+    {
+        open_host_dialog(t, tab_id, mr, false);
+    }
+}
+
+fn cancel(st: &mut GitTabState) {
+    let Some(run) = &st.repair else { return };
+    run.cancel.store(true, Ordering::SeqCst);
+    // Belum ada yang berubah: alurnya dihentikan tanpa menunggu host.
+    if run.step == RepairStep::Checking {
+        set_run(st, None);
+    }
+}
+
+fn local_repo(t: &mut Tabular, mr: &MergeRequest) -> Option<PathBuf> {
+    if !local_repair_available() {
+        return None;
+    }
+    git_jobs::local_repo_for(t, mr).map(|(_, path)| path)
+}
+
+/// Dialog Repair host untuk repository `mr`. `resume` = lanjutkan repair
+/// setelah disimpan.
+pub(crate) fn open_host_dialog(t: &mut Tabular, tab_id: usize, mr: &MergeRequest, resume: bool) {
+    let key = repo_key(t, mr);
+    let has_local = local_repo(t, mr).is_some();
+    super::git_repair_host::open(t, tab_id, mr, key, has_local, resume);
 }
 
 /// Mulai alur untuk tab `tab_id`: cek syarat di job latar, lalu konfirmasi.
 pub fn start(t: &mut Tabular, tab_id: usize, st: &mut GitTabState) {
+    start_with(t, tab_id, st, None);
+}
+
+/// Seperti [`start`], memakai sambungan SSH yang sudah terbuka bila ada.
+pub(crate) fn start_with(
+    t: &mut Tabular,
+    tab_id: usize,
+    st: &mut GitTabState,
+    conn: Option<Arc<SshConn>>,
+) {
     let GitView::MergeRequest { mr } = &st.view else {
         return;
     };
@@ -230,20 +333,91 @@ pub fn start(t: &mut Tabular, tab_id: usize, st: &mut GitTabState) {
         t.toasts.warning(RepairBlock::NoAnalysis.to_string());
         return;
     }
-    let Some((key, repo)) = git_jobs::local_repo_for(t, &mr) else {
-        t.toasts
-            .warning(RepairBlock::NoLocalRepo(mr.repo_full_name.clone()).to_string());
-        return;
-    };
+    let key = repo_key(t, &mr);
+    let local = local_repo(t, &mr);
+    let host = t.git.store.repair_hosts.get(&key).cloned();
+    match (local, host) {
+        (Some(repo), host) if !use_host(true, host.as_ref()) => {
+            start_local(t, tab_id, st, key, repo, analysis)
+        }
+        (_, Some(host)) => start_remote(t, tab_id, st, &mr, key, host, analysis, conn),
+        // Tanpa clone lokal dan tanpa host: tanyakan host-nya dulu.
+        (_, None) => open_host_dialog(t, tab_id, &mr, true),
+    }
+}
+
+fn start_local(
+    t: &mut Tabular,
+    tab_id: usize,
+    st: &mut GitTabState,
+    key: String,
+    repo: PathBuf,
+    analysis: String,
+) {
     let bin = t
         .ai_cli_config_for(CliAgentKind::ClaudeCode)
         .effective_bin();
-    let run = RepairRun::new(key, repo.clone(), analysis);
-    set_run(st, Some(run));
+    let target = Target::Local {
+        repo: repo.clone(),
+        claude: PathBuf::new(),
+    };
+    set_run(st, Some(RepairRun::new(key, target, analysis)));
     spawn(t, tab_id, RepairEvent::Checked, move || {
         let claude = harness::resolve_binary(&bin).ok_or(RepairBlock::NoClaude)?;
         repair::check_clean(&repo)?;
-        Ok(claude)
+        Ok(Checked::Local(claude))
+    });
+}
+
+fn start_remote(
+    t: &mut Tabular,
+    tab_id: usize,
+    st: &mut GitTabState,
+    mr: &MergeRequest,
+    key: String,
+    host: RepairHost,
+    analysis: String,
+    conn: Option<Arc<SshConn>>,
+) {
+    let run = RepairRun::new(key, Target::Remote(None), analysis);
+    let cancel = run.cancel.clone();
+    set_run(st, Some(run));
+    let launch = SshLaunch {
+        profile_id: host.ssh_profile_id,
+        command: None,
+        title: String::new(),
+        conn,
+    };
+    let connect = ssh_ui::connect_future(t, &launch);
+    let mr = mr.clone();
+    let job = async move {
+        let conn = connect
+            .await
+            .map_err(|e| RepairBlock::Check(e.to_string()))?;
+        let remote = RemoteRepair::check(conn, host, &mr).await?;
+        Ok(Checked::Remote(Arc::new(remote)))
+    };
+    spawn_async(t, tab_id, RepairEvent::Checked, Some(cancel), job);
+}
+
+/// Seperti [`spawn`] untuk langkah lewat SSH. Hasilnya dibuang bila
+/// `drop_if` sudah menyala: pengguna bisa sudah memulai alur baru.
+fn spawn_async<T: Send + 'static, E: FromPanic + Send + 'static>(
+    t: &mut Tabular,
+    tab_id: usize,
+    event: fn(Result<T, E>) -> RepairEvent,
+    drop_if: Option<Arc<AtomicBool>>,
+    job: impl Future<Output = Result<T, E>> + Send + 'static,
+) {
+    let job = async move {
+        tokio::spawn(job)
+            .await
+            .unwrap_or_else(|_| Err(E::from_panic()))
+    };
+    t.spawn_then(job, move |t, res| {
+        if !drop_if.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            apply(t, tab_id, event(res));
+        }
     });
 }
 
@@ -277,10 +451,7 @@ impl FromPanic for RepairBlock {
 }
 
 fn set_run(st: &mut GitTabState, run: Option<RepairRun>) {
-    st.busy = run
-        .as_ref()
-        .and_then(RepairRun::busy_label)
-        .map(str::to_string);
+    st.busy = run.as_ref().and_then(RepairRun::busy_label);
     st.repair = run;
 }
 
@@ -296,6 +467,10 @@ pub fn apply(t: &mut Tabular, tab_id: usize, ev: RepairEvent) {
                 "Merged, but its tab was closed: the branch was not pulled and Claude Code was not started",
             ),
             RepairEvent::Merged(Err(e)) => t.toasts.error(format!("Merge & Fix failed: {e}")),
+            RepairEvent::Pulled(Ok(())) => t.toasts.warning(TAB_CLOSED),
+            RepairEvent::Pulled(Err(e)) => {
+                t.toasts.error(format!("Merged, but pulling failed: {e}"))
+            }
             _ => {}
         }
         return;
@@ -333,8 +508,8 @@ fn step(t: &mut Tabular, tab_id: usize, st: &mut GitTabState, ev: RepairEvent) {
                 set_run(st, None);
                 return;
             }
-            // Kegagalan pull sudah diberi toast oleh penangan operasi git.
-            RepairStep::Pulling => {}
+            // Kegagalan pull lokal sudah diberi toast oleh penangan operasi git.
+            RepairStep::Pulling if !run.is_remote() => {}
             _ => t.toasts.error(run.result_line().map_or(error, |(_, l)| l)),
         }
     }
@@ -343,17 +518,39 @@ fn step(t: &mut Tabular, tab_id: usize, st: &mut GitTabState, ev: RepairEvent) {
         RepairStep::Merging if entered => {
             let access = t.git.provider_access();
             let (method, message) = (st.merge_method, st.merge_message.clone());
-            let repo = run.repo.clone();
             log::info!(
                 "[GIT] Merge & Fix {} {}",
                 mr.repo_full_name,
                 mr.display_number()
             );
-            spawn(t, tab_id, RepairEvent::Merged, move || {
-                // Dialog bisa lama terbuka: pastikan repo masih bersih.
-                repair::check_clean(&repo).map_err(|e| e.to_string())?;
-                review::merge(&access, &mr, method, &message).map_err(|e| e.to_string())
-            });
+            // Dialog bisa lama terbuka: pastikan repo masih bersih.
+            match &run.target {
+                Target::Local { repo, .. } => {
+                    let repo = repo.clone();
+                    spawn(t, tab_id, RepairEvent::Merged, move || {
+                        repair::check_clean(&repo).map_err(|e| e.to_string())?;
+                        review::merge(&access, &mr, method, &message).map_err(|e| e.to_string())
+                    });
+                }
+                Target::Remote(_) => {
+                    let remote = run.remote();
+                    let job = async move {
+                        remote?.recheck(&mr).await.map_err(|e| e.to_string())?;
+                        tokio::task::spawn_blocking(move || {
+                            review::merge(&access, &mr, method, &message).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|_| Err(String::from_panic()))
+                    };
+                    spawn_async(t, tab_id, RepairEvent::Merged, None, job);
+                }
+            }
+        }
+        RepairStep::Pulling if entered && run.is_remote() => {
+            let remote = run.remote();
+            let (target, cancel) = (mr.target_branch.clone(), run.cancel.clone());
+            let job = async move { remote?.pull(&target, &cancel).await };
+            spawn_async(t, tab_id, RepairEvent::Pulled, None, job);
         }
         RepairStep::Pulling if entered => {
             let target = mr.target_branch.clone();
@@ -375,10 +572,21 @@ fn step(t: &mut Tabular, tab_id: usize, st: &mut GitTabState, ev: RepairEvent) {
         }
         RepairStep::Launching if entered => {
             let (files, analysis) = (st.mr_files.clone(), run.analysis.clone());
-            spawn(t, tab_id, RepairEvent::Prepared, move || {
-                repair::write_prompt(&repair::prompt_dir(), &mr, &files, &analysis)
-                    .map_err(|e| format!("could not write the instructions: {e}"))
-            });
+            let failed = |e: String| format!("could not write the instructions: {e}");
+            if run.is_remote() {
+                let remote = run.remote();
+                let job = async move {
+                    let res = remote?.write_prompt(&mr, &files, &analysis).await;
+                    res.map_err(failed)
+                };
+                spawn_async(t, tab_id, RepairEvent::Prepared, None, job);
+            } else {
+                spawn(t, tab_id, RepairEvent::Prepared, move || {
+                    repair::write_prompt(&repair::prompt_dir(), &mr, &files, &analysis)
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .map_err(|e| failed(e.to_string()))
+                });
+            }
         }
         RepairStep::Launching => {
             if let Some(prompt) = prompt {
@@ -388,37 +596,59 @@ fn step(t: &mut Tabular, tab_id: usize, st: &mut GitTabState, ev: RepairEvent) {
         }
         _ => {}
     }
+    if matches!(run.step, RepairStep::Done | RepairStep::Failed) && run.is_remote() {
+        // Sambungan kini milik sesi terminal (atau ditutup).
+        run.target = Target::Remote(None);
+    }
     set_run(st, Some(run));
 }
 
-/// Buka sesi terminal yang menjalankan Claude Code di clone lokal.
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
-fn launch(
-    t: &mut Tabular,
-    run: &RepairRun,
-    mr: &MergeRequest,
-    prompt: &Path,
-) -> Result<(), String> {
+/// Buka sesi terminal yang menjalankan Claude Code dengan prompt `prompt`.
+fn launch(t: &mut Tabular, run: &RepairRun, mr: &MergeRequest, prompt: &str) -> Result<(), String> {
     let cfg = t.ai_cli_config_for(CliAgentKind::ClaudeCode);
-    let kickoff = repair::build_repair_kickoff(&prompt.to_string_lossy());
-    let dir = prompt.parent().unwrap_or(prompt).to_string_lossy();
-    let spec = crate::terminal::LaunchSpec {
-        program: run.claude.to_string_lossy().into_owned(),
-        args: repair::claude_args(&cfg, &dir, &kickoff),
-        cwd: run.repo.clone(),
-        env: vec![(
-            "PATH".to_string(),
-            harness::augmented_path().to_string_lossy().into_owned(),
-        )],
-        title: format!("Claude Repair {}", mr.display_number()),
-    };
-    super::terminal_ui::open_launch(t, spec)
+    let title = format!("Claude Repair {}", mr.display_number());
+    match &run.target {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Target::Local { repo, claude } => {
+            let kickoff = repair::build_repair_kickoff(prompt);
+            let dir = Path::new(prompt)
+                .parent()
+                .map_or_else(String::new, |d| d.to_string_lossy().into_owned());
+            let spec = crate::terminal::LaunchSpec {
+                program: claude.to_string_lossy().into_owned(),
+                args: repair::claude_args(&cfg, &dir, &kickoff),
+                cwd: repo.clone(),
+                env: vec![(
+                    "PATH".to_string(),
+                    harness::augmented_path().to_string_lossy().into_owned(),
+                )],
+                title,
+            };
+            super::terminal_ui::open_launch(t, spec)
+        }
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        Target::Local { .. } => Err("needs a repair host".to_string()),
+        Target::Remote(_) => {
+            let remote = run.remote()?;
+            if !remote.has_tmux() {
+                t.toasts.info(format!(
+                    "tmux was not found on {}: the Claude Code session ends if the connection drops.",
+                    remote.label()
+                ));
+            }
+            let launch = SshLaunch {
+                profile_id: remote.profile_id(),
+                command: Some(remote.claude_command(&cfg, mr, prompt)),
+                title: format!("{title} ({})", remote.label()),
+                conn: Some(remote.conn()),
+            };
+            super::terminal_ui::open_ssh(t, launch)
+        }
+    }
 }
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
-fn launch(_: &mut Tabular, _: &RepairRun, _: &MergeRequest, _: &Path) -> Result<(), String> {
-    Err("Needs an SSH repair host".to_string())
-}
+const TAB_CLOSED: &str =
+    "Merged and pulled, but the request's tab was closed: Claude Code was not started";
 
 /// Operasi [`PULL_LABEL`] di repository `key` selesai.
 pub fn on_pulled(t: &mut Tabular, key: &str, res: Result<(), String>) {
@@ -430,9 +660,7 @@ pub fn on_pulled(t: &mut Tabular, key: &str, res: Result<(), String>) {
     });
     match tab.map(|q| q.id) {
         Some(tab_id) => apply(t, tab_id, RepairEvent::Pulled(res)),
-        None if res.is_ok() => t.toasts.warning(
-            "Merged and pulled, but the request's tab was closed: Claude Code was not started",
-        ),
+        None if res.is_ok() => t.toasts.warning(TAB_CLOSED),
         None => {}
     }
 }
@@ -448,7 +676,15 @@ pub fn render_confirm(
     let Some(run) = st.repair.as_ref().filter(|r| r.step == RepairStep::Confirm) else {
         return;
     };
-    let msg = confirm_text(mr, &run.repo);
+    let place = match &run.target {
+        Target::Local { repo, .. } => repo
+            .file_name()
+            .unwrap_or(repo.as_os_str())
+            .to_string_lossy()
+            .into_owned(),
+        Target::Remote(remote) => remote.as_ref().map_or_else(String::new, |r| r.place()),
+    };
+    let msg = confirm_text(mr, &place);
     match style::confirm_dialog_with(
         ctx,
         &format!("git_mr_repair_{tab_id}"),
@@ -460,13 +696,10 @@ pub fn render_confirm(
     }
 }
 
-fn confirm_text(mr: &MergeRequest, repo: &Path) -> String {
-    let folder = repo.file_name().unwrap_or(repo.as_os_str());
+fn confirm_text(mr: &MergeRequest, place: &str) -> String {
     format!(
-        "Merge \"{}\", pull {} into {}, then let Claude Code fix the issues from the AI review?",
-        mr.title,
-        mr.target_branch,
-        folder.to_string_lossy()
+        "Merge \"{}\", pull {} into {place}, then let Claude Code fix the issues from the AI review?",
+        mr.title, mr.target_branch,
     )
 }
 
@@ -501,8 +734,15 @@ mod tests {
     use crate::git::review::Provider;
     use crate::git::review::types::sample_mr;
 
+    fn local() -> Target {
+        Target::Local {
+            repo: "/code/app".into(),
+            claude: PathBuf::new(),
+        }
+    }
+
     fn run_at(step: RepairStep) -> RepairRun {
-        let mut r = RepairRun::new("h/o/r".into(), "/code/app".into(), "## Issues".into());
+        let mut r = RepairRun::new("h/o/r".into(), local(), "## Issues".into());
         r.step = step;
         r.merged = matches!(step, RepairStep::Pulling | RepairStep::Launching);
         r
@@ -513,7 +753,7 @@ mod tests {
         let mut r = run_at(RepairStep::Checking);
         for (ev, step) in [
             (
-                RepairEvent::Checked(Ok("/bin/claude".into())),
+                RepairEvent::Checked(Ok(Checked::Local("/bin/claude".into()))),
                 RepairStep::Confirm,
             ),
             (RepairEvent::Confirmed, RepairStep::Merging),
@@ -529,7 +769,9 @@ mod tests {
             assert_eq!(r.step, step);
         }
         assert!(r.merged && r.error.is_none());
-        assert_eq!(r.claude, PathBuf::from("/bin/claude"));
+        assert!(
+            matches!(&r.target, Target::Local { claude, .. } if claude == Path::new("/bin/claude"))
+        );
     }
 
     #[test]
@@ -551,6 +793,33 @@ mod tests {
         assert!(r.merged);
         assert_eq!(r.step, RepairStep::Failed);
         assert_eq!(r.result_line().map(|(t, _)| t), Some(style::Tone::Warning));
+    }
+
+    #[test]
+    fn remote_pull_failure_keeps_merge_disabled() {
+        let mut r = run_at(RepairStep::Pulling);
+        r.target = Target::Remote(None);
+        r.host = Some("ann@dev".into());
+        assert_eq!(
+            r.busy_label().as_deref(),
+            Some("Merged. Pulling on ann@dev…")
+        );
+        assert!(r.cancellable());
+        r.advance(RepairEvent::Pulled(Err("Cancelled".into())));
+        assert!(r.merged && !r.cancellable());
+        assert_eq!(r.result_line().map(|(t, _)| t), Some(style::Tone::Warning));
+    }
+
+    #[test]
+    fn host_key_rejected_before_merge_changes_nothing() {
+        let mut r = run_at(RepairStep::Checking);
+        r.target = Target::Remote(None);
+        let e = crate::ssh_client::SshError::HostKeyRejected("dev".into());
+        r.advance(RepairEvent::Checked(Err(RepairBlock::Check(e.to_string()))));
+        assert_eq!((r.step, r.merged), (RepairStep::Failed, false));
+        // Hasil yang datang terlambat tidak menghidupkan alur lagi.
+        r.advance(RepairEvent::Confirmed);
+        assert_eq!(r.step, RepairStep::Failed);
     }
 
     #[test]
@@ -578,7 +847,7 @@ mod tests {
     #[test]
     fn confirm_names_branch_and_folder() {
         let mr = sample_mr(Provider::GitHub, "o/r", 3);
-        let text = confirm_text(&mr, Path::new("/code/app"));
+        let text = confirm_text(&mr, "app");
         assert!(text.contains("pull main into app,"), "{text}");
     }
 }

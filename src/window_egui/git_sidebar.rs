@@ -1698,6 +1698,7 @@ fn mr_row(ui: &mut egui::Ui, m: &MergeRequest, selected: bool) -> egui::Response
 /// bisa datang dari tab diff, Git Graph, palette atau sidebar.
 pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
     super::git_askpass_dialog::render(t, ctx);
+    super::git_repair_host::render(t, ctx);
     super::git_extras_ui::render_dialogs(t, ctx);
     super::git_review_create::render(t, ctx);
     if let Some((key, c)) = t.git.confirm.clone() {

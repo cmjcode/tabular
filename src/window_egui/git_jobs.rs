@@ -814,6 +814,8 @@ pub struct GitUiState {
     pub bulk: super::git_review_bulk::BulkState,
     /// Ukuran panel tab MR hasil geseran; berlaku selama sesi.
     pub review_layout: super::git_review_layout::ReviewLayout,
+    /// Dialog "Repair host" yang terbuka.
+    pub repair_host: Option<super::git_repair_host::HostDialog>,
     pub reviews: HashMap<usize, ReviewRun>,
     /// Git Graph per id tab.
     pub graphs: HashMap<usize, GraphState>,
@@ -872,6 +874,7 @@ impl GitUiState {
             mr_filter: String::new(),
             bulk: Default::default(),
             review_layout: Default::default(),
+            repair_host: None,
             reviews: HashMap::new(),
             graphs: HashMap::new(),
             avatars: Default::default(),

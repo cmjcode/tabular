@@ -16,6 +16,7 @@ pub mod insights;
 pub mod local;
 pub mod prompt;
 pub mod repair;
+pub mod repair_remote;
 pub mod repo_match;
 pub mod search;
 pub mod sql_in_diff;

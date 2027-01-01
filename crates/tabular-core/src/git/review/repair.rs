@@ -22,14 +22,20 @@ pub enum RepairBlock {
         "Claude Code was not found. Install it and sign in, or set its path in Preferences > AI Assistant."
     )]
     NoClaude,
-    #[error("{0} is not on this computer. Clone it first so it can be pulled and repaired.")]
-    NoLocalRepo(String),
     #[error("{0} has uncommitted changes. Commit or stash them before Merge & Fix/Repair.")]
     Dirty(String),
     #[error(
         "{0} is in the middle of a merge, rebase, cherry-pick or revert. Finish or abort it first."
     )]
     Busy(String),
+    #[error("{0} is not a git repository.")]
+    RemoteNotRepo(String),
+    #[error("{place} is not a clone of {repo}.")]
+    RemoteWrongRepo { place: String, repo: String },
+    #[error(
+        "Claude Code was not found on {0}. Install it there and sign in, or set its path in Repair Host."
+    )]
+    RemoteNoClaude(String),
     /// Pemeriksaan git sendiri gagal.
     #[error("Cannot check the repository: {0}")]
     Check(String),

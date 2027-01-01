@@ -253,6 +253,7 @@ const MENUS: &[(&str, &[Entry])] = &[
             "Git: Merge and Repair Merge Request",
             None,
         ),
+        Item("Git: Repair Host…", "Git: Repair Host", None),
         Item("Git: Stage Selected Lines", "Git: Stage Selected Lines", None),
         Item("Git: Unstage Selected Lines", "Git: Unstage Selected Lines", None),
         Item("Git: Discard Selected Lines…", "Git: Discard Selected Lines", None),
@@ -657,6 +658,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Git: Merge and Repair Merge Request",
         "Merge the open request, pull its target branch, then let Claude Code fix the AI review's findings",
+    ),
+    (
+        "Git: Repair Host",
+        "Choose the SSH host and folder where Merge & Fix/Repair runs for the open request's repository",
     ),
     (
         "Git: Close Selected Merge Requests…",
@@ -1543,6 +1548,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             super::git_review_bulk::ask_selected(t, crate::git::review::bulk::BulkKind::Close)
         }
         "Git: Merge and Repair Merge Request" => super::git_review_repair::command(t),
+        "Git: Repair Host" => super::git_repair_host::command(t),
         "Git: Cancel Network Operation" => {
             let n = super::git_jobs::cancel_network_ops(t);
             if n == 0 {

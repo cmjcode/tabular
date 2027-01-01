@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::git::review::repair_remote::RepairHost;
 use crate::repo_scan::{expand_home, repo_key};
 
 /// Nama file di `{data_dir}`.
@@ -276,6 +277,8 @@ struct FileBody {
     settings: GitSettings,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     repo_prefs: BTreeMap<String, RepoPrefs>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    repair_hosts: BTreeMap<String, RepairHost>,
 }
 
 /// Repository yang ditambahkan langsung di tab Git.
@@ -287,6 +290,8 @@ pub struct GitRepoStore {
     pub settings: GitSettings,
     /// State UI per kunci repository.
     pub prefs: BTreeMap<String, RepoPrefs>,
+    /// Host SSH untuk Merge & Fix/Repair per kunci repository.
+    pub repair_hosts: BTreeMap<String, RepairHost>,
 }
 
 impl GitRepoStore {
@@ -308,6 +313,7 @@ impl GitRepoStore {
             active: body.active,
             settings: body.settings,
             prefs: body.repo_prefs,
+            repair_hosts: body.repair_hosts,
         }
     }
 
@@ -324,6 +330,7 @@ impl GitRepoStore {
             active: self.active.clone(),
             settings: self.settings.clone(),
             repo_prefs: self.prefs.clone(),
+            repair_hosts: self.repair_hosts.clone(),
         };
         let json = serde_json::to_vec_pretty(&body).map_err(std::io::Error::other)?;
         crate::directory::write_file_atomically(&self.file, &json)
@@ -666,11 +673,13 @@ mod tests {
         assert!(s.add(&dir.to_string_lossy()));
         assert!(!s.add(&dir.to_string_lossy()));
         s.active = Some("k".into());
+        s.repair_hosts.insert("h/o/r".into(), RepairHost::default());
         s.save().expect("save");
         let s2 = GitRepoStore::load(file.clone());
         assert_eq!(s2.settings, GitSettings::default());
         assert_eq!(s2.repos.len(), 1);
         assert_eq!(s2.active.as_deref(), Some("k"));
+        assert_eq!(s2.repair_hosts, s.repair_hosts);
         std::fs::write(&file, "{broken").expect("write");
         assert!(GitRepoStore::load(file).repos.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
