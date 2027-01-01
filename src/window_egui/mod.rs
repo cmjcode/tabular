@@ -55,6 +55,7 @@ pub mod git_extras_ui;
 pub(crate) mod git_graph_dialogs;
 pub mod git_graph_jobs;
 pub(crate) mod git_graph_menus;
+pub mod git_comment_editor;
 pub mod git_graph_paint;
 pub mod git_graph_text;
 pub mod git_graph_view;

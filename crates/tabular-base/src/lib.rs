@@ -19,6 +19,7 @@ pub mod http_test_jsonpath;
 pub mod http_vars;
 pub mod log_view;
 pub mod managed_policy;
+pub mod md_edit;
 pub mod os_notify;
 pub mod persist_notice;
 #[cfg(target_os = "ios")]

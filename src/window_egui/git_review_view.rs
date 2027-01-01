@@ -5,6 +5,7 @@
 use eframe::egui;
 use egui_icons::icons as i;
 
+use super::git_comment_editor::{CommentEditor, fitted_height, submit_shortcut};
 use super::git_diff_view::{DiffViewEvent, DiffViewOpts, RowMark};
 use super::git_jobs::{self, GitTabState, GitView, MrConfirm};
 use super::git_view;
@@ -133,6 +134,17 @@ fn recommendation_badge(ui: &mut egui::Ui, rec: Recommendation) {
     );
 }
 
+/// Tinggi awal kotak komentar; tumbuh mengikuti isi.
+const MIN_COMMENT_H: f32 = 58.0;
+/// Bagian tinggi tab yang boleh dipakai kotak komentar.
+const MAX_COMMENT_SHARE: f32 = 0.6;
+/// Toolbar komentar dan baris tombol aksi.
+const ACTION_CHROME_H: f32 = 74.0;
+
+fn comment_id(tab_id: usize) -> egui::Id {
+    egui::Id::new(("git_mr_comment", tab_id))
+}
+
 pub fn render_mr(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut GitTabState) {
     let GitView::MergeRequest { mr } = st.view.clone() else {
         return;
@@ -159,8 +171,14 @@ pub fn render_mr(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut Git
     super::git_review_insights::render_insights(t, ui, tab_id, st);
     ui.separator();
 
-    let action_h = 132.0;
     let avail = ui.available_size();
+    let comment_h = fitted_height(
+        ui.ctx(),
+        comment_id(tab_id),
+        MIN_COMMENT_H,
+        avail.y * MAX_COMMENT_SHARE,
+    );
+    let action_h = comment_h + ACTION_CHROME_H;
     let body_h = (avail.y - action_h).max(160.0);
     let list_w = (avail.x * 0.22).clamp(180.0, 300.0);
     let ai_w = if st.show_ai {
@@ -214,7 +232,7 @@ pub fn render_mr(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut Git
         }
     });
     ui.separator();
-    render_actions(t, ui, tab_id, st, &mr);
+    render_actions(t, ui, tab_id, st, &mr, comment_h);
     render_confirm(t, ui.ctx(), tab_id, st, &mr);
 }
 
@@ -443,10 +461,6 @@ fn render_line_comment_panel(
         if anchor.side == DiffSide::Left {
             ui.label(egui::RichText::new("(old line)").color(muted));
         }
-        if let Some(b) = &st.busy {
-            ui.spinner();
-            ui.label(b);
-        }
     });
     if !thread.is_empty() {
         egui::ScrollArea::vertical()
@@ -458,33 +472,25 @@ fn render_line_comment_panel(
                 }
             });
     }
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut st.line_comment_preview, false, "Write");
-        ui.selectable_value(&mut st.line_comment_preview, true, "Preview");
-    });
-    let h = 44.0;
-    if st.line_comment_preview {
-        egui::ScrollArea::vertical()
-            .id_salt(("git_mr_line_preview", tab_id))
-            .max_height(h)
-            .show(ui, |ui| {
-                ui.set_min_height(h);
-                egui_commonmark::CommonMarkViewer::new().show(
-                    ui,
-                    &mut t.git.md_cache,
-                    &st.line_comment,
-                );
-            });
-    } else {
-        ui.add_sized(
-            [ui.available_width(), h],
-            egui::TextEdit::multiline(&mut st.line_comment).hint_text(if thread.is_empty() {
-                "Comment on this line (Markdown)"
-            } else {
-                "Reply to this thread (Markdown)"
-            }),
-        );
+    let hint = format!(
+        "{} ({} to post)",
+        if thread.is_empty() {
+            "Comment on this line, Markdown supported"
+        } else {
+            "Reply to this thread, Markdown supported"
+        },
+        submit_shortcut()
+    );
+    let submit = CommentEditor {
+        id: egui::Id::new(("git_mr_line_comment", tab_id)),
+        text: &mut st.line_comment,
+        preview: &mut st.line_comment_preview,
+        md_cache: &mut t.git.md_cache,
+        hint: &hint,
+        height: 44.0,
+        busy: st.busy.as_deref(),
     }
+    .show(ui);
     // Balasan ke komentar pertama utas (akar).
     let reply_to = thread.first().map(|c| (*c).clone());
     ui.horizontal(|ui| {
@@ -503,6 +509,7 @@ fn render_line_comment_panel(
                 ),
             )
             .clicked()
+            || submit
         {
             let body = st.line_comment.trim().to_string();
             git_jobs::post_line_comment(t, tab_id, st, body, reply_to.clone());
@@ -851,38 +858,24 @@ fn render_actions(
     tab_id: usize,
     st: &mut GitTabState,
     mr: &MergeRequest,
+    comment_h: f32,
 ) {
     let ctx = ui.ctx().clone();
     let busy = st.busy.is_some();
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut st.comment_preview, false, "Write");
-        ui.selectable_value(&mut st.comment_preview, true, "Preview");
-        if let Some(b) = &st.busy {
-            ui.spinner();
-            ui.label(b);
-        }
-    });
-    let comment_h = 58.0;
-    if st.comment_preview {
-        egui::ScrollArea::vertical()
-            .id_salt(("git_mr_comment_preview", tab_id))
-            .max_height(comment_h)
-            .show(ui, |ui| {
-                ui.set_min_height(comment_h);
-                egui_commonmark::CommonMarkViewer::new().show(ui, &mut t.git.md_cache, &st.comment);
-            });
-    } else {
-        egui::ScrollArea::vertical()
-            .id_salt(("git_mr_comment", tab_id))
-            .max_height(comment_h)
-            .show(ui, |ui| {
-                ui.add_sized(
-                    [ui.available_width(), comment_h],
-                    egui::TextEdit::multiline(&mut st.comment)
-                        .hint_text("Leave a comment (Markdown)"),
-                );
-            });
+    let hint = format!(
+        "Leave a comment on this merge request… (Markdown supported, {} to post)",
+        submit_shortcut()
+    );
+    let submit = CommentEditor {
+        id: comment_id(tab_id),
+        text: &mut st.comment,
+        preview: &mut st.comment_preview,
+        md_cache: &mut t.git.md_cache,
+        hint: &hint,
+        height: comment_h,
+        busy: st.busy.as_deref(),
     }
+    .show(ui);
     ui.horizontal(|ui| {
         if ui
             .add_enabled(
@@ -890,6 +883,7 @@ fn render_actions(
                 style::btn_secondary(format!("{} Comment", i::ICON_CHAT.codepoint)),
             )
             .clicked()
+            || submit
         {
             let body = st.comment.trim().to_string();
             git_jobs::post_comment(t, tab_id, st, body);
