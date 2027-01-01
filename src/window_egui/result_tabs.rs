@@ -443,6 +443,29 @@ pub(crate) fn toggle_pin_shown(tabular: &mut Tabular) {
     }
 }
 
+/// Status pin dari yang sedang tampil di grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShownPin {
+    pub pinned: bool,
+    /// Live view berhalaman: pin hanya menyimpan halaman yang tampil.
+    pub paged_live: bool,
+}
+
+/// `Some` bila grid tab aktif menampilkan sesuatu yang bisa di-pin.
+pub(crate) fn shown_pin_state(tabular: &Tabular) -> Option<ShownPin> {
+    let tab = active_tab(tabular)?;
+    if let Some(r) = tab.shown_result() {
+        return Some(ShownPin {
+            pinned: r.pinned,
+            paged_live: false,
+        });
+    }
+    live_info(tabular).map(|live| ShownPin {
+        pinned: tab.live_pinned,
+        paged_live: live.paged,
+    })
+}
+
 fn toggle_pin(tabular: &mut Tabular, target: Target) {
     // Penerimaan hasil batch membedakan result lama dan baru dari tanda pin;
     // mengubahnya di tengah run akan mengacaukan hasil mana yang tampil.
@@ -1262,5 +1285,19 @@ mod tests {
         t.query_execution_in_progress = true;
         toggle_pin_shown(&mut t);
         assert!(!t.query_tabs[0].results[0].pinned);
+    }
+
+    #[test]
+    fn shown_pin_state_follows_the_grid() {
+        let mut t = app();
+        let state = |t: &Tabular| shown_pin_state(t).map(|s| (s.pinned, s.paged_live));
+        assert_eq!(state(&t), None);
+        load_live(&mut t, 2);
+        assert_eq!(state(&t), Some((false, true)));
+        toggle_pin_shown(&mut t);
+        assert_eq!(state(&t), Some((true, true)));
+        t.query_tabs[0].results.push(result("a", 1, false));
+        show_result(&mut t, 0);
+        assert_eq!(state(&t), Some((false, false)));
     }
 }
