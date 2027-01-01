@@ -13,14 +13,13 @@
 //! proses berjalan di process group sendiri sehingga anak dari shell ikut mati.
 
 use crate::models::structs::ConnectionConfig;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Placeholder port lokal di dalam perintah.
 pub const PORT_PLACEHOLDER: &str = "{port}";
 /// Lama menunggu port terbuka setelah perintah dijalankan.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 const STDERR_TAIL: usize = 4 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -52,6 +51,7 @@ pub fn render(command: &str, port: u16) -> Result<String, TunnelCommandError> {
 }
 
 /// Ringkasan output untuk pesan error: satu baris, maksimal 300 karakter.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn summary(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -67,9 +67,12 @@ fn summary(bytes: &[u8]) -> String {
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod imp {
     use super::*;
+    use std::collections::HashMap;
     use std::io::Read;
     use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::process::{Child, Command, Stdio};
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
 
     struct TunnelProcess {
         child: Child,
