@@ -8,18 +8,31 @@ use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Yang menjalankan tunnel: proses OpenSSH (desktop) atau sesi di dalam proses
+/// (iPhone, iPad, Android). Pemakai registry tidak perlu tahu bedanya.
+enum Backend {
+    Process {
+        child: Child,
+        stderr: Option<ChildStderr>,
+    },
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
+    Native(crate::ssh_native::NativeTunnel),
+}
+
 struct TunnelProcess {
-    child: Child,
-    stderr: Option<ChildStderr>,
+    backend: Backend,
     local_port: u16,
     last_used: Instant,
 }
 
 impl TunnelProcess {
     fn new(child: Child, stderr: Option<ChildStderr>, local_port: u16) -> Self {
+        Self::with_backend(Backend::Process { child, stderr }, local_port)
+    }
+
+    fn with_backend(backend: Backend, local_port: u16) -> Self {
         Self {
-            child,
-            stderr,
+            backend,
             local_port,
             last_used: Instant::now(),
         }
@@ -34,38 +47,33 @@ impl TunnelProcess {
     }
 
     fn check_alive(&mut self) -> Result<(), String> {
-        match self.child.try_wait() {
-            Ok(Some(status)) => {
-                let mut stderr_msg = String::new();
-                if let Some(stderr) = self.stderr.as_mut() {
-                    let _ = stderr.read_to_string(&mut stderr_msg);
-                }
-                let detail = if stderr_msg.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!(": {}", stderr_msg.trim())
-                };
-                Err(format!(
-                    "SSH tunnel exited with status {}{}",
-                    status, detail
-                ))
-            }
+        let (child, stderr) = match &mut self.backend {
+            Backend::Process { child, stderr } => (child, stderr),
+            #[cfg(any(target_os = "ios", target_os = "android", test))]
+            Backend::Native(tunnel) => return tunnel.check_alive(),
+        };
+        match child.try_wait() {
+            Ok(Some(status)) => Err(format!(
+                "SSH tunnel exited with status {}{}",
+                status,
+                stderr_detail(stderr.as_mut())
+            )),
             Ok(None) => Ok(()),
             Err(e) => Err(format!("Failed to poll SSH tunnel: {e}")),
         }
     }
 
-    fn terminate(mut self) {
-        match self.child.try_wait() {
-            Ok(Some(_)) => (),
-            Ok(None) => {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
+    fn terminate(self) {
+        match self.backend {
+            Backend::Process { mut child, .. } => {
+                if !matches!(child.try_wait(), Ok(Some(_))) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
             }
-            Err(_) => {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-            }
+            // Drop menutup listener dan sesi.
+            #[cfg(any(target_os = "ios", target_os = "android", test))]
+            Backend::Native(_) => {}
         }
     }
 }
@@ -238,6 +246,13 @@ pub fn uses_password(connection: &models::structs::ConnectionConfig) -> bool {
         connection.ssh_auth_method,
         models::enums::SshAuthMethod::Password
     )
+}
+
+/// `ssh_private_key` berisi kunci itu sendiri, bukan path berkas. Dipakai di iPhone dan
+/// iPad, tempat kunci yang diimpor disimpan di keychain.
+pub fn is_key_text(value: &str) -> bool {
+    let value = value.trim_start();
+    value.starts_with("-----BEGIN ") || value.starts_with("PuTTY-User-Key-File-")
 }
 
 /// Port SSH koneksi (`22` bila kosong).
@@ -475,14 +490,53 @@ fn ensure_tunnel_internal(connection: &models::structs::ConnectionConfig) -> Res
         terminate_detached(process);
     }
 
+    let process = open_tunnel(connection, &key)?;
+    let port = process.local_port();
+    lock_registry().insert(key, process);
+    Ok(port)
+}
+
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+fn open_native_tunnel(
+    connection: &models::structs::ConnectionConfig,
+) -> Result<TunnelProcess, String> {
+    let tunnel =
+        crate::ssh_native::NativeTunnel::start(connection, parse_remote_port(connection)?)?;
+    let port = tunnel.local_port();
+    Ok(TunnelProcess::with_backend(Backend::Native(tunnel), port))
+}
+
+fn open_tunnel(
+    connection: &models::structs::ConnectionConfig,
+    key: &str,
+) -> Result<TunnelProcess, String> {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    if !crate::platform_caps::has(crate::platform_caps::Capability::SpawnProcess) {
+        return open_native_tunnel(connection);
+    }
+    // Isi kunci tidak boleh sampai ke argumen `-i`, yang terlihat lewat `ps`.
+    if !uses_password(connection) && is_key_text(&connection.ssh_private_key) {
+        return Err("SSH Key Path must be the path of a key file, not the key itself".to_string());
+    }
     let local_port = allocate_local_port()?;
     let ssh_port = parse_ssh_port(&connection.ssh_port);
     // `spawn_tunnel` menunggu sampai port lokal benar-benar menerima koneksi
     // (paling lama `TUNNEL_READY_TIMEOUT`). Lock registry tetap bebas selama itu.
-    let process = spawn_tunnel(connection, local_port, &ssh_port, &key)?;
-    let port = process.local_port();
-    lock_registry().insert(key, process);
-    Ok(port)
+    spawn_tunnel(connection, local_port, &ssh_port, key)
+}
+
+/// Periksa semua tunnel setelah aplikasi aktif lagi; yang putus selama ditangguhkan
+/// ditandai mati dan dibuka ulang pada query berikutnya. Tidak memblokir.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub fn probe_after_resume() {
+    // Thread sendiri: pemanggilnya main thread, registry bisa sedang dipakai.
+    std::thread::spawn(|| {
+        for process in lock_registry().values() {
+            if let Backend::Native(tunnel) = &process.backend {
+                tunnel.probe();
+            }
+        }
+    });
 }
 
 pub fn ensure_tunnel(connection: &models::structs::ConnectionConfig) -> Result<u16, String> {
@@ -632,6 +686,34 @@ pub fn cleanup_idle_tunnels(max_idle: Duration) {
         debug!("Auto-closing idle SSH tunnel for key {}", key);
         // Terminate off-thread so reaping children doesn't hold the registry.
         terminate_detached(process);
+    }
+}
+
+/// Jalur registry untuk tunnel di dalam proses, dipakai tes `ssh_native`.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::*;
+
+    pub(crate) fn native_roundtrip(
+        connection: &models::structs::ConnectionConfig,
+        use_port: fn(u16),
+    ) {
+        const ID: i64 = -7_500_075;
+        let key = format!("id:{ID}");
+        let process = open_native_tunnel(connection).expect("tunnel");
+        use_port(process.local_port());
+        lock_registry().insert(key, process);
+        // `Unknown` bila tes lain sedang memegang registry.
+        assert!(!matches!(
+            tunnel_state_by_id(ID),
+            TunnelState::Dead | TunnelState::Missing
+        ));
+        shutdown_by_id(ID);
+        let until = Instant::now() + Duration::from_secs(5);
+        while tunnel_state_by_id(ID) != TunnelState::Missing {
+            assert!(Instant::now() < until, "the tunnel is still registered");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -797,8 +879,11 @@ mod tests {
 
         // Matikan proses dari luar, seperti `ssh` yang putus sendiri.
         if let Some(process) = lock_registry().get_mut(&key) {
-            let _ = process.child.kill();
-            let _ = process.child.wait();
+            let Backend::Process { child, .. } = &mut process.backend else {
+                panic!("expected a child process");
+            };
+            let _ = child.kill();
+            let _ = child.wait();
         }
         assert_eq!(tunnel_state_by_id(id), TunnelState::Dead);
         // Entry mati sudah dibuang, jadi berikutnya terbaca tidak ada.

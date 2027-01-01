@@ -132,6 +132,7 @@ pub(crate) mod shell_command_ui;
 pub mod sidebar_tree;
 pub(crate) mod split_view;
 pub(crate) mod sql_file_watch;
+pub(crate) mod ssh_tunnel_ui;
 mod status_bar;
 pub mod style;
 pub mod sync_tick;

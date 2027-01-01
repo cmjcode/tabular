@@ -35,6 +35,12 @@
 - Connections can use a tunnel command (kubectl, SSM, cloudflared) instead of
   SSH.
 
+- SSH tunnels work on iPhone and iPad, with a password or a private key
+  (Ed25519, ECDSA or RSA, with or without a passphrase) and through jump hosts.
+  Import the key from Files or paste it; it is kept in the Keychain. Tabular
+  shows a server's fingerprint before it connects the first time and stops when
+  the key has changed.
+
 ### iPhone
 
 - Tabular now runs on iPhone. The activity bar moves to the bottom, and the

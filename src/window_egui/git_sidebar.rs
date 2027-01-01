@@ -1728,7 +1728,7 @@ pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
                     );
                 });
                 ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_egui::style::trailing_row(ui, |ui| {
                     if ui.add(style::btn_primary_ctx(ui.ctx(), "Clone")).clicked() {
                         start = true;
                     }

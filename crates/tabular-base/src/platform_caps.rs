@@ -36,9 +36,12 @@ pub const fn has(capability: Capability) -> bool {
 }
 
 /// Bagian murni dari [`has`], supaya aturan mobile bisa diuji di desktop.
-pub const fn available(_capability: Capability, mobile: bool) -> bool {
-    // Semua kemampuan di atas hanya ada di desktop. Tambah `match` bila ada yang berbeda.
-    !mobile
+pub const fn available(capability: Capability, mobile: bool) -> bool {
+    match capability {
+        // Di desktop lewat OpenSSH, di iOS/Android di dalam proses (ADR 0075).
+        Capability::SshTunnel => true,
+        _ => !mobile,
+    }
 }
 
 /// Pesan saat program `git` tidak ada.
@@ -96,14 +99,11 @@ mod tests {
 
     #[test]
     fn mobile_has_no_process_features() {
-        for c in [
-            Capability::SpawnProcess,
-            Capability::Git,
-            Capability::SshTunnel,
-        ] {
+        for c in [Capability::SpawnProcess, Capability::Git, Capability::Sftp] {
             assert!(!available(c, true));
             assert!(available(c, false));
         }
+        assert!(available(Capability::SshTunnel, true));
         assert_eq!(has(Capability::Git), !MOBILE);
     }
 

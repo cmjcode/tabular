@@ -1,6 +1,6 @@
 # ADR 0075: Tunnel SSH di dalam proses untuk iPad
 
-Tanggal: 2027-01-01 · Status: Diusulkan (belum disetujui, belum ada kode)
+Tanggal: 2027-01-01 · Status: Diterima dan dikerjakan
 
 ## Konteks
 
@@ -67,3 +67,32 @@ Diperiksa di crates.io pada 2027-01-01, tanpa dikompilasi di repo ini:
 - Dua implementasi tunnel harus dirawat; perilakunya dijaga satu set tes bersama.
 - Tambahan perkiraan: satu modul headless di `tabular-core`, dialog sidik jari
   host, dan impor kunci. Tanpa perubahan pada driver.
+
+## Pelaksanaan (2027-01-01)
+
+Kode: `crates/tabular-core/src/ssh_native.rs` (sesi dan penerusan), `ssh_host_keys.rs` (kunci host
+yang dipercaya), `src/window_egui/ssh_tunnel_ui.rs` (impor kunci, dialog sidik jari).
+
+Yang berbeda dari usulan:
+
+- **Kunci host disimpan per `host:port`**, bukan per koneksi (`<data dir>/ssh_known_hosts.json`),
+  supaya bastion yang dipakai sepuluh koneksi cukup disetujui sekali.
+- **Persetujuan tidak menahan percobaan sambung.** Kunci baru menggagalkan percobaan itu, dialog
+  muncul, dan koneksi dicoba ulang setelah disetujui. Menunggu jawaban akan menabrak batas waktu pool.
+- **Kunci yang berubah** menghentikan koneksi; menggantinya butuh tombol terpisah di dialog merah.
+- **Jump host langsung ikut**, termasuk beberapa lompatan dipisah koma.
+- **Latar belakang:** saat aktif lagi server ditanya dulu (3 detik); hanya tunnel yang tidak
+  menjawab yang ditutup.
+- RSA dengan SHA-1 ditolak. Keyboard-interactive dijawab hanya untuk satu pertanyaan password.
+- Kunci PKCS#8 terenkripsi dengan PBKDF2-SHA1 (bawaan `ssh-keygen -m PKCS8` di macOS) tidak bisa
+  dibuka; pesannya menyarankan `ssh-keygen -p`.
+- **Penulisan ke server lewat task sendiri** (`Duplex` di `ssh_native.rs`). Loop `russh` 0.67 tidak
+  membaca selama `write_all`; terhadap server yang juga berbasis `russh`, beberapa koneksi besar dua
+  arah bisa saling menunggu selamanya. OpenSSH tidak terkena.
+
+Jawaban atas pertanyaan di atas:
+
+- `cargo deny`: `russh` tidak menambah temuan.
+- Uji `sshd` sungguhan: `TABULAR_TEST_SSHD=1 cargo test -p tabular-core --lib ssh_native`. Tes lain
+  memakai server `russh` lokal dan selalu berjalan, termasuk kunci host berubah dan server putus.
+- **Belum:** ukuran `.ipa` (butuh Xcode) dan peninjauan `ITSAppUsesNonExemptEncryption`.

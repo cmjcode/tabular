@@ -150,7 +150,7 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
                 .color(muted),
             );
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let primary = if kind == PromptKind::HostKey {
                     "Trust and connect"
                 } else {

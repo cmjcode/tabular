@@ -676,6 +676,10 @@ When an import brings SSH tunnels, Tabular links each one to an SSH profile with
 the same host, port and user, or creates one profile per bastion (named
 `<user>@<host>`), so ten connections behind one bastion share one profile.
 
+On iPhone and iPad, choose the private key with **Choose File…** or **Paste**
+instead of typing a path; see "Not available on iPhone and iPad" in
+`PLATFORM_INTEGRATION.md` for what else differs there.
+
 ## SSH File Browser
 
 Right-click a connection that has SSH settings and choose **Browse Files over

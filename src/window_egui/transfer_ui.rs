@@ -946,7 +946,7 @@ impl Tabular {
                     error_label(ui, error);
                 }
                 ui.add_space(10.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_egui::style::trailing_row(ui, |ui| {
                     if ui
                         .add_enabled(
                             pass_problem.is_none(),
@@ -1182,7 +1182,7 @@ impl Tabular {
                 ui.add_space(6.0);
                 ui.checkbox(&mut null_as_sql_null, "Treat the text NULL as SQL NULL");
                 ui.add_space(10.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_egui::style::trailing_row(ui, |ui| {
                     if ui
                         .add_enabled(
                             !job.passphrase.is_empty(),
@@ -1262,7 +1262,7 @@ impl Tabular {
                     error_label(ui, error);
                 }
                 ui.add_space(10.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_egui::style::trailing_row(ui, |ui| {
                     if ui
                         .add_enabled(
                             dialog.path.is_some() && !dialog.passphrase.is_empty(),

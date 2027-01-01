@@ -995,7 +995,7 @@ fn modal(
                 body(ui);
             });
             ui.add_space(style::tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 if ui
                     .add_enabled(can_ok, style::btn_primary_ctx(ui.ctx(), action))
                     .clicked()

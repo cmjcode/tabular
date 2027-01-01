@@ -6,6 +6,7 @@
 //! - `Dev: Tap 120,300` (titik layar)
 //! - `Dev: Type SELECT 1`
 //! - `Dev: Keyboard on` / `off` (ruang keyboard layar)
+//! - `Dev: Hostkey new` / `changed` (dialog kunci server SSH)
 //! - `Dev: Wait ms` (beri waktu untuk pekerjaan latar)
 //! - `Dev: Screenshot /path/gambar.png`, `Dev: Quit`
 
@@ -243,6 +244,14 @@ mod imp {
             // Frame simulasi selesai dalam ~1 ms; beri waktu untuk pekerjaan latar.
             ("Wait", [ms]) => std::thread::sleep(std::time::Duration::from_millis(*ms as u64)),
             ("Wait", _) => {}
+            // Dialog kunci server SSH; di desktop tunnel memakai OpenSSH yang tidak bertanya.
+            ("Hostkey", _) => crate::ssh_host_keys::request(crate::ssh_host_keys::HostKeyPrompt {
+                connection_id: None,
+                host: "bastion.example.com:22".into(),
+                key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA".into(),
+                previous: (arg == "changed")
+                    .then(|| "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTIt".into()),
+            }),
             ("Quit", _) => std::process::exit(0),
             _ => log::warn!("[DEV] unknown command {command:?}"),
         }

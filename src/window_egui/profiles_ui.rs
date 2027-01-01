@@ -223,7 +223,10 @@ pub(crate) fn ssh_readonly_rows(ui: &mut egui::Ui, cfg: &ConnectionConfig) {
         ("SSH Port:", cfg.ssh_port.as_str()),
         ("SSH Username:", cfg.ssh_username.as_str()),
         ("SSH Auth Method:", auth),
-        ("SSH Key Path:", cfg.ssh_private_key.as_str()),
+        (
+            "SSH Key:",
+            super::ssh_tunnel_ui::key_label(&cfg.ssh_private_key),
+        ),
         ("SSH Jump Host:", cfg.ssh_jump_host.as_str()),
     ] {
         ui.label(label);
@@ -488,8 +491,13 @@ fn body(
                     ui.end_row();
                     match d.auth_method {
                         SshAuthMethod::Key => {
-                            ui.label("Key Path:");
-                            ui.text_edit_singleline(&mut d.private_key_path);
+                            super::ssh_tunnel_ui::private_key_rows(
+                                ui,
+                                "Key Path:",
+                                &mut d.private_key_path,
+                                &mut d.password,
+                                egui::Id::new("ssh_profile_password_reveal"),
+                            );
                         }
                         SshAuthMethod::Password => {
                             ui.label("Password:");
@@ -498,9 +506,9 @@ fn body(
                                 &mut d.password,
                                 egui::Id::new("ssh_profile_password_reveal"),
                             );
+                            ui.end_row();
                         }
                     }
-                    ui.end_row();
                     ui.label("Jump Host:");
                     ui.add(
                         egui::TextEdit::singleline(&mut d.jump_host)
@@ -508,7 +516,10 @@ fn body(
                     );
                     ui.end_row();
                     ui.label("Options:");
-                    ui.checkbox(&mut d.accept_unknown_host_keys, "Allow unknown host keys");
+                    ui.checkbox(
+                        &mut d.accept_unknown_host_keys,
+                        super::ssh_tunnel_ui::accept_label(),
+                    );
                     ui.end_row();
                 });
             ui.horizontal(|ui| {

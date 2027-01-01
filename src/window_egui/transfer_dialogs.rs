@@ -420,7 +420,7 @@ impl Tabular {
                     error_label(ui, e);
                 }
                 ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_egui::style::trailing_row(ui, |ui| {
                     if running {
                         if ui.add(style::btn_danger_ctx(ctx, "Stop")).clicked() {
                             stop = true;
@@ -849,7 +849,7 @@ impl Tabular {
                         .or_else(|| pass_problem.map(str::to_string))
                 };
                 ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_egui::style::trailing_row(ui, |ui| {
                     if running {
                         if ui.add(style::btn_danger_ctx(ctx, "Stop")).clicked() {
                             stop = true;

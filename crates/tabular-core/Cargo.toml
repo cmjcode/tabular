@@ -119,6 +119,14 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 
+# Tunnel SSH di dalam proses (ADR 0075): hanya platform tanpa program `ssh`, jadi biner
+# desktop tidak berubah. Tes di desktop memakai dev-dependency di bawah.
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+russh = { workspace = true }
+
+[dev-dependencies]
+russh = { workspace = true }
+
 [target.'cfg(target_os = "ios")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["protected"] }
 keyring = "4"

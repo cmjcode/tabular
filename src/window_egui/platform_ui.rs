@@ -44,6 +44,8 @@ pub struct PlatformUiState {
     pub connection_envs: HashMap<i64, Environment>,
     /// Mode keamanan eksekusi eksplisit per id koneksi (tabel `connection_safety`).
     pub connection_safety: HashMap<i64, crate::connection_safety::SafetyMode>,
+    /// Kunci host SSH yang sedang ditanyakan ke pengguna.
+    pub(crate) ssh_host_prompt: Option<crate::ssh_host_keys::HostKeyPrompt>,
     last_slow_tick: Option<Instant>,
     known_signature: Vec<(i64, String)>,
     #[cfg(target_os = "macos")]

@@ -188,6 +188,19 @@ percent-encoding = "2.3"
 base64 = "0.23"
 # Tanda tangan JWT RS*/ES*; sudah ada di tree lewat rustls-webpki.
 ring = "0.17"
+# Klien SSH untuk iOS/Android (ADR 0075). Tanpa 3DES, CBC untuk sesi, DSA, dan SHA-1;
+# `key-encryption` untuk membuka kunci privat berpassphrase.
+russh = { version = "0.67.1", default-features = false, features = [
+       "ring",
+       "cipher-aes-ctr",
+       "cipher-aes-gcm",
+       "kex-dh",
+       "kex-ecdh",
+       "kex-mlkem",
+       "key-ecdsa",
+       "key-encryption",
+       "key-rsa",
+] }
 rand = { version = "0.10" } # AES-GCM nonce generation
 argon2 = { version = "0.6", features = [
        "zeroize",

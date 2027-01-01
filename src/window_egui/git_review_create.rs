@@ -405,7 +405,7 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
                 }
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let ready = !dlg.busy
                     && !dlg.loading
                     && !dlg.title.trim().is_empty()

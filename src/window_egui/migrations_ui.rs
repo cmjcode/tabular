@@ -971,7 +971,7 @@ fn render_run_confirm(ctx: &egui::Context, salt: &str, c: &RunConfirm) -> Option
                 }
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let label = match c.plan.direction {
                     Direction::Up => format!("Apply {} Migrations", c.plan.versions.len()),
                     Direction::Down => "Roll Back".to_string(),
@@ -1033,7 +1033,7 @@ fn render_new_migration(ctx: &egui::Context, salt: &str, name: &mut String) -> O
                 );
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 if ui.add(style::btn_primary_ctx(ui.ctx(), "Create")).clicked() {
                     result = Some(true);
                 }

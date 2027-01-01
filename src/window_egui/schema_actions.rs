@@ -1161,7 +1161,7 @@ impl Tabular {
                 }
 
                 ui.add_space(10.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_egui::style::trailing_row(ui, |ui| {
                     let running = dialog.run.is_some();
                     let can_run = built.is_ok() && !running && dialog.prepare.is_none();
                     let label = if dialog.is_destructive() {

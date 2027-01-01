@@ -277,7 +277,7 @@ pub(crate) fn render_save_dialog(tabular: &mut window_egui::Tabular, ctx: &egui:
                 ui.add_space(14.0);
 
                 // Action button: Save only (X on top-right handles cancel)
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::window_egui::style::trailing_row(ui, |ui| {
                     let can_save = !tabular.save_filename.trim().is_empty();
                     ui.add_enabled_ui(can_save, |ui| {
                         if ui
@@ -642,7 +642,7 @@ pub(crate) fn render_index_dialog(tabular: &mut window_egui::Tabular, ctx: &egui
             });
 
             ui.add_space(14.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let big_btn = window_egui::style::btn_primary_ctx(ui.ctx(), "Open in Editor")
                     .min_size(egui::vec2(140.0, 30.0));
                 if ui.add(big_btn).clicked() {
@@ -2827,7 +2827,7 @@ pub(crate) fn render_parameter_dialog(tabular: &mut window_egui::Tabular, ctx: &
 
             ui.add_space(14.0);
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 if ui
                     .add(window_egui::style::btn_primary_ctx(
                         ui.ctx(),
@@ -2985,7 +2985,7 @@ fn show_unsafe_dml_modal(
 
             ui.add_space(14.0);
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let run_btn = egui::Button::new(
                     egui::RichText::new("Yes, Run It")
                         .strong()
@@ -3082,7 +3082,7 @@ pub(crate) fn render_close_tx_tab_dialog(tabular: &mut window_egui::Tabular, ctx
                 "\"{title}\" has an open transaction. Closing the tab rolls back every change made since BEGIN."
             ));
             ui.add_space(12.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let btn = egui::Button::new(
                     egui::RichText::new("Roll Back and Close")
                         .strong()

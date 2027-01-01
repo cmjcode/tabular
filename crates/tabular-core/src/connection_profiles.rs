@@ -14,6 +14,7 @@ use sqlx::{Row, SqlitePool};
 use crate::models::enums::SshAuthMethod;
 use crate::models::structs::ConnectionConfig;
 use crate::secrets;
+use crate::ssh_tunnel::is_key_text;
 
 /// Profil SSH (bastion).
 #[derive(Clone, PartialEq, Default)]
@@ -60,7 +61,14 @@ impl std::fmt::Debug for SshProfile {
             .field("port", &self.port)
             .field("username", &self.username)
             .field("auth_method", &self.auth_method)
-            .field("private_key_path", &self.private_key_path)
+            .field(
+                "private_key_path",
+                &if is_key_text(&self.private_key_path) {
+                    "***"
+                } else {
+                    &self.private_key_path
+                },
+            )
             .field("password", &mask(&self.password))
             .field("jump_host", &self.jump_host)
             .field("accept_unknown_host_keys", &self.accept_unknown_host_keys)
@@ -95,6 +103,11 @@ pub enum DeleteProfileError {
 
 pub fn ssh_secret_name(profile_id: i64) -> String {
     format!("ssh_profile:{profile_id}:password")
+}
+
+/// Isi kunci privat yang diimpor di iPhone/iPad. Path berkas tetap di kolomnya.
+pub fn ssh_key_secret_name(profile_id: i64) -> String {
+    format!("ssh_profile:{profile_id}:private_key")
 }
 
 pub fn credential_secret_name(profile_id: i64) -> String {
@@ -165,6 +178,7 @@ pub async fn list_ssh_profiles_with(
         .map(|r| {
             let id: i64 = r.get("id");
             let stored: String = r.get("password");
+            let key: String = r.get("private_key_path");
             SshProfile {
                 id: Some(id),
                 name: r.get("name"),
@@ -172,7 +186,7 @@ pub async fn list_ssh_profiles_with(
                 port: r.get("port"),
                 username: r.get("username"),
                 auth_method: SshAuthMethod::from_db_value(&r.get::<String, _>("auth_method")),
-                private_key_path: r.get("private_key_path"),
+                private_key_path: resolve(&ssh_key_secret_name(id), &key),
                 password: resolve(&ssh_secret_name(id), &stored),
                 jump_host: r.get("jump_host"),
                 accept_unknown_host_keys: r.get::<i64, _>("accept_unknown_host_keys") != 0,
@@ -199,6 +213,9 @@ pub async fn save_ssh_profile_with(
     } else {
         p.port.trim()
     };
+    // Isi kunci tidak pernah ditulis langsung ke kolom; lihat akhir fungsi ini.
+    let key = p.private_key_path.trim();
+    let key_path = if is_key_text(key) { "" } else { key };
     let id = match p.id {
         Some(id) => {
             sqlx::query(
@@ -211,7 +228,7 @@ pub async fn save_ssh_profile_with(
             .bind(port)
             .bind(p.username.trim())
             .bind(p.auth_method.as_db_value())
-            .bind(p.private_key_path.trim())
+            .bind(key_path)
             .bind(p.jump_host.trim())
             .bind(i64::from(p.accept_unknown_host_keys))
             .bind(id)
@@ -230,7 +247,7 @@ pub async fn save_ssh_profile_with(
         .bind(port)
         .bind(p.username.trim())
         .bind(p.auth_method.as_db_value())
-        .bind(p.private_key_path.trim())
+        .bind(key_path)
         .bind(p.jump_host.trim())
         .bind(i64::from(p.accept_unknown_host_keys))
         .execute(pool)
@@ -240,8 +257,16 @@ pub async fn save_ssh_profile_with(
     };
     // Rahasia ditulis setelah id diketahui; kolom berisi sentinel.
     let column = store(&ssh_secret_name(id), &p.password);
-    sqlx::query("UPDATE ssh_profiles SET password = ? WHERE id = ?")
+    let key_column = if key_path.is_empty() {
+        store(&ssh_key_secret_name(id), key)
+    } else {
+        // Path menggantikan kunci yang dulu diimpor.
+        store(&ssh_key_secret_name(id), "");
+        key_path.to_string()
+    };
+    sqlx::query("UPDATE ssh_profiles SET password = ?, private_key_path = ? WHERE id = ?")
         .bind(column)
+        .bind(key_column)
         .bind(id)
         .execute(pool)
         .await
@@ -295,7 +320,9 @@ pub async fn delete_ssh_profile(pool: &SqlitePool, id: i64) -> Result<(), Delete
         id,
         &ssh_secret_name(id),
     )
-    .await
+    .await?;
+    secrets::delete_secret(&ssh_key_secret_name(id));
+    Ok(())
 }
 
 pub async fn list_credential_profiles(pool: &SqlitePool) -> Result<Vec<CredentialProfile>, String> {
@@ -476,6 +503,9 @@ pub fn without_profile_secrets(cfg: &ConnectionConfig) -> ConnectionConfig {
     let mut out = cfg.clone();
     if out.ssh_profile_id.is_some() {
         out.ssh_password.clear();
+        if is_key_text(&out.ssh_private_key) {
+            out.ssh_private_key.clear();
+        }
     }
     if out.credential_profile_id.is_some() {
         out.password.clear();
@@ -664,6 +694,44 @@ pub mod tests {
             password: "s3cret".into(),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn an_imported_key_lives_in_the_secret_store() {
+        let pool = memory_pool().await;
+        let store = FakeSecrets::default();
+        let save = |n: &str, v: &str| store.store(n, v);
+        let load = |n: &str, v: &str| store.resolve(n, v);
+        let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----";
+        let mut p = bastion();
+        p.auth_method = SshAuthMethod::Key;
+        p.private_key_path = format!("{key}\n");
+        let id = save_ssh_profile_with(&pool, &p, &save).await.expect("save");
+        let column = async || -> String {
+            sqlx::query_scalar("SELECT private_key_path FROM ssh_profiles WHERE id = ?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .expect("row")
+        };
+        assert_eq!(column().await, secrets::SECRET_SENTINEL);
+        let listed = list_ssh_profiles_with(&pool, &load).await.expect("list");
+        assert_eq!(listed[0].private_key_path, key);
+        assert!(!format!("{:?}", listed[0]).contains("abc"));
+
+        // Salinan yang disimpan bersama koneksi tidak memuat kunci profil.
+        let mut cfg = ConnectionConfig::default();
+        apply_profiles(&mut cfg, Some(&listed[0]), None).expect("apply");
+        cfg.ssh_profile_id = Some(id);
+        assert_eq!(cfg.ssh_private_key, key);
+        assert!(without_profile_secrets(&cfg).ssh_private_key.is_empty());
+
+        // Kembali ke path: kolom memuat path dan rahasianya dihapus.
+        p.id = Some(id);
+        p.private_key_path = "/keys/id".into();
+        save_ssh_profile_with(&pool, &p, &save).await.expect("save");
+        assert_eq!(column().await, "/keys/id");
+        assert_eq!(load(&ssh_key_secret_name(id), secrets::SECRET_SENTINEL), "");
     }
 
     #[tokio::test]

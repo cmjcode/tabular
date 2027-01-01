@@ -1468,6 +1468,18 @@ pub fn spotlight_metrics(ctx: &egui::Context, top: f32) -> (f32, f32) {
     )
 }
 
+/// Baris tombol rata kanan di bawah isi dialog. Tingginya satu baris; `with_layout`
+/// langsung di dalam jendela mengambil seluruh sisa tinggi layar di ponsel.
+pub fn trailing_row<R>(
+    ui: &mut egui::Ui,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add)
+            .inner
+    })
+}
+
 /// Ganti `.show` pada semua `egui::Window`: di layar sempit isi yang tidak muat bisa
 /// digulir, sehingga judul dan tombol bawah tidak pernah keluar layar. Di layar lebar
 /// sama persis dengan `.show`.
@@ -1896,7 +1908,7 @@ pub fn confirm_dialog_with(
                 }
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            trailing_row(ui, |ui| {
                 let action = if confirm_is_danger(spec.tone) {
                     btn_danger_ctx(ctx, spec.action_label)
                 } else {

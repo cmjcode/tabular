@@ -1021,7 +1021,7 @@ fn render_confirm(ctx: &egui::Context, tab_id: usize, c: &ApplyConfirm) -> Optio
                 }
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let label = format!("Run {} Statements", c.preflight.statement_count);
                 if ui
                     .add_enabled(typed_ok, style::btn_danger_ctx(ui.ctx(), label))
@@ -1253,7 +1253,7 @@ fn render_migration_dialog(
                 );
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 if ui
                     .add_enabled(dir.is_some(), style::btn_primary_ctx(ui.ctx(), "Save"))
                     .clicked()

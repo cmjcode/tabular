@@ -242,6 +242,12 @@ fn end_background_task(task: usize) {
     });
 }
 
+/// Socket bisa sudah diputus selama aplikasi ditangguhkan; tunnel yang mati dibuka ulang.
+extern "C" fn will_enter_foreground(_this: *mut AnyObject, _cmd: Sel, _note: *mut AnyObject) {
+    crate::ssh_tunnel::probe_after_resume();
+    wake();
+}
+
 extern "C" fn memory_warning(_this: *mut AnyObject, _cmd: Sel, _note: *mut AnyObject) {
     MEMORY_WARNING.store(true, Ordering::Release);
     wake();
@@ -289,7 +295,7 @@ pub fn install(ctx: &egui::Context) {
         o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Clicks;
     });
 
-    let handlers: [(Sel, NoteImp, &str); 4] = [
+    let handlers: [(Sel, NoteImp, &str); 5] = [
         (
             sel!(tabularKeyboardFrameChanged:),
             keyboard_frame_changed,
@@ -304,6 +310,11 @@ pub fn install(ctx: &egui::Context) {
             sel!(tabularWillResignActive:),
             will_resign_active,
             "UIApplicationWillResignActiveNotification",
+        ),
+        (
+            sel!(tabularWillEnterForeground:),
+            will_enter_foreground,
+            "UIApplicationWillEnterForegroundNotification",
         ),
         (
             sel!(tabularMemoryWarning:),

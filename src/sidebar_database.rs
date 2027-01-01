@@ -514,7 +514,10 @@ pub(crate) fn render_connection_dialog(
 
                         // SSH Tunnel section: not applicable for API-HTTP connections
                         if connection_data.connection_type != models::enums::DatabaseType::ApiHttp {
-                        let tunnels_here = caps::has(caps::Capability::SshTunnel);
+                        // Perintah tunnel butuh proses lain; yang sudah tersimpan tetap
+                        // tampil supaya bisa dihapus.
+                        let commands_here = !crate::window_egui::ssh_tunnel_ui::in_process()
+                            || !connection_data.tunnel_command.trim().is_empty();
                         ui.label("SSH Tunnel:");
                         let mut ssh_checkbox_value = connection_data.ssh_enabled;
                         // Tunnel perintah dan tunnel SSH saling meniadakan.
@@ -522,15 +525,10 @@ pub(crate) fn render_connection_dialog(
                             !connection_data.tunnel_command.trim().is_empty();
                         let ssh_checkbox = ui
                             .add_enabled(
-                                // Yang sudah tersimpan aktif tetap boleh dimatikan di iPad.
-                                ssh_supported
-                                    && !has_tunnel_command
-                                    && (tunnels_here || ssh_checkbox_value),
+                                ssh_supported && !has_tunnel_command,
                                 egui::Checkbox::new(&mut ssh_checkbox_value, "Enable SSH tunnel"),
                             )
-                            .on_disabled_hover_text(if !tunnels_here {
-                                "Not available on iPhone and iPad"
-                            } else if has_tunnel_command {
+                            .on_disabled_hover_text(if has_tunnel_command {
                                 "Clear the tunnel command to use an SSH tunnel"
                             } else {
                                 "Not available for this connection type"
@@ -549,21 +547,7 @@ pub(crate) fn render_connection_dialog(
                             ui.add_enabled(false, egui::Label::new("Not available for SQLite"));
                         }
                         ui.end_row();
-                        if ssh_supported && !tunnels_here {
-                            ui.label("");
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(
-                                        "SSH tunnels and tunnel commands are not available on iPhone and iPad. Connect over a VPN or a host this device can reach.",
-                                    )
-                                    .weak(),
-                                )
-                                .wrap(),
-                            );
-                            ui.end_row();
-                        }
-
-                        if tunnels_here && ssh_supported && !connection_data.ssh_enabled {
+                        if commands_here && ssh_supported && !connection_data.ssh_enabled {
                             ui.label("Tunnel command:").on_hover_text(TUNNEL_COMMAND_HINT);
                             ui.add(
                                 egui::TextEdit::singleline(&mut connection_data.tunnel_command)
@@ -634,9 +618,13 @@ pub(crate) fn render_connection_dialog(
 
                             match connection_data.ssh_auth_method {
                                 models::enums::SshAuthMethod::Key => {
-                                    ui.label("SSH Key Path:");
-                                    ui.text_edit_singleline(&mut connection_data.ssh_private_key);
-                                    ui.end_row();
+                                    crate::window_egui::ssh_tunnel_ui::private_key_rows(
+                                        ui,
+                                        "SSH Key Path:",
+                                        &mut connection_data.ssh_private_key,
+                                        &mut connection_data.ssh_password,
+                                        connection_password_reveal_id(is_edit_mode, true),
+                                    );
                                 }
                                 models::enums::SshAuthMethod::Password => {
                                     ui.label("SSH Password:");
@@ -659,17 +647,12 @@ pub(crate) fn render_connection_dialog(
                             ui.label("SSH Options:");
                             ui.checkbox(
                                 &mut connection_data.ssh_accept_unknown_host_keys,
-                                "Allow unknown host keys",
+                                crate::window_egui::ssh_tunnel_ui::accept_label(),
                             );
                             ui.end_row();
 
                             ui.label("");
-                            ui.label(
-                                egui::RichText::new(
-                                    "Requires local ssh binary. Password mode expects sshpass to be installed.",
-                                )
-                                .italics(),
-                            );
+                            crate::window_egui::ssh_tunnel_ui::hint(ui);
                             ui.end_row();
                             } // end else (SSH fields without a profile)
                         }

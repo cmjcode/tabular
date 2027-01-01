@@ -188,3 +188,4 @@ Fill in on a physical iPad before the first upload. Nothing below has been run o
 | F0-6 | Type a query, go Home, close the app from the App Switcher, reopen: the text is back | | |
 | F0-7 | Export CSV opens the share sheet; a picked folder still opens after a restart | | |
 | F0-8 | Split View 1/2 and 1/3, Slide Over and Stage Manager resizing keep every control reachable | | |
+| F0-9 | SSH tunnel: import a key from Files, trust the fingerprint, run a query; leave the app for two minutes, return and run it again | | |

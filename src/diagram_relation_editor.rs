@@ -175,7 +175,7 @@ pub fn render_relation_editor(ctx: &egui::Context, state: &mut DiagramState) {
             ui.add_space(10.0);
             let changed = draft.child_column != draft.original.child_column
                 || draft.parent_column != draft.original.parent_column;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 if ui
                     .add_enabled(
                         changed,

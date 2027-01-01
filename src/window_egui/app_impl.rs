@@ -5905,6 +5905,7 @@ impl App for Tabular {
 
         // Centered loading overlay when waiting for connection pool
         self.render_connecting_overlay(ctx);
+        self.render_ssh_host_key_dialog(ctx);
 
         // Drain any native file/directory picker channels into state.
         self.process_file_picker_results();

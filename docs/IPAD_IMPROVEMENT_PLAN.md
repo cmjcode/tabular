@@ -21,7 +21,7 @@ ada yang dijalankan di iPad.
 | F0-1 … F0-6 | **belum**: butuh iPad fisik. Dugaan [D] diperbaiki tanpa pembuktian lebih dulu |
 | LY-2 | hanya label: eframe menanam jendela tambahan di dalam aplikasi pada iOS |
 | PF-1 | selesai, kecuali polling 50 ms saat menyambung yang dibiarkan karena hanya aktif sebentar |
-| PX-2 | ADR 0075 berstatus usulan; kode menunggu persetujuan pemilik repo |
+| PX-2 | selesai: `crates/tabular-core/src/ssh_native.rs` (ADR 0075 diterima); teruji terhadap OpenSSH di desktop, uji perangkat belum |
 | BR-1 | skrip ada, belum pernah dijalankan dengan Xcode sungguhan |
 | BR-2 | `Tabular.xcodeproj` dipilih; `ios/Xcode` dan `build_runner_ipad.sh` (identitas `id.tabular.database.ios`) sudah dihapus atas persetujuan pemilik repo |
 | BR-5 | workflow ditulis di branch lokal `ci/ipad-build`; push butuh kredensial dengan scope `workflow` |

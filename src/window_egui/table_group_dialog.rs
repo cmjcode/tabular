@@ -186,7 +186,7 @@ pub fn render_table_group_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
             ui.add_space(14.0);
 
             // Action Buttons
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 if ui.add(style::btn_primary_ctx(ctx, "Save & Apply")).clicked() {
                     save_and_apply = true;
                 }

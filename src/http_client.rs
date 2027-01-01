@@ -2065,7 +2065,7 @@ fn render_save_example_dialog(
                 });
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let save_btn = egui::Button::new(
                     egui::RichText::new("Save")
                         .color(egui::Color32::WHITE)

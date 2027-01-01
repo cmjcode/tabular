@@ -8,12 +8,16 @@ mod common;
 
 use std::collections::BTreeMap;
 
-/// Hitung pemanggilan di kode produksi; modul `#[cfg(test)] mod …` tidak dihitung.
+/// Hitung pemanggilan di kode produksi; modul `#[cfg(test)] mod …` dan file tes
+/// (`#![cfg(test)]`) tidak dihitung.
 fn count_text(text: &str) -> usize {
     let mut n = 0;
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
         let t = line.trim_start();
+        if t.starts_with("#![cfg(test)]") {
+            break;
+        }
         if t.starts_with("#[cfg(test)]")
             && lines
                 .peek()

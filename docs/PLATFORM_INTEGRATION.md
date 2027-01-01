@@ -303,9 +303,14 @@ The sidebar, dialogs and Preferences are limited to the window width. You can st
 
 ## Not available on iPhone and iPad
 
-iOS and iPadOS do not let an app start other programs, so these features exist only on a computer and are not listed in the menus there: the terminal, SSH file browser, SSH tunnels and tunnel commands, password commands, local Git repositories, CLI AI agents, the mock server, the MCP server, and backup or restore of anything except SQLite. Pull and merge request review over the GitHub and GitLab APIs, HTTP requests and the HTTP API AI backends do work.
+iOS and iPadOS do not let an app start other programs, so these features exist only on a computer and are not listed in the menus there: the terminal, SSH file browser, tunnel commands, password commands, local Git repositories, CLI AI agents, the mock server, the MCP server, and backup or restore of anything except SQLite. Pull and merge request review over the GitHub and GitLab APIs, HTTP requests and the HTTP API AI backends do work.
 
-For a database behind a bastion, use a VPN. A built-in tunnel is proposed in `docs/adr/0075-in-process-ssh-tunnel-ipad.md`.
+SSH tunnels do work: on iPhone and iPad they run inside Tabular instead of through the `ssh` program (`docs/adr/0075-in-process-ssh-tunnel-ipad.md`). Differences from a computer:
+
+- Import the private key from Files or paste it, and enter its passphrase if it has one. Both are kept in the Keychain. Ed25519, ECDSA and RSA keys work. If a key is refused because of its format, convert it on a computer with `ssh-keygen -p -f KEYFILE`.
+- `~/.ssh/config`, the SSH agent, hardware keys and host certificates are not used. Jump hosts sign in with the same key or password as the SSH server; separate several with commas.
+- The first time you connect, Tabular shows the server's fingerprint and asks you to trust it. **Trust new servers** skips that question. If the key of a trusted server changes, Tabular always stops and shows both fingerprints.
+- iOS closes connections while the app is in the background for long. The tunnel is opened again by the next query.
 
 ## Accessibility
 

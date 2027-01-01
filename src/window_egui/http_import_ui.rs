@@ -544,7 +544,7 @@ fn render_url_dialog(t: &mut Tabular, ctx: &egui::Context) {
                 );
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 let ok = is_url(&url);
                 if ui
                     .add_enabled(ok, style::btn_primary_ctx(ctx, "Import"))
@@ -606,7 +606,7 @@ fn render_export_dialog(t: &mut Tabular, ctx: &egui::Context) {
                 }
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::window_egui::style::trailing_row(ui, |ui| {
                 if ui.add(style::btn_primary_ctx(ctx, "Export…")).clicked() {
                     go = true;
                 }
