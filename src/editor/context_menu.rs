@@ -31,6 +31,8 @@ pub(super) fn show(tabular: &mut window_egui::Tabular, response: &egui::Response
             }
             ui.separator();
         }
+        clipboard_items(tabular, ui);
+        ui.separator();
         if ui
             .button(format!("{} Go to DDL / Structure ({})", egui_icons::icons::ICON_SEARCH.codepoint, tabular.keymap.label(crate::keymap::Action::GoToDefinition)))
             .clicked()
@@ -85,4 +87,38 @@ pub(super) fn show(tabular: &mut window_egui::Tabular, response: &egui::Response
             }
         }
     });
+}
+
+/// Potong/salin/tempel/pilih semua. Di iPad ini satu-satunya jalan tanpa keyboard fisik.
+fn clipboard_items(tabular: &window_egui::Tabular, ui: &mut egui::Ui) {
+    use egui_icons::icons;
+    let ctx = ui.ctx().clone();
+    // Klik pada menu melepas fokus editor; event di bawah butuh editor yang fokus.
+    let focus = || ctx.memory_mut(|m| m.request_focus(editor_widget_id(tabular)));
+    let has_selection = tabular.selection_start != tabular.selection_end;
+    let item = |ui: &mut egui::Ui, enabled: bool, icon: egui_icons::MaterialIcon, label: &str| {
+        let clicked = ui
+            .add_enabled(
+                enabled,
+                egui::Button::new(format!("{} {label}", icon.codepoint)),
+            )
+            .clicked();
+        if clicked {
+            focus();
+            ui.close();
+        }
+        clicked
+    };
+    if item(ui, has_selection, icons::ICON_CONTENT_CUT, "Cut") {
+        crate::touch_input::queue_events(&ctx, [egui::Event::Cut]);
+    }
+    if item(ui, has_selection, icons::ICON_CONTENT_COPY, "Copy") {
+        crate::touch_input::queue_events(&ctx, [egui::Event::Copy]);
+    }
+    if item(ui, true, icons::ICON_CONTENT_PASTE, "Paste") {
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
+    if item(ui, true, icons::ICON_SELECT_ALL, "Select All") {
+        crate::touch_input::queue_key(&ctx, egui::Key::A, egui::Modifiers::COMMAND);
+    }
 }

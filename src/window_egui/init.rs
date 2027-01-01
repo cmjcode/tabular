@@ -77,6 +77,7 @@ impl super::Tabular {
         self.ui_scale = crate::config::clamp_ui_scale(prefs.ui_scale);
         self.show_welcome_on_startup = prefs.show_welcome_on_startup;
         self.last_seen_version = prefs.last_seen_version.clone();
+        self.touch_key_row = prefs.touch_key_row;
         self.liquid_glass = prefs.liquid_glass;
         self.custom_theme = prefs.custom_theme.clone();
         self.hidden_activity_items = prefs.hidden_activity_items.clone();
@@ -684,6 +685,7 @@ impl super::Tabular {
             ui_scale_settling: false,
             show_welcome_on_startup: fast_prefs.show_welcome_on_startup,
             last_seen_version: fast_prefs.last_seen_version.clone(),
+            touch_key_row: fast_prefs.touch_key_row,
             liquid_glass: fast_prefs.liquid_glass,
             custom_theme: fast_prefs.custom_theme.clone(),
             user_themes: Default::default(),

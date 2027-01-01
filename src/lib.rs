@@ -68,6 +68,7 @@ pub mod sidebar_history;
 pub mod sidebar_query;
 pub mod spreadsheet;
 pub mod sync;
+pub mod touch_input;
 pub mod ui_models;
 pub mod user_manager;
 // Unified syntax / parsing module (legacy highlighter + optional tree-sitter parsing)
@@ -373,7 +374,7 @@ fn app_creator() -> eframe::AppCreator<'static> {
         // Delegate winit sudah ada di sini; di iOS closure ini berjalan di
         // dalam didFinishLaunching sehingga URL cold-start tidak hilang.
         #[cfg(target_os = "ios")]
-        platform_ios::install_url_receivers();
+        platform_ios::install(&cc.egui_ctx);
         #[cfg(target_os = "macos")]
         platform_macos::install_handoff_receiver();
         cc.egui_ctx

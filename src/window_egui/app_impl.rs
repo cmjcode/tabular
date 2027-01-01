@@ -4642,6 +4642,7 @@ impl Tabular {
                     ui_scale: self.ui_scale,
                     show_welcome_on_startup: self.show_welcome_on_startup,
                     last_seen_version: self.last_seen_version.clone(),
+                    touch_key_row: self.touch_key_row,
                     liquid_glass: self.liquid_glass,
                     custom_theme: self.custom_theme.clone(),
                     hidden_activity_items: self.hidden_activity_items.clone(),
@@ -6139,6 +6140,22 @@ impl App for Tabular {
             ctx,
             crate::window_chrome::header_height(ctx),
         );
+        // iPad: panel tidak boleh masuk ke bawah bar status, home indicator, atau
+        // keyboard layar. Di desktop kedua rect sama dan `root_ui` dipakai langsung.
+        let mut safe_ui;
+        let root_ui = if ctx.content_rect() == root_ui.max_rect() {
+            root_ui
+        } else {
+            let fill = ctx.global_style().visuals.panel_fill;
+            root_ui
+                .painter()
+                .rect_filled(ctx.viewport_rect(), egui::CornerRadius::ZERO, fill);
+            safe_ui = root_ui.new_child(egui::UiBuilder::new().max_rect(ctx.content_rect()));
+            &mut safe_ui
+        };
+        if super::touch_keys::show(self, root_ui) {
+            crate::editor::execute_command(self, "Query: Run");
+        }
         self.render_app_menu_bar(root_ui);
         crate::window_egui::status_bar::render_status_bar(self, root_ui);
         self.render_left_sidebar(root_ui);

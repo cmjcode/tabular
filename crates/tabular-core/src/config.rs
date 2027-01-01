@@ -728,6 +728,9 @@ pub struct AppPreferences {
     /// Versi aplikasi terakhir yang What's New-nya sudah ditampilkan.
     #[serde(default)]
     pub last_seen_version: String,
+    /// Baris tombol Tab/Esc/panah/simbol di atas keyboard layar (iPad).
+    #[serde(default = "default_true")]
+    pub touch_key_row: bool,
     /// Tampilan Liquid Glass: chrome tembus-blur di macOS, bentuk kaca di semua platform.
     #[serde(default = "default_true")]
     pub liquid_glass: bool,
@@ -851,6 +854,7 @@ impl Default for AppPreferences {
             ui_scale: default_ui_scale(),
             show_welcome_on_startup: true,
             last_seen_version: String::new(),
+            touch_key_row: true,
             liquid_glass: true,
             custom_theme: String::new(),
             hidden_activity_items: String::new(),
@@ -978,6 +982,7 @@ pub fn apply_kv_pair(
         "ui_scale" => prefs.ui_scale = clamp_ui_scale(v.parse().unwrap_or(1.0)),
         "show_welcome_on_startup" => prefs.show_welcome_on_startup = v != "0",
         "last_seen_version" => prefs.last_seen_version = v.trim().to_string(),
+        "touch_key_row" => prefs.touch_key_row = v != "0",
         "liquid_glass" => prefs.liquid_glass = v != "0",
         "custom_theme" => prefs.custom_theme = v.trim().to_string(),
         "hidden_activity_items" => prefs.hidden_activity_items = v.trim().to_string(),
@@ -1173,6 +1178,7 @@ impl ConfigStore {
                 ui_scale: default_ui_scale(),
                 show_welcome_on_startup: true,
                 last_seen_version: String::new(),
+                touch_key_row: true,
                 liquid_glass: true,
                 custom_theme: String::new(),
                 hidden_activity_items: String::new(),
@@ -1299,7 +1305,7 @@ impl ConfigStore {
             let terminal_height_str = prefs.terminal_height.to_string();
             let ui_scale_str = prefs.ui_scale.to_string();
             let notify_threshold_secs = prefs.notify_threshold_secs.to_string();
-            let entries: [(&str, &str); 54] = [
+            let entries: [(&str, &str); 55] = [
                 ("theme", prefs.theme.as_str()),
                 ("ui_mode", prefs.ui_mode.as_str()),
                 (
@@ -1444,6 +1450,7 @@ impl ConfigStore {
                     },
                 ),
                 ("last_seen_version", prefs.last_seen_version.as_str()),
+                ("touch_key_row", if prefs.touch_key_row { "1" } else { "0" }),
                 ("liquid_glass", if prefs.liquid_glass { "1" } else { "0" }),
                 ("custom_theme", prefs.custom_theme.as_str()),
                 (
@@ -1895,6 +1902,12 @@ mod tests {
         let p = preferences_from_kv([("system_light_theme", "DARK"), ("ui_scale", "9")]);
         assert_eq!(p.system_light_theme, AppTheme::Light);
         assert_eq!(p.ui_scale, 2.0);
+    }
+
+    #[test]
+    fn touch_key_row_defaults_on_and_reads_off() {
+        assert!(AppPreferences::default().touch_key_row);
+        assert!(!preferences_from_kv([("touch_key_row", "0")]).touch_key_row);
     }
 
     #[test]

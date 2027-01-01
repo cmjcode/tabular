@@ -94,6 +94,7 @@ pub fn password_from_stdout(stdout: &[u8]) -> Result<String, CredentialCommandEr
 }
 
 /// Stderr untuk pesan error: dipotong dan satu baris.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn stderr_summary(stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");

@@ -79,6 +79,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Toggle Terminal", "View: Toggle Terminal", Some(Action::ToggleTerminal)),
         Item("Toggle Auto-Hide Menu Bar", "View: Toggle Auto-Hide Menu Bar", None),
         Item("Toggle Status Bar", "View: Toggle Status Bar", None),
+        Item("Toggle Key Row Above Keyboard", "View: Toggle Touch Key Row", None),
         Item(
             "Show All Activity Bar Items",
             "View: Show All Activity Bar Items",
@@ -575,6 +576,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
         "Automatically hide the top menu bar until hovered",
     ),
     ("View: Toggle Status Bar", "Show or hide the status bar"),
+    (
+        "View: Toggle Touch Key Row",
+        "Tab, Esc, arrows and SQL symbols above the on-screen keyboard (iPad)",
+    ),
     (
         "View: Show All Activity Bar Items",
         "Show the activity bar items you hid (right-click the bar to hide)",
@@ -1656,6 +1661,15 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
                 t.hidden_activity_items.clear();
                 t.prefs_dirty = true;
             }
+        }
+        "View: Toggle Touch Key Row" => {
+            t.touch_key_row = !t.touch_key_row;
+            t.prefs_dirty = true;
+            t.toasts.info(if t.touch_key_row {
+                "The key row is shown above the on-screen keyboard."
+            } else {
+                "The key row above the on-screen keyboard is hidden."
+            });
         }
         "View: Toggle Liquid Glass" => {
             // Diterapkan `window_chrome::sync_glass` + `apply_theme` di frame berikutnya.

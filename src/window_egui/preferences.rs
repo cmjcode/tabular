@@ -1089,6 +1089,14 @@ impl Tabular {
             }
             if toggle_row(
                 ui,
+                &mut self.touch_key_row,
+                "Show key row above keyboard",
+                Some("Tab, Esc, arrows and SQL symbols above the on-screen keyboard (iPad)."),
+            ) {
+                self.save_prefs_now();
+            }
+            if toggle_row(
+                ui,
                 &mut self.show_welcome_on_startup,
                 "Show Welcome on startup",
                 Some("Open the Welcome tab when there is no previous session to restore."),

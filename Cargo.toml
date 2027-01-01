@@ -346,6 +346,7 @@ objc2-foundation = { version = "0.2.2", features = [
        "NSDate",
        "NSRunLoop",
        "NSThread",
+       "NSGeometry",
        "NSObject",
        "dispatch",
 ] }

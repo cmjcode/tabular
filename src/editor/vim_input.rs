@@ -232,7 +232,12 @@ fn read_clipboard() -> Option<String> {
     }
 }
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(target_os = "ios")]
+fn read_clipboard() -> Option<String> {
+    crate::platform_ios::clipboard_text()
+}
+
+#[cfg(target_os = "android")]
 fn read_clipboard() -> Option<String> {
     None
 }

@@ -140,6 +140,7 @@ pub mod table_wizard;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod terminal_ui;
 pub mod test_data_ui;
+pub(crate) mod touch_keys;
 pub mod trail_ui;
 pub(crate) mod transfer_compare_ui;
 pub(crate) mod transfer_dialogs;
@@ -879,6 +880,8 @@ pub struct Tabular {
     pub show_welcome_on_startup: bool,
     /// Versi terakhir yang What's New-nya sudah ditampilkan.
     pub last_seen_version: String,
+    /// Baris tombol bantu di atas keyboard layar (lihat `touch_keys`).
+    pub touch_key_row: bool,
     /// Preferensi Liquid Glass (lihat `window_chrome::glass`).
     pub liquid_glass: bool,
     /// Id tema buatan user yang dipilih (kosong = tema bawaan); lihat `user_theme_ui`.

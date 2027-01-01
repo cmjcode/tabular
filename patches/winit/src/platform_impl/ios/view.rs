@@ -13,26 +13,35 @@
 use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{ClassType, DeclaredClass, declare_class, msg_send, msg_send_id, mutability, sel};
 use objc2_foundation::{
     CGFloat, CGPoint, CGRect, CGSize, MainThreadMarker, NSArray, NSComparisonResult, NSInteger,
     NSObject, NSRange, NSSet, NSString,
 };
 use objc2_ui_kit::{
-    UICoordinateSpace, UIEvent, UIForceTouchCapability, UIGestureRecognizer,
-    UIGestureRecognizerDelegate, UIGestureRecognizerState, UIKeyInput, UIPanGestureRecognizer,
+    UICoordinateSpace, UIEvent, UIEventButtonMask, UIForceTouchCapability, UIGestureRecognizer,
+    UIGestureRecognizerDelegate, UIGestureRecognizerState, UIHoverGestureRecognizer, UIKeyInput,
+    UIKeyModifierFlags, UIPanGestureRecognizer, UIPress, UIPressesEvent, UIScrollTypeMask,
     UIPinchGestureRecognizer, UIResponder, UIRotationGestureRecognizer, UITapGestureRecognizer,
-    UITextInput, UITextInputDelegate, UITextInputStringTokenizer, UITextInputTokenizer,
+    UITextAutocapitalizationType, UITextAutocorrectionType, UITextInput, UITextInputDelegate, UITextInputStringTokenizer, UITextInputTokenizer,
     UITextInputTraits, UITextLayoutDirection, UITextPosition, UITextRange, UITextSelectionRect,
+    UITextSmartDashesType, UITextSmartInsertDeleteType, UITextSmartQuotesType,
+    UITextSpellCheckingType,
     UITextStorageDirection, UITouch, UITouchPhase, UITouchType, UITraitEnvironment, UIView,
 };
 
 use super::app_state::{self, EventWrapper};
+use super::hid;
 use super::window::WinitUIWindow;
 use crate::dpi::PhysicalPosition;
-use crate::event::{ElementState, Event, Force, Ime, KeyEvent, Touch, TouchPhase, WindowEvent};
-use crate::keyboard::{Key, KeyCode, KeyLocation, NamedKey, NativeKeyCode, PhysicalKey};
+use crate::event::{
+    ElementState, Event, Force, Ime, KeyEvent, MouseButton, MouseScrollDelta, Touch, TouchPhase,
+    WindowEvent,
+};
+use crate::keyboard::{
+    Key, KeyCode, KeyLocation, ModifiersState, NamedKey, NativeKeyCode, PhysicalKey,
+};
 use crate::platform_impl::KeyEventExtra;
 use crate::platform_impl::platform::DEVICE_ID;
 use crate::window::{WindowAttributes, WindowId as RootWindowId};
@@ -56,7 +65,19 @@ pub struct WinitViewState {
     tokenizer: RefCell<Option<Retained<UITextInputStringTokenizer>>>,
     // Caret rect reported by `Window::set_ime_cursor_area`, in view (logical) coordinates.
     ime_cursor_rect: Cell<CGRect>,
+    // `Window::set_ime_allowed`: whether the application wants the on-screen keyboard. The view
+    // stays first responder either way, so hardware shortcuts always arrive.
     ime_enabled: Cell<bool>,
+    hidden_input_view: RefCell<Option<Retained<UIView>>>,
+
+    // Hardware keyboard: HID usages handled by us and still held, and the last modifiers sent.
+    held_keys: RefCell<Vec<isize>>,
+    held_modifiers: Cell<ModifiersState>,
+    sent_modifiers: Cell<ModifiersState>,
+
+    // Trackpad / mouse: button of the click in progress.
+    pointer_button: Cell<Option<MouseButton>>,
+    scroll_last_delta: Cell<CGPoint>,
 }
 
 pub(crate) struct WinitTextPositionIvars {
@@ -288,23 +309,98 @@ declare_class!(
         }
 
         #[method(touchesBegan:withEvent:)]
-        fn touches_began(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
-            self.handle_touches(touches)
+        fn touches_began(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+            self.handle_touches(touches, event)
         }
 
         #[method(touchesMoved:withEvent:)]
-        fn touches_moved(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
-            self.handle_touches(touches)
+        fn touches_moved(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+            self.handle_touches(touches, event)
         }
 
         #[method(touchesEnded:withEvent:)]
-        fn touches_ended(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
-            self.handle_touches(touches)
+        fn touches_ended(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+            self.handle_touches(touches, event)
         }
 
         #[method(touchesCancelled:withEvent:)]
-        fn touches_cancelled(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
-            self.handle_touches(touches)
+        fn touches_cancelled(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+            self.handle_touches(touches, event)
+        }
+
+        #[method(pressesBegan:withEvent:)]
+        fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            if !self.handle_presses(presses, ElementState::Pressed) {
+                let _: () = unsafe { msg_send![super(self), pressesBegan: presses, withEvent: event] };
+            }
+        }
+
+        #[method(pressesEnded:withEvent:)]
+        fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            if !self.handle_presses(presses, ElementState::Released) {
+                let _: () = unsafe { msg_send![super(self), pressesEnded: presses, withEvent: event] };
+            }
+        }
+
+        #[method(pressesCancelled:withEvent:)]
+        fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            if !self.handle_presses(presses, ElementState::Released) {
+                let _: () = unsafe { msg_send![super(self), pressesCancelled: presses, withEvent: event] };
+            }
+        }
+
+        /// The application implements copy, undo, select all, ... itself. Claiming none of the
+        /// standard actions keeps UIKit's menu from swallowing their shortcuts.
+        #[method(canPerformAction:withSender:)]
+        fn can_perform_action(&self, _action: Sel, _sender: Option<&AnyObject>) -> bool {
+            false
+        }
+
+        /// An empty input view hides the on-screen keyboard without giving up first responder.
+        #[method_id(inputView)]
+        fn input_view(&self) -> Option<Retained<UIView>> {
+            (!self.ivars().ime_enabled.get()).then(|| self.hidden_input_view())
+        }
+
+        #[method(hoverGesture:)]
+        fn hover_gesture(&self, recognizer: &UIHoverGestureRecognizer) {
+            match recognizer.state() {
+                UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed => {
+                    self.send_cursor_moved(unsafe { recognizer.locationInView(None) });
+                }
+                // The recognizer also ends when a click starts; the pointer is still there.
+                _ if self.ivars().pointer_button.get().is_none() => {
+                    self.send_window_event(WindowEvent::CursorLeft { device_id: DEVICE_ID });
+                }
+                _ => {}
+            }
+        }
+
+        #[method(scrollGesture:)]
+        fn scroll_gesture(&self, recognizer: &UIPanGestureRecognizer) {
+            let translation = recognizer.translationInView(Some(self));
+            let (phase, last) = match recognizer.state() {
+                UIGestureRecognizerState::Began => {
+                    (TouchPhase::Started, CGPoint { x: 0.0, y: 0.0 })
+                }
+                UIGestureRecognizerState::Changed => {
+                    (TouchPhase::Moved, self.ivars().scroll_last_delta.get())
+                }
+                UIGestureRecognizerState::Ended => {
+                    (TouchPhase::Ended, self.ivars().scroll_last_delta.get())
+                }
+                _ => (TouchPhase::Cancelled, translation),
+            };
+            self.ivars().scroll_last_delta.set(translation);
+            let scale = self.contentScaleFactor() as f64;
+            self.send_window_event(WindowEvent::MouseWheel {
+                device_id: DEVICE_ID,
+                delta: MouseScrollDelta::PixelDelta(PhysicalPosition::new(
+                    (translation.x - last.x) as f64 * scale,
+                    (translation.y - last.y) as f64 * scale,
+                )),
+                phase,
+            });
         }
 
         #[method(pinchGesture:)]
@@ -471,7 +567,38 @@ declare_class!(
         }
     }
 
+    // The text is code, SQL, host names: every automatic rewrite (curly quotes, `--` to an
+    // em dash, capitalisation, spelling) corrupts it.
     unsafe impl UITextInputTraits for WinitView {
+        #[method(autocapitalizationType)]
+        fn autocapitalization_type(&self) -> UITextAutocapitalizationType {
+            UITextAutocapitalizationType::None
+        }
+
+        #[method(autocorrectionType)]
+        fn autocorrection_type(&self) -> UITextAutocorrectionType {
+            UITextAutocorrectionType::No
+        }
+
+        #[method(spellCheckingType)]
+        fn spell_checking_type(&self) -> UITextSpellCheckingType {
+            UITextSpellCheckingType::No
+        }
+
+        #[method(smartQuotesType)]
+        fn smart_quotes_type(&self) -> UITextSmartQuotesType {
+            UITextSmartQuotesType::No
+        }
+
+        #[method(smartDashesType)]
+        fn smart_dashes_type(&self) -> UITextSmartDashesType {
+            UITextSmartDashesType::No
+        }
+
+        #[method(smartInsertDeleteType)]
+        fn smart_insert_delete_type(&self) -> UITextSmartInsertDeleteType {
+            UITextSmartInsertDeleteType::No
+        }
     }
 
     unsafe impl UIKeyInput for WinitView {
@@ -507,24 +634,16 @@ declare_class!(
     }
 
     unsafe impl WinitView {
-        #[method(becomeFirstResponder)]
-        fn become_first_responder(&self) -> bool {
-            let ok: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
-            if ok && !self.ivars().ime_enabled.replace(true) {
-                self.send_ime_event(Ime::Enabled);
-            }
-            ok
-        }
-
         #[method(resignFirstResponder)]
         fn resign_first_responder(&self) -> bool {
             let ok: bool = unsafe { msg_send![super(self), resignFirstResponder] };
-            if ok && self.ivars().ime_enabled.replace(false) {
-                self.clear_marked_text();
-                // The application owns the real text; the proxy is only a per-focus mirror.
-                self.ivars().text_buffer.borrow_mut().clear();
-                self.ivars().selected_range.set(NSRange::new(0, 0));
-                self.send_ime_event(Ime::Disabled);
+            if ok {
+                if self.ivars().ime_enabled.get() {
+                    crate::platform::ios::note_keyboard_dismissed();
+                }
+                // No further `pressesEnded:` will arrive: do not leave keys or modifiers stuck.
+                self.release_all_keys();
+                self.reset_text_proxy();
             }
             ok
         }
@@ -780,10 +899,28 @@ impl WinitView {
             tokenizer: RefCell::new(None),
             ime_cursor_rect: Cell::new(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1.0, 20.0))),
             ime_enabled: Cell::new(false),
+            hidden_input_view: RefCell::new(None),
+
+            held_keys: RefCell::new(Vec::new()),
+            held_modifiers: Cell::new(ModifiersState::empty()),
+            sent_modifiers: Cell::new(ModifiersState::empty()),
+
+            pointer_button: Cell::new(None),
+            scroll_last_delta: Cell::new(CGPoint { x: 0.0, y: 0.0 }),
         });
         let this: Retained<Self> = unsafe { msg_send_id![super(this), initWithFrame: frame] };
 
         this.setMultipleTouchEnabled(true);
+        this.install_pointer_recognizers(mtm);
+        unsafe {
+            // No system shortcut bar: its undo/paste buttons cannot act on egui's text.
+            let item: *mut AnyObject = msg_send![&this, inputAssistantItem];
+            if let Some(item) = item.as_ref() {
+                let none: Retained<NSArray<AnyObject>> = NSArray::new();
+                let _: () = msg_send![item, setLeadingBarButtonGroups: &*none];
+                let _: () = msg_send![item, setTrailingBarButtonGroups: &*none];
+            }
+        }
 
         if let Some(scale_factor) = window_attributes.platform_specific.scale_factor {
             this.setContentScaleFactor(scale_factor as _);
@@ -890,13 +1027,282 @@ impl WinitView {
         }
     }
 
-    fn handle_touches(&self, touches: &NSSet<UITouch>) {
+    fn hidden_input_view(&self) -> Retained<UIView> {
+        let mtm = MainThreadMarker::from(self);
+        let mut slot = self.ivars().hidden_input_view.borrow_mut();
+        slot.get_or_insert_with(|| {
+            let empty = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(0.0, 0.0));
+            UIView::initWithFrame(mtm.alloc(), empty)
+        })
+        .clone()
+    }
+
+    /// Hover and scroll from a trackpad or mouse. Fingers never reach these recognizers.
+    fn install_pointer_recognizers(&self, mtm: MainThreadMarker) {
+        let hover = unsafe {
+            UIHoverGestureRecognizer::initWithTarget_action(
+                mtm.alloc(),
+                Some(self),
+                Some(sel!(hoverGesture:)),
+            )
+        };
+        hover.setDelegate(Some(ProtocolObject::from_ref(self)));
+        self.addGestureRecognizer(&hover);
+
+        let scroll = unsafe {
+            UIPanGestureRecognizer::initWithTarget_action(
+                mtm.alloc(),
+                Some(self),
+                Some(sel!(scrollGesture:)),
+            )
+        };
+        scroll.setDelegate(Some(ProtocolObject::from_ref(self)));
+        unsafe {
+            scroll.setAllowedScrollTypesMask(UIScrollTypeMask::All);
+            // No touch type is allowed, so only scroll events are recognized.
+            let none: Retained<NSArray<AnyObject>> = NSArray::new();
+            let _: () = msg_send![&scroll, setAllowedTouchTypes: &*none];
+        }
+        self.addGestureRecognizer(&scroll);
+    }
+
+    /// Shows or hides the on-screen keyboard (`Window::set_ime_allowed`).
+    pub(crate) fn set_ime_enabled(&self, enabled: bool) {
+        let changed = self.ivars().ime_enabled.replace(enabled) != enabled;
+        if changed && !enabled {
+            self.reset_text_proxy();
+        }
+        unsafe {
+            if changed {
+                self.reloadInputViews();
+            }
+            if !self.isFirstResponder() {
+                self.becomeFirstResponder();
+            }
+        }
+        if changed {
+            self.send_ime_event(if enabled { Ime::Enabled } else { Ime::Disabled });
+        }
+    }
+
+    /// The application owns the real text; the proxy is only a per-focus mirror.
+    fn reset_text_proxy(&self) {
+        self.clear_marked_text();
+        self.ivars().text_buffer.borrow_mut().clear();
+        self.ivars().selected_range.set(NSRange::new(0, 0));
+    }
+
+    fn send_window_event(&self, event: WindowEvent) {
+        let Some(window) = self.window() else { return };
+        let mtm = MainThreadMarker::new().unwrap();
+        app_state::handle_nonuser_event(
+            mtm,
+            EventWrapper::StaticEvent(Event::WindowEvent {
+                window_id: RootWindowId(window.id()),
+                event,
+            }),
+        );
+    }
+
+    fn send_cursor_moved(&self, location: CGPoint) {
+        let scale = self.contentScaleFactor() as f64;
+        self.send_window_event(WindowEvent::CursorMoved {
+            device_id: DEVICE_ID,
+            position: PhysicalPosition::new(location.x as f64 * scale, location.y as f64 * scale),
+        });
+    }
+
+    fn send_key(
+        &self,
+        state: ElementState,
+        logical_key: Key,
+        physical_key: PhysicalKey,
+        text: Option<smol_str::SmolStr>,
+    ) {
+        self.send_window_event(WindowEvent::KeyboardInput {
+            device_id: DEVICE_ID,
+            event: KeyEvent {
+                state,
+                logical_key,
+                physical_key,
+                platform_specific: KeyEventExtra {},
+                repeat: false,
+                location: KeyLocation::Standard,
+                text,
+            },
+            is_synthetic: false,
+        });
+    }
+
+    fn sync_modifiers(&self) {
+        let held = self.ivars().held_modifiers.get();
+        crate::platform::ios::note_command_key(held.super_key());
+        // egui-winit ignores the super key outside macOS and would type the letter of Cmd+C.
+        // Report Cmd as Control; the application asks `command_key_held()` to tell them apart.
+        let mut now = held;
+        if now.contains(ModifiersState::SUPER) {
+            now.remove(ModifiersState::SUPER);
+            now.insert(ModifiersState::CONTROL);
+        }
+        if self.ivars().sent_modifiers.replace(now) != now {
+            self.send_window_event(WindowEvent::ModifiersChanged(now.into()));
+        }
+    }
+
+    fn release_all_keys(&self) {
+        let held = self.ivars().held_keys.take();
+        for usage in held {
+            self.send_hid_key(usage, ElementState::Released, String::new());
+        }
+        self.ivars().held_modifiers.set(ModifiersState::empty());
+        self.sync_modifiers();
+    }
+
+    fn send_hid_key(&self, usage: isize, state: ElementState, characters: String) {
+        if let Some((named, code)) = hid::named_key(usage) {
+            self.send_key(state, Key::Named(named), PhysicalKey::Code(code), None);
+            return;
+        }
+        let physical = match hid::text_key_code(usage) {
+            Some(code) => PhysicalKey::Code(code),
+            None => PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
+        };
+        // No `text`: this path is only taken for shortcuts.
+        self.send_key(
+            state,
+            Key::Character(characters.as_str().into()),
+            physical,
+            None,
+        );
+    }
+
+    /// Returns whether every press was turned into an event. Otherwise UIKit must see them too,
+    /// so it can call `insertText:` or feed the input method.
+    fn handle_presses(&self, presses: &NSSet<UIPress>, state: ElementState) -> bool {
+        let mtm = MainThreadMarker::new().unwrap();
+        let mut all_handled = true;
+        for press in presses {
+            let Some(key) = (unsafe { press.key(mtm) }) else {
+                all_handled = false;
+                continue;
+            };
+            let usage = unsafe { key.keyCode() }.0 as isize;
+            let pressed = state == ElementState::Pressed;
+
+            if let Some(modifier) = hid::modifier(usage) {
+                let bit = match modifier {
+                    hid::Modifier::Control => ModifiersState::CONTROL,
+                    hid::Modifier::Shift => ModifiersState::SHIFT,
+                    hid::Modifier::Alt => ModifiersState::ALT,
+                    hid::Modifier::Super => ModifiersState::SUPER,
+                };
+                let mut held = self.ivars().held_modifiers.get();
+                held.set(bit, pressed);
+                self.ivars().held_modifiers.set(held);
+                self.sync_modifiers();
+                continue;
+            }
+
+            if !pressed {
+                // Release whatever we pressed, even if the modifiers changed in between.
+                let known = {
+                    let mut held = self.ivars().held_keys.borrow_mut();
+                    let index = held.iter().position(|&k| k == usage);
+                    index.map(|i| held.swap_remove(i)).is_some()
+                };
+                if known {
+                    let characters = unsafe { key.charactersIgnoringModifiers() }.to_string();
+                    self.send_hid_key(usage, state, characters);
+                } else {
+                    all_handled = false;
+                }
+                continue;
+            }
+
+            // The flags of a real key are authoritative; this heals a missed modifier release.
+            let flags = unsafe { key.modifierFlags() };
+            let mut held = ModifiersState::empty();
+            held.set(
+                ModifiersState::CONTROL,
+                flags.contains(UIKeyModifierFlags::UIKeyModifierControl),
+            );
+            held.set(
+                ModifiersState::SHIFT,
+                flags.contains(UIKeyModifierFlags::UIKeyModifierShift),
+            );
+            held.set(
+                ModifiersState::ALT,
+                flags.contains(UIKeyModifierFlags::UIKeyModifierAlternate),
+            );
+            held.set(
+                ModifiersState::SUPER,
+                flags.contains(UIKeyModifierFlags::UIKeyModifierCommand),
+            );
+            self.ivars().held_modifiers.set(held);
+            self.sync_modifiers();
+
+            let shortcut = held.intersects(ModifiersState::CONTROL | ModifiersState::SUPER);
+            let composing = self.ivars().marked_range.get().is_some();
+            if !hid::handles_press(usage, shortcut, composing) {
+                all_handled = false;
+                continue;
+            }
+            if held.super_key() && usage == hid::USAGE_V {
+                crate::platform::ios::note_paste_shortcut();
+            }
+            self.ivars().held_keys.borrow_mut().push(usage);
+            let characters = unsafe { key.charactersIgnoringModifiers() }.to_string();
+            self.send_hid_key(usage, state, characters);
+        }
+        all_handled
+    }
+
+    /// A trackpad or mouse click: real cursor and button events instead of a finger.
+    fn handle_pointer_touch(&self, touch: &UITouch, event: Option<&UIEvent>) {
+        self.send_cursor_moved(touch.locationInView(None));
+        match touch.phase() {
+            UITouchPhase::Began => {
+                let mask = event.map(|e| unsafe { e.buttonMask() });
+                let button = match mask {
+                    Some(mask) if mask.contains(UIEventButtonMask::Secondary) => MouseButton::Right,
+                    _ => MouseButton::Left,
+                };
+                self.ivars().pointer_button.set(Some(button));
+                self.send_window_event(WindowEvent::MouseInput {
+                    device_id: DEVICE_ID,
+                    state: ElementState::Pressed,
+                    button,
+                });
+            }
+            UITouchPhase::Ended | UITouchPhase::Cancelled => {
+                if let Some(button) = self.ivars().pointer_button.take() {
+                    self.send_window_event(WindowEvent::MouseInput {
+                        device_id: DEVICE_ID,
+                        state: ElementState::Released,
+                        button,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_touches(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
         let window = self.window().unwrap();
+        unsafe {
+            if !self.ivars().ime_enabled.get() && !self.isFirstResponder() {
+                self.becomeFirstResponder();
+            }
+        }
         let mut touch_events = Vec::new();
         let os_supports_force = app_state::os_capabilities().force_touch;
         for touch in touches {
             let logical_location = touch.locationInView(None);
             let touch_type = touch.r#type();
+            if touch_type == UITouchType::IndirectPointer {
+                self.handle_pointer_touch(touch, event);
+                continue;
+            }
             let force = if os_supports_force {
                 let trait_collection = self.traitCollection();
                 let touch_capability = trait_collection.forceTouchCapability();
@@ -964,7 +1370,7 @@ impl WinitView {
         app_state::handle_nonuser_events(
             mtm,
             text.to_string().chars().flat_map(|c| {
-                let text = smol_str::SmolStr::from_iter([c]);
+                let (logical_key, physical_key, text) = hid::key_for_char(c);
                 // Emit both press and release events
                 [ElementState::Pressed, ElementState::Released].map(|state| {
                     EventWrapper::StaticEvent(Event::WindowEvent {
@@ -972,17 +1378,15 @@ impl WinitView {
                         event: WindowEvent::KeyboardInput {
                             event: KeyEvent {
                                 text: if state == ElementState::Pressed {
-                                    Some(text.clone())
+                                    text.clone()
                                 } else {
                                     None
                                 },
                                 state,
                                 location: KeyLocation::Standard,
                                 repeat: false,
-                                logical_key: Key::Character(text.clone()),
-                                physical_key: PhysicalKey::Unidentified(
-                                    NativeKeyCode::Unidentified,
-                                ),
+                                logical_key: logical_key.clone(),
+                                physical_key,
                                 platform_specific: KeyEventExtra {},
                             },
                             is_synthetic: false,

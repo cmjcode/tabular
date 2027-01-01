@@ -1026,13 +1026,17 @@ fn quote_object(text: &str, pos: usize, q: char, inner: bool) -> Option<Range<us
         }
     }
     let pair = quotes
-        .chunks_exact(2)
-        .map(|p| (p[0], p[1]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[s, e]| (s, e))
         .find(|&(s, e)| s <= pos && pos <= e)
         .or_else(|| {
             quotes
-                .chunks_exact(2)
-                .map(|p| (p[0], p[1]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[s, e]| (s, e))
                 .find(|&(s, _)| s > pos)
         })?;
     let qlen = q.len_utf8();
