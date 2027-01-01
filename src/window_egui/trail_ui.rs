@@ -137,7 +137,7 @@ pub fn open_table(
 /// Perintah "Project: Table Trail": jejak tabel yang dibuka di tab aktif.
 pub fn open_for_active_tab(t: &mut Tabular) {
     let target = t.query_tabs.get(t.active_tab_index).and_then(|tab| {
-        let table = trail_target_from_tab(&tab.title, tab.is_table_browse_mode)?;
+        let table = trail_target_from_tab(&tab.title, tab.is_browse_tab())?;
         Some((tab.connection_id?, tab.database_name.clone(), table))
     });
     match target {

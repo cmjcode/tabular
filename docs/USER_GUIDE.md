@@ -234,10 +234,25 @@ statement. A comment on the first line of a statement names its tab:
 SELECT date_trunc('month', created_at), count(*) FROM orders GROUP BY 1;
 ```
 
-Hover a tab for its row count, time and SQL. Right-click a tab to **Pin** it:
-a pinned result stays when you run the query again, so you can compare before
-and after a change. The cross closes a tab (a middle-click does too); **Close
-Others** keeps only the one you clicked.
+Hover a tab for its row count, time and SQL. The cross closes a tab (a
+middle-click does too); **Close Others** keeps only the one you clicked.
+
+**Pin a result.** Click the pin at the left of the bar under the grid, use
+**Database > Pin Result**, or right-click a result tab and choose **Pin**. A
+pinned result stays when you run another query: the new result opens in its own
+tab next to it, so you can compare two queries, or the same query before and
+after a change. Click the pin again to unpin; an unpinned result is replaced by
+the next run as usual.
+
+- The result tabs appear above the grid as soon as there is more than one tab,
+  or one pinned result.
+- A result that is loaded page by page from the server (a `SELECT` without
+  `LIMIT`, or a table opened from the sidebar) keeps paging while it is pinned.
+  When the next query runs, or the table is refreshed, the page that is showing
+  is kept as the pinned result.
+- A pinned result is a read-only snapshot held in memory: at most 100,000 rows
+  each and 20 pinned results per tab. Pins are not restored when you restart
+  Tabular.
 
 **Files changed on disk.** When a `.sql` file open in a tab changes outside
 Tabular (a `git pull`, another editor), the tab reloads it within a few seconds,

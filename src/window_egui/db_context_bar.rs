@@ -212,6 +212,7 @@ fn render_pickers(t: &mut Tabular, ui: &mut egui::Ui, metrics: &DeviceUiMetrics)
             tab.connection_id = Some(cid);
             tab.database_name = None; // reset db untuk koneksi baru
         }
+        super::result_tabs::replace_live_view(t);
         t.current_table_headers.clear();
         t.current_table_data.clear();
     }
@@ -249,6 +250,7 @@ fn render_pickers(t: &mut Tabular, ui: &mut egui::Ui, metrics: &DeviceUiMetrics)
                 Some(db.clone())
             };
         }
+        super::result_tabs::replace_live_view(t);
         t.current_table_headers.clear();
         t.current_table_data.clear();
     }

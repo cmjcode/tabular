@@ -38,7 +38,7 @@ pub(crate) fn clamp_ratio(r: f32) -> f32 {
 pub(crate) fn pane_capable(tab: &QueryTab) -> bool {
     // Tab browse tabel/Redis/DBA/User manager memakai state global atau
     // aksinya diproses terhadap tab aktif, jadi tidak boleh di panel kanan.
-    if tab.is_table_browse_mode
+    if tab.is_browse_tab()
         || tab.redis_browser_state.is_some()
         || tab.dba_monitor_state.is_some()
         || tab.user_manager_state.is_some()

@@ -90,8 +90,13 @@ pub(crate) fn mongo_tab_target(t: &Tabular) -> Result<MongoTabTarget, String> {
         .ok_or("Documents can only be edited from a find result, not an aggregate or command")?;
     // Beberapa hasil di tab (beberapa perintah): grid yang tampil belum tentu
     // hasil find yang kuncinya tersimpan.
-    if tab.results.len() > 1 {
+    // Result yang di-pin adalah snapshot run lama: tidak dihitung, dan tidak
+    // bisa diedit saat sedang tampil.
+    if tab.results.iter().filter(|r| !r.pinned).count() > 1 {
         return Err("Run a single find to edit its documents".to_string());
+    }
+    if tab.shown_result().is_some_and(|r| r.pinned) {
+        return Err("A pinned result is a snapshot: run the find again to edit".to_string());
     }
     Ok(MongoTabTarget {
         tab_id: tab.id,

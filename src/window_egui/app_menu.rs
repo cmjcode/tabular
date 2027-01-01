@@ -149,6 +149,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Run Statement at Cursor", "Query: Run Statement at Cursor", None),
         Item("Run All", "Query: Run All", None),
         Item("Run Without Row Limit", "Query: Run Without Row Limit", None),
+        Item("Pin Result", "View: Toggle Pin Result", None),
         Item("Explain Query", "Query: Explain", Some(Action::ExplainQuery)),
         Item("Stop Fetching", "Query: Stop Fetching", Some(Action::StopQuery)),
         Item("Toggle Manual Commit", "Transaction: Begin / Toggle", Some(Action::ToggleTransactionMode)),
@@ -686,6 +687,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "View: Open Result in New Window",
         "Open the current result as a snapshot in its own window",
+    ),
+    (
+        "View: Toggle Pin Result",
+        "Keep the result that is showing when the query runs again, or unpin it",
     ),
     (
         "View: Move Tab to New Window",
@@ -1385,6 +1390,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "Query: Run Statement at Cursor" => crate::editor::run_statement_at_cursor(t),
         "Query: Run All" => crate::editor::run_all(t),
         "Query: Run Without Row Limit" => crate::editor::run_without_row_limit(t),
+        "View: Toggle Pin Result" => super::result_tabs::toggle_pin_shown(t),
         "Database: New Connection" => {
             t.new_connection.folder = Some("Default".to_string());
             t.show_add_connection = true;
@@ -2198,6 +2204,7 @@ mod tests {
         "Query: Run Statement at Cursor",
         "Query: Run All",
         "Query: Run Without Row Limit",
+        "View: Toggle Pin Result",
         "View: Open Themes Folder",
         "View: Reload Custom Theme",
         "View: Show All Activity Bar Items",

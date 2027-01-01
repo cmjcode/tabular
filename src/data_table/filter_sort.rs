@@ -480,6 +480,7 @@ pub(crate) fn apply_sql_filter(tabular: &mut window_egui::Tabular) {
             ));
             return;
         }
+        window_egui::result_tabs::ensure_live_shown(tabular);
         tabular.current_table_headers = message.headers.clone();
         tabular.current_table_data = message.rows.clone();
         tabular.all_table_data = message.rows.clone();

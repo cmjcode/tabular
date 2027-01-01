@@ -103,6 +103,10 @@ pub(crate) fn create_new_tab(
         result_column_metadata: None,
         results: Vec::new(),
         active_result_index: 0,
+        result_shown: false,
+        live_pinned: false,
+        live_stash: None,
+        awaiting_first_result: false,
         is_table_browse_mode: false,
         current_page: 0,
         page_size: 500, // default page size aligns with global default
@@ -542,6 +546,12 @@ pub(crate) fn close_tab(tabular: &mut window_egui::Tabular, tab_index: usize) {
             // Keep default page_size as-is (don't force overwrite)
             tab.total_rows = 0;
             tab.base_query.clear();
+            tab.results.clear();
+            tab.active_result_index = 0;
+            tab.result_shown = false;
+            tab.live_pinned = false;
+            tab.live_stash = None;
+            tab.awaiting_first_result = false;
             tab.has_executed_query = false;
             tab.dba_special_mode = None;
             tab.object_ddl = None;
@@ -970,7 +980,7 @@ pub(crate) fn find_unsaved_query_tab_for_connection(
         // For standard query tab: must not be a saved file tab, not table browse, not diagram, not DBA special mode
         !tab.is_saved
             && tab.file_path.is_none()
-            && !tab.is_table_browse_mode
+            && !tab.is_browse_tab()
             && tab.diagram_state.is_none()
             && tab.dba_special_mode.is_none()
             && tab.http_client_state.is_none()
@@ -999,7 +1009,7 @@ pub(crate) fn find_initial_blank_tab(tabular: &window_egui::Tabular) -> Option<u
             && !tab.is_modified
             && tab.content.trim().is_empty()
             && tabular.editor.text.trim().is_empty()
-            && !tab.is_table_browse_mode
+            && !tab.is_browse_tab()
             && tab.diagram_state.is_none()
             && tab.http_client_state.is_none()
             && tab.redis_browser_state.is_none()
@@ -8544,6 +8554,10 @@ pub(crate) fn execute_query(tabular: &mut window_egui::Tabular) {
 fn execute_query_internal(tabular: &mut window_egui::Tabular, mut query: String) {
     query = query.trim().to_string();
 
+    // Live view yang di-pin dibekukan sebelum state paginasinya di-reset di
+    // bawah; `begin_run` nanti mempertahankan snapshot ini.
+    window_egui::result_tabs::freeze_pinned_live(tabular);
+
     // Reset pagination state for each fresh execution; we will re-enable if heuristics say so.
     tabular.use_server_pagination = false;
     tabular.current_base_query.clear();
@@ -8586,6 +8600,7 @@ fn execute_query_internal(tabular: &mut window_egui::Tabular, mut query: String)
         tabular.query_execution_in_progress = false;
         tabular.extend_query_icon_hold();
         tabular.current_table_name = "No query to execute".to_string();
+        window_egui::result_tabs::replace_live_view(tabular);
         tabular.current_table_headers.clear();
         tabular.current_table_data.clear();
         return;
@@ -8877,15 +8892,13 @@ pub(crate) fn execute_bound_bypass_checks(
         return;
     }
 
+    // Result yang di-pin bertahan; result batch baru ditambahkan di belakangnya.
+    // Dipanggil sebelum reset di bawah: live view yang di-pin dibekukan dari
+    // state tampilan yang masih utuh.
+    window_egui::result_tabs::begin_run(tabular);
     tabular.use_server_pagination = false;
     tabular.sort_column = None;
     tabular.current_base_query.clear();
-    if let Some(tab) = tabular.query_tabs.get_mut(tabular.active_tab_index) {
-        // Result yang di-pin bertahan; result batch baru ditambahkan di belakangnya.
-        tab.results.retain(|r| r.pinned);
-        tab.active_result_index = 0;
-        tab.mongo_find = None;
-    }
 
     let total = statements.len();
     let mut jobs = Vec::with_capacity(total);
@@ -9067,13 +9080,8 @@ pub(crate) fn execute_query_bypass_checks(tabular: &mut window_egui::Tabular, qu
         tabular.pending_query.clear();
 
         // Clear existing results in the active tab since we are running a new batch
-        if let Some(tab) = tabular.query_tabs.get_mut(tabular.active_tab_index) {
-            // Result yang di-pin bertahan; result batch baru ditambahkan di belakangnya.
-            tab.results.retain(|r| r.pinned);
-            tab.active_result_index = 0;
-            // Kunci dokumen hasil find lama tidak boleh dipakai untuk grid baru.
-            tab.mongo_find = None;
-        }
+        // Result yang di-pin bertahan; result batch baru ditambahkan di belakangnya.
+        window_egui::result_tabs::begin_run(tabular);
 
         // Split the script into statements (quote/comment aware). '#' starts
         // a line comment only on MySQL, where it is not an operator.
@@ -10159,7 +10167,7 @@ pub(crate) fn jump_to_definition_at_cursor(tabular: &mut window_egui::Tabular) {
 
     // Only match dedicated table browse tabs (avoid matching regular query tabs that ran queries on this table)
     let existing_tab_idx = tabular.query_tabs.iter().position(|tab| {
-        tab.is_table_browse_mode && (tab.title == tab_title || tab.title == view_tab_title)
+        tab.is_browse_tab() && (tab.title == tab_title || tab.title == view_tab_title)
     });
 
     if let Some(idx) = existing_tab_idx {
@@ -10179,6 +10187,8 @@ pub(crate) fn jump_to_definition_at_cursor(tabular: &mut window_egui::Tabular) {
         );
     }
 
+    // Tab tabel yang sedang menampilkan result pinned kembali ke live view-nya.
+    window_egui::result_tabs::return_to_live_view(tabular);
     if let Some(tab) = tabular.query_tabs.get_mut(tabular.active_tab_index) {
         tab.is_table_browse_mode = true;
         let formatted_name = format!(
@@ -11179,6 +11189,139 @@ mod tests {
         // Result pertama yang ditampilkan.
         assert_eq!(tabular.all_table_data.len(), 3);
         assert_eq!(tabular.current_table_data.len(), 3);
+    }
+
+    #[test]
+    fn pinned_result_survives_the_next_run() {
+        use crate::window_egui::result_tabs;
+        let mut tabular = crate::window_egui::Tabular::new();
+        tabular.query_tabs.clear();
+        create_new_tab(&mut tabular, "A".to_string(), "".to_string());
+        let tab_a = tabular.query_tabs[0].id;
+
+        tabular.handle_query_result_message(result_message(1, Some(tab_a), 3));
+        assert!(tabular.query_tabs[0].result_shown);
+        result_tabs::toggle_pin_shown(&mut tabular);
+        assert!(tabular.query_tabs[0].results[0].pinned);
+
+        result_tabs::begin_run(&mut tabular);
+        tabular.handle_query_result_message(result_message(2, Some(tab_a), 5));
+
+        let tab = &tabular.query_tabs[0];
+        assert_eq!(tab.results.len(), 2);
+        assert!(tab.results[0].pinned);
+        assert_eq!(tab.results[0].all_rows.len(), 3);
+        // Hasil baru tampil di tab hasil baru.
+        assert!(tab.result_shown && !tab.awaiting_first_result);
+        assert_eq!(tab.active_result_index, 1);
+        assert_eq!(tabular.all_table_data.len(), 5);
+
+        // Run ketiga membuang hasil kedua yang tidak di-pin.
+        result_tabs::begin_run(&mut tabular);
+        tabular.handle_query_result_message(result_message(3, Some(tab_a), 1));
+        let tab = &tabular.query_tabs[0];
+        assert_eq!(tab.results.len(), 2);
+        assert_eq!(tab.results[1].all_rows.len(), 1);
+    }
+
+    #[test]
+    fn server_page_after_a_pinned_result_is_a_live_view() {
+        use crate::window_egui::result_tabs;
+        let mut tabular = crate::window_egui::Tabular::new();
+        tabular.query_tabs.clear();
+        create_new_tab(&mut tabular, "A".to_string(), "".to_string());
+        let tab_a = tabular.query_tabs[0].id;
+
+        tabular.handle_query_result_message(result_message(1, Some(tab_a), 3));
+        result_tabs::toggle_pin_shown(&mut tabular);
+
+        // SELECT tanpa LIMIT: halaman pertama datang sebagai job berpaginasi.
+        result_tabs::begin_run(&mut tabular);
+        tabular.use_server_pagination = true;
+        tabular.current_base_query = "SELECT v FROM t".to_string();
+        tabular.jobs.paginated.insert(2);
+        tabular.handle_query_result_message(result_message(2, Some(tab_a), 4));
+
+        let tab = &tabular.query_tabs[0];
+        // Dulu `active_result_index` tetap menunjuk result pinned, sehingga
+        // footer dan "Open Result in New Window" memakai result yang salah.
+        assert!(tab.shown_result().is_none());
+        assert_eq!(tab.results.len(), 1);
+        assert_eq!(tab.results[0].all_rows.len(), 3);
+        assert_eq!(tabular.current_table_data.len(), 4);
+
+        // Strip menampilkan result pinned dan live view, live view aktif.
+        let live = result_tabs::live_info(&tabular);
+        let tabs = result_tabs::strip_tabs(tab, live.as_ref());
+        assert!(result_tabs::strip_visible(&tabs));
+        assert_eq!(tabs.len(), 2);
+        assert!(tabs[1].active && tabs[1].target == result_tabs::Target::Live);
+
+        // Melihat result pinned lalu menerima halaman berikutnya: halaman
+        // masuk ke live view, bukan ke result pinned.
+        result_tabs::show_result(&mut tabular, 0);
+        tabular.jobs.paginated.insert(3);
+        tabular.handle_query_result_message(result_message(3, Some(tab_a), 2));
+        let tab = &tabular.query_tabs[0];
+        assert!(!tab.result_shown && tab.live_stash.is_none());
+        assert_eq!(tab.results[0].all_rows.len(), 3);
+        assert_eq!(tabular.current_table_data.len(), 2);
+        assert_eq!(tabular.current_base_query, "SELECT v FROM t");
+    }
+
+    #[test]
+    fn background_tab_result_goes_after_its_pinned_result() {
+        use crate::window_egui::result_tabs;
+        let mut tabular = crate::window_egui::Tabular::new();
+        tabular.query_tabs.clear();
+        create_new_tab(&mut tabular, "A".to_string(), "".to_string());
+        let tab_a = tabular.query_tabs[0].id;
+        tabular.handle_query_result_message(result_message(1, Some(tab_a), 3));
+        result_tabs::toggle_pin_shown(&mut tabular);
+        result_tabs::begin_run(&mut tabular);
+        create_new_tab(&mut tabular, "B".to_string(), "".to_string());
+
+        tabular.handle_query_result_message(result_message(2, Some(tab_a), 6));
+
+        let tab = &tabular.query_tabs[0];
+        assert_eq!(tab.results.len(), 2);
+        assert!(tab.results[0].pinned);
+        assert!(tab.result_shown);
+        assert_eq!(tab.active_result_index, 1);
+        assert_eq!(tab.result_all_rows.len(), 6);
+    }
+
+    #[test]
+    fn pinned_result_in_view_survives_a_tab_switch() {
+        use crate::window_egui::result_tabs;
+        let mut tabular = crate::window_egui::Tabular::new();
+        tabular.query_tabs.clear();
+        create_new_tab(&mut tabular, "A".to_string(), "".to_string());
+        let tab_a = tabular.query_tabs[0].id;
+        tabular.handle_query_result_message(result_message(1, Some(tab_a), 3));
+        result_tabs::toggle_pin_shown(&mut tabular);
+        result_tabs::begin_run(&mut tabular);
+        tabular.use_server_pagination = true;
+        tabular.current_base_query = "SELECT v FROM t".to_string();
+        tabular.jobs.paginated.insert(2);
+        tabular.handle_query_result_message(result_message(2, Some(tab_a), 4));
+        result_tabs::show_result(&mut tabular, 0);
+        assert_eq!(tabular.current_table_data.len(), 3);
+
+        create_new_tab(&mut tabular, "B".to_string(), "".to_string());
+        switch_to_tab(&mut tabular, 1);
+        switch_to_tab(&mut tabular, 0);
+
+        let tab = &tabular.query_tabs[0];
+        assert!(tab.result_shown);
+        assert_eq!(tab.live_stash.as_ref().map(|s| s.rows.len()), Some(4));
+        assert_eq!(tabular.current_table_data.len(), 3);
+
+        // Live view yang diparkir kembali utuh setelah pindah tab.
+        result_tabs::show_live(&mut tabular);
+        assert_eq!(tabular.current_table_data.len(), 4);
+        assert_eq!(tabular.current_base_query, "SELECT v FROM t");
+        assert!(tabular.use_server_pagination);
     }
 
     #[test]

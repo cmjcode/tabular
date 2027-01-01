@@ -41,6 +41,15 @@
   <content_rating type="oars-1.1" />
   
   <releases>
+    <release version="2.3.0" date="2027-01-01">
+      <description>
+        <p>Pin query results to compare them.</p>
+        <ul>
+          <li>Pin a query result: it stays when another query runs, and the new result opens in its own tab</li>
+          <li>Results loaded page by page and opened tables can be pinned too</li>
+        </ul>
+      </description>
+    </release>
     <release version="2.2.0" date="2027-01-01">
       <description>
         <p>Merge Review with Claude Code repairs, SSH sessions and Vim mode.</p>

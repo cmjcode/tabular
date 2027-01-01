@@ -15,7 +15,7 @@ fn pagination_bar(tabular: &mut window_egui::Tabular, ui: &mut egui::Ui) {
     let exec_ms = tabular
         .query_tabs
         .get(tabular.active_tab_index)
-        .and_then(|t| t.results.get(t.active_result_index))
+        .and_then(|t| t.shown_result())
         .map(|r| r.execution_time_ms)
         .filter(|ms| *ms > 0);
 
@@ -67,6 +67,7 @@ fn pagination_bar(tabular: &mut window_egui::Tabular, ui: &mut egui::Ui) {
                 );
 
                 ui.horizontal(|ui| {
+                    render_pin_button(tabular, ui);
                     if tabular.use_server_pagination && !tabular.current_base_query.is_empty() {
                         let rows_on_page = tabular.current_table_data.len();
                         if rows_on_page > 0 {
@@ -237,6 +238,37 @@ fn pagination_bar(tabular: &mut window_egui::Tabular, ui: &mut egui::Ui) {
         });
 }
 
+/// Tombol pin di footer grid: ada selama grid menampilkan hasil, juga saat
+/// strip tab hasil tidak tampil (hanya satu hasil).
+fn render_pin_button(tabular: &mut window_egui::Tabular, ui: &mut egui::Ui) {
+    use window_egui::style::{self, tokens};
+    let Some(state) = window_egui::result_tabs::shown_pin_state(tabular) else {
+        return;
+    };
+    let color = if state.pinned {
+        style::theme_accent(ui.ctx())
+    } else {
+        style::theme_muted_text(ui.ctx())
+    };
+    let tip = if state.pinned {
+        "Unpin result"
+    } else if state.paged_live {
+        "Pin result: keep it when the query runs again.\nKeeps the page that is showing."
+    } else {
+        "Pin result: keep it when the query runs again"
+    };
+    let button = egui::Button::new(
+        egui::RichText::new(egui_icons::icons::ICON_PUSH_PIN.codepoint)
+            .size(tokens::TEXT_BODY)
+            .color(color),
+    )
+    .frame(false);
+    if ui.add(button).on_hover_text(tip).clicked() {
+        window_egui::result_tabs::toggle_pin_shown(tabular);
+    }
+    ui.separator();
+}
+
 fn render_compact_footer_bar(
     tabular: &mut window_egui::Tabular,
     ui: &mut egui::Ui,
@@ -266,6 +298,7 @@ fn render_compact_footer_bar(
                         .color(crate::window_egui::style::theme_danger(ui.ctx())),
                     );
                 } else {
+                    render_pin_button(tabular, ui);
                     let display_ms = exec_ms.or(if tabular.last_execution_duration_ms > 0 {
                         Some(tabular.last_execution_duration_ms)
                     } else {
