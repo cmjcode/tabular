@@ -8,6 +8,7 @@
 
 pub mod api_impact;
 pub mod bulk;
+pub mod chain;
 pub mod github;
 pub mod gitlab;
 pub mod http;

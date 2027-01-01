@@ -672,6 +672,7 @@ fn workspace_for(
                 .map(|s| s.to_string())
                 .collect(),
             without_mcp: true,
+            ..Default::default()
         },
         (AiBackend::Cli, CliAgentKind::GeminiCli) => crate::ai_assistant::ChatWorkspace {
             cwd: Some(root.clone()),

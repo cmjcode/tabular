@@ -904,6 +904,13 @@ fn render_ai_panel(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut G
             );
         }
     });
+    if let Some(note) = &run.fallback_note {
+        ui.label(
+            egui::RichText::new(note)
+                .size(11.0)
+                .color(style::theme_warning(&ctx)),
+        );
+    }
     if let Some(rec) = run.recommendation {
         recommendation_badge(ui, rec);
     }

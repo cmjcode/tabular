@@ -1580,6 +1580,7 @@ pub fn ai_workspace<T>(
                     cwd: Some(resolved.root.clone()),
                     allowed_tools: READ_ONLY_TOOLS.iter().map(|s| s.to_string()).collect(),
                     without_mcp: true,
+                    ..Default::default()
                 },
             ),
             CliAgentKind::GeminiCli => (

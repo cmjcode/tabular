@@ -471,6 +471,24 @@ pub struct ReviewRun {
     pub worktree: Option<(PathBuf, PathBuf)>,
     /// Sinyal berhenti untuk thread review ber-worktree.
     pub stop: Arc<AtomicBool>,
+    /// Prompt pengguna, dipakai lagi oleh backend cadangan.
+    user: String,
+    /// Backend cadangan yang belum dicoba.
+    rest: std::collections::VecDeque<ReviewBackend>,
+    /// Error backend pertama: ditampilkan bila semua cadangan gagal.
+    first_error: Option<String>,
+    /// "A failed (…). Trying B…" untuk ditampilkan di panel.
+    pub fallback_note: Option<String>,
+}
+
+/// Satu backend yang siap dijalankan untuk review (dihitung di awal, karena
+/// perpindahan backend terjadi di `poll_reviews` tanpa akses ke `Tabular`).
+struct ReviewBackend {
+    cfg: crate::ai_assistant::ChatBackend,
+    label: String,
+    system: String,
+    /// (repo, tujuan, sha) bila agen boleh membaca kode di worktree.
+    worktree: Option<(PathBuf, PathBuf, String)>,
 }
 
 impl ReviewRun {
@@ -3248,95 +3266,160 @@ pub fn start_review(t: &mut Tabular, tab_id: usize, st: &mut GitTabState) {
         t.toasts.error(format!("AI is not configured: {e}"));
         return;
     }
-    let cfg = crate::gui_glue::ai::chat_backend_for(t, target);
-    let backend_label = crate::gui_glue::ai::backend_label_for(t, target);
     let language = t.git.store.settings.review_language.clone();
     // Worktree hanya untuk agen CLI yang benar-benar dibatasi baca saja.
     let head = st
         .insights
         .as_ref()
         .and_then(|i| i.local.as_ref())
-        .map(|f| f.head_sha.clone());
-    let worktree = match (
-        reads_code_read_only(target),
-        t.git.store.settings.review_worktree,
-        head,
-    ) {
-        (true, true, Some(sha)) => local_repo_for(t, &mr).map(|(_, repo)| {
-            static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let run = RUN.fetch_add(1, Ordering::Relaxed);
-            let dest =
-                review::local::run_worktree_dir(&review::local::review_worktree_base(), &mr, run);
-            (repo, dest, sha)
-        }),
-        _ => None,
+        .map(|f| f.head_sha.clone())
+        .filter(|_| t.git.store.settings.review_worktree);
+    let code = head.and_then(|sha| local_repo_for(t, &mr).map(|(_, repo)| (repo, sha)));
+    let mut backends: std::collections::VecDeque<ReviewBackend> = review_targets(t, target)
+        .into_iter()
+        .map(|target| {
+            let worktree =
+                code.clone()
+                    .filter(|_| reads_code_read_only(target))
+                    .map(|(repo, sha)| {
+                        static RUN: std::sync::atomic::AtomicU64 =
+                            std::sync::atomic::AtomicU64::new(0);
+                        let run = RUN.fetch_add(1, Ordering::Relaxed);
+                        let base = review::local::review_worktree_base();
+                        (repo, review::local::run_worktree_dir(&base, &mr, run), sha)
+                    });
+            ReviewBackend {
+                cfg: crate::gui_glue::ai::chat_backend_for(t, target),
+                label: crate::gui_glue::ai::backend_label_for(t, target),
+                system: review::prompt::review_system_prompt_with(&language, worktree.is_some()),
+                worktree,
+            }
+        })
+        .collect();
+    let Some(first) = backends.pop_front() else {
+        return;
     };
     let insights_md = st
         .insights
         .as_deref()
         .map(|i| review::insights::to_markdown(i, review::insights::MAX_INSIGHTS_CHARS))
         .unwrap_or_default();
-    let system = review::prompt::review_system_prompt_with(&language, worktree.is_some());
     let user = review::prompt::review_user_prompt_with(&mr, &st.mr_files, &insights_md);
     st.show_ai = true;
     cancel_review(t, tab_id);
     drop_review_worktree(t, tab_id);
-    let stop = Arc::new(AtomicBool::new(false));
-    let (rx, cancel, error, worktree) = match worktree {
-        Some((repo, dest, sha)) => {
-            let rx = spawn_worktree_review(
-                cfg,
-                system,
-                user,
-                (repo.clone(), dest.clone(), sha),
-                stop.clone(),
-            );
-            (Some(rx), None, None, Some((repo, dest)))
-        }
-        None => {
-            // Tanpa worktree: tidak butuh tool atau MCP, seluruh diff ada di prompt.
-            let workspace = crate::ai_assistant::ChatWorkspace {
-                cwd: None,
-                allowed_tools: Vec::new(),
-                without_mcp: true,
-            };
-            match crate::ai_assistant::start_chat_in(&cfg, system, user, None, workspace) {
-                Ok((rx, cancel)) => (Some(rx), cancel, None, None),
-                Err(e) => (None, None, Some(e), None),
-            }
-        }
-    };
     log::info!(
-        "[GIT] AI review of {} {} via {backend_label}{}",
+        "[GIT] AI review of {} {} via {}{}",
         mr.repo_full_name,
         mr.display_number(),
-        if worktree.is_some() {
+        first.label,
+        if first.worktree.is_some() {
             " (reads the code)"
         } else {
             ""
         }
     );
-    t.git.reviews.insert(
-        tab_id,
-        ReviewRun {
-            text: String::new(),
-            status_line: match (&rx, &worktree) {
-                (Some(_), Some(_)) => "Preparing the code of this request…".to_string(),
-                (Some(_), None) => "Starting…".to_string(),
-                _ => String::new(),
-            },
-            rx,
-            cancel,
-            error,
-            recommendation: None,
-            backend_label,
-            started: Instant::now(),
-            md_cache: Default::default(),
-            shown: Default::default(),
-            worktree,
-            stop,
-        },
-    );
+    let mut run = ReviewRun {
+        text: String::new(),
+        status_line: String::new(),
+        rx: None,
+        cancel: None,
+        error: None,
+        recommendation: None,
+        backend_label: String::new(),
+        started: Instant::now(),
+        md_cache: Default::default(),
+        shown: Default::default(),
+        worktree: None,
+        stop: Default::default(),
+        user,
+        rest: backends,
+        first_error: None,
+        fallback_note: None,
+    };
+    if let Err(e) = start_backend(&mut run, first) {
+        fail_over(&mut run, e);
+    }
+    t.git.reviews.insert(tab_id, run);
+}
+
+/// Backend untuk satu review: pilihan pengguna lalu cadangannya. Cadangan
+/// hanya backend yang diaktifkan pengguna sendiri. Provider lokal tidak punya
+/// cadangan (kode sengaja tidak keluar dari mesin), begitu juga bila AI
+/// dimatikan di Privacy.
+fn review_targets(t: &Tabular, chosen: ChatTarget) -> Vec<ChatTarget> {
+    let local_only = chosen == ChatTarget::Api && t.ai_provider.is_local();
+    if local_only || !crate::privacy::allowed(crate::privacy::NetCategory::Ai) {
+        return vec![chosen];
+    }
+    let ready: Vec<ChatTarget> = t
+        .enabled_chat_targets()
+        .into_iter()
+        .filter(|x| crate::gui_glue::ai::backend_ready_for(t, *x).is_ok())
+        .collect();
+    review::chain::review_chain(chosen, &ready)
+}
+
+/// Jalankan `b` sebagai backend aktif `run`.
+fn start_backend(run: &mut ReviewRun, b: ReviewBackend) -> Result<(), String> {
+    run.backend_label = b.label;
+    run.stop = Arc::new(AtomicBool::new(false));
+    run.cancel = None;
+    run.worktree = None;
+    if let Some((repo, dest, sha)) = b.worktree {
+        run.rx = Some(spawn_worktree_review(
+            b.cfg,
+            b.system,
+            run.user.clone(),
+            (repo.clone(), dest.clone(), sha),
+            run.stop.clone(),
+        ));
+        run.worktree = Some((repo, dest));
+        run.status_line = "Preparing the code of this request…".to_string();
+        return Ok(());
+    }
+    // Tanpa worktree: tidak butuh tool atau MCP, seluruh diff ada di prompt.
+    let workspace = crate::ai_assistant::ChatWorkspace {
+        without_mcp: true,
+        api: crate::ai_assistant::ApiOptions::REVIEW,
+        ..Default::default()
+    };
+    let (rx, cancel) =
+        crate::ai_assistant::start_chat_in(&b.cfg, b.system, run.user.clone(), None, workspace)?;
+    run.rx = Some(rx);
+    run.cancel = cancel;
+    run.status_line = "Starting…".to_string();
+    Ok(())
+}
+
+/// Backend aktif gagal dengan `error`. Sebelum ada teks, pindah ke backend
+/// berikutnya; selain itu review berakhir dengan error.
+fn fail_over(run: &mut ReviewRun, error: String) {
+    let mut error = error;
+    run.rx = None;
+    run.cancel = None;
+    run.worktree = None;
+    run.status_line.clear();
+    if !run.text.trim().is_empty() {
+        run.error = Some(error);
+        return;
+    }
+    while let Some(next) = run.rest.pop_front() {
+        let note = format!(
+            "{} failed ({}). Trying {}…",
+            run.backend_label,
+            review::chain::short_reason(&error),
+            next.label
+        );
+        log::warn!("[GIT] AI review: {note}");
+        run.fallback_note = Some(note);
+        run.first_error.get_or_insert(error);
+        match start_backend(run, next) {
+            Ok(()) => return,
+            Err(e) => error = e,
+        }
+    }
+    run.error = Some(run.first_error.take().unwrap_or(error));
 }
 
 /// Thread review ber-worktree: buat worktree di head MR, jalankan agen CLI
@@ -3367,6 +3450,7 @@ fn spawn_worktree_review(
             cwd: Some(dest.clone()),
             allowed_tools: vec!["Read".into(), "Grep".into(), "Glob".into()],
             without_mcp: true,
+            api: crate::ai_assistant::ApiOptions::REVIEW,
         };
         match crate::ai_assistant::start_chat_in(&cfg, system, user, None, workspace) {
             Err(e) => {
@@ -3440,6 +3524,7 @@ pub fn review_blocked(st: &GitTabState) -> Option<&'static str> {
 /// Hentikan satu run: sinyal ke thread review, matikan proses agen bila
 /// dipegang UI, dan berhenti mendengar event.
 fn stop_run(run: &mut ReviewRun) {
+    run.rest.clear();
     run.stop.store(true, Ordering::SeqCst);
     if let Some(c) = run.cancel.take() {
         c.cancel();
@@ -3481,47 +3566,56 @@ pub fn on_tab_closed(t: &mut Tabular, tab_id: usize) {
 
 fn poll_reviews(git: &mut GitUiState) {
     for run in git.reviews.values_mut() {
-        let Some(rx) = &run.rx else {
-            continue;
-        };
-        let mut finished = false;
-        loop {
-            match rx.try_recv() {
-                Ok(AgentEvent::TextDelta(d)) => run.text.push_str(&d),
-                Ok(AgentEvent::Progress(p)) => run.status_line = p.description,
-                Ok(AgentEvent::ToolUse(name)) => run.status_line = format!("Using {name}…"),
-                Ok(AgentEvent::Session(_)) => {}
-                Ok(AgentEvent::Done { text, .. }) => {
-                    if run.text.trim().is_empty() {
-                        run.text = text;
-                    }
-                    run.status_line = format!("Done in {}s", run.started.elapsed().as_secs());
-                    finished = true;
-                    break;
+        poll_review(run);
+    }
+}
+
+fn poll_review(run: &mut ReviewRun) {
+    let Some(rx) = run.rx.take() else {
+        return;
+    };
+    let failure = loop {
+        match rx.try_recv() {
+            Ok(AgentEvent::TextDelta(d)) => run.text.push_str(&d),
+            Ok(AgentEvent::Progress(p)) => run.status_line = p.description,
+            Ok(AgentEvent::ToolUse(name)) => run.status_line = format!("Using {name}…"),
+            Ok(AgentEvent::Session(_)) => {}
+            Ok(AgentEvent::Done { text, .. }) => {
+                if run.text.trim().is_empty() {
+                    run.text = text;
                 }
-                Ok(AgentEvent::Error(e)) => {
-                    run.error = Some(e);
-                    run.status_line.clear();
-                    finished = true;
-                    break;
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    if run.text.trim().is_empty() && run.error.is_none() {
-                        run.error = Some("AI backend stopped without a reply".to_string());
-                    }
-                    finished = true;
-                    break;
-                }
+                break run
+                    .text
+                    .trim()
+                    .is_empty()
+                    .then(|| "The AI returned an empty answer".to_string());
+            }
+            Ok(AgentEvent::Error(e)) => break Some(e),
+            Err(mpsc::TryRecvError::Empty) => {
+                run.rx = Some(rx);
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                break run
+                    .text
+                    .trim()
+                    .is_empty()
+                    .then(|| "AI backend stopped without a reply".to_string());
             }
         }
-        if finished {
-            run.rx = None;
+    };
+    match failure {
+        Some(e) => fail_over(run, e),
+        None => {
             run.cancel = None;
             // Thread review menghapus worktree sendiri saat agen selesai.
             run.worktree = None;
-            run.recommendation = review::prompt::parse_recommendation(&run.text);
+            run.rest.clear();
+            run.status_line = format!("Done in {}s", run.started.elapsed().as_secs());
         }
+    }
+    if run.rx.is_none() {
+        run.recommendation = review::prompt::parse_recommendation(&run.text);
     }
 }
 
@@ -4823,7 +4917,79 @@ mod tests {
             shown: Default::default(),
             worktree: None,
             stop: Arc::new(AtomicBool::new(false)),
+            user: String::new(),
+            rest: Default::default(),
+            first_error: None,
+            fallback_note: None,
         }
+    }
+
+    /// Backend yang selalu gagal dijalankan (binary tidak ada).
+    fn broken_backend(label: &str) -> ReviewBackend {
+        ReviewBackend {
+            cfg: crate::ai_assistant::ChatBackend {
+                target: ChatTarget::Cli(CliAgentKind::Custom),
+                backend: crate::config::AiBackend::Cli,
+                provider: Default::default(),
+                api_key: String::new(),
+                model: String::new(),
+                base_url: String::new(),
+                cli: crate::agent::harness::CliAgentConfig {
+                    kind: CliAgentKind::Custom,
+                    bin: "/nonexistent/tabular-test-agent".into(),
+                    ..Default::default()
+                },
+                mcp_available: false,
+                notes_enabled: false,
+                notes_writable: false,
+            },
+            label: label.into(),
+            system: String::new(),
+            worktree: None,
+        }
+    }
+
+    fn failing_run(events: Vec<AgentEvent>) -> ReviewRun {
+        let (tx, rx) = mpsc::channel();
+        for e in events {
+            tx.send(e).expect("send");
+        }
+        let mut run = run_for_test();
+        run.backend_label = "A".into();
+        run.rx = Some(rx);
+        run.rest.push_back(broken_backend("B"));
+        run
+    }
+
+    #[test]
+    fn fallback_only_before_first_text() {
+        let mut run = failing_run(vec![AgentEvent::Error("quota\n{json}".into())]);
+        poll_review(&mut run);
+        assert_eq!(
+            run.fallback_note.as_deref(),
+            Some("A failed (quota). Trying B…")
+        );
+        assert!(run.rest.is_empty() && !run.is_running());
+        // rantai habis: error backend pertama, bukan error B
+        assert_eq!(run.error.as_deref(), Some("quota\n{json}"));
+
+        let mut run = failing_run(vec![
+            AgentEvent::TextDelta("## Summary".into()),
+            AgentEvent::Error("cut".into()),
+        ]);
+        poll_review(&mut run);
+        assert_eq!(run.rest.len(), 1, "B tidak dicoba");
+        assert_eq!(run.error.as_deref(), Some("cut"));
+        assert!(run.fallback_note.is_none());
+    }
+
+    #[test]
+    fn cancel_does_not_fall_back() {
+        let mut run = failing_run(vec![AgentEvent::Error("killed".into())]);
+        stop_run(&mut run);
+        poll_review(&mut run);
+        assert!(run.rest.is_empty() && run.error.is_none() && run.fallback_note.is_none());
+        assert_eq!(run.status_line, "Cancelled");
     }
 
     #[test]

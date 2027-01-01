@@ -71,6 +71,7 @@ pub fn code_workspace(
                     cwd: Some(dir),
                     allowed_tools,
                     without_mcp: true,
+                    ..Default::default()
                 },
             ))
         }

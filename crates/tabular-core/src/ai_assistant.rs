@@ -61,6 +61,64 @@ pub async fn build_schema_context_async(
     out
 }
 
+/// Batas dan cadangan satu panggilan API. Default = perilaku chat biasa.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ApiOptions {
+    /// Batas token jawaban; `None` = bawaan tiap gaya API.
+    pub max_tokens: Option<u32>,
+    /// Batas waktu (detik); `None` = bawaan tiap gaya API.
+    pub timeout_secs: Option<u64>,
+    /// Model Gemini cadangan bila model terpilih tidak tersedia atau sibuk.
+    pub model_fallbacks: &'static [&'static str],
+}
+
+impl ApiOptions {
+    /// Untuk review merge request: jawaban panjang, dan pindah model Gemini
+    /// bila perlu.
+    pub const REVIEW: Self = Self {
+        max_tokens: Some(8192),
+        timeout_secs: Some(240),
+        model_fallbacks: REVIEW_GEMINI_FALLBACKS,
+    };
+
+    fn timeout(&self, default_secs: u64) -> std::time::Duration {
+        let secs = self
+            .timeout_secs
+            .map_or(default_secs, |s| s.max(default_secs));
+        std::time::Duration::from_secs(secs)
+    }
+}
+
+/// Urutan model Gemini cadangan untuk review, sama dengan ekstensi GitMerge
+/// Review 0.3.3 (dicek 2027-01-01). Nama model cepat usang: model yang tidak
+/// ada menjawab 404 dan dilewati.
+pub const REVIEW_GEMINI_FALLBACKS: &[&str] = &[
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.0-flash",
+    "gemini-2.5-flash",
+    "gemini-3.5-pro",
+    "gemini-2.5-pro",
+];
+
+/// Model terpilih lalu cadangannya, tanpa duplikat.
+fn gemini_model_chain(model: &str, fallbacks: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for m in std::iter::once(model).chain(fallbacks.iter().copied()) {
+        let m = m.trim().trim_start_matches("models/");
+        if !m.is_empty() && !out.iter().any(|x| x == m) {
+            out.push(m.to_string());
+        }
+    }
+    out
+}
+
+/// Status yang layak dicoba lagi dengan model lain: model tidak ada, kuota
+/// habis, atau server bermasalah. 400/401/403 akan gagal di semua model.
+fn gemini_should_try_next(status: u16) -> bool {
+    matches!(status, 404 | 429 | 500 | 502 | 503 | 504)
+}
+
 /// Request an AI suggestion asynchronously.
 /// Returns a receiver that will yield `Ok(suggestion)` or `Err(message)`.
 pub fn request_ai_suggestion(
@@ -70,6 +128,27 @@ pub fn request_ai_suggestion(
     base_url: String,
     system_prompt: String,
     user_prompt: String,
+) -> mpsc::Receiver<Result<String, String>> {
+    request_ai_with(
+        provider,
+        api_key,
+        model,
+        base_url,
+        system_prompt,
+        user_prompt,
+        ApiOptions::default(),
+    )
+}
+
+/// Seperti [`request_ai_suggestion`] dengan batas dan cadangan sendiri.
+pub fn request_ai_with(
+    provider: AiProvider,
+    api_key: String,
+    model: String,
+    base_url: String,
+    system_prompt: String,
+    user_prompt: String,
+    opts: ApiOptions,
 ) -> mpsc::Receiver<Result<String, String>> {
     let (tx, rx) = mpsc::channel();
 
@@ -93,6 +172,7 @@ pub fn request_ai_suggestion(
                 &effective_base_url,
                 &system_prompt,
                 &user_prompt,
+                opts,
             ),
             AiApiStyle::Gemini => call_gemini(
                 &api_key,
@@ -100,6 +180,7 @@ pub fn request_ai_suggestion(
                 &effective_base_url,
                 &system_prompt,
                 &user_prompt,
+                opts,
             ),
             // OpenAI, GitHub, Groq, xAI, OpenRouter, Ollama, llama.cpp, MLX, Custom
             AiApiStyle::OpenAiCompatible => call_openai_compatible(
@@ -109,6 +190,7 @@ pub fn request_ai_suggestion(
                 &effective_base_url,
                 &system_prompt,
                 &user_prompt,
+                opts,
             ),
         };
         let _ = tx.send(result);
@@ -171,15 +253,19 @@ fn call_openai_compatible(
     base_url: &str,
     system_prompt: &str,
     user_prompt: &str,
+    opts: ApiOptions,
 ) -> Result<String, String> {
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let body = openai_request_body(model, system_prompt, user_prompt);
+    let mut body = openai_request_body(model, system_prompt, user_prompt);
+    if let Some(n) = opts.max_tokens {
+        body["max_tokens"] = json!(n);
+    }
 
     crate::privacy::check(crate::privacy::NetCategory::Ai, &url)?;
     // Model lokal bisa lambat saat pertama kali dimuat ke memori.
     let timeout = if provider.is_local() { 180 } else { 30 };
     let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout))
+        .timeout(opts.timeout(timeout))
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
 
@@ -268,34 +354,64 @@ fn call_gemini(
     base_url: &str,
     system_prompt: &str,
     user_prompt: &str,
+    opts: ApiOptions,
 ) -> Result<String, String> {
-    let url = gemini_request_url(base_url, model);
     let body = gemini_request_body(system_prompt, user_prompt);
-
-    crate::privacy::check(crate::privacy::NetCategory::Ai, &url)?;
+    let models = gemini_model_chain(model, opts.model_fallbacks);
+    crate::privacy::check(
+        crate::privacy::NetCategory::Ai,
+        &gemini_request_url(base_url, model),
+    )?;
     let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
+        .timeout(opts.timeout(60))
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+    try_gemini_models(&models, |model| {
+        // Key lewat header, bukan query string, supaya tidak tercatat di log URL.
+        let resp = client
+            .post(gemini_request_url(base_url, model))
+            .header("x-goog-api-key", api_key.trim())
+            .header("Content-Type", "application/json")
+            .json(&body)
+            .send()
+            .map_err(|e| (None, format!("Request failed: {e}")))?;
+        let status = resp.status();
+        let text = resp
+            .text()
+            .map_err(|e| (None, format!("Failed to read response: {e}")))?;
+        if !status.is_success() {
+            return Err((
+                Some(status.as_u16()),
+                format!("Gemini API error {status}: {text}"),
+            ));
+        }
+        parse_gemini_response(&text).map_err(|e| (None, e))
+    })
+}
 
-    // Key lewat header, bukan query string, supaya tidak tercatat di log URL.
-    let resp = client
-        .post(&url)
-        .header("x-goog-api-key", api_key.trim())
-        .header("Content-Type", "application/json")
-        .json(&body)
-        .send()
-        .map_err(|e| format!("Request failed: {e}"))?;
-
-    let status = resp.status();
-    let text = resp
-        .text()
-        .map_err(|e| format!("Failed to read response: {e}"))?;
-
-    if !status.is_success() {
-        return Err(format!("Gemini API error {status}: {text}"));
+/// Coba model satu per satu; pindah hanya untuk status di
+/// [`gemini_should_try_next`]. Semua gagal: error model pertama (pilihan user).
+fn try_gemini_models(
+    models: &[String],
+    mut call: impl FnMut(&str) -> Result<String, (Option<u16>, String)>,
+) -> Result<String, String> {
+    let mut first_error: Option<String> = None;
+    for model in models {
+        match call(model) {
+            Ok(text) => return Ok(text),
+            Err((status, e)) => {
+                let next = status.is_some_and(gemini_should_try_next);
+                if next {
+                    log::warn!("[AI] Gemini model {model} answered HTTP {status:?}");
+                }
+                let e = first_error.get_or_insert(e);
+                if !next {
+                    return Err(e.clone());
+                }
+            }
+        }
     }
-    parse_gemini_response(&text)
+    Err(first_error.unwrap_or_else(|| "No Gemini model configured".to_string()))
 }
 
 fn call_anthropic(
@@ -304,6 +420,7 @@ fn call_anthropic(
     base_url: &str,
     system_prompt: &str,
     user_prompt: &str,
+    opts: ApiOptions,
 ) -> Result<String, String> {
     let url = format!("{}/messages", base_url.trim_end_matches('/'));
 
@@ -313,12 +430,12 @@ fn call_anthropic(
         "messages": [
             { "role": "user", "content": user_prompt }
         ],
-        "max_tokens": 1024
+        "max_tokens": opts.max_tokens.unwrap_or(1024)
     });
 
     crate::privacy::check(crate::privacy::NetCategory::Ai, &url)?;
     let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(opts.timeout(30))
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
 
@@ -440,11 +557,13 @@ pub struct ChatWorkspace {
     pub allowed_tools: Vec<String>,
     /// Sertakan konfigurasi MCP Tabular (Claude Code). Chat biasa selalu `true`.
     pub without_mcp: bool,
+    /// Hanya untuk backend API.
+    pub api: ApiOptions,
 }
 
 /// Seperti [`start_chat`], tetapi dengan direktori kerja dan izin tool
 /// tertentu. Dipakai pemindai repository: agent membaca kode di `cwd`.
-/// Untuk backend API, `workspace` diabaikan.
+/// Untuk backend API hanya `workspace.api` yang dipakai.
 pub fn start_chat_in(
     cfg: &ChatBackend,
     system_prompt: String,
@@ -460,13 +579,14 @@ pub fn start_chat_in(
             } else {
                 cfg.model.clone()
             };
-            let rx = request_ai_suggestion(
+            let rx = request_ai_with(
                 cfg.provider,
                 cfg.api_key.clone(),
                 cfg.model.clone(),
                 cfg.base_url.clone(),
                 system_prompt,
                 user_prompt,
+                workspace.api,
             );
             let (tx, out_rx) = mpsc::channel();
             std::thread::spawn(move || {
@@ -775,6 +895,49 @@ impl ChatPromptParts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_fallback_statuses() {
+        for s in [404, 429, 500, 502, 503, 504] {
+            assert!(gemini_should_try_next(s), "{s}");
+        }
+        for s in [400, 401, 403, 413] {
+            assert!(!gemini_should_try_next(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn gemini_fallback_skips_duplicates() {
+        let chain = gemini_model_chain("models/gemini-2.5-flash", REVIEW_GEMINI_FALLBACKS);
+        assert_eq!(chain[0], "gemini-2.5-flash");
+        assert_eq!(chain.len(), REVIEW_GEMINI_FALLBACKS.len());
+        assert_eq!(gemini_model_chain("m", &[]), ["m"], "chat tidak berubah");
+    }
+
+    #[test]
+    fn gemini_models_are_tried_in_order() {
+        let models: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        let mut seen = Vec::new();
+        let r = try_gemini_models(&models, |m| {
+            seen.push(m.to_string());
+            if m == "b" {
+                Ok("text".into())
+            } else {
+                Err((Some(429), format!("{m} busy")))
+            }
+        });
+        assert_eq!(r, Ok("text".into()));
+        assert_eq!(seen, ["a", "b"]);
+        // semua gagal: error pertama; kunci salah: langsung berhenti
+        let r = try_gemini_models(&models, |m| Err((Some(503), format!("{m} down"))));
+        assert_eq!(r, Err("a down".into()));
+        let mut n = 0;
+        let r = try_gemini_models(&models, |_| {
+            n += 1;
+            Err((Some(403), "bad key".into()))
+        });
+        assert_eq!((r, n), (Err("bad key".into()), 1));
+    }
 
     #[test]
     fn gemini_request_shape() {
