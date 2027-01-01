@@ -7,6 +7,7 @@
 //! pernah masuk log, pesan error, atau prompt.
 
 pub mod api_impact;
+pub mod bulk;
 pub mod github;
 pub mod gitlab;
 pub mod http;

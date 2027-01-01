@@ -73,6 +73,39 @@ impl MergeRequest {
     }
 }
 
+/// MR contoh untuk tes.
+#[cfg(any(test, feature = "test-support"))]
+pub fn sample_mr(provider: Provider, repo: &str, number: u64) -> MergeRequest {
+    let path = match provider {
+        Provider::GitHub => format!("https://github.com/{repo}/pull/{number}"),
+        Provider::GitLab => format!("https://gitlab.com/{repo}/-/merge_requests/{number}"),
+    };
+    MergeRequest {
+        id: number,
+        number,
+        title: format!("Change {number}"),
+        description: String::new(),
+        author: "ann".into(),
+        source_branch: "feat".into(),
+        target_branch: "main".into(),
+        state: MrState::Open,
+        url: path,
+        created_at: String::new(),
+        updated_at: String::new(),
+        provider,
+        repo_full_name: repo.to_string(),
+        labels: Vec::new(),
+        reviewers: Vec::new(),
+        comment_count: 0,
+        additions: 0,
+        deletions: 0,
+        changed_files_count: 0,
+        is_draft: false,
+        gitlab_project_id: None,
+        head_sha: None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileStatus {
     Added,
