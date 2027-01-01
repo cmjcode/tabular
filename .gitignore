@@ -31,6 +31,7 @@ build/
 *.xcuserstate
 xcuserdata/
 DerivedData/
+ios/Xcode/TabulariOS/Generated/
 .agent
 
 # Local environment (see .env.example)
