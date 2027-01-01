@@ -786,6 +786,8 @@ pub struct GitUiState {
     pub mr_filter: String,
     /// Pilihan dan aksi massal di daftar Review.
     pub bulk: super::git_review_bulk::BulkState,
+    /// Ukuran panel tab MR hasil geseran; berlaku selama sesi.
+    pub review_layout: super::git_review_layout::ReviewLayout,
     pub reviews: HashMap<usize, ReviewRun>,
     /// Git Graph per id tab.
     pub graphs: HashMap<usize, GraphState>,
@@ -843,6 +845,7 @@ impl GitUiState {
             mrs_loaded_at: None,
             mr_filter: String::new(),
             bulk: Default::default(),
+            review_layout: Default::default(),
             reviews: HashMap::new(),
             graphs: HashMap::new(),
             avatars: Default::default(),

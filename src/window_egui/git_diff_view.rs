@@ -366,6 +366,9 @@ pub struct DiffViewOpts<'a> {
     pub commentable: bool,
     /// Kueri pencarian (huruf kecil) yang disorot di baris.
     pub search: Option<&'a str>,
+    /// Bagian lebar sisi kiri (side-by-side) yang bisa digeser pengguna;
+    /// `None` = dibagi dua tanpa pegangan.
+    pub split: Option<f32>,
 }
 
 /// Jumlah komentar pada satu baris diff.
@@ -378,9 +381,11 @@ pub struct RowMark {
 }
 
 /// Interaksi pengguna dengan diff, dikumpulkan selama satu frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DiffViewEvent {
     ShowAll,
+    /// Pemisah kiri/kanan digeser ke bagian lebar ini.
+    Split(f32),
     HunkButton {
         hunk: usize,
         button: usize,
@@ -524,10 +529,9 @@ fn comment_cells(
     row: &DiffRow,
     index: usize,
     rect: egui::Rect,
+    left_share: f32,
 ) -> Vec<(egui::Rect, usize, DiffSide)> {
-    let mid = rect.center().x;
-    let l = egui::Rect::from_min_max(rect.min, egui::pos2(mid - 0.5, rect.max.y));
-    let r = egui::Rect::from_min_max(egui::pos2(mid + 0.5, rect.min.y), rect.max);
+    let (l, r) = halves(rect, left_share);
     match row.kind {
         RowKind::Hunk => Vec::new(),
         // Baris konteks: satu anchor (kedua nomor), di sisi kanan.
@@ -543,6 +547,15 @@ fn comment_cells(
             v
         }
     }
+}
+
+/// Sel kiri dan kanan baris side-by-side, dengan celah 1 px di antaranya.
+fn halves(rect: egui::Rect, left_share: f32) -> (egui::Rect, egui::Rect) {
+    let mid = rect.left() + rect.width() * left_share;
+    (
+        egui::Rect::from_min_max(rect.min, egui::pos2(mid - 0.5, rect.max.y)),
+        egui::Rect::from_min_max(egui::pos2(mid + 0.5, rect.min.y), rect.max),
+    )
 }
 
 /// Baris yang bisa dipilih (+/- saja) dalam urutan tampilan.
@@ -617,6 +630,7 @@ pub fn render_diff(
         marks: &[],
         commentable: false,
         search: None,
+        split: None,
     };
     render_diff_with(ui, id_salt, rows, opts, &mut events);
     events.contains(&DiffViewEvent::ShowAll)
@@ -654,7 +668,9 @@ pub fn render_diff_with(
         marks,
         commentable,
         search,
+        split,
     } = opts;
+    let left_share = split.unwrap_or(0.5);
     let pal = palette(ui.ctx());
     let dark = ui.visuals().dark_mode;
     let mut deco = decor.map(|decor| {
@@ -741,7 +757,10 @@ pub fn render_diff_with(
     } else {
         egui::ScrollArea::both()
     };
-    scroll
+    let split_id = ui.id().with("diff_split");
+    // Lebar baris yang tergambar: dasar posisi pemisah kiri/kanan.
+    let mut row_x: Option<egui::Rangef> = None;
+    let out = scroll
         .id_salt(id_salt)
         .auto_shrink([false, false])
         .show_rows(ui, row_h, shown + usize::from(hidden > 0), |ui, range| {
@@ -772,6 +791,7 @@ pub fn render_diff_with(
                         egui::Sense::hover()
                     },
                 );
+                row_x = Some(rect.x_range());
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
@@ -802,15 +822,11 @@ pub fn render_diff_with(
                     ld.hits = search_hits(row.left.as_deref(), search);
                     rd.hits = search_hits(row.right.as_deref(), search);
                     (ld.hit_color, rd.hit_color) = (hit_color, hit_color);
-                    paint_side_by_side(&painter, rect, row, &pal, char_w, &ld, &rd);
+                    paint_side_by_side(&painter, rect, left_share, row, &pal, char_w, &ld, &rd);
                     if row.kind == RowKind::Hunk {
                         hunk_row = Some(header_hunk[i]);
                     } else if row.kind == RowKind::Change && selection.is_some() {
-                        let mid = rect.center().x;
-                        let l =
-                            egui::Rect::from_min_max(rect.min, egui::pos2(mid - 0.5, rect.max.y));
-                        let r =
-                            egui::Rect::from_min_max(egui::pos2(mid + 0.5, rect.min.y), rect.max);
+                        let (l, r) = halves(rect, left_share);
                         let ls = sel_of(row.hunk, row.left_line);
                         let rs = sel_of(row.hunk, row.right_line);
                         for (cell, s) in [(l, ls), (r, rs)] {
@@ -886,7 +902,7 @@ pub fn render_diff_with(
                 if comments_on {
                     // Sel yang bisa dikomentari pada baris tampilan ini.
                     let ccells: Vec<(egui::Rect, usize, DiffSide)> = if side_by_side {
-                        comment_cells(&rows[i], i, rect)
+                        comment_cells(&rows[i], i, rect, left_share)
                     } else {
                         match line_refs.get(i) {
                             Some((row, Some(side))) => vec![(rect, *row, *side)],
@@ -954,6 +970,36 @@ pub fn render_diff_with(
                 }
             }
         });
+    if let (true, Some(share), Some(x)) = (side_by_side, split, row_x) {
+        let y = out.inner_rect.y_range();
+        split_handle(ui, split_id, x, y, share, events);
+    }
+}
+
+/// Pegangan di garis tengah side-by-side; mengirim [`DiffViewEvent::Split`].
+fn split_handle(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    x: egui::Rangef,
+    y: egui::Rangef,
+    left_share: f32,
+    events: &mut Vec<DiffViewEvent>,
+) {
+    let mid = x.min + x.span() * left_share;
+    let handle = egui::Rect::from_x_y_ranges(mid - 2.5..=mid + 2.5, y);
+    let resp = ui
+        .interact(handle, id, egui::Sense::drag())
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    if resp.hovered() || resp.dragged() {
+        ui.painter()
+            .vline(mid, y, egui::Stroke::new(2.0, style::theme_info(ui.ctx())));
+    }
+    if resp.dragged()
+        && let Some(p) = resp.interact_pointer_pos()
+        && x.span() > 0.0
+    {
+        events.push(DiffViewEvent::Split((p.x - x.min) / x.span()));
+    }
 }
 
 fn paint_hunk(painter: &egui::Painter, rect: egui::Rect, header: &str, pal: &Palette) {
@@ -970,6 +1016,7 @@ fn paint_hunk(painter: &egui::Painter, rect: egui::Rect, header: &str, pal: &Pal
 fn paint_side_by_side(
     painter: &egui::Painter,
     rect: egui::Rect,
+    left_share: f32,
     row: &DiffRow,
     pal: &Palette,
     char_w: f32,
@@ -1011,12 +1058,14 @@ fn paint_side_by_side(
         },
         mark_color: pal.add_mark,
     };
-    let mid = rect.center().x;
-    let l = egui::Rect::from_min_max(rect.min, egui::pos2(mid - 0.5, rect.max.y));
-    let r = egui::Rect::from_min_max(egui::pos2(mid + 0.5, rect.min.y), rect.max);
+    let (l, r) = halves(rect, left_share);
     paint_cell(painter, l, &left, pal, char_w, ld);
     paint_cell(painter, r, &right, pal, char_w, rd);
-    painter.vline(mid, rect.y_range(), egui::Stroke::new(1.0, pal.divider));
+    painter.vline(
+        r.left() - 0.5,
+        rect.y_range(),
+        egui::Stroke::new(1.0, pal.divider),
+    );
 }
 
 fn paint_unified(

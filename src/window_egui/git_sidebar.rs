@@ -1417,34 +1417,24 @@ fn render_review(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
             } else if icon_button(ui, i::ICON_REFRESH.codepoint, "Refresh", true) {
                 reload = true;
             }
-            let mine = t.git.ui_mut(key).mrs_mine;
-            let scope = if mine { bulk_ui::MINE } else { key };
-            let bulk = &t.git.bulk;
-            let picked = if bulk.scope == scope {
-                bulk.selected.len()
-            } else {
-                0
-            };
-            let idle = bulk.run.is_none();
-            let mut kind = None;
-            ui.menu_button(i::ICON_MORE_HORIZ.codepoint, |ui| {
-                kind = bulk_ui::menu_items(ui, picked, idle, "Selected");
-            })
-            .response
-            .on_hover_text("Merge or close the selected requests");
-            if let Some(kind) = kind {
-                bulk_ui::ask_selected(t, kind);
-            }
-            if mine {
-                known_only_toggle(t, ui);
-            }
         });
     });
     let mine = t.git.ui_mut(key).mrs_mine;
     if reload {
         git_jobs::load_mrs(t, if mine { None } else { Some(key.to_string()) });
     }
-    git_view::filter_field(ui, &mut t.git.mr_filter, "Filter by title, repo, author");
+    let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(
+        row,
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            selected_menu(t, ui, if mine { bulk_ui::MINE } else { key });
+            if mine {
+                known_only_toggle(t, ui);
+            }
+            git_view::filter_field(ui, &mut t.git.mr_filter, "Filter by title, repo, author");
+        },
+    );
     let (list_src, errors, loaded, loading) = if mine {
         (
             t.git.mrs.clone(),
@@ -1599,13 +1589,46 @@ fn render_review(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
     }
 }
 
+/// Menu aksi untuk MR yang dipilih di daftar `scope`.
+fn selected_menu(t: &mut Tabular, ui: &mut egui::Ui, scope: &str) {
+    let bulk = &t.git.bulk;
+    let picked = if bulk.scope == scope {
+        bulk.selected.len()
+    } else {
+        0
+    };
+    let idle = bulk.run.is_none();
+    let icon = egui::RichText::new(i::ICON_MORE_HORIZ.codepoint)
+        .size(15.0)
+        .color(muted(ui));
+    let mut kind = None;
+    egui::containers::menu::MenuButton::from_button(egui::Button::new(icon).frame(false))
+        .ui(ui, |ui| {
+            kind = bulk_ui::menu_items(ui, picked, idle, "Selected");
+        })
+        .0
+        .on_hover_text("Merge or close the selected requests");
+    if let Some(kind) = kind {
+        bulk_ui::ask_selected(t, kind);
+    }
+}
+
 /// Tombol saring "Assigned to me" ke repository yang ada di daftar Tabular.
 fn known_only_toggle(t: &mut Tabular, ui: &mut egui::Ui) {
     let on = t.git.store.settings.review_only_known_repos;
-    let icon = egui::RichText::new(i::ICON_FILTER_ALT.codepoint).size(15.0);
+    let (icon, color) = if on {
+        (i::ICON_FILTER_ALT, style::theme_info(ui.ctx()))
+    } else {
+        (i::ICON_FILTER_ALT_OFF, muted(ui))
+    };
+    let icon = egui::RichText::new(icon.codepoint).size(15.0).color(color);
     if ui
-        .selectable_label(on, icon)
-        .on_hover_text("Only repositories listed in Tabular")
+        .add(egui::Button::new(icon).frame(false))
+        .on_hover_text(if on {
+            "Only repositories listed in Tabular. Click to show every request"
+        } else {
+            "Every request. Click to show only repositories listed in Tabular"
+        })
         .clicked()
     {
         t.git.store.settings.review_only_known_repos = !on;
@@ -1619,12 +1642,15 @@ fn mr_row(ui: &mut egui::Ui, m: &MergeRequest, selected: bool) -> egui::Response
     let background = ui.painter().add(egui::Shape::Noop);
     let resp = ui
         .vertical(|ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let color = if m.is_draft {
                     style::theme_muted_text(ui.ctx())
                 } else {
                     style::theme_success(ui.ctx())
                 };
+                // Label yang bisa dipilih menelan klik baris.
+                ui.style_mut().interaction.selectable_labels = false;
                 ui.label(egui::RichText::new(i::ICON_SOURCE_PULL.codepoint).color(color));
                 ui.add(
                     egui::Label::new(egui::RichText::new(&m.title).strong().size(12.5)).truncate(),
@@ -1639,7 +1665,9 @@ fn mr_row(ui: &mut egui::Ui, m: &MergeRequest, selected: bool) -> egui::Response
                 meta.push_str(" · draft");
             }
             ui.add(
-                egui::Label::new(egui::RichText::new(meta).size(11.0).color(muted(ui))).truncate(),
+                egui::Label::new(egui::RichText::new(meta).size(11.0).color(muted(ui)))
+                    .selectable(false)
+                    .truncate(),
             );
         })
         .response
@@ -1651,7 +1679,7 @@ fn mr_row(ui: &mut egui::Ui, m: &MergeRequest, selected: bool) -> egui::Response
             egui::Shape::rect_filled(
                 resp.rect,
                 style::tokens::RADIUS_SM,
-                ui.visuals().selection.bg_fill,
+                style::theme_info(ui.ctx()).gamma_multiply(0.25),
             ),
         );
     }

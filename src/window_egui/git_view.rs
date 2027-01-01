@@ -211,6 +211,7 @@ pub fn diff_body(
         marks: &[],
         commentable: false,
         search: None,
+        split: None,
     };
     git_diff_view::render_diff_with(ui, id, &st.rows, opts, &mut events);
     if events.contains(&DiffViewEvent::ShowAll) {
@@ -389,6 +390,7 @@ fn file_diff_body(
             marks: &[],
             commentable: false,
             search: None,
+            split: None,
         };
         git_diff_view::render_diff_with(ui, ("git_file_diff", path), &st.rows, opts, &mut events);
     }
@@ -416,7 +418,7 @@ fn file_diff_body(
                 acts.push(PartialAct::Run(op, Pick::Hunk(hunk)));
             }
             // Diff lokal tidak bisa dikomentari.
-            DiffViewEvent::Gutter { .. } => {}
+            DiffViewEvent::Gutter { .. } | DiffViewEvent::Split(_) => {}
         }
     }
     for act in acts {

@@ -1134,7 +1134,7 @@ fn render_detail(
                     });
             },
         );
-        let dx = splitter(ui, avail.y);
+        let dx = style::splitter_x(ui, avail.y);
         ui.allocate_ui_with_layout(
             egui::vec2(files_w, avail.y),
             egui::Layout::top_down(egui::Align::Min),
@@ -1143,7 +1143,7 @@ fn render_detail(
                 render_files(t, ui, tab_id, &key, d, acts);
             },
         );
-        let dx2 = splitter(ui, avail.y);
+        let dx2 = style::splitter_x(ui, avail.y);
         if dx != 0.0 || dx2 != 0.0 {
             // Seret pemisah pertama menggeser batas meta|file; yang kedua
             // mengubah lebar kolom file saja (diff menyesuaikan).
@@ -1173,28 +1173,6 @@ fn detail_widths(total: f32, meta_f: f32, files_f: f32) -> (f32, f32) {
     let meta = (total * meta_f).clamp(DETAIL_MIN_COL, max_side - DETAIL_MIN_COL);
     let files = (total * files_f).clamp(DETAIL_MIN_COL, (max_side - meta).max(DETAIL_MIN_COL));
     (meta, files)
-}
-
-/// Pemisah kolom yang bisa diseret; mengembalikan pergeseran horizontal.
-fn splitter(ui: &mut egui::Ui, height: f32) -> f32 {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(9.0, height), egui::Sense::drag());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-    let active = resp.hovered() || resp.dragged();
-    let color = if active {
-        style::theme_info(ui.ctx())
-    } else {
-        ui.visuals().widgets.noninteractive.bg_stroke.color
-    };
-    ui.painter().vline(
-        rect.center().x,
-        rect.y_range(),
-        egui::Stroke::new(if active { 2.0 } else { 1.0 }, color),
-    );
-    if resp.dragged() {
-        resp.drag_delta().x
-    } else {
-        0.0
-    }
 }
 
 fn render_file_diff(
@@ -1255,6 +1233,7 @@ fn render_file_diff(
             marks: &[],
             commentable: false,
             search: None,
+            split: None,
         };
         git_diff_view::render_diff_with(ui, ("gg_diff", tab_id), &d.rows, opts, &mut events);
         if events.contains(&git_diff_view::DiffViewEvent::ShowAll) {

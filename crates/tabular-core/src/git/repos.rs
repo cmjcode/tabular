@@ -58,6 +58,16 @@ pub enum AvatarSource {
     Gravatar,
 }
 
+/// Letak panel AI Review di tab merge request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AiDock {
+    /// Di kanan diff.
+    #[default]
+    Right,
+    /// Di bawah daftar file dan diff, selebar tab.
+    Bottom,
+}
+
 /// State UI per repository yang diingat antar sesi.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RepoPrefs {
@@ -170,6 +180,8 @@ pub struct GitSettings {
     /// "Assigned to me" hanya menampilkan MR dari repository di daftar Tabular.
     #[serde(default = "yes")]
     pub review_only_known_repos: bool,
+    #[serde(default)]
+    pub review_ai_dock: AiDock,
     /// Warna sintaks di tampilan diff.
     #[serde(default = "yes")]
     pub diff_syntax: bool,
@@ -243,6 +255,7 @@ impl Default for GitSettings {
             fetch_prune_tags: false,
             in_app_credentials: true,
             review_only_known_repos: true,
+            review_ai_dock: AiDock::default(),
             diff_syntax: true,
             diff_words: true,
             issue_url: String::new(),

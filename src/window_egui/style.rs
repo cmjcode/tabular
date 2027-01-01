@@ -1443,6 +1443,45 @@ pub fn ai_icon_button(ui: &mut egui::Ui, icon: &str, tooltip: &str) -> egui::Res
     .on_hover_text(tooltip)
 }
 
+/// Tebal area seret [`splitter_x`] dan [`splitter_y`].
+pub const SPLITTER_SIZE: f32 = 9.0;
+
+/// Pemisah kolom yang bisa diseret; mengembalikan pergeseran horizontal.
+pub fn splitter_x(ui: &mut egui::Ui, height: f32) -> f32 {
+    splitter(ui, egui::vec2(SPLITTER_SIZE, height)).x
+}
+
+/// Pemisah baris yang bisa diseret; mengembalikan pergeseran vertikal.
+pub fn splitter_y(ui: &mut egui::Ui, width: f32) -> f32 {
+    splitter(ui, egui::vec2(width, SPLITTER_SIZE)).y
+}
+
+fn splitter(ui: &mut egui::Ui, size: egui::Vec2) -> egui::Vec2 {
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::drag());
+    let columns = size.x < size.y;
+    let resp = resp.on_hover_cursor(if columns {
+        egui::CursorIcon::ResizeHorizontal
+    } else {
+        egui::CursorIcon::ResizeVertical
+    });
+    let active = resp.hovered() || resp.dragged();
+    let stroke = if active {
+        egui::Stroke::new(2.0, theme_info(ui.ctx()))
+    } else {
+        egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color)
+    };
+    if columns {
+        ui.painter().vline(rect.center().x, rect.y_range(), stroke);
+    } else {
+        ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+    }
+    if resp.dragged() {
+        resp.drag_delta()
+    } else {
+        egui::Vec2::ZERO
+    }
+}
+
 /// Latar untuk teks yang cocok dengan pencarian.
 pub fn search_hit_bg(ctx: &egui::Context) -> egui::Color32 {
     tone_color(ctx, Tone::Warning).gamma_multiply(0.35)

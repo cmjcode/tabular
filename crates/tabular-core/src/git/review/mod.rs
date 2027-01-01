@@ -91,7 +91,9 @@ pub fn normalized_gitlab_url(url: &str) -> String {
 
 fn host_of(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    rest.split('/').next().unwrap_or(rest).to_ascii_lowercase()
+    let host = rest.split('/').next().unwrap_or(rest);
+    // Tanpa port, sama dengan `repo_scan::repo_key`.
+    host.split(':').next().unwrap_or(host).to_ascii_lowercase()
 }
 
 /// Repository tujuan dari kunci repository (`host/owner/name`).
@@ -459,6 +461,7 @@ mod tests {
             gitlab_url: "https://git.acme.io".into(),
         };
         assert_eq!(a.gitlab_host(), "git.acme.io");
+        assert_eq!(host_of("http://git.acme.io:8443/gitlab"), "git.acme.io");
         assert!(!format!("{a:?}").contains("ghp_secret"));
         assert!(matches!(
             a.token(Provider::GitLab),

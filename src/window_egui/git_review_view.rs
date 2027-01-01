@@ -10,6 +10,7 @@ use super::git_diff_view::{DiffViewEvent, DiffViewOpts, RowMark};
 use super::git_jobs::{self, GitTabState, GitView, MrConfirm};
 use super::git_view;
 use crate::git::diff::DiffRow;
+use crate::git::repos::AiDock;
 use crate::git::review::{
     CiState, CiStatus, DiffSide, MergeMethod, MergeRequest, MrState, Provider, Recommendation,
     ReviewComment,
@@ -134,12 +135,8 @@ fn recommendation_badge(ui: &mut egui::Ui, rec: Recommendation) {
     );
 }
 
-/// Tinggi awal kotak komentar; tumbuh mengikuti isi.
-const MIN_COMMENT_H: f32 = 58.0;
-/// Bagian tinggi tab yang boleh dipakai kotak komentar.
-const MAX_COMMENT_SHARE: f32 = 0.6;
-/// Toolbar komentar dan baris tombol aksi.
-const ACTION_CHROME_H: f32 = 74.0;
+/// Pemisah, toolbar komentar dan baris tombol aksi.
+const ACTION_CHROME_H: f32 = 84.0;
 
 fn comment_id(tab_id: usize) -> egui::Id {
     egui::Id::new(("git_mr_comment", tab_id))
@@ -172,68 +169,102 @@ pub fn render_mr(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut Git
     ui.separator();
 
     let avail = ui.available_size();
-    let comment_h = fitted_height(
-        ui.ctx(),
-        comment_id(tab_id),
-        MIN_COMMENT_H,
-        avail.y * MAX_COMMENT_SHARE,
-    );
-    let action_h = comment_h + ACTION_CHROME_H;
-    let body_h = (avail.y - action_h).max(160.0);
-    let list_w = (avail.x * 0.22).clamp(180.0, 300.0);
-    let ai_w = if st.show_ai {
-        (avail.x * 0.30).clamp(260.0, 460.0)
-    } else {
-        0.0
+    let (floor, cap) = t.git.review_layout.comment_range(avail.y);
+    let comment_h = fitted_height(ui.ctx(), comment_id(tab_id), floor, cap);
+    let body_h = (avail.y - comment_h - ACTION_CHROME_H).max(160.0);
+    let dock = st.show_ai.then_some(t.git.store.settings.review_ai_dock);
+    let mut layout = t.git.review_layout.fit(egui::vec2(avail.x, body_h), dock);
+    let fitted = layout;
+    let gap = ui.spacing().item_spacing;
+    let main_h = match dock {
+        Some(AiDock::Bottom) => body_h - layout.ai_h - style::SPLITTER_SIZE - 2.0 * gap.y,
+        _ => body_h,
+    };
+    // Ukuran kolom tetap dan dipotong: isi yang kelebihan tidak boleh mendorong
+    // baris aksi (Merge, Approve) keluar layar.
+    let column = |ui: &mut egui::Ui, w: f32, h: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        child.set_clip_rect(rect.expand(2.0).intersect(ui.clip_rect()));
+        add(&mut child);
     };
     ui.horizontal_top(|ui| {
-        ui.allocate_ui_with_layout(
-            egui::vec2(list_w, body_h),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_min_size(egui::vec2(list_w, body_h));
-                render_file_list(ui, tab_id, st);
-            },
-        );
-        ui.separator();
-        let diff_w = (ui.available_width() - ai_w - if st.show_ai { 10.0 } else { 0.0 }).max(200.0);
-        ui.allocate_ui_with_layout(
-            egui::vec2(diff_w, body_h),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_min_size(egui::vec2(diff_w, body_h));
-                ui.horizontal(|ui| {
-                    if let Some(f) = st.selected_file.and_then(|i| st.mr_files.get(i)) {
-                        ui.label(egui::RichText::new(&f.filename).strong());
-                        if let Some(o) = &f.old_filename {
-                            ui.label(
-                                egui::RichText::new(format!("(from {o})"))
-                                    .color(style::theme_muted_text(ui.ctx())),
-                            );
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        git_view::layout_toggle(ui, st);
-                    });
-                });
-                render_mr_diff(t, ui, tab_id, st);
-            },
-        );
-        if st.show_ai {
-            ui.separator();
-            ui.allocate_ui_with_layout(
-                egui::vec2(ai_w, body_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_min_size(egui::vec2(ai_w, body_h));
-                    render_ai_panel(t, ui, tab_id, st);
-                },
-            );
+        column(ui, layout.files_w, main_h, &mut |ui| {
+            render_file_list(ui, tab_id, st)
+        });
+        layout.files_w += style::splitter_x(ui, main_h);
+        let ai_right = dock == Some(AiDock::Right);
+        let reserved = if ai_right {
+            fitted.ai_w + style::SPLITTER_SIZE + 2.0 * gap.x
+        } else {
+            0.0
+        };
+        let diff_w = (ui.available_width() - reserved).max(120.0);
+        column(ui, diff_w, main_h, &mut |ui| {
+            render_diff_column(t, ui, tab_id, st, &mut layout.split)
+        });
+        if ai_right {
+            layout.ai_w -= style::splitter_x(ui, main_h);
+            column(ui, fitted.ai_w, main_h, &mut |ui| {
+                render_ai_panel(t, ui, tab_id, st)
+            });
         }
     });
-    ui.separator();
+    if dock == Some(AiDock::Bottom) {
+        layout.ai_h -= style::splitter_y(ui, avail.x);
+        column(ui, avail.x, fitted.ai_h, &mut |ui| {
+            render_ai_panel(t, ui, tab_id, st)
+        });
+    }
+    let dy = style::splitter_y(ui, avail.x);
+    if dy != 0.0 {
+        layout.comment_h = Some((comment_h - dy).min(cap));
+    }
+    // Hanya nilai yang digeser ditulis balik, supaya ukuran pilihan pengguna
+    // kembali saat jendela membesar lagi.
+    let saved = &mut t.git.review_layout;
+    for (new, old, slot) in [
+        (layout.files_w, fitted.files_w, &mut saved.files_w),
+        (layout.ai_w, fitted.ai_w, &mut saved.ai_w),
+        (layout.ai_h, fitted.ai_h, &mut saved.ai_h),
+        (layout.split, fitted.split, &mut saved.split),
+    ] {
+        if new != old {
+            *slot = new;
+        }
+    }
+    saved.comment_h = layout.comment_h;
     render_actions(t, ui, tab_id, st, &mr, comment_h);
     render_confirm(t, ui.ctx(), tab_id, st, &mr);
+}
+
+/// Kolom tengah: nama file, pilihan tampilan, dan diff.
+fn render_diff_column(
+    t: &mut Tabular,
+    ui: &mut egui::Ui,
+    tab_id: usize,
+    st: &mut GitTabState,
+    split: &mut f32,
+) {
+    ui.horizontal(|ui| {
+        if let Some(f) = st.selected_file.and_then(|i| st.mr_files.get(i)) {
+            ui.label(egui::RichText::new(&f.filename).strong());
+            if let Some(o) = &f.old_filename {
+                ui.label(
+                    egui::RichText::new(format!("(from {o})"))
+                        .color(style::theme_muted_text(ui.ctx())),
+                );
+            }
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            git_view::layout_toggle(ui, st);
+        });
+    });
+    render_mr_diff(t, ui, tab_id, st, split);
 }
 
 /// Kelompokkan komentar file ke baris tampilan (side-by-side row index).
@@ -292,7 +323,13 @@ fn thread_at<'a>(
 }
 
 /// Diff file MR dengan penanda komentar dan gutter "tambah komentar".
-fn render_mr_diff(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut GitTabState) {
+fn render_mr_diff(
+    t: &mut Tabular,
+    ui: &mut egui::Ui,
+    tab_id: usize,
+    st: &mut GitTabState,
+    split: &mut f32,
+) {
     let Some(file) = st.selected_file.and_then(|i| st.mr_files.get(i)).cloned() else {
         git_view::diff_body(ui, ("git_mr_diff", tab_id), st);
         return;
@@ -319,7 +356,7 @@ fn render_mr_diff(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut Gi
     } else {
         28.0
     };
-    let diff_h = (ui.available_height() - panel_h).max(120.0);
+    let diff_h = (ui.available_height() - panel_h).max(60.0);
     let mut events = Vec::new();
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), diff_h),
@@ -339,6 +376,7 @@ fn render_mr_diff(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut Gi
                 // GitHub dan GitLab menerima komentar baris juga pada MR tertutup.
                 commentable: true,
                 search: st.search_key.as_deref().filter(|q| !q.is_empty()),
+                split: Some(*split),
             };
             super::git_diff_view::render_diff_with(
                 ui,
@@ -352,6 +390,7 @@ fn render_mr_diff(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut Gi
     for ev in events {
         match ev {
             DiffViewEvent::ShowAll => st.show_all_rows = true,
+            DiffViewEvent::Split(share) => *split = share,
             DiffViewEvent::Gutter { row, side } => {
                 if let Some(r) = st.rows.get(row) {
                     let a = crate::git::review::comment_anchor(
@@ -741,6 +780,28 @@ fn render_file_list(ui: &mut egui::Ui, tab_id: usize, st: &mut GitTabState) {
     }
 }
 
+/// Pindahkan panel AI ke kanan atau bawah; disimpan di pengaturan Git.
+fn dock_toggle(t: &mut Tabular, ui: &mut egui::Ui) {
+    let (icon, tip, next) = match t.git.store.settings.review_ai_dock {
+        AiDock::Right => (
+            i::ICON_DOCK_TO_BOTTOM.codepoint,
+            "Move this panel to the bottom",
+            AiDock::Bottom,
+        ),
+        AiDock::Bottom => (
+            i::ICON_DOCK_TO_RIGHT.codepoint,
+            "Move this panel to the right",
+            AiDock::Right,
+        ),
+    };
+    if ui.button(icon).on_hover_text(tip).clicked() {
+        t.git.store.settings.review_ai_dock = next;
+        if let Err(e) = t.git.save_store() {
+            t.toasts.error(e);
+        }
+    }
+}
+
 fn render_ai_panel(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut GitTabState) {
     let ctx = ui.ctx().clone();
     let running = t.git.reviews.get(&tab_id).is_some_and(|r| r.is_running());
@@ -749,30 +810,34 @@ fn render_ai_panel(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut G
             egui::RichText::new(format!("{} AI Review", i::ICON_AUTO_AWESOME.codepoint)).strong(),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if running {
-                if ui
-                    .button(format!("{} Cancel", i::ICON_STOP.codepoint))
-                    .clicked()
-                {
-                    git_jobs::cancel_review(t, tab_id);
-                }
-            } else {
-                let label = if t.git.reviews.contains_key(&tab_id) {
-                    "Analyze again"
-                } else {
-                    "Analyze with AI"
-                };
-                let blocked = git_jobs::review_blocked(st);
-                if ui
-                    .add_enabled(blocked.is_none(), style::btn_primary_ctx(&ctx, label))
-                    .on_disabled_hover_text(blocked.unwrap_or_default())
-                    .clicked()
-                {
-                    git_jobs::start_review(t, tab_id, st);
-                }
-                review_target_combo(t, ui, ("git_review_target", tab_id), false);
-            }
+            dock_toggle(t, ui);
         });
+    });
+    // Baris sendiri: panel bisa sesempit 200 px.
+    ui.horizontal_wrapped(|ui| {
+        if running {
+            if ui
+                .button(format!("{} Cancel", i::ICON_STOP.codepoint))
+                .clicked()
+            {
+                git_jobs::cancel_review(t, tab_id);
+            }
+            return;
+        }
+        let label = if t.git.reviews.contains_key(&tab_id) {
+            "Analyze again"
+        } else {
+            "Analyze with AI"
+        };
+        let blocked = git_jobs::review_blocked(st);
+        if ui
+            .add_enabled(blocked.is_none(), style::btn_primary_ctx(&ctx, label))
+            .on_disabled_hover_text(blocked.unwrap_or_default())
+            .clicked()
+        {
+            git_jobs::start_review(t, tab_id, st);
+        }
+        review_target_combo(t, ui, ("git_review_target", tab_id), false);
     });
     let target = git_jobs::review_target(t);
     let label = crate::gui_glue::ai::backend_label_for(t, target);
@@ -804,15 +869,19 @@ fn render_ai_panel(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut G
             .color(style::theme_muted_text(&ctx)),
     );
     if let Err(e) = ready {
-        ui.add_space(6.0);
-        ui.colored_label(
-            style::theme_warning(&ctx),
-            format!("AI is not configured: {e}"),
-        );
-        if ui.button("Open AI settings").clicked() {
-            t.settings_active_pref_tab = PrefTab::AiAssistant;
-            t.show_settings_window = true;
-        }
+        // Panel di bawah bisa pendek; tombolnya tetap harus terjangkau.
+        egui::ScrollArea::vertical()
+            .id_salt(("git_mr_ai_setup", tab_id))
+            .show(ui, |ui| {
+                ui.colored_label(
+                    style::theme_warning(&ctx),
+                    format!("AI is not configured: {e}"),
+                );
+                if ui.button("Open AI settings").clicked() {
+                    t.settings_active_pref_tab = PrefTab::AiAssistant;
+                    t.show_settings_window = true;
+                }
+            });
         return;
     }
     ui.add_space(4.0);
