@@ -26,7 +26,7 @@ src/query_profiler_view/graph.rs 25
 crates/tabular-core/src/query_profiler/warnings.rs 3
 src/sidebar_collection.rs 12
 src/sidebar_database.rs 3
-src/sidebar_query.rs 2
+src/sidebar_query.rs 1
 src/sync/ui_collab.rs 14
 src/sync/ui_login.rs 2
 src/sync/ui_teams.rs 25
