@@ -46,8 +46,3 @@ Target `make` yang setara: `build-ipad`, `archive-ipad`, `ipa-ipad`, `publish-ip
   `._*` di sana membuat App Store Connect menolak paket.
 
 Uji perangkat sebelum rilis: `docs/app-review-qa.md`.
-
-## Project lama
-
-`ios/Xcode/TabulariOS` dan `build_runner_ipad.sh` (bundle `id.tabular.database.ios`) tidak
-dipakai lagi untuk rilis.

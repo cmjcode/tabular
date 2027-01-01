@@ -339,11 +339,6 @@ prepare_rust() {
     if command -v rustup >/dev/null 2>&1; then
         run rustup target add aarch64-apple-ios
     fi
-    # Project lama (staticlib + XCFramework) memakai ulang framework yang sudah ada,
-    # jadi harus dibangun ulang di sini supaya binernya tidak basi.
-    if [[ "$XCODE_PROJECT" == *TabulariOS* ]]; then
-        run bash ios/Xcode/scripts/build-rust-xcframework.sh
-    fi
 }
 
 xcode_settings() { # xcode_settings <versi> <build>

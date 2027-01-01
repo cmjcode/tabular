@@ -23,7 +23,7 @@ ada yang dijalankan di iPad.
 | PF-1 | selesai, kecuali polling 50 ms saat menyambung yang dibiarkan karena hanya aktif sebentar |
 | PX-2 | ADR 0075 berstatus usulan; kode menunggu persetujuan pemilik repo |
 | BR-1 | skrip ada, belum pernah dijalankan dengan Xcode sungguhan |
-| BR-2 | `Tabular.xcodeproj` dipilih; penghapusan `ios/Xcode` dan `build_runner_ipad.sh` menunggu konfirmasi karena memuat identitas aplikasi lain (`id.tabular.database.ios`) |
+| BR-2 | `Tabular.xcodeproj` dipilih; `ios/Xcode` dan `build_runner_ipad.sh` (identitas `id.tabular.database.ios`) sudah dihapus atas persetujuan pemilik repo |
 | BR-5 | workflow ditulis di branch lokal `ci/ipad-build`; push butuh kredensial dengan scope `workflow` |
 
 ### iPhone (ditambahkan sesudah rencana ini)

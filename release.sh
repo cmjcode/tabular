@@ -95,7 +95,6 @@ RELEASE_FILES=(
     Cargo.lock
     Tabular.xcodeproj/project.pbxproj
     macos/Xcode/Tabular.xcodeproj/project.pbxproj
-    ios/Xcode/TabulariOS/TabulariOS.xcodeproj/project.pbxproj
     id.tabular.database.metainfo.xml
     flatpak/id.tabular.database.flathub.yml
     PKGBUILD
