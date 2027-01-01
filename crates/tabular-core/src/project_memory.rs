@@ -334,9 +334,13 @@ mod tests {
     use super::*;
 
     fn temp_app_dir() -> PathBuf {
+        // Jam macOS berpresisi mikrodetik: tanpa nomor urut, dua tes paralel
+        // bisa mendapat folder yang sama lalu saling menghapus.
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "tabular-project-memory-{}-{}",
+            "tabular-project-memory-{}-{}-{}",
             std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));
         std::fs::create_dir_all(&dir).unwrap();

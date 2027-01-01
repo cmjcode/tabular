@@ -7,9 +7,13 @@ use tabular::http_collection::SavedRequest;
 use tabular::http_tests::{Assertion, HttpTestStep, HttpTestSuite};
 
 fn temp_dir() -> PathBuf {
+    // Jam macOS berpresisi mikrodetik: tanpa nomor urut, dua tes paralel
+    // bisa mendapat folder yang sama lalu saling menghapus.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "tabular-portable-cli-{}-{}",
+        "tabular-portable-cli-{}-{}-{}",
         std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
