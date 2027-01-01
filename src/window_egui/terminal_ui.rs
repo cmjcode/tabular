@@ -421,7 +421,8 @@ pub fn new_session(t: &mut Tabular) {
 
 /// Sesi baru dari `spec` yang sudah jadi (mis. `ssh user@host` dari Files
 /// browser), milik project aktif. Restart menjalankan `spec` yang sama.
-pub fn open_launch(t: &mut Tabular, spec: crate::terminal::LaunchSpec) {
+/// Kegagalan mulai tampil di tab dan toast, dan dikembalikan ke pemanggil.
+pub fn open_launch(t: &mut Tabular, spec: crate::terminal::LaunchSpec) -> Result<(), String> {
     let project_id = active_project_id(t);
     let (session, error) = match spawn_for(t, &spec) {
         Ok(s) => (Some(s), None),
@@ -433,12 +434,13 @@ pub fn open_launch(t: &mut Tabular, spec: crate::terminal::LaunchSpec) {
     };
     t.terminal.next_id += 1;
     let id = t.terminal.next_id;
-    let mut tab = TermTab::new(id, project_id, session, spec.title.clone(), error);
+    let mut tab = TermTab::new(id, project_id, session, spec.title.clone(), error.clone());
     tab.launch = Some(spec);
     t.terminal.tabs.push(tab);
     t.terminal.active = Some(id);
     t.terminal.visible = true;
     t.terminal.focus_requested = true;
+    error.map_or(Ok(()), Err)
 }
 
 /// Mulai ulang shell sesi `id` (setelah keluar atau gagal mulai).

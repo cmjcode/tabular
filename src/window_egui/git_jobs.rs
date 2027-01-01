@@ -213,6 +213,8 @@ pub struct GitTabState {
     pub confirm: Option<MrConfirm>,
     /// Aksi jaringan MR yang sedang berjalan (merge/close/comment).
     pub busy: Option<String>,
+    /// Alur Merge & Fix/Repair di tab ini.
+    pub repair: Option<super::git_review_repair::RepairRun>,
     pub show_ai: bool,
     /// Hasil cek Tabular (merge lokal, schema, SQL, API, test) untuk MR ini.
     pub insights: Option<Arc<ReviewInsights>>,
@@ -284,6 +286,7 @@ impl GitTabState {
             merge_message: String::new(),
             confirm: None,
             busy: None,
+            repair: None,
             show_ai: true,
             insights: None,
             insights_loading: false,
@@ -695,6 +698,11 @@ pub enum JobResult {
         tab_id: usize,
         action: MrConfirm,
         res: Result<(), GitError>,
+    },
+    /// Satu langkah Merge & Fix/Repair selesai.
+    Repair {
+        tab_id: usize,
+        ev: super::git_review_repair::RepairEvent,
     },
     Comment {
         tab_id: usize,
@@ -2148,6 +2156,11 @@ fn tab_by_id(t: &mut Tabular, tab_id: usize) -> Option<&mut GitTabState> {
         .iter_mut()
         .find(|tab| tab.id == tab_id)
         .and_then(|tab| tab.git_state.as_mut())
+}
+
+/// Tab `tab_id` masih terbuka dan menampilkan sebuah MR.
+pub(crate) fn has_mr_tab(t: &mut Tabular, tab_id: usize) -> bool {
+    tab_by_id(t, tab_id).is_some_and(|st| matches!(st.view, GitView::MergeRequest { .. }))
 }
 
 /// Buka tab Git baru (atau pakai ulang tab `reuse`) dan kembalikan id-nya.
@@ -3622,7 +3635,7 @@ fn poll_review(run: &mut ReviewRun) {
 // ─── Polling per frame ──────────────────────────────────────────────────────
 
 /// Pesan error untuk job yang panic.
-const JOB_PANICKED: &str = "internal error (the background task stopped unexpectedly)";
+pub(crate) const JOB_PANICKED: &str = "internal error (the background task stopped unexpectedly)";
 
 /// Jalankan `job`; panic ditangkap dan diganti `on_panic` (atau
 /// [`JobResult::Panicked`]) supaya UI selalu menerima satu hasil.
@@ -3837,6 +3850,8 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
             }
         }
         JobResult::Op { key, label, res } => {
+            let repair_pull = (label == super::git_review_repair::PULL_LABEL)
+                .then(|| super::git_review_repair::pull_result(&res));
             let engram_note = res
                 .as_ref()
                 .ok()
@@ -3926,6 +3941,9 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
             refresh_all(t, &key);
             reload_file_diffs(t, &key);
             git_graph_jobs::on_repo_changed(t, &key);
+            if let Some(res) = repair_pull {
+                super::git_review_repair::on_pulled(t, &key, res);
+            }
         }
         JobResult::Cloned {
             entry_key,
@@ -4081,6 +4099,7 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                 reload_mr_lists(t);
             }
         }
+        JobResult::Repair { tab_id, ev } => super::git_review_repair::apply(t, tab_id, ev),
         JobResult::Comment { tab_id, res } => {
             let ok = res.is_ok();
             if let Some(st) = tab_by_id(t, tab_id) {

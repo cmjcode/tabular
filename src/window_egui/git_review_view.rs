@@ -171,7 +171,9 @@ pub fn render_mr(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut Git
     let avail = ui.available_size();
     let (floor, cap) = t.git.review_layout.comment_range(avail.y);
     let comment_h = fitted_height(ui.ctx(), comment_id(tab_id), floor, cap);
-    let body_h = (avail.y - comment_h - ACTION_CHROME_H).max(160.0);
+    let repair_line = st.repair.as_ref().and_then(|r| r.result_line());
+    let line_h = repair_line.as_ref().map_or(0.0, |_| 22.0);
+    let body_h = (avail.y - comment_h - ACTION_CHROME_H - line_h).max(160.0);
     let dock = st.show_ai.then_some(t.git.store.settings.review_ai_dock);
     let mut layout = t.git.review_layout.fit(egui::vec2(avail.x, body_h), dock);
     let fitted = layout;
@@ -238,8 +240,16 @@ pub fn render_mr(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut Git
         }
     }
     saved.comment_h = layout.comment_h;
+    if let Some((tone, line)) = repair_line {
+        ui.add(
+            egui::Label::new(egui::RichText::new(&line).color(style::tone_color(ui.ctx(), tone)))
+                .truncate(),
+        )
+        .on_hover_text(line);
+    }
     render_actions(t, ui, tab_id, st, &mr, comment_h);
     render_confirm(t, ui.ctx(), tab_id, st, &mr);
+    super::git_review_repair::render_confirm(t, ui.ctx(), tab_id, st, &mr);
 }
 
 /// Kolom tengah: nama file, pilihan tampilan, dan diff.
@@ -1039,6 +1049,7 @@ fn render_actions(
             {
                 st.confirm = Some(MrConfirm::Merge);
             }
+            super::git_review_repair::button(t, ui, tab_id, st, mr);
             egui::ComboBox::from_id_salt(("git_merge_method", tab_id))
                 .selected_text(st.merge_method.label())
                 .show_ui(ui, |ui| {

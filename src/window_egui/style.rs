@@ -1847,7 +1847,10 @@ pub fn confirm_dialog_with(
                 }
             });
             ui.add_space(tokens::SPACE_MD);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Tinggi baris dipatok: layout `Center` memenuhi sisa tinggi jendela.
+            let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+            let layout = egui::Layout::right_to_left(egui::Align::Center);
+            ui.allocate_ui_with_layout(row, layout, |ui| {
                 let action = if confirm_is_danger(spec.tone) {
                     btn_danger_ctx(ctx, spec.action_label)
                 } else {

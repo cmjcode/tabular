@@ -67,6 +67,7 @@ pub mod git_review_bulk;
 pub mod git_review_create;
 pub mod git_review_insights;
 pub mod git_review_layout;
+pub mod git_review_repair;
 pub mod git_review_view;
 pub mod git_sidebar;
 pub mod git_view;

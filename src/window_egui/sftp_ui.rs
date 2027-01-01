@@ -511,7 +511,8 @@ fn open_terminal(t: &mut Tabular, win: u64) {
         env,
         title: format!("ssh {}", crate::ssh_tunnel::ssh_destination(&conn)),
     };
-    super::terminal_ui::open_launch(t, spec);
+    // Kegagalan sudah ditampilkan `open_launch`.
+    let _ = super::terminal_ui::open_launch(t, spec);
 }
 
 // ─── Save back ───────────────────────────────────────────────────────────────
