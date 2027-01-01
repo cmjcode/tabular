@@ -1,9 +1,14 @@
-//! Terminal tersemat (desktop saja): PTY + shell anak (`session`), kode
-//! tombol xterm (`keys`), tampilan layar bergaya (`screen`), dan pilihan
-//! shell/cwd/env per project (`launch`). Tidak mengimpor `egui`.
+//! Terminal tersemat: sesi (`session`), kode tombol xterm (`keys`) dan
+//! tampilan layar bergaya (`screen`) ada di semua platform. Shell lokal lewat
+//! PTY (`pty`) dan pilihan shell/cwd/env per project (`launch`) hanya di
+//! desktop; di iOS/Android sesi memakai backend SSH dari `tabular-core`.
+//! Tidak mengimpor `egui`.
 
 pub mod keys;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod launch;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod pty;
 pub mod screen;
 pub mod session;
 

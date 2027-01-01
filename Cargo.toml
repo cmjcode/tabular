@@ -188,6 +188,20 @@ percent-encoding = "2.3"
 base64 = "0.23"
 # Tanda tangan JWT RS*/ES*; sudah ada di tree lewat rustls-webpki.
 ring = "0.17"
+# Klien SSH tanpa proses `ssh` (Terminal SSH dan Merge & Fix/Repair di iPad).
+# Backend `ring` saja: aws-lc-rs tidak dipakai supaya build iOS tetap sederhana.
+# Tanpa `key-dsa` dan cipher lama.
+russh = { version = "0.67.1", default-features = false, features = [
+       "ring",
+       "flate2",
+       "cipher-aes-ctr",
+       "cipher-aes-gcm",
+       "kex-ecdh",
+       "kex-mlkem",
+       "key-ecdsa",
+       "key-rsa",
+       "key-encryption",
+] }
 rand = { version = "0.10" } # AES-GCM nonce generation
 argon2 = { version = "0.6", features = [
        "zeroize",

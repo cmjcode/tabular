@@ -1,37 +1,78 @@
-//! Satu sesi terminal: PTY + proses shell anak, thread pembaca yang
-//! mengisi parser `vt100`, dan thread penulis yang menerima byte input lewat
-//! channel (thread UI tidak pernah menunggu PTY).
-//!
-//! Proses anak dimiliki aplikasi: `kill`, `Drop`, dan [`shutdown_all`] (saat
-//! quit) mematikannya lalu menunggu (`wait`) supaya tidak ada zombie.
+//! Satu sesi terminal: parser `vt100` yang diisi dari sebuah backend (PTY
+//! lokal di `pty`, atau kanal SSH dari `tabular-core`). Backend hanya ujung
+//! tulis dan kendali; byte output masuk lewat [`SessionFeed`].
 
-use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use super::{SCROLLBACK_LINES, TerminalError};
 
-use super::{LaunchSpec, SCROLLBACK_LINES, TerminalError};
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub use super::pty::shutdown_all;
 
-/// Ukuran buffer baca PTY; satu baca bisa memuat banyak output sekaligus.
-const READ_BUFFER: usize = 64 * 1024;
 /// Panjang maksimum judul dari program (OSC 0/2), dalam karakter.
 pub const MAX_TITLE_CHARS: usize = 60;
-/// Batas waktu thread pembaca memanen proses setelah EOF.
-const REAP_AFTER_EOF: std::time::Duration = std::time::Duration::from_secs(5);
 
-type SharedChild = Arc<Mutex<Box<dyn Child + Send + Sync>>>;
-
-/// Semua proses anak yang masih hidup, untuk [`shutdown_all`] saat quit.
-static REGISTRY: Mutex<Vec<Weak<Mutex<Box<dyn Child + Send + Sync>>>>> = Mutex::new(Vec::new());
-
-/// Status proses shell.
+/// Status sesi.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionStatus {
     Running,
     /// Kode keluar; `None` bila dihentikan sinyal.
     Exited(Option<i32>),
+    /// Sambungan ke backend terputus atau tidak pernah terbentuk; alasannya di
+    /// [`TerminalSession::end_message`].
+    Disconnected,
+}
+
+/// Ujung tulis dan kendali sebuah sesi. Semua method tidak boleh memblok.
+pub trait TermBackend: Send {
+    fn write(&self, bytes: Vec<u8>);
+    fn resize(&self, rows: u16, cols: u16);
+    /// `Some` setelah sesi berakhir.
+    fn poll_exit(&mut self) -> Option<SessionStatus>;
+    fn kill(&mut self);
+    /// Alasan sesi berakhir, bila bukan kode keluar proses.
+    fn end_message(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Pegangan pembaca: mengisi parser sesi dan meminta repaint.
+pub struct SessionFeed {
+    parser: Arc<Mutex<Parser>>,
+    pending: Arc<AtomicBool>,
+    watched: Arc<AtomicBool>,
+    seq: Arc<AtomicU64>,
+    closed: Arc<AtomicBool>,
+    /// `Mutex` supaya pegangan ini bisa dipinjam melewati `await`.
+    on_output: Mutex<Box<dyn Fn() + Send>>,
+}
+
+impl SessionFeed {
+    /// Masukkan output ke layar. `false` = sesi sudah ditutup, berhenti membaca.
+    pub fn feed(&self, bytes: &[u8]) -> bool {
+        if self.closed.load(Ordering::Acquire) {
+            return false;
+        }
+        if let Ok(mut p) = self.parser.lock() {
+            p.process(bytes);
+        }
+        self.seq.fetch_add(1, Ordering::AcqRel);
+        self.notify();
+        true
+    }
+
+    /// Sesi berakhir: lukis ulang supaya statusnya terlihat.
+    pub fn finished(&self) {
+        self.pending.store(false, Ordering::Release);
+        self.notify();
+    }
+
+    fn notify(&self) {
+        if let Ok(f) = self.on_output.lock() {
+            notify_output(&self.pending, &self.watched, &**f);
+        }
+    }
 }
 
 /// Menyimpan judul jendela yang dikirim program (`ESC ]2;judul BEL`).
@@ -77,9 +118,7 @@ pub fn notify_output(pending: &AtomicBool, watched: &AtomicBool, request: &dyn F
 type Parser = vt100::Parser<TitleCallbacks>;
 
 pub struct TerminalSession {
-    master: Box<dyn MasterPty + Send>,
-    tx: Option<Sender<Vec<u8>>>,
-    child: SharedChild,
+    backend: Box<dyn TermBackend>,
     parser: Arc<Mutex<Parser>>,
     /// Repaint sudah diminta dan belum dilukis (lihat [`notify_output`]).
     repaint_pending: Arc<AtomicBool>,
@@ -87,7 +126,7 @@ pub struct TerminalSession {
     watched: Arc<AtomicBool>,
     /// Naik setiap ada output; UI membuang pilihan teks bila berubah.
     output_seq: Arc<AtomicU64>,
-    /// Sesi ditutup: thread pembaca berhenti setelah baca berikutnya.
+    /// Sesi ditutup: pembaca berhenti setelah output berikutnya.
     closed: Arc<AtomicBool>,
     status: SessionStatus,
     /// Ukuran terakhir: baris << 16 | kolom.
@@ -98,73 +137,17 @@ fn pack(rows: u16, cols: u16) -> u32 {
     (u32::from(rows) << 16) | u32::from(cols)
 }
 
-fn exit_code(status: &portable_pty::ExitStatus) -> Option<i32> {
-    if status.signal().is_some() {
-        None
-    } else {
-        i32::try_from(status.exit_code()).ok()
-    }
-}
-
-/// Matikan lalu tunggu proses (tidak meninggalkan zombie). Bisa memblok
-/// sampai ~250 ms (SIGHUP lalu SIGKILL), jadi dipanggil dari thread sendiri
-/// kecuali saat quit.
-fn kill_and_reap(child: &SharedChild) {
-    let Ok(mut c) = child.lock() else {
-        return;
-    };
-    if matches!(c.try_wait(), Ok(Some(_))) {
-        return;
-    }
-    if let Err(e) = c.kill() {
-        log::debug!("[TERMINAL] kill: {e}");
-    }
-    if let Err(e) = c.wait() {
-        log::debug!("[TERMINAL] wait: {e}");
-    }
-}
-
 impl TerminalSession {
-    pub fn spawn(
-        spec: &LaunchSpec,
+    /// Sesi dengan backend dari `make`, yang menerima pegangan pembaca dan
+    /// ukuran awal (baris, kolom).
+    pub fn with_backend(
         rows: u16,
         cols: u16,
         on_output: Box<dyn Fn() + Send>,
+        make: impl FnOnce(SessionFeed, u16, u16) -> Result<Box<dyn TermBackend>, TerminalError>,
     ) -> Result<Self, TerminalError> {
         let rows = rows.max(1);
         let cols = cols.max(1);
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| TerminalError::Pty(e.to_string()))?;
-        let mut cmd = CommandBuilder::new(&spec.program);
-        cmd.args(&spec.args);
-        cmd.cwd(&spec.cwd);
-        for (k, v) in &spec.env {
-            cmd.env(k, v);
-        }
-        let child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| TerminalError::Spawn {
-                shell: spec.program.clone(),
-                reason: e.to_string(),
-            })?;
-        // Slave hanya dipegang anak; bila tetap dibuka di sini, pembaca tidak
-        // pernah mendapat EOF setelah shell keluar.
-        drop(pair.slave);
-        let master = pair.master;
-        let mut reader = master
-            .try_clone_reader()
-            .map_err(|e| TerminalError::Pty(e.to_string()))?;
-        let mut writer = master
-            .take_writer()
-            .map_err(|e| TerminalError::Pty(e.to_string()))?;
-
         let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
             rows,
             cols,
@@ -175,70 +158,16 @@ impl TerminalSession {
         let watched = Arc::new(AtomicBool::new(true));
         let output_seq = Arc::new(AtomicU64::new(0));
         let closed = Arc::new(AtomicBool::new(false));
-        let child: SharedChild = Arc::new(Mutex::new(child));
-
-        // Thread pembaca: selesai sendiri saat EOF, galat, atau sesi ditutup.
-        // Setelah EOF ia juga memanen proses supaya tidak ada zombie walau
-        // panel tersembunyi dan `poll_status` tidak dipanggil.
-        {
-            let parser = Arc::clone(&parser);
-            let pending = Arc::clone(&repaint_pending);
-            let watched = Arc::clone(&watched);
-            let seq = Arc::clone(&output_seq);
-            let closed = Arc::clone(&closed);
-            let child = Arc::clone(&child);
-            std::thread::Builder::new()
-                .name("terminal-reader".into())
-                .spawn(move || {
-                    let mut buf = vec![0u8; READ_BUFFER];
-                    loop {
-                        match reader.read(&mut buf) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                if closed.load(Ordering::Acquire) {
-                                    break;
-                                }
-                                if let Ok(mut p) = parser.lock() {
-                                    p.process(&buf[..n]);
-                                }
-                                seq.fetch_add(1, Ordering::AcqRel);
-                                notify_output(&pending, &watched, &*on_output);
-                            }
-                        }
-                    }
-                    reap_after_eof(&child);
-                    // Status "Process exited" perlu dilukis.
-                    pending.store(false, Ordering::Release);
-                    notify_output(&pending, &watched, &*on_output);
-                })
-                .map_err(|e| TerminalError::Pty(e.to_string()))?;
-        }
-
-        // Thread penulis: selesai saat channel ditutup (sesi di-drop).
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        std::thread::Builder::new()
-            .name("terminal-writer".into())
-            .spawn(move || {
-                for bytes in rx {
-                    if writer
-                        .write_all(&bytes)
-                        .and_then(|_| writer.flush())
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .map_err(|e| TerminalError::Pty(e.to_string()))?;
-
-        if let Ok(mut reg) = REGISTRY.lock() {
-            reg.retain(|w| w.strong_count() > 0);
-            reg.push(Arc::downgrade(&child));
-        }
+        let feed = SessionFeed {
+            parser: Arc::clone(&parser),
+            pending: Arc::clone(&repaint_pending),
+            watched: Arc::clone(&watched),
+            seq: Arc::clone(&output_seq),
+            closed: Arc::clone(&closed),
+            on_output: Mutex::new(on_output),
+        };
         Ok(TerminalSession {
-            master,
-            tx: Some(tx),
-            child,
+            backend: make(feed, rows, cols)?,
             parser,
             repaint_pending,
             watched,
@@ -251,15 +180,12 @@ impl TerminalSession {
 
     /// Kirim byte ke shell tanpa menunggu.
     pub fn write(&self, bytes: Vec<u8>) {
-        if bytes.is_empty() {
-            return;
-        }
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(bytes);
+        if !bytes.is_empty() {
+            self.backend.write(bytes);
         }
     }
 
-    /// Ubah ukuran PTY dan parser; diabaikan bila sama.
+    /// Ubah ukuran backend dan parser; diabaikan bila sama.
     pub fn resize(&self, rows: u16, cols: u16) {
         let rows = rows.max(1);
         let cols = cols.max(1);
@@ -267,14 +193,7 @@ impl TerminalSession {
         if self.size.swap(packed, Ordering::AcqRel) == packed {
             return;
         }
-        if let Err(e) = self.master.resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        }) {
-            log::debug!("[TERMINAL] resize: {e}");
-        }
+        self.backend.resize(rows, cols);
         if let Ok(mut p) = self.parser.lock() {
             p.screen_mut().set_size(rows, cols);
         }
@@ -319,200 +238,103 @@ impl TerminalSession {
         self.output_seq.load(Ordering::Acquire)
     }
 
-    /// Status proses tanpa memblok (`try_wait` juga memanen proses yang keluar).
+    /// Status sesi tanpa memblok.
     pub fn poll_status(&mut self) -> &SessionStatus {
-        if self.status == SessionStatus::Running {
-            // Bila kunci dipegang thread `kill`, proses belum selesai dipanen.
-            if let Ok(mut c) = self.child.try_lock() {
-                if let Ok(Some(st)) = c.try_wait() {
-                    self.status = SessionStatus::Exited(exit_code(&st));
-                }
-            }
+        if self.status == SessionStatus::Running
+            && let Some(ended) = self.backend.poll_exit()
+        {
+            self.status = ended;
         }
         &self.status
     }
 
-    /// Kirim SIGHUP ke grup proses foreground PTY (mis. `sleep` atau `vim`
-    /// yang dijalankan shell), seperti terminal yang ditutup.
-    fn hangup_foreground(&self) {
-        #[cfg(unix)]
-        if let Some(pgid) = self.master.process_group_leader() {
-            // SAFETY: getpgrp/killpg hanya membaca/mengirim sinyal, tanpa
-            // memori bersama. Grup milik aplikasi sendiri tidak pernah disinyal.
-            unsafe {
-                if pgid > 0 && pgid != libc::getpgrp() {
-                    libc::killpg(pgid, libc::SIGHUP);
-                }
-            }
-        }
+    /// Alasan sesi berakhir, bila backend memberikannya.
+    pub fn end_message(&self) -> Option<String> {
+        self.backend.end_message()
     }
 
-    /// Hentikan shell di thread terpisah (SIGHUP, lalu SIGKILL bila perlu).
+    /// Hentikan sesi; tidak menunggu sampai benar-benar berakhir.
     pub fn kill(&mut self) {
         self.closed.store(true, Ordering::Release);
-        self.hangup_foreground();
-        let child = Arc::clone(&self.child);
-        let spawned = std::thread::Builder::new()
-            .name("terminal-kill".into())
-            .spawn(move || kill_and_reap(&child));
-        if spawned.is_err() {
-            kill_and_reap(&self.child);
-        }
+        self.backend.kill();
     }
 }
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
-        // Tutup channel agar thread penulis selesai.
-        self.tx = None;
         if self.status == SessionStatus::Running {
             self.kill();
         }
     }
 }
 
-/// Panen proses setelah PTY EOF tanpa memegang kunci lama: `try_wait`
-/// berulang sampai [`REAP_AFTER_EOF`]. Status keluar tetap tersimpan di
-/// `Child`, jadi `poll_status` masih bisa membacanya.
-fn reap_after_eof(child: &SharedChild) {
-    let end = std::time::Instant::now() + REAP_AFTER_EOF;
-    while std::time::Instant::now() < end {
-        if let Ok(mut c) = child.lock() {
-            if !matches!(c.try_wait(), Ok(None)) {
-                return;
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-}
-
-/// Matikan semua shell yang masih hidup (dipanggil saat quit). Memblok
-/// sampai semuanya dipanen; dikerjakan paralel supaya total tetap singkat.
-/// Mengembalikan jumlah proses yang dimatikan.
-pub fn shutdown_all() -> usize {
-    let children: Vec<SharedChild> = REGISTRY
-        .lock()
-        .map(|mut reg| {
-            let live = reg.iter().filter_map(Weak::upgrade).collect();
-            reg.clear();
-            live
-        })
-        .unwrap_or_default();
-    let count = children.len();
-    let handles: Vec<_> = children
-        .into_iter()
-        .map(|c| std::thread::spawn(move || kill_and_reap(&c)))
-        .collect();
-    for h in handles {
-        let _ = h.join();
-    }
-    count
-}
-
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
-    fn spec(program: &str, args: &[&str]) -> LaunchSpec {
-        LaunchSpec {
-            program: program.into(),
-            args: args.iter().map(|a| a.to_string()).collect(),
-            cwd: std::env::temp_dir(),
-            env: vec![("TERM".into(), "xterm-256color".into())],
-            title: "test".into(),
+    /// Backend palsu: mencatat tulisan dan bisa diakhiri dari tes.
+    #[derive(Default, Clone)]
+    struct Fake {
+        written: Arc<Mutex<Vec<u8>>>,
+        sizes: Arc<Mutex<Vec<(u16, u16)>>>,
+        ended: Arc<Mutex<Option<SessionStatus>>>,
+    }
+
+    impl TermBackend for Fake {
+        fn write(&self, bytes: Vec<u8>) {
+            self.written.lock().expect("lock").extend(bytes);
+        }
+        fn resize(&self, rows: u16, cols: u16) {
+            self.sizes.lock().expect("lock").push((rows, cols));
+        }
+        fn poll_exit(&mut self) -> Option<SessionStatus> {
+            *self.ended.lock().expect("lock")
+        }
+        fn kill(&mut self) {
+            *self.ended.lock().expect("lock") = Some(SessionStatus::Exited(None));
+        }
+        fn end_message(&self) -> Option<String> {
+            Some("Connection lost".into())
         }
     }
 
-    fn wait_until(secs: u64, mut f: impl FnMut() -> bool) -> bool {
-        let end = Instant::now() + Duration::from_secs(secs);
-        while Instant::now() < end {
-            if f() {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        f()
+    fn fake_session(fake: &Fake) -> (TerminalSession, SessionFeed) {
+        let mut slot = None;
+        let backend = fake.clone();
+        let s = TerminalSession::with_backend(0, 20, Box::new(|| {}), |feed, rows, cols| {
+            assert_eq!((rows, cols), (1, 20));
+            slot = Some(feed);
+            Ok(Box::new(backend))
+        })
+        .expect("session");
+        (s, slot.expect("feed"))
     }
 
     #[test]
-    fn spawns_and_reads_output() {
-        let _g = super::super::test_lock();
-        let s = TerminalSession::spawn(
-            &spec(
-                "/bin/sh",
-                &["-c", "printf 'hello\\033[1mbold'; exec sleep 1"],
-            ),
-            5,
-            40,
-            Box::new(|| {}),
-        )
-        .expect("spawn");
-        assert!(
-            wait_until(5, || s
-                .with_screen(|sc| sc.contents().contains("hellobold"))),
-            "{}",
-            s.with_screen(|sc| sc.contents())
-        );
-        assert!(s.with_screen(|sc| sc.cell(0, 5).is_some_and(|c| c.bold())));
-        assert!(s.with_screen(|sc| sc.cell(0, 4).is_some_and(|c| !c.bold())));
-        assert!(s.output_seq() > 0);
+    fn with_backend_feeds_parser() {
+        let fake = Fake::default();
+        let (mut s, feed) = fake_session(&fake);
+        assert!(feed.feed("halo é".as_bytes()));
+        assert_eq!(s.with_screen(|sc| sc.contents()), "halo é");
+        assert_eq!(s.output_seq(), 1);
+        s.write(b"ls\r".to_vec());
+        s.write(Vec::new());
+        assert_eq!(*fake.written.lock().expect("lock"), b"ls\r");
+        s.resize(5, 30);
+        s.resize(5, 30);
+        assert_eq!(*fake.sizes.lock().expect("lock"), [(5, 30)]);
+        s.kill();
+        assert!(!feed.feed(b"late"), "sesi yang ditutup menolak output");
     }
 
     #[test]
-    fn exit_status_is_reported() {
-        let _g = super::super::test_lock();
-        let mut s =
-            TerminalSession::spawn(&spec("/bin/sh", &["-c", "exit 3"]), 5, 40, Box::new(|| {}))
-                .expect("spawn");
-        assert!(wait_until(5, || *s.poll_status() == SessionStatus::Exited(Some(3))));
-        let missing =
-            TerminalSession::spawn(&spec("/nonexistent/shell", &[]), 5, 40, Box::new(|| {}));
-        assert!(matches!(missing, Err(TerminalError::Spawn { .. })));
-    }
-
-    #[test]
-    fn resize_changes_screen_size() {
-        let _g = super::super::test_lock();
-        let s = TerminalSession::spawn(
-            &spec("/bin/sh", &["-c", "exec sleep 2"]),
-            5,
-            20,
-            Box::new(|| {}),
-        )
-        .expect("spawn");
-        s.resize(10, 40);
-        assert_eq!(s.with_screen(|sc| sc.size()), (10, 40));
-        let t = TerminalSession::spawn(
-            &spec("/bin/sh", &["-c", "stty size; exec sleep 1"]),
-            10,
-            40,
-            Box::new(|| {}),
-        )
-        .expect("spawn");
-        assert!(
-            wait_until(5, || t.with_screen(|sc| sc.contents().contains("10 40"))),
-            "{}",
-            t.with_screen(|sc| sc.contents())
-        );
-    }
-
-    #[test]
-    fn shutdown_all_kills_children() {
-        let _g = super::super::test_lock();
-        let mut s = TerminalSession::spawn(
-            &spec("/bin/sh", &["-c", "exec sleep 30"]),
-            5,
-            40,
-            Box::new(|| {}),
-        )
-        .expect("spawn");
+    fn backend_exit_sets_status() {
+        let fake = Fake::default();
+        let (mut s, _feed) = fake_session(&fake);
         assert_eq!(*s.poll_status(), SessionStatus::Running);
-        assert!(shutdown_all() >= 1);
-        assert!(wait_until(2, || matches!(
-            s.poll_status(),
-            SessionStatus::Exited(_)
-        )));
+        *fake.ended.lock().expect("lock") = Some(SessionStatus::Disconnected);
+        assert_eq!(*s.poll_status(), SessionStatus::Disconnected);
+        assert_eq!(s.end_message().as_deref(), Some("Connection lost"));
     }
 
     #[test]
@@ -549,44 +371,5 @@ mod tests {
         watched.store(false, Ordering::Release);
         assert!(!notify_output(&pending, &watched, &request));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn exited_shell_is_reaped_without_polling() {
-        let _g = super::super::test_lock();
-        let s = TerminalSession::spawn(&spec("/bin/sh", &["-c", "exit 0"]), 5, 40, Box::new(|| {}))
-            .expect("spawn");
-        let pid = s
-            .child
-            .lock()
-            .ok()
-            .and_then(|c| c.process_id())
-            .expect("pid");
-        // Thread pembaca memanen proses; tanpa poll_status, tidak ada zombie.
-        let reaped = wait_until(5, || {
-            let out = std::process::Command::new("ps")
-                .args(["-o", "stat=", "-p", &pid.to_string()])
-                .output();
-            // Proses yang sudah dipanen hilang dari tabel proses.
-            out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim().is_empty())
-        });
-        assert!(reaped, "pid {pid} is still a zombie or alive");
-    }
-
-    #[test]
-    fn kill_stops_the_shell() {
-        let _g = super::super::test_lock();
-        let mut s = TerminalSession::spawn(
-            &spec("/bin/sh", &["-c", "exec sleep 30"]),
-            5,
-            40,
-            Box::new(|| {}),
-        )
-        .expect("spawn");
-        s.kill();
-        assert!(wait_until(3, || matches!(
-            s.poll_status(),
-            SessionStatus::Exited(_)
-        )));
     }
 }

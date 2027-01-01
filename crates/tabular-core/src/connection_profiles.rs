@@ -97,6 +97,11 @@ pub fn ssh_secret_name(profile_id: i64) -> String {
     format!("ssh_profile:{profile_id}:password")
 }
 
+/// Secret isi kunci privat yang diimpor (iPad tidak punya path kunci).
+pub fn ssh_key_secret_name(profile_id: i64) -> String {
+    format!("ssh_profile:{profile_id}:private_key")
+}
+
 pub fn credential_secret_name(profile_id: i64) -> String {
     format!("credential_profile:{profile_id}:password")
 }
@@ -295,7 +300,9 @@ pub async fn delete_ssh_profile(pool: &SqlitePool, id: i64) -> Result<(), Delete
         id,
         &ssh_secret_name(id),
     )
-    .await
+    .await?;
+    secrets::delete_secret(&ssh_key_secret_name(id));
+    Ok(())
 }
 
 pub async fn list_credential_profiles(pool: &SqlitePool) -> Result<Vec<CredentialProfile>, String> {

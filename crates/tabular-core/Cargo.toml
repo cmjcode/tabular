@@ -69,6 +69,7 @@ md_5 = { workspace = true }
 percent-encoding = { workspace = true }
 base64 = { workspace = true }
 ring = { workspace = true }
+russh = { workspace = true }
 rand = { workspace = true }
 argon2 = { workspace = true }
 crypto_box = { workspace = true }

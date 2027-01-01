@@ -26,6 +26,5 @@ pub mod persist_notice;
 pub mod platform_ios_dialogs;
 pub mod runtime;
 pub mod table_group;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod terminal;
 pub mod url_opener;
