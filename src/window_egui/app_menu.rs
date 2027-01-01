@@ -237,6 +237,16 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Git: Commit", "Git: Commit", None),
         Item("Git: Open Graph", "Git: Open Graph", None),
         Item("Git: Create Pull Request…", "Git: Create Pull Request…", None),
+        Item(
+            "Git: Merge Selected Merge Requests…",
+            "Git: Merge Selected Merge Requests…",
+            None,
+        ),
+        Item(
+            "Git: Close Selected Merge Requests…",
+            "Git: Close Selected Merge Requests…",
+            None,
+        ),
         Item("Git: Stage Selected Lines", "Git: Stage Selected Lines", None),
         Item("Git: Unstage Selected Lines", "Git: Unstage Selected Lines", None),
         Item("Git: Discard Selected Lines…", "Git: Discard Selected Lines", None),
@@ -629,6 +639,14 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Git: Create Pull Request…",
         "Create a GitHub pull request or GitLab merge request from the current branch",
+    ),
+    (
+        "Git: Merge Selected Merge Requests…",
+        "Merge the requests selected in the Review list, one after another",
+    ),
+    (
+        "Git: Close Selected Merge Requests…",
+        "Close the requests selected in the Review list without merging",
     ),
     (
         "Git: Stage Selected Lines",
@@ -1504,6 +1522,12 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             }
             Err(e) => t.toasts.error(e),
         },
+        "Git: Merge Selected Merge Requests…" => {
+            super::git_review_bulk::ask_selected(t, crate::git::review::bulk::BulkKind::Merge)
+        }
+        "Git: Close Selected Merge Requests…" => {
+            super::git_review_bulk::ask_selected(t, crate::git::review::bulk::BulkKind::Close)
+        }
         "Git: Cancel Network Operation" => {
             let n = super::git_jobs::cancel_network_ops(t);
             if n == 0 {

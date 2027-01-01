@@ -12,11 +12,13 @@ use egui_icons::icons as i;
 
 use super::git_graph_paint::{self as paint, Geometry, NodeKind};
 use super::git_jobs::{self, CloneDialog, DiffSource, GitSubMenu, SidebarConfirm};
+use super::git_review_bulk as bulk_ui;
 use super::git_view;
 use crate::git::history_ops::RepoState;
 use crate::git::repos::{LinkKind, RepoEntry};
+use crate::git::review::bulk::BulkKind;
 use crate::git::review::repo_match::{is_mr_in_repos, is_remote_key};
-use crate::git::review::{MergeRequest, Provider};
+use crate::git::review::{MergeRequest, MrState, Provider};
 use crate::git::status::FileChange;
 use crate::window_egui::{PrefTab, Tabular, style};
 
@@ -1415,7 +1417,25 @@ fn render_review(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
             } else if icon_button(ui, i::ICON_REFRESH.codepoint, "Refresh", true) {
                 reload = true;
             }
-            if t.git.ui_mut(key).mrs_mine {
+            let mine = t.git.ui_mut(key).mrs_mine;
+            let scope = if mine { bulk_ui::MINE } else { key };
+            let bulk = &t.git.bulk;
+            let picked = if bulk.scope == scope {
+                bulk.selected.len()
+            } else {
+                0
+            };
+            let idle = bulk.run.is_none();
+            let mut kind = None;
+            ui.menu_button(i::ICON_MORE_HORIZ.codepoint, |ui| {
+                kind = bulk_ui::menu_items(ui, picked, idle, "Selected");
+            })
+            .response
+            .on_hover_text("Merge or close the selected requests");
+            if let Some(kind) = kind {
+                bulk_ui::ask_selected(t, kind);
+            }
+            if mine {
                 known_only_toggle(t, ui);
             }
         });
@@ -1476,7 +1496,15 @@ fn render_review(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
         };
         ui.label(egui::RichText::new(text).color(muted(ui)));
     }
+    let scope = if mine { bulk_ui::MINE } else { key };
+    t.git.bulk.prune(scope, &list);
+    bulk_ui::progress_row(t, ui);
+    let idle = t.git.bulk.run.is_none();
+    // MR yang benar-benar tampil, berurutan: dasar rentang shift-klik.
+    let mut shown: Vec<MergeRequest> = Vec::new();
+    let mut clicked: Option<MergeRequest> = None;
     let mut open = None;
+    let mut ask: Option<(BulkKind, Vec<MergeRequest>)> = None;
     egui::ScrollArea::vertical()
         .id_salt(("git_review_scroll", key))
         .max_height(LIST_MAX_H)
@@ -1505,25 +1533,67 @@ fn render_review(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
                     repos.sort_unstable();
                     repos.dedup();
                     for repo in repos {
-                        if mine {
-                            ui.label(
+                        let in_repo: Vec<MergeRequest> = of
+                            .iter()
+                            .filter(|m| m.repo_full_name == repo)
+                            .map(|m| (*m).clone())
+                            .collect();
+                        let open_count =
+                            in_repo.iter().filter(|m| m.state == MrState::Open).count();
+                        ui.add(
+                            egui::Label::new(
                                 egui::RichText::new(format!(
-                                    "{} {repo}",
+                                    "{} {repo}  {open_count} open",
                                     i::ICON_SOURCE_REPOSITORY.codepoint
                                 ))
                                 .size(11.5)
                                 .color(muted(ui)),
-                            );
-                        }
-                        for m in of.iter().filter(|m| m.repo_full_name == repo) {
-                            if mr_row(ui, m).clicked() {
-                                open = Some((*m).clone());
+                            )
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                        )
+                        .on_hover_text("Right-click to merge or close every open request here")
+                        .context_menu(|ui| {
+                            if let Some(kind) =
+                                bulk_ui::menu_items(ui, open_count, idle, "All Open")
+                            {
+                                ask = Some((kind, in_repo.clone()));
                             }
+                        });
+                        for m in &in_repo {
+                            let selected = t.git.bulk.is_selected(scope, &m.key());
+                            let resp = mr_row(ui, m, selected);
+                            if resp.clicked() {
+                                clicked = Some(m.clone());
+                            }
+                            resp.context_menu(|ui| {
+                                if ui.button("Open").clicked() {
+                                    open = Some(m.clone());
+                                    ui.close();
+                                }
+                                ui.separator();
+                                let targets = t.git.bulk.targets(scope, m);
+                                let n = targets.iter().filter(|m| m.state == MrState::Open).count();
+                                if let Some(kind) = bulk_ui::menu_items(ui, n, idle, "") {
+                                    ask = Some((kind, targets));
+                                }
+                            });
+                            shown.push(m.clone());
                         }
                     }
                 });
             }
         });
+    if let Some(m) = clicked {
+        let modifiers = ui.input(|i| i.modifiers);
+        t.git.bulk.click(scope, &shown, &m.key(), modifiers);
+        if !modifiers.command && !modifiers.shift {
+            open = Some(m);
+        }
+    }
+    if let Some((kind, mrs)) = ask {
+        bulk_ui::ask(t, kind, mrs);
+    }
     if let Some(m) = open {
         git_jobs::open_merge_request(t, &m);
     }
@@ -1545,7 +1615,8 @@ fn known_only_toggle(t: &mut Tabular, ui: &mut egui::Ui) {
     }
 }
 
-fn mr_row(ui: &mut egui::Ui, m: &MergeRequest) -> egui::Response {
+fn mr_row(ui: &mut egui::Ui, m: &MergeRequest, selected: bool) -> egui::Response {
+    let background = ui.painter().add(egui::Shape::Noop);
     let resp = ui
         .vertical(|ui| {
             ui.horizontal(|ui| {
@@ -1574,6 +1645,16 @@ fn mr_row(ui: &mut egui::Ui, m: &MergeRequest) -> egui::Response {
         .response
         .interact(egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if selected {
+        ui.painter().set(
+            background,
+            egui::Shape::rect_filled(
+                resp.rect,
+                style::tokens::RADIUS_SM,
+                ui.visuals().selection.bg_fill,
+            ),
+        );
+    }
     let tip = if m.source_branch.is_empty() {
         m.title.clone()
     } else {
@@ -1597,7 +1678,13 @@ pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
             .entry(&key)
             .map(|e| e.name.clone())
             .unwrap_or_default();
+        let question;
         let (title, msg, label) = match &c {
+            SidebarConfirm::BulkMr { kind, mrs } => {
+                let (q, lines) = bulk_ui::confirm_text(*kind, mrs);
+                question = q;
+                (question.as_str(), lines, kind.confirm_verb())
+            }
             SidebarConfirm::DiscardTracked(p) => (
                 "Discard changes",
                 format!(
@@ -1680,7 +1767,12 @@ pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
         };
         let danger = !matches!(
             c,
-            SidebarConfirm::Checkout { .. } | SidebarConfirm::ConflictTakeSide { .. }
+            SidebarConfirm::Checkout { .. }
+                | SidebarConfirm::ConflictTakeSide { .. }
+                | SidebarConfirm::BulkMr {
+                    kind: BulkKind::Merge,
+                    ..
+                }
         );
         match style::confirm_dialog_with(
             ctx,

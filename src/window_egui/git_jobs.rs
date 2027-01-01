@@ -430,6 +430,12 @@ pub enum SidebarConfirm {
         pick: Pick,
         count: usize,
     },
+    /// Merge atau tutup beberapa MR sekaligus. Menyimpan MR yang dilihat
+    /// pengguna, supaya refresh daftar tidak mengubah sasarannya.
+    BulkMr {
+        kind: review::bulk::BulkKind,
+        mrs: Vec<MergeRequest>,
+    },
 }
 
 /// Dialog clone repository.
@@ -772,6 +778,8 @@ pub struct GitUiState {
     pub mrs_loading: bool,
     pub mrs_loaded_at: Option<Instant>,
     pub mr_filter: String,
+    /// Pilihan dan aksi massal di daftar Review.
+    pub bulk: super::git_review_bulk::BulkState,
     pub reviews: HashMap<usize, ReviewRun>,
     /// Git Graph per id tab.
     pub graphs: HashMap<usize, GraphState>,
@@ -828,6 +836,7 @@ impl GitUiState {
             mrs_loading: false,
             mrs_loaded_at: None,
             mr_filter: String::new(),
+            bulk: Default::default(),
             reviews: HashMap::new(),
             graphs: HashMap::new(),
             avatars: Default::default(),
@@ -880,7 +889,9 @@ impl GitUiState {
     }
 
     pub fn has_pending(&self) -> bool {
-        self.pending > 0 || self.reviews.values().any(ReviewRun::is_running)
+        self.pending > 0
+            || self.bulk.run.is_some()
+            || self.reviews.values().any(ReviewRun::is_running)
     }
 
     /// Job yang mengirim satu hasil tambahan lewat `tx` (mis. push lalu
@@ -1986,6 +1997,7 @@ pub fn confirm_sidebar(t: &mut Tabular, key: &str, c: SidebarConfirm) {
         SidebarConfirm::ConflictDelete { tab_id, .. } => {
             run_whole_action(t, tab_id, WholeAction::Delete)
         }
+        SidebarConfirm::BulkMr { kind, mrs } => super::git_review_bulk::start(t, kind, mrs),
         SidebarConfirm::CloseConflict { tab_id, .. } => {
             t.git.confirmed_close_conflict = Some(tab_id);
             if let Some(idx) = t.query_tabs.iter().position(|q| q.id == tab_id) {
@@ -3031,6 +3043,23 @@ pub fn load_mrs(t: &mut Tabular, key: Option<String>) {
     });
 }
 
+/// Muat ulang semua daftar MR yang pernah dimuat (setelah merge/close).
+pub(crate) fn reload_mr_lists(t: &mut Tabular) {
+    if t.git.mrs_loaded_at.is_some() {
+        load_mrs(t, None);
+    }
+    let keys: Vec<String> = t
+        .git
+        .repo_ui
+        .iter()
+        .filter(|(_, u)| u.mrs_loaded_at.is_some())
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in keys {
+        load_mrs(t, Some(k));
+    }
+}
+
 /// Pilih backend review: tersimpan bila masih enabled, selain itu `default`.
 pub fn pick_review_target(
     saved: Option<ChatTarget>,
@@ -3510,6 +3539,7 @@ pub fn poll(t: &mut Tabular, ctx: &egui::Context) {
         }
     }
     poll_reviews(&mut t.git);
+    super::git_review_bulk::poll(t);
     t.git.avatars.poll(ctx);
 
     // Hentikan review dan buang Git Graph milik tab yang sudah ditutup.
@@ -3906,19 +3936,7 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                 Err(e) => t.toasts.error(format!("Action failed: {e}")),
             }
             if ok && matches!(action, MrConfirm::Merge | MrConfirm::Close) {
-                if t.git.mrs_loaded_at.is_some() {
-                    load_mrs(t, None);
-                }
-                let keys: Vec<String> = t
-                    .git
-                    .repo_ui
-                    .iter()
-                    .filter(|(_, u)| u.mrs_loaded_at.is_some())
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for k in keys {
-                    load_mrs(t, Some(k));
-                }
+                reload_mr_lists(t);
             }
         }
         JobResult::Comment { tab_id, res } => {

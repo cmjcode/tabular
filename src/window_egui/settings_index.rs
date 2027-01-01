@@ -436,6 +436,12 @@ pub(crate) const SETTINGS: &[SettingEntry] = &[
     e(
         PrefTab::Git,
         "Merge requests",
+        "Only show requests for repositories listed in Tabular",
+        "",
+    ),
+    e(
+        PrefTab::Git,
+        "Merge requests",
         "Include merged and closed",
         "",
     ),

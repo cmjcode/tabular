@@ -63,6 +63,7 @@ pub mod git_image_diff;
 pub mod git_jobs;
 pub(crate) mod git_prefs;
 pub mod git_rebase_view;
+pub mod git_review_bulk;
 pub mod git_review_create;
 pub mod git_review_insights;
 pub mod git_review_view;
