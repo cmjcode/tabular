@@ -452,6 +452,8 @@ pub struct ReviewRun {
     pub status_line: String,
     pub started: Instant,
     pub md_cache: egui_commonmark::CommonMarkCache,
+    /// `display_markdown(text)` dan panjang `text` saat dihitung.
+    pub shown: (usize, String),
     /// Worktree yang dibuat untuk review ini: (repo, dest). Thread review
     /// yang membuatnya juga menghapusnya saat selesai atau dibatalkan.
     pub worktree: Option<(PathBuf, PathBuf)>,
@@ -462,6 +464,16 @@ pub struct ReviewRun {
 impl ReviewRun {
     pub fn is_running(&self) -> bool {
         self.rx.is_some()
+    }
+
+    /// Siapkan `shown` untuk ditampilkan; hanya dihitung ulang bila teks berubah.
+    pub fn refresh_shown(&mut self) {
+        if self.shown.0 != self.text.len() {
+            self.shown = (
+                self.text.len(),
+                review::prompt::display_markdown(&self.text),
+            );
+        }
     }
 }
 
@@ -3244,6 +3256,7 @@ pub fn start_review(t: &mut Tabular, tab_id: usize, st: &mut GitTabState) {
             backend_label,
             started: Instant::now(),
             md_cache: Default::default(),
+            shown: Default::default(),
             worktree,
             stop,
         },
@@ -4678,6 +4691,7 @@ mod tests {
             status_line: String::new(),
             started: Instant::now(),
             md_cache: Default::default(),
+            shown: Default::default(),
             worktree: None,
             stop: Arc::new(AtomicBool::new(false)),
         }

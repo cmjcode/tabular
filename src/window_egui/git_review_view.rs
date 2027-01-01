@@ -812,6 +812,7 @@ fn render_ai_panel(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut G
     if let Some(e) = &run.error {
         ui.colored_label(style::theme_danger(&ctx), e);
     }
+    run.refresh_shown();
     let mut copy_to_comment = false;
     egui::ScrollArea::vertical()
         .id_salt(("git_mr_ai", tab_id))
@@ -819,7 +820,7 @@ fn render_ai_panel(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut G
         .max_height(ui.available_height() - 30.0)
         .stick_to_bottom(run.is_running())
         .show(ui, |ui| {
-            egui_commonmark::CommonMarkViewer::new().show(ui, &mut run.md_cache, &run.text);
+            egui_commonmark::CommonMarkViewer::new().show(ui, &mut run.md_cache, &run.shown.1);
         });
     if !run.is_running() && !run.text.trim().is_empty() {
         ui.horizontal(|ui| {
