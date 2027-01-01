@@ -1183,7 +1183,7 @@ impl Tabular {
                                             self.show_add_connection = true;
                                             ui.close();
                                         }
-                                        if ui
+                                        if crate::platform_caps::has(crate::platform_caps::Capability::Git) && ui
                                             .button(format!(
                                                 "{} Add from Git Folder…",
                                                 egui_icons::icons::ICON_AUTO_AWESOME.codepoint
@@ -1407,7 +1407,7 @@ impl Tabular {
                                                         self.new_connection = models::structs::ConnectionConfig::default();
                                                         self.show_add_connection = true;
                                                     }
-                                                    if ui
+                                                    if crate::platform_caps::has(crate::platform_caps::Capability::Git) && ui
                                                         .button(format!(
                                                             "{} Add from Git Folder…",
                                                             egui_icons::icons::ICON_AUTO_AWESOME.codepoint

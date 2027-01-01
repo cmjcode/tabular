@@ -19,7 +19,7 @@ enum Entry {
     Separator,
 }
 
-use crate::platform_caps::MOBILE;
+use crate::platform_caps::{self, Capability, MOBILE};
 use Entry::{Item, Separator};
 
 /// Tanpa multi-viewport (iPad) egui menanam jendela tambahan di dalam aplikasi.
@@ -317,6 +317,55 @@ pub(crate) fn command_keys() -> impl Iterator<Item = &'static str> {
             Separator => None,
         })
         .chain(PALETTE_COMMANDS.iter().map(|(key, _)| *key))
+}
+
+/// Kemampuan platform yang dibutuhkan sebuah perintah; `None` berarti jalan di mana saja.
+/// Fitur yang hanya sebagian butuh proses (backup, audit, review PR lewat REST) tidak
+/// disebut di sini: bagian yang tidak tersedia melapor sendiri.
+fn command_capability(key: &str) -> Option<Capability> {
+    Some(match key {
+        "View: Toggle Terminal" | "Tools: New Terminal" => Capability::Terminal,
+        "Tools: Browse Files over SSH" => Capability::Sftp,
+        "Tools: Agent Access" => Capability::McpServer,
+        "HTTP: Mock Server" => Capability::LocalServer,
+        "Project: Quick Test from Repository" => Capability::SpawnProcess,
+        "Project: Set Up from Git Folder" => Capability::Git,
+        "Help: Check for Updates" => Capability::SelfUpdate,
+        // Daftar PR/MR lewat REST dan tampilan diff-nya tidak butuh program git.
+        "Git: Merge Requests Assigned to Me"
+        | "Git: Toggle Syntax Highlighting in Diffs"
+        | "Git: Toggle Changed-Word Highlighting" => return None,
+        k if k.starts_with("Git: ") => Capability::Git,
+        k if k.starts_with("Shell Command: ") => Capability::ShellCommand,
+        _ => return None,
+    })
+}
+
+fn command_available_on(key: &str, mobile: bool) -> bool {
+    command_capability(key).is_none_or(|c| platform_caps::available(c, mobile))
+}
+
+/// Apakah perintah ini bisa dipakai di platform yang sedang berjalan.
+pub(crate) fn command_available(key: &str) -> bool {
+    command_available_on(key, MOBILE)
+}
+
+/// Entri menu yang tampil; separator di tepi atau berurutan dibuang.
+fn visible_entries(entries: &'static [Entry], mobile: bool) -> Vec<&'static Entry> {
+    let mut out: Vec<&'static Entry> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let keep = match entry {
+            Item(_, key, _) => command_available_on(key, mobile),
+            Separator => out.last().is_some_and(|e| matches!(e, Item(..))),
+        };
+        if keep {
+            out.push(entry);
+        }
+    }
+    if matches!(out.last(), Some(Separator)) {
+        out.pop();
+    }
+    out
 }
 
 pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
@@ -1096,7 +1145,7 @@ impl Tabular {
     ) {
         let mut list = |ui: &mut egui::Ui| {
             ui.set_min_width(220.0);
-            for entry in entries {
+            for entry in visible_entries(entries, MOBILE) {
                 match entry {
                     Separator => {
                         ui.separator();
@@ -2356,6 +2405,43 @@ mod tests {
         assert!(!state.next(reveal(false, false, false, false)).revealed);
         // Menu popup yang terbuka menahan header saat pointer turun ke popup.
         assert!(state.next(reveal(false, false, false, true)).revealed);
+    }
+
+    #[test]
+    fn mobile_menus_hide_only_what_needs_a_computer() {
+        let shown = |mobile| -> Vec<&str> {
+            MENUS
+                .iter()
+                .flat_map(|(_, entries)| visible_entries(entries, mobile))
+                .filter_map(|e| match e {
+                    Item(_, key, _) => Some(*key),
+                    Separator => None,
+                })
+                .collect()
+        };
+        let desktop = shown(false);
+        let mobile = shown(true);
+        for key in ["Tools: New Terminal", "Git: Push", "Tools: Agent Access"] {
+            assert!(desktop.contains(&key), "{key}");
+            assert!(!mobile.contains(&key), "{key}");
+        }
+        for key in [
+            "Git: Merge Requests Assigned to Me",
+            "Query: New Tab",
+            "Preferences: Settings",
+        ] {
+            assert!(mobile.contains(&key), "{key}");
+        }
+        for (title, entries) in MENUS {
+            let list = visible_entries(entries, true);
+            assert!(!list.is_empty(), "{title} is empty on iPad");
+            assert!(matches!(list.first(), Some(Item(..))), "{title}");
+            assert!(matches!(list.last(), Some(Item(..))), "{title}");
+            assert!(
+                !list.windows(2).any(|w| matches!(w, [Separator, Separator])),
+                "{title} has a double separator"
+            );
+        }
     }
 
     #[test]

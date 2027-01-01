@@ -41,12 +41,28 @@ pub const fn available(_capability: Capability, mobile: bool) -> bool {
     !mobile
 }
 
+/// Pesan saat program `git` tidak ada.
+pub const GIT_MISSING_MESSAGE: &str = if MOBILE {
+    "Local git repositories are not available on iPad. Use Tabular on a computer for this."
+} else {
+    "git is not installed or not found in PATH"
+};
+
 /// Kesalahan untuk pengguna saat fitur dipanggil tanpa kemampuannya.
 pub fn unsupported(feature: &str) -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         format!("{feature} is not available on iPad. Use Tabular on a computer for this."),
     )
+}
+
+/// Gagal lebih awal dengan pesan jelas, sebelum mencoba menjalankan program.
+pub fn require(capability: Capability, feature: &str) -> Result<(), String> {
+    if has(capability) {
+        Ok(())
+    } else {
+        Err(unsupported(feature).to_string())
+    }
 }
 
 /// Berkas hasil picker yang path-nya akan disimpan. Di iOS picker menyalin berkas ke

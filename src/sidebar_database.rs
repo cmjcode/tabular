@@ -1,4 +1,5 @@
 pub use crate::connections_db::*;
+use crate::platform_caps as caps;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -179,7 +180,7 @@ pub(crate) fn render_connection_dialog(
                 open = false;
             }
 
-            if !is_edit_mode {
+            if !is_edit_mode && caps::has(caps::Capability::Git) {
                 // Pilihan sumber: isi koneksi manual, atau bentuk semuanya
                 // dari folder git (koneksi, API, diagram) di sebuah project.
                 ui.horizontal(|ui| {
@@ -510,6 +511,7 @@ pub(crate) fn render_connection_dialog(
 
                         // SSH Tunnel section: not applicable for API-HTTP connections
                         if connection_data.connection_type != models::enums::DatabaseType::ApiHttp {
+                        let tunnels_here = caps::has(caps::Capability::SshTunnel);
                         ui.label("SSH Tunnel:");
                         let mut ssh_checkbox_value = connection_data.ssh_enabled;
                         // Tunnel perintah dan tunnel SSH saling meniadakan.
@@ -517,10 +519,15 @@ pub(crate) fn render_connection_dialog(
                             !connection_data.tunnel_command.trim().is_empty();
                         let ssh_checkbox = ui
                             .add_enabled(
-                                ssh_supported && !has_tunnel_command,
+                                // Yang sudah tersimpan aktif tetap boleh dimatikan di iPad.
+                                ssh_supported
+                                    && !has_tunnel_command
+                                    && (tunnels_here || ssh_checkbox_value),
                                 egui::Checkbox::new(&mut ssh_checkbox_value, "Enable SSH tunnel"),
                             )
-                            .on_disabled_hover_text(if has_tunnel_command {
+                            .on_disabled_hover_text(if !tunnels_here {
+                                "Not available on iPad"
+                            } else if has_tunnel_command {
                                 "Clear the tunnel command to use an SSH tunnel"
                             } else {
                                 "Not available for this connection type"
@@ -539,8 +546,21 @@ pub(crate) fn render_connection_dialog(
                             ui.add_enabled(false, egui::Label::new("Not available for SQLite"));
                         }
                         ui.end_row();
+                        if ssh_supported && !tunnels_here {
+                            ui.label("");
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(
+                                        "SSH tunnels and tunnel commands are not available on iPad. Connect over a VPN or a host this iPad can reach.",
+                                    )
+                                    .weak(),
+                                )
+                                .wrap(),
+                            );
+                            ui.end_row();
+                        }
 
-                        if ssh_supported && !connection_data.ssh_enabled {
+                        if tunnels_here && ssh_supported && !connection_data.ssh_enabled {
                             ui.label("Tunnel command:").on_hover_text(TUNNEL_COMMAND_HINT);
                             ui.add(
                                 egui::TextEdit::singleline(&mut connection_data.tunnel_command)

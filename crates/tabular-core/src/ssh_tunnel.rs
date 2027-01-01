@@ -489,6 +489,7 @@ pub fn ensure_tunnel(connection: &models::structs::ConnectionConfig) -> Result<u
     if !connection.ssh_enabled {
         return Err("SSH tunnel is not enabled for this connection".to_string());
     }
+    crate::platform_caps::require(crate::platform_caps::Capability::SshTunnel, "SSH tunneling")?;
     ensure_tunnel_internal(connection)
 }
 

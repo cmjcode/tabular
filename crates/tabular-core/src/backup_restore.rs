@@ -409,6 +409,9 @@ impl BinaryDetector {
         binary_name: &'static str,
         custom_path: Option<&Path>,
     ) -> Option<NativeBinaryInfo> {
+        if !crate::platform_caps::has(crate::platform_caps::Capability::BackupRestore) {
+            return None;
+        }
         // 1. Check custom path override first
         if let Some(cp) = custom_path
             && cp.is_file()
@@ -1118,6 +1121,27 @@ pub fn sqlpackage_import_args(config: &ConnectionConfig, options: &RestoreOption
 pub struct BackupRestoreRunner;
 
 impl BackupRestoreRunner {
+    /// Engine selain SQLite memakai program klien (`pg_dump`, dst.) yang tidak bisa
+    /// dijalankan di iPad; laporkan di dialog alih-alih menyarankan instalasi.
+    fn tools_allowed(engine: &DatabaseType, tracker: &Arc<Mutex<ProgressTracker>>) -> bool {
+        if matches!(engine, DatabaseType::SQLite) {
+            return true;
+        }
+        match crate::platform_caps::require(
+            crate::platform_caps::Capability::BackupRestore,
+            "Backup, restore and copy for this database",
+        ) {
+            Ok(()) => true,
+            Err(e) => {
+                tracker
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .fail(&e);
+                false
+            }
+        }
+    }
+
     /// Launches a background backup operation for Postgres, MySQL, or SQLite
     pub fn run_backup(
         config: &ConnectionConfig,
@@ -1125,6 +1149,9 @@ impl BackupRestoreRunner {
         tracker: Arc<Mutex<ProgressTracker>>,
         cancel_token: Arc<AtomicBool>,
     ) {
+        if !Self::tools_allowed(&config.connection_type, &tracker) {
+            return;
+        }
         let config_clone = config.clone();
         std::thread::spawn(move || {
             let res = match config_clone.connection_type {
@@ -1180,6 +1207,9 @@ impl BackupRestoreRunner {
         tracker: Arc<Mutex<ProgressTracker>>,
         cancel_token: Arc<AtomicBool>,
     ) {
+        if !Self::tools_allowed(&config.connection_type, &tracker) {
+            return;
+        }
         let config_clone = config.clone();
         std::thread::spawn(move || {
             let res = match config_clone.connection_type {
@@ -1236,6 +1266,9 @@ impl BackupRestoreRunner {
         tracker: Arc<Mutex<ProgressTracker>>,
         cancel_token: Arc<AtomicBool>,
     ) {
+        if !Self::tools_allowed(&config.connection_type, &tracker) {
+            return;
+        }
         let config_clone = config.clone();
         std::thread::spawn(move || {
             let res = match config_clone.connection_type {

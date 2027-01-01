@@ -7639,6 +7639,14 @@ pub(crate) fn execute_command(tabular: &mut window_egui::Tabular, command: &str)
     tabular.command_palette_input.clear();
     tabular.command_palette_selected_index = 0;
 
+    if !window_egui::app_menu::command_available(key) {
+        let feature = key.split_once(": ").map_or(key, |(_, name)| name);
+        tabular
+            .toasts
+            .info(crate::platform_caps::unsupported(feature).to_string());
+        return;
+    }
+
     if let Some(table_name) = browse_target(key) {
         if !table_name.is_empty() {
             let query = format!("SELECT * FROM {} LIMIT 100;", table_name);

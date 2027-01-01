@@ -146,7 +146,9 @@ pub(crate) fn render_about_dialog(tabular: &mut window_egui::Tabular, ctx: &egui
                         ui.add_space(10.0);
 
                         // Update check button
-                        if ui.button("🔄 Check for Updates").clicked() {
+                        if crate::self_update::SELF_UPDATE_SUPPORTED
+                            && ui.button("🔄 Check for Updates").clicked()
+                        {
                             should_check_updates = true;
                         }
                         ui.add_space(8.0);
