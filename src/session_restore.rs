@@ -5,6 +5,7 @@
 //! lagi. Modul ini juga menangani konfirmasi saat menutup tab yang punya
 //! perubahan belum disimpan dan saat keluar aplikasi.
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
@@ -1271,7 +1272,7 @@ pub fn render_close_tab_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(380.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(ui, "Unsaved Changes", &mut close);
             ui.add_space(8.0);
 
@@ -1447,7 +1448,7 @@ pub fn render_quit_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(400.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(ui, "Quit Tabular?", &mut cancel);
             ui.add_space(8.0);
 

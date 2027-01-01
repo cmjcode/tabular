@@ -121,7 +121,11 @@ that cascade is intentional and is what the modal warns about.
 
 ## 6. General stability (Guideline 2.1)
 
-- Run on iPhone as well as iPad; check nothing is clipped at phone width.
+- Run on iPhone as well as iPad; check nothing is clipped at phone width, in
+  portrait and landscape: sidebar tree → table, run a query, edit a cell, New
+  Connection down to its buttons, Preferences, AI Assistant, Menu.
+- On a phone with the keyboard open, the line you type on stays visible in both
+  orientations.
 - Rotate through every supported orientation on both.
 - Background the app for several minutes mid-query, then return.
 - Watch for crashes across the whole pass. Apple reviews on physical devices,

@@ -3,6 +3,7 @@ use crate::models::structs::{
     CodeLang, HttpAuthType, HttpBodyType, HttpClientResponse, HttpClientState, HttpMethod,
     HttpRequestTab, HttpResponseTab, RequestKind,
 };
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -695,6 +696,19 @@ fn render_url_bar(
     let env_w = if metrics.is_touch { 104.0 } else { 92.0 };
     // Send, Save, Code sengaja berukuran sama.
     let btn_w = if metrics.is_touch { 96.0 } else { 84.0 };
+    let total_w = ui.available_width();
+    // Sempit (ponsel): URL memakai satu baris penuh, tombol turun ke baris kedua.
+    let stacked = total_w < 720.0;
+    let (method_w, env_w, btn_w) = if stacked {
+        let compact = total_w < 420.0;
+        (
+            if compact { 80.0 } else { method_w },
+            if compact { 72.0 } else { env_w },
+            ((total_w - 6.0 * 3.0) / 4.0).floor().max(40.0),
+        )
+    } else {
+        (method_w, env_w, btn_w)
+    };
     let font_sz = if metrics.is_touch { 14.5 } else { 13.0 };
     let gap = 6.0;
     let muted = style::nav_text_muted(&ctx);
@@ -703,14 +717,21 @@ fn render_url_bar(
         .as_ref()
         .is_some_and(|r| r.is_production());
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
+    let row = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
 
         // ── Field gabungan: [METHOD ▾ | ENV ▾ | URL] ──
         // Empat tombol berukuran sama: Send, Save, Code, AI.
-        let field_w = (ui.available_width() - btn_w * 4.0 - gap * 4.0).max(260.0);
+        let field_w = if stacked {
+            total_w
+        } else {
+            (ui.available_width() - btn_w * 4.0 - gap * 4.0).max(260.0)
+        };
         let (field_rect, _) =
             ui.allocate_exact_size(egui::vec2(field_w, bar_h), egui::Sense::hover());
+        if stacked {
+            ui.end_row();
+        }
         let visuals = ui.visuals().clone();
         let painter = ui.painter().clone();
         painter.rect_filled(field_rect, 6.0, visuals.text_edit_bg_color());
@@ -1089,7 +1110,12 @@ fn render_url_bar(
         {
             trigger_send(state, net);
         }
-    });
+    };
+    if stacked {
+        ui.horizontal_wrapped(row);
+    } else {
+        ui.horizontal(row);
+    }
 
     workspaces_saved
 }
@@ -1825,7 +1851,7 @@ fn render_save_dialog(
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(380.0)
-        .show(ui.ctx(), |ui| {
+        .show_fit(ui.ctx(), |ui| {
             crate::window_egui::style::render_modal_header(
                 ui,
                 "Save Request to Collection",
@@ -2011,7 +2037,7 @@ fn render_save_example_dialog(
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(380.0)
-        .show(ui.ctx(), |ui| {
+        .show_fit(ui.ctx(), |ui| {
             style::render_modal_header(ui, "Save Response as Example", &mut close);
             ui.add_space(tokens::SPACE_SM);
             style::modal_card_frame(ui.ctx()).show(ui, |ui| {
@@ -2136,7 +2162,7 @@ fn render_code_dialog(
         .resizable(true)
         .default_size(egui::vec2(580.0, 460.0))
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ui.ctx(), |ui| {
+        .show_fit(ui.ctx(), |ui| {
             crate::window_egui::style::render_modal_header(
                 ui,
                 "Copy as Code",

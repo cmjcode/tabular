@@ -4,6 +4,7 @@
 //! Bahan dokumen di-snapshot dari `Tabular` sebelum job dimulai; job (memuat
 //! business flow, menyusun dokumen, menulis berkas) tidak menyentuh `Tabular`.
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 
 use super::preferences::{Tone, callout};
@@ -272,7 +273,7 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .collapsible(false)
         .default_width(420.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,

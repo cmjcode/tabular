@@ -1,6 +1,7 @@
 //! Modal dialog untuk konfigurasi pola format komentar tabel (Group & Sub Group).
 
 use crate::table_group::{self, TableGroupConfig};
+use crate::window_egui::style::WindowFit as _;
 use crate::window_egui::{Tabular, style};
 use eframe::egui;
 
@@ -49,7 +50,7 @@ pub fn render_table_group_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .fixed_size(egui::vec2(super::style::fit_width(ctx, 660.0), 540.0))
         .order(egui::Order::Foreground)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             style::render_modal_header(ui, "🏷️ Table Grouping by Comment", &mut close);
             ui.add_space(8.0);
 

@@ -1,3 +1,4 @@
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use log::debug;
 
@@ -234,7 +235,7 @@ pub(crate) fn render_create_folder_dialog(tabular: &mut window_egui::Tabular, ct
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 let mut header_close = false;
                 crate::window_egui::style::render_modal_header(
                     ui,
@@ -378,7 +379,7 @@ pub(crate) fn render_rename_query_folder_dialog(
         .resizable(false)
         .default_width(320.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,
@@ -448,7 +449,7 @@ pub(crate) fn render_move_to_folder_dialog(
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 let mut header_close = false;
                 crate::window_egui::style::render_modal_header(
                     ui,

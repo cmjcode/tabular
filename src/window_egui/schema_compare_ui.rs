@@ -2,6 +2,7 @@
 //! belakang, tinjau perubahan per objek, lalu lihat/salin/simpan/terapkan
 //! skrip maju (Up) atau rollback (Down).
 
+use crate::window_egui::style::WindowFit as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -991,7 +992,7 @@ fn render_confirm(ctx: &egui::Context, tab_id: usize, c: &ApplyConfirm) -> Optio
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(460.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             style::render_modal_header(ui, title, &mut close);
             let mut typed_ok = !c.preflight.has_drops;
             style::modal_card_frame(ui.ctx()).show(ui, |ui| {
@@ -1232,7 +1233,7 @@ fn render_migration_dialog(
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(420.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             style::render_modal_header(ui, title, &mut close);
             style::modal_card_frame(ui.ctx()).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());

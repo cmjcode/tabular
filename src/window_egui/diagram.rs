@@ -1,4 +1,5 @@
 use crate::models;
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 
 /// Pengambilan skema satu database (conn, db) yang sedang berjalan di
@@ -117,7 +118,7 @@ impl super::Tabular {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .default_width(360.0)
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     crate::window_egui::style::render_modal_header(
                         ui,
                         "Metadata Missing",
@@ -1809,7 +1810,7 @@ impl super::Tabular {
             .resizable(false)
             .default_width(450.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 crate::window_egui::style::render_modal_header(ui, title, &mut cancelled);
                 ui.add_space(8.0);
 

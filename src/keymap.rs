@@ -5,6 +5,7 @@
 //! yang sama. User dapat mengubah binding; override disimpan di
 //! `<data_dir>/keybindings.json` (hanya aksi yang berbeda dari default).
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use std::collections::HashMap;
 
@@ -639,7 +640,7 @@ pub fn render_shortcuts_window(tabular: &mut crate::window_egui::Tabular, ctx: &
         .max_width(SHORTCUTS_WINDOW_W)
         .default_height(520.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(ui, "Keyboard Shortcuts", &mut close);
             ui.add_space(10.0);
 

@@ -1,5 +1,6 @@
 pub use crate::connections_db::*;
 use crate::platform_caps as caps;
+use crate::window_egui::style::WindowFit as _;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -167,12 +168,14 @@ pub(crate) fn render_connection_dialog(
         // Lebar dikunci: header dan baris tombol memakai layout right-to-left
         // yang melebar ke seluruh area tersedia, sehingga tanpa batas atas
         // window ikut melar selebar layar.
-        .default_width(dialog_width)
+        // +40: margin bingkai, supaya isi selebar `dialog_width` muat tanpa digulir
+        // menyamping di layar sempit (di layar lebar `max_width` yang berlaku).
+        .default_width(dialog_width + 40.0)
         .min_width(dialog_width)
         .max_width(dialog_width)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .collapsible(false)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_width(dialog_width);
             let mut close_dialog = false;
             crate::window_egui::style::render_modal_header(ui, title, &mut close_dialog);
@@ -526,7 +529,7 @@ pub(crate) fn render_connection_dialog(
                                 egui::Checkbox::new(&mut ssh_checkbox_value, "Enable SSH tunnel"),
                             )
                             .on_disabled_hover_text(if !tunnels_here {
-                                "Not available on iPad"
+                                "Not available on iPhone and iPad"
                             } else if has_tunnel_command {
                                 "Clear the tunnel command to use an SSH tunnel"
                             } else {
@@ -551,7 +554,7 @@ pub(crate) fn render_connection_dialog(
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(
-                                        "SSH tunnels and tunnel commands are not available on iPad. Connect over a VPN or a host this iPad can reach.",
+                                        "SSH tunnels and tunnel commands are not available on iPhone and iPad. Connect over a VPN or a host this device can reach.",
                                     )
                                     .weak(),
                                 )
@@ -3179,7 +3182,7 @@ pub(crate) fn render_create_subfolder_dialog(
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .collapsible(false)
         .open(&mut open)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(ui, &title, &mut close_dialog);
 
             crate::window_egui::style::modal_card_frame(ui.ctx()).show(ui, |ui| {
@@ -3239,7 +3242,7 @@ pub(crate) fn render_rename_connection_folder_dialog(
         .default_width(340.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .collapsible(false)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(
                 ui,
                 "✏️ Rename Folder",

@@ -12,6 +12,7 @@ use crate::models::enums::DatabaseType;
 use crate::schema_objects::catalog::{self, RoutineKind};
 use crate::schema_objects::sql::{self, MaintenanceOp, RenameTarget, SchemaGrant, TypeEdit};
 use crate::schema_objects::{ResultSet, run_in_database};
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 
@@ -1113,7 +1114,7 @@ impl Tabular {
             .default_width(560.0)
             .frame(super::style::modal_window_frame(ctx))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 super::style::render_modal_header(ui, &title, &mut close);
                 ui.add_space(6.0);
                 super::style::modal_card_frame(ui.ctx()).show(ui, |ui| {

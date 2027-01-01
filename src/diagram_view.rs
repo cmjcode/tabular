@@ -8,6 +8,7 @@ use crate::models::structs::{
     RelationOrigin, VirtualRelation,
 };
 use crate::rfd;
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -4699,7 +4700,7 @@ fn render_diagram_frame(ui: &mut egui::Ui, state: &mut DiagramState) -> Option<D
             .resizable(false)
             .fixed_pos(window_pos)
             .default_width(280.0)
-            .show(ui.ctx(), |ui| {
+            .show_fit(ui.ctx(), |ui| {
                 crate::window_egui::style::render_modal_header(ui, "New Group", &mut close);
                 ui.add_space(8.0);
 
@@ -5324,7 +5325,7 @@ fn render_relations_panel(ui: &mut egui::Ui, state: &mut DiagramState, rect: egu
         .default_pos(rect.right_top() + egui::vec2(-360.0, 16.0))
         .default_size(egui::vec2(340.0, 420.0))
         .constrain_to(rect)
-        .show(ui.ctx(), |ui| {
+        .show_fit(ui.ctx(), |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,
@@ -7304,7 +7305,7 @@ fn render_relation_suggestions(
         .resizable(false)
         .fixed_size(egui::vec2(win_w, 0.0))
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_width(win_w);
             crate::window_egui::style::render_modal_header(ui, "Suggested relations", &mut close);
             ui.label(

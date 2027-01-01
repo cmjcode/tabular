@@ -9,6 +9,7 @@ use crate::plugin_runtime::templates::{
     OrmTarget, WAT_ORM_STARTER, WAT_PARQUET_STARTER, generate_orm_code,
 };
 use crate::rfd;
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 
 /// Extract table schema from Tabular table state
@@ -442,7 +443,7 @@ pub fn render_plugin_modal(
         .resizable(true)
         .default_size([modal_width, modal_height])
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(ui, &window_title, &mut close_dialog);
             ui.add_space(8.0);
             render_plugin_panel(

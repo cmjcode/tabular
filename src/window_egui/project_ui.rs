@@ -4,6 +4,7 @@
 //! Logika data ada di [`crate::project`] dan [`crate::project_memory`]; modul
 //! ini hanya menghubungkannya ke state `Tabular`.
 
+use crate::window_egui::style::WindowFit as _;
 use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
 
@@ -935,7 +936,7 @@ pub fn render_dialog(t: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .default_width(DIALOG_WIDTH)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_width(DIALOG_WIDTH);
             let mut close = false;
             let title = if is_edit { "Edit Project" } else { "New Project" };

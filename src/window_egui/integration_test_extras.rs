@@ -1,6 +1,7 @@
 //! Bagian editor Integration Tests untuk kondisi skip, retry, data set, dan
 //! kontrak OpenAPI (ADR 0012: UI baru di modul terpisah).
 
+use crate::window_egui::style::WindowFit as _;
 use std::collections::BTreeMap;
 
 use eframe::egui;
@@ -376,7 +377,7 @@ pub(crate) fn data_set_window(
         .default_width(520.0)
         .default_pos(ctx.content_rect().center() - egui::vec2(260.0, 160.0))
         .collapsible(false)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,
@@ -551,7 +552,7 @@ pub(crate) fn contract_window(
         .default_width(480.0)
         .default_pos(ctx.content_rect().center() - egui::vec2(240.0, 120.0))
         .collapsible(false)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,

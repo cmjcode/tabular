@@ -1,6 +1,7 @@
 //! Dialog Git Graph: input/konfirmasi aksi riwayat, kelola remote, dan detail
 //! tag. Semua memakai gaya modal aplikasi (backdrop + kartu).
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 
 use super::git_graph_jobs::{GraphDialog, GraphState, RemoteForm, rev_label};
@@ -367,7 +368,7 @@ fn modal<R>(
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(width)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             style::render_modal_header(ui, title, close);
             add(ui)
         })

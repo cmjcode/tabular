@@ -1,3 +1,4 @@
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use eframe::egui::text_edit::TextEditState;
 use egui::text::{CCursor, CCursorRange};
@@ -7361,9 +7362,9 @@ pub(crate) fn render_command_palette(tabular: &mut window_egui::Tabular, ctx: &e
     }
 
     let screen_rect = ctx.content_rect();
-    let modal_width = 580.0;
-    let modal_x = (screen_rect.width() - modal_width) / 2.0;
-    let base_y = 100.0;
+    let modal_width = 580.0_f32.min(screen_rect.width() - 24.0);
+    let modal_x = screen_rect.center().x - modal_width / 2.0;
+    let (base_y, list_height) = window_egui::style::spotlight_metrics(ctx, 100.0);
     let animated_y = base_y + (1.0 - progress) * -20.0;
 
     egui::Area::new(egui::Id::new("command_palette_spotlight"))
@@ -7469,7 +7470,7 @@ pub(crate) fn render_command_palette(tabular: &mut window_egui::Tabular, ctx: &e
                             .inner_margin(egui::Margin::symmetric(8, 6))
                             .show(ui, |ui| {
                                 egui::ScrollArea::vertical()
-                                    .max_height(340.0)
+                                    .max_height(list_height)
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
                                         if filtered_commands.is_empty() {
@@ -7594,6 +7595,9 @@ pub(crate) fn render_command_palette(tabular: &mut window_egui::Tabular, ctx: &e
                                             .color(ui.visuals().text_color().linear_multiply(0.5)),
                                     );
 
+                                    if modal_width < 500.0 {
+                                        return;
+                                    }
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         window_egui::style::render_shortcut_badge(ui, "Esc");
                                         ui.label(egui::RichText::new("Close").size(11.0).color(ui.visuals().text_color().linear_multiply(0.6)));
@@ -7674,7 +7678,7 @@ pub(crate) fn execute_command(tabular: &mut window_egui::Tabular, command: &str)
             explain_current_query(tabular, text);
         }
         "Query: New Tab" => {
-            create_new_tab(tabular, String::new(), String::new());
+            create_new_tab(tabular, "Untitled Query".to_string(), String::new());
         }
         "Query: Close Tab" => {
             if !tabular.query_tabs.is_empty() {
@@ -9900,7 +9904,7 @@ fn render_bookmark_list_popup(tabular: &mut window_egui::Tabular, ui: &egui::Ui)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 48.0))
-        .show(ui.ctx(), |ui| {
+        .show_fit(ui.ctx(), |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(ui, "Bookmarks", &mut header_close);
             if header_close {
@@ -9944,7 +9948,7 @@ fn render_goto_line_popup(tabular: &mut window_egui::Tabular, ui: &egui::Ui) {
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 48.0))
-        .show(ui.ctx(), |ui| {
+        .show_fit(ui.ctx(), |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(ui, "Go to line", &mut header_close);
             if header_close {

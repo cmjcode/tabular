@@ -95,6 +95,8 @@ const BOTTOM_ITEMS: &[(&str, &str, &str, &str)] = &[
 const RAIL_WIDTH: f32 = 56.0;
 /// Tinggi satu tombol rail (ikon + label).
 const BUTTON_HEIGHT: f32 = 42.0;
+/// Tinggi activity bar saat berada di bawah layar ponsel.
+pub(crate) const BOTTOM_BAR_HEIGHT: f32 = BUTTON_HEIGHT + style::tokens::SPACE_SM;
 const ICON_SIZE: f32 = 16.0;
 /// Label di bawah ikon sengaja lebih kecil dari `TEXT_CAPTION` agar muat di rail.
 const LABEL_SIZE: f32 = 9.5;
@@ -281,7 +283,7 @@ fn render_bottom_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
     let mut command: Option<&'static str> = None;
     egui::Panel::bottom("activity_bar_bottom")
         .resizable(false)
-        .exact_size(BUTTON_HEIGHT + style::tokens::SPACE_SM)
+        .exact_size(BOTTOM_BAR_HEIGHT)
         .frame(
             egui::Frame::NONE
                 .fill(style::nav_surface(&ctx))
@@ -330,9 +332,10 @@ pub(crate) fn render_activity_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
     let ctx = root_ui.ctx().clone();
     let mut panel_click: Option<&'static str> = None;
     let mut command: Option<&'static str> = None;
-    if super::device_profile::collapsed_chrome(&ctx)
-        && ctx.content_rect().width() < super::device_profile::BOTTOM_BAR_WIDTH
-    {
+    if super::device_profile::typing_only(&ctx) {
+        return;
+    }
+    if super::device_profile::bottom_bar(&ctx) {
         render_bottom_bar(t, root_ui);
         return;
     }
@@ -354,31 +357,50 @@ pub(crate) fn render_activity_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
             );
             background.context_menu(|ui| customize_menu(t, ui));
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.add_space(4.0);
-            for (item, tooltip, label, icon) in visible_items(&t.hidden_activity_items) {
-                match item {
-                    ActivityItem::Panel(menu) => {
-                        let active = t.sidebar_visible && t.selected_menu == *menu;
-                        let resp = rail_button(ui, icon, label, tooltip, active);
-                        if resp.clicked() {
-                            panel_click = Some(menu);
+            // Ponsel lanskap: tinggi layar tidak cukup untuk semua item, jadi rail digulir
+            // dan item bawah ikut di dalamnya.
+            let scroll = super::device_profile::phone(&ctx);
+            let mut items = |ui: &mut egui::Ui| {
+                ui.add_space(4.0);
+                for (item, tooltip, label, icon) in visible_items(&t.hidden_activity_items) {
+                    match item {
+                        ActivityItem::Panel(menu) => {
+                            let active = t.sidebar_visible && t.selected_menu == *menu;
+                            let resp = rail_button(ui, icon, label, tooltip, active);
+                            if resp.clicked() {
+                                panel_click = Some(menu);
+                            }
+                            resp.context_menu(|ui| customize_menu(t, ui));
                         }
-                        resp.context_menu(|ui| customize_menu(t, ui));
-                    }
-                    ActivityItem::Command(key) => {
-                        let resp = rail_button(ui, icon, label, tooltip, false);
-                        if resp.clicked() {
-                            command = Some(key);
+                        ActivityItem::Command(key) => {
+                            let resp = rail_button(ui, icon, label, tooltip, false);
+                            if resp.clicked() {
+                                command = Some(key);
+                            }
+                            resp.context_menu(|ui| customize_menu(t, ui));
                         }
-                        resp.context_menu(|ui| customize_menu(t, ui));
-                    }
-                    ActivityItem::Separator => {
-                        ui.add_space(4.0);
-                        ui.separator();
-                        ui.add_space(4.0);
+                        ActivityItem::Separator => {
+                            ui.add_space(4.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+                        }
                     }
                 }
+                if scroll {
+                    for (key, tooltip, label, icon) in BOTTOM_ITEMS {
+                        if rail_button(ui, icon, label, tooltip, false).clicked() {
+                            command = Some(key);
+                        }
+                    }
+                }
+            };
+            if scroll {
+                egui::ScrollArea::vertical()
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, items);
+                return;
             }
+            items(ui);
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                 ui.add_space(4.0);
                 for (key, tooltip, label, icon) in BOTTOM_ITEMS.iter().rev() {

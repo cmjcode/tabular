@@ -1453,6 +1453,69 @@ pub fn fit_width(ctx: &egui::Context, desired: f32) -> f32 {
     desired.min((ctx.content_rect().width() - 4.0 * tokens::SPACE_LG).max(200.0))
 }
 
+/// Posisi atas dan tinggi daftar palet perintah / quick open. Di ponsel (apalagi dengan
+/// keyboard layar) palet menempel ke atas dan daftarnya dipendekkan agar tetap terlihat.
+pub fn spotlight_metrics(ctx: &egui::Context, top: f32) -> (f32, f32) {
+    let screen = ctx.content_rect();
+    if !super::device_profile::collapsed_chrome(ctx) {
+        return (screen.top() + top, 340.0);
+    }
+    // Kolom cari dan footer memakan sekitar 120 pt.
+    let y = tokens::SPACE_LG;
+    (
+        screen.top() + y,
+        (screen.height() - y - 120.0).clamp(80.0, 340.0),
+    )
+}
+
+/// Ganti `.show` pada semua `egui::Window`: di layar sempit isi yang tidak muat bisa
+/// digulir, sehingga judul dan tombol bawah tidak pernah keluar layar. Di layar lebar
+/// sama persis dengan `.show`.
+pub trait WindowFit {
+    fn show_fit<R>(
+        self,
+        ctx: &egui::Context,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> Option<egui::InnerResponse<Option<R>>>;
+}
+
+impl WindowFit for egui::Window<'_> {
+    fn show_fit<R>(
+        self,
+        ctx: &egui::Context,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> Option<egui::InnerResponse<Option<R>>> {
+        if !super::device_profile::collapsed_chrome(ctx) {
+            return self.show(ctx, add_contents);
+        }
+        let screen = ctx.content_rect().size();
+        // Ponsel tegak: selebar layar, apa pun lebar bawaan dialognya.
+        let window = if screen.x < super::device_profile::BOTTOM_BAR_WIDTH {
+            self.default_width(screen.x)
+        } else {
+            self
+        };
+        // Tinggi bawaan egui memotong viewport gulir; jendela tetap menyusut ke isinya.
+        window
+            .min_size(egui::Vec2::ZERO)
+            .max_size(screen)
+            .default_height(screen.y)
+            .show(ctx, |ui| {
+                // Ruang bingkai jendela (`modal_window_frame` dan judul bawaan egui).
+                let max = (screen - egui::vec2(48.0, 56.0)).max(egui::vec2(120.0, 120.0));
+                // Kolom teks bawaan 280 pt tidak muat di samping label form.
+                let spacing = ui.spacing_mut();
+                spacing.text_edit_width = spacing.text_edit_width.min((max.x - 176.0).max(120.0));
+                egui::ScrollArea::both()
+                    .id_salt("window_fit")
+                    .max_width(max.x)
+                    .max_height(max.y)
+                    .show(ui, add_contents)
+                    .inner
+            })
+    }
+}
+
 /// Ukuran minimum tombol ikon-saja.
 pub fn icon_button_size(ctx: &egui::Context) -> egui::Vec2 {
     if super::device_profile::touch_first(ctx) {
@@ -1822,7 +1885,7 @@ pub fn confirm_dialog_with(
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(380.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             render_modal_header(ui, spec.title, &mut close);
             modal_card_frame(ui.ctx()).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -1913,7 +1976,7 @@ pub fn sql_confirm_dialog(
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(WIDTH)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_width(WIDTH);
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 close = true;

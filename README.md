@@ -2,7 +2,7 @@
 
 # Tabular
 
-Your fast, native, cross‑platform SQL & NoSQL database client (Desktop, with early groundwork for iPadOS) — built in Rust, and built for the AI era: a safe door between your coding agents and your databases.
+Your fast, native, cross‑platform SQL & NoSQL database client (Desktop, with early builds for iPhone and iPad) — built in Rust, and built for the AI era: a safe door between your coding agents and your databases.
 
 ![ER diagram with API endpoints generated from the Git repository, linked to the tables they touch](screenshots/api-diagram-links.jpg)
 

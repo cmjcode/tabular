@@ -359,7 +359,26 @@ pub(crate) fn render_body(t: &mut Tabular, ui: &mut egui::Ui) {
 /// Panel utama: isi tab aktif, atau penanda bila tab itu ada di jendela sendiri.
 fn render_primary(t: &mut Tabular, ui: &mut egui::Ui) {
     if !super::tab_windows::render_placeholder(t, ui) {
-        t.render_tab_body(ui);
+        let tool_tab = t.query_tabs.get(t.active_tab_index).is_some_and(|tab| {
+            tab.dba_monitor_state.is_some()
+                || tab.user_manager_state.is_some()
+                || tab.git_state.is_some()
+                || tab.compare_state.is_some()
+                || tab.schema_compare_state.is_some()
+                || tab.integration_test_state.is_some()
+                || tab.security_audit_state.is_some()
+                || tab.project_home_state.is_some()
+                || tab.migrations_state.is_some()
+                || tab.mock_server_state.is_some()
+                || tab.env_matrix_state.is_some()
+                || tab.redis_pubsub_state.is_some()
+                || tab.redis_browser_state.is_some()
+        });
+        if tool_tab {
+            super::device_profile::wide_body(ui, |ui| t.render_tab_body(ui));
+        } else {
+            t.render_tab_body(ui);
+        }
     }
 }
 

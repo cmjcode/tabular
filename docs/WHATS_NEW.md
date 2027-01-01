@@ -35,6 +35,16 @@
 - Connections can use a tunnel command (kubectl, SSM, cloudflared) instead of
   SSH.
 
+### iPhone
+
+- Tabular now runs on iPhone. The activity bar moves to the bottom, and the
+  sidebar and the AI Assistant open as full pages that close when you pick
+  something.
+- Dialogs fit the screen and scroll when they are longer than it. Toolbars,
+  the result footer and wide tool tabs scroll sideways.
+- In landscape with the keyboard open, only the tabs, the editor and the touch
+  key row stay on screen.
+
 ### iPad
 
 - Hardware keyboard shortcuts, arrow keys and Esc work, and copy and paste go
@@ -49,11 +59,19 @@
   restart.
 - Your tabs and unsaved queries are saved when the app goes to the background.
 - Narrow windows (Split View, Slide Over, Stage Manager) get a compact layout.
+- In portrait, the sidebar and the AI Assistant take turns, so the editor keeps
+  a usable width.
 - Commands that need a computer, such as the terminal or local Git, are no
   longer listed.
 
 ### Fixes
 
+- View > Command Palette opens the full list again; it used to open empty.
+- Dev Toolbox shows its fields below the tool title again instead of to the
+  right of it.
+- New query tabs opened from the menu or the palette have a title.
+- Opening a table while its connection is still being made loads the rows; the
+  tab used to stay empty until you refreshed it.
 - Formatting a large SQL file is about 5 times faster.
 - `cw` on a one-letter word no longer changes the next word too.
 - Moving a line with Alt+Up/Down next to non-ASCII text moves the right line.

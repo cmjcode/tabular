@@ -1,3 +1,4 @@
+use crate::window_egui::style::WindowFit as _;
 use crate::{connection, data_table, editor, models, query_tools};
 use eframe::egui;
 use log::debug;
@@ -19,6 +20,7 @@ impl super::Tabular {
         let has_lint = !self.lint_messages.is_empty();
         if rendered_http
             || rendered_redis_browser
+            || super::device_profile::pane_covered(ctx)
             || (!executed && !has_headers && !has_message && !has_lint)
         {
             return;
@@ -35,7 +37,11 @@ impl super::Tabular {
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
         }
 
-        let is_msg_open = self.show_message_panel && has_message;
+        // Ponsel: hasil sukses sudah terlihat di grid dan baris statusnya.
+        let covers_grid = super::device_profile::phone(ctx) && has_headers && !self.query_message_is_error
+                // Dibuka sendiri oleh pengguna: tetap tampil.
+                && self.message_shown_at.is_some();
+        let is_msg_open = self.show_message_panel && has_message && !covers_grid;
         let is_lint_open = self.show_lint_panel && has_lint;
 
         if !is_msg_open && !is_lint_open {
@@ -45,14 +51,15 @@ impl super::Tabular {
         let mut close_msg_toast = false;
         let mut close_lint_toast = false;
         let mut format_clicked = false;
-        let toast_width = 380.0;
+        let toast_width = 380.0_f32.min(ctx.content_rect().width() - 48.0);
 
         // 1. COMPACT MESSAGE TOAST PILL (Anchored at RIGHT_BOTTOM with subtle slide-up animation)
         if is_msg_open {
             let msg_anim =
                 ctx.animate_value_with_time(egui::Id::new("toast_msg_slide_anim"), 1.0, 0.16);
             let eased_anim = super::style::ease_out_cubic(msg_anim);
-            let y_offset = -44.0 + (1.0 - eased_anim) * 20.0;
+            let y_offset =
+                -44.0 + (1.0 - eased_anim) * 20.0 - super::device_profile::bottom_inset(ctx);
 
             let area_resp = egui::Area::new(egui::Id::new("message_toast_overlay"))
                 .order(egui::Order::Foreground)
@@ -82,7 +89,7 @@ impl super::Tabular {
                             color: egui::Color32::from_black_alpha(90),
                         })
                         .show(ui, |ui| {
-                            ui.set_max_width(460.0);
+                            ui.set_max_width(460.0_f32.min(ctx.content_rect().width() - 48.0));
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 4.0;
 
@@ -274,7 +281,10 @@ impl super::Tabular {
                 .order(egui::Order::Foreground)
                 .anchor(
                     egui::Align2::RIGHT_BOTTOM,
-                    egui::vec2(-8.0 - self.split_inset, lint_y_offset),
+                    egui::vec2(
+                        -8.0 - self.split_inset,
+                        lint_y_offset - super::device_profile::bottom_inset(ctx),
+                    ),
                 )
                 .show(ctx, |ui| {
                     let container_fill = if ctx.global_style().visuals.dark_mode {
@@ -533,7 +543,7 @@ impl super::Tabular {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 crate::window_egui::style::render_modal_header(ui, "Setup Replication", &mut close_dialog);
 
                 if let Some(state) = &mut self.replication_dialog {
@@ -888,7 +898,7 @@ impl super::Tabular {
                 .default_size([600.0, 400.0])
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .open(&mut open)
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     crate::window_egui::style::render_modal_header(ui, title, &mut close_dialog);
 
                     crate::window_egui::style::modal_card_frame(ui.ctx()).show(ui, |ui| {
@@ -998,7 +1008,13 @@ impl super::Tabular {
             .unwrap_or(false);
         let has_headers = !self.current_table_headers.is_empty();
         let has_message = !self.current_table_name.is_empty();
-        let show_bottom = has_headers || has_message || executed;
+        // Di ponsel keyboard layar menyisakan ruang untuk satu hal saja: yang diketik.
+        let phone = super::device_profile::phone(ui.ctx());
+        let show_bottom = (has_headers || has_message || executed)
+            && !(phone && crate::touch_input::keyboard_visible(ui.ctx()));
+        let min_editor = if phone { 60.0 } else { 200.0 };
+        // Baris tombol di atas keyboard sudah punya tombol Run.
+        let hide_actions = phone && avail < 170.0;
 
         if show_bottom {
             self.table_split_ratio = self.table_split_ratio.clamp(0.05, 0.995);
@@ -1023,12 +1039,12 @@ impl super::Tabular {
                 egui::Color32::WHITE
             })
             .show(ui, |ui| {
-                let editor_area_height = editor_h.max(200.0);
+                let editor_area_height = editor_h.max(min_editor);
                 let mono_h = ui.text_style_height(&egui::TextStyle::Monospace).max(1.0);
                 let rows = ((editor_area_height / mono_h).floor() as i32) as usize;
                 self.advanced_editor.desired_rows = rows;
 
-                let avail_w = ui.available_width() - 4.0;
+                let avail_w = (ui.available_width() - 4.0).max(0.0);
                 let desired = egui::vec2(avail_w, editor_area_height);
                 let (rect, _resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
                 let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
@@ -1037,7 +1053,7 @@ impl super::Tabular {
                     .id_salt(format!("query_editor_scroll_{}", context_id))
                     .auto_shrink([false, false])
                     .show(&mut child_ui, |ui| {
-                        ui.set_min_width(avail_w - 4.0);
+                        ui.set_min_width((avail_w - 4.0).max(0.0));
                         super::sql_file_watch::render_banner(self, ui);
                         editor::render_advanced_editor(self, ui);
                     });
@@ -1110,7 +1126,8 @@ impl super::Tabular {
                     self.query_execution_in_progress = true;
                 }
 
-                if !self.show_settings_window {
+                let pane_covered = super::device_profile::pane_covered(ui.ctx());
+                if !self.show_settings_window && !pane_covered && !hide_actions {
                     egui::Area::new(egui::Id::new((format!("floating_query_actions_{}", context_id), self.active_tab_index)))
                         .order(egui::Order::Middle)
                         .pivot(egui::Align2::RIGHT_BOTTOM)
@@ -1138,6 +1155,16 @@ impl super::Tabular {
                                 ui.spacing_mut().button_padding = egui::vec2(if metrics.is_touch { 6.0 } else { 4.0 }, 0.0);
                                 ui.spacing_mut().interact_size.y = button_size.y;
 
+                                // Lebih lebar dari editor (ponsel, split sempit): digulir, tombol
+                                // Run di ujung kanan tetap terlihat.
+                                egui::ScrollArea::horizontal()
+                                    .id_salt("query_actions_scroll")
+                                    .max_width((rect.width() - 24.0).max(button_size.x))
+                                    .scroll_bar_visibility(
+                                        egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                    )
+                                    .stick_to_right(true)
+                                    .show(ui, |ui| {
                                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                     let base_fill = if ui.visuals().dark_mode {
                                         egui::Color32::from_rgb(36, 36, 36)
@@ -1193,8 +1220,8 @@ impl super::Tabular {
                                         ui.add_space(2.0);
                                     }
 
-                                    // Touch tablet quick SQL keywords toolbar
-                                    if metrics.is_touch {
+                                    // Touch tablet quick SQL keywords toolbar (ponsel: cukup baris tombol)
+                                    if metrics.is_touch && !phone {
                                         let kw_list = ["SELECT ", "FROM ", "WHERE ", "* ", "; "];
                                         for kw in kw_list {
                                             let trimmed = kw.trim();
@@ -1357,6 +1384,7 @@ impl super::Tabular {
                                         };
                                     }
                                 });
+                                });
                             });
                     });
                 }
@@ -1457,7 +1485,7 @@ impl super::Tabular {
                 }
 
                 // Inline AI loading indicator (shown below the format/run buttons while AI is working)
-                if self.ai_inline_receiver.is_some() && !self.show_settings_window {
+                if self.ai_inline_receiver.is_some() && !self.show_settings_window && !pane_covered {
                     let ai_indicator_pos = egui::pos2(
                         cluster_pos.x - 120.0,
                         cluster_pos.y + button_size.y + 4.0,
@@ -1617,7 +1645,7 @@ impl super::Tabular {
         let is_msg_open = self.show_message_panel && has_message;
         let is_lint_open = self.show_lint_panel && has_lint;
 
-        let mut y_offset = -48.0;
+        let mut y_offset = -48.0 - super::device_profile::bottom_inset(ctx);
         if is_msg_open {
             y_offset -= self.message_panel_height.max(70.0) + 8.0;
         }
@@ -1780,7 +1808,7 @@ impl super::Tabular {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .default_width(460.0)
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     crate::window_egui::style::render_modal_header(
                         ui,
                         &title,
@@ -2177,7 +2205,7 @@ impl super::Tabular {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .default_width(380.0)
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     crate::window_egui::style::render_modal_header(
                         ui,
                         "✏️ Rename HTTP Request",
@@ -2268,7 +2296,7 @@ impl super::Tabular {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .default_width(380.0)
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     crate::window_egui::style::render_modal_header(
                         ui,
                         heading_label,
@@ -2347,7 +2375,7 @@ impl super::Tabular {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .default_width(380.0)
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     crate::window_egui::style::render_modal_header(
                         ui,
                         "✏️ Rename Folder",
@@ -2431,7 +2459,7 @@ impl super::Tabular {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .default_width(520.0)
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 let title = if is_folder {
                     format!("Folder Auth: {}", edit.name)
                 } else {
@@ -2532,7 +2560,7 @@ impl super::Tabular {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .default_width(380.0)
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     crate::window_egui::style::render_modal_header(
                         ui,
                         "Rename Collection",
@@ -2604,7 +2632,7 @@ impl super::Tabular {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .default_width(380.0)
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     crate::window_egui::style::render_modal_header(
                         ui,
                         "📁 Create New Collection",

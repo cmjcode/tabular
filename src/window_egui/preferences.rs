@@ -3,6 +3,7 @@
 //! semua halaman punya tampilan yang seragam dan mengikuti tema aktif.
 
 use super::settings_index;
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 
 use super::{PrefTab, Tabular, style};
@@ -11,6 +12,10 @@ use crate::models::structs::EditorColorTheme;
 
 /// Lebar kolom navigasi kiri.
 const NAV_WIDTH: f32 = 184.0;
+/// Di bawah lebar layar ini navigasi kiri diganti pilihan halaman di atas isi.
+const NARROW_WIDTH: f32 = 620.0;
+/// Di bawah lebar baris ini kontrol pindah ke bawah labelnya.
+const STACKED_ROW_WIDTH: f32 = 360.0;
 /// Tinggi area footer (separator + tombol).
 const FOOTER_HEIGHT: f32 = 44.0;
 /// Lama pesan umpan balik di footer tetap tampil.
@@ -183,6 +188,19 @@ pub(crate) fn row<R>(
     hint_text: Option<&str>,
     add_control: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    if ui.available_width() < STACKED_ROW_WIDTH {
+        let shown = ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(egui::RichText::new(label).size(13.0));
+            if let Some(h) = hint_text {
+                hint(ui, h);
+            }
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(add_control).inner
+        });
+        highlight_row(ui, label, shown.response.rect);
+        return shown.inner;
+    }
     let shown = ui.horizontal(|ui| {
         let total = ui.available_width();
         let label_w = (total * 0.42).clamp(150.0, 300.0);
@@ -220,7 +238,29 @@ pub(crate) fn toggle_row(
     label: &str,
     hint_text: Option<&str>,
 ) -> bool {
-    row(ui, label, hint_text, |ui| toggle(ui, value).changed())
+    let total = ui.available_width();
+    if total >= STACKED_ROW_WIDTH {
+        return row(ui, label, hint_text, |ui| toggle(ui, value).changed());
+    }
+    // Sempit: saklar tetap sebaris, label memakai sisa lebarnya.
+    let shown = ui.horizontal(|ui| {
+        let label_w = (total - 56.0).max(80.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(label_w, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(label_w);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(egui::RichText::new(label).size(13.0));
+                if let Some(h) = hint_text {
+                    hint(ui, h);
+                }
+            },
+        );
+        toggle(ui, value).changed()
+    });
+    highlight_row(ui, label, shown.response.rect);
+    shown.inner
 }
 
 /// Field bertumpuk: label di atas, kontrol selebar penuh di bawah.
@@ -604,8 +644,14 @@ impl Tabular {
         // Jangan melebihi layar (iPad Split View / Slide Over, M11).
         let dialog_w = 1000.0_f32
             .min(screen.width() - 40.0)
-            .max(560.0_f32.min(screen.width() - 8.0));
-        let dialog_h = 640.0_f32.min(screen.height() - 60.0).max(380.0);
+            .max(560.0_f32.min(screen.width() - 16.0));
+        let phone = super::device_profile::phone(ctx);
+        let narrow = phone || screen.width() < NARROW_WIDTH;
+        let dialog_h = if phone {
+            screen.height() - 24.0
+        } else {
+            640.0_f32.min(screen.height() - 60.0).max(380.0)
+        };
         let body_h = dialog_h - FOOTER_HEIGHT - 38.0;
 
         let mut open_flag = true;
@@ -627,85 +673,132 @@ impl Tabular {
             .pivot(egui::Align2::CENTER_CENTER)
             .fixed_pos(screen.center())
             .fixed_size(egui::vec2(dialog_w, dialog_h))
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 crate::window_egui::style::render_modal_header(
                     ui,
                     crate::i18n::tr("Preferences"),
                     &mut close_requested,
                 );
 
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-
-                    // Navigasi kiri
+                if narrow {
+                    self.render_settings_search_field(ui);
+                    ui.add_space(style::tokens::SPACE_SM);
+                    let searching = !self.settings_search.trim().is_empty();
+                    if !searching {
+                        self.render_pref_tab_picker(ui);
+                        ui.add_space(style::tokens::SPACE_SM);
+                    }
+                    let content_h =
+                        (ui.max_rect().bottom() - ui.cursor().top() - FOOTER_HEIGHT - 12.0)
+                            .clamp(80.0, body_h);
                     ui.allocate_ui_with_layout(
-                        egui::vec2(NAV_WIDTH, body_h),
+                        egui::vec2(ui.available_width(), content_h),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            ui.set_min_size(egui::vec2(NAV_WIDTH, body_h));
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.add_space(4.0);
-                            self.render_settings_search_field(ui);
-                            ui.add_space(6.0);
-                            if self.settings_search.trim().is_empty() {
-                                for tab in PrefTab::visible() {
-                                    let selected = self.settings_active_pref_tab == tab;
-                                    if nav_item(ui, tab.icon(), tab.label(), selected).clicked() {
-                                        self.settings_active_pref_tab = tab;
-                                    }
-                                }
-                            } else {
+                            ui.set_min_size(egui::vec2(ui.available_width(), content_h));
+                            if searching {
                                 self.render_settings_search_results(ui);
-                            }
-                        },
-                    );
-
-                    ui.add_space(12.0);
-                    let (line, _) =
-                        ui.allocate_exact_size(egui::vec2(1.0, body_h), egui::Sense::hover());
-                    ui.painter().rect_filled(
-                        line,
-                        0.0,
-                        ui.visuals().widgets.noninteractive.bg_stroke.color,
-                    );
-                    ui.add_space(20.0);
-
-                    // Konten halaman
-                    let content_w = ui.available_width();
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(content_w, body_h),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_min_size(egui::vec2(content_w, body_h));
-                            ui.set_max_height(body_h);
-                            if self.settings_active_pref_tab == PrefTab::Plugins {
-                                ui.add_space(4.0);
-                                self.render_pref_plugins(ui);
                             } else {
-                                egui::ScrollArea::vertical()
-                                    .id_salt((
-                                        "settings_content_scroll",
-                                        self.settings_active_pref_tab as u8,
-                                    ))
-                                    .auto_shrink([false, false])
-                                    .max_height(body_h)
-                                    .show(ui, |ui| {
-                                        ui.add_space(4.0);
-                                        // Sisakan ruang untuk scrollbar di kanan.
-                                        ui.set_width(ui.available_width() - 14.0);
-                                        self.render_pref_page(ui);
-                                        ui.add_space(8.0);
-                                    });
+                                self.render_pref_content(ui, content_h);
                             }
                         },
                     );
-                });
+                } else {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+
+                        // Navigasi kiri
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(NAV_WIDTH, body_h),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_min_size(egui::vec2(NAV_WIDTH, body_h));
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.add_space(4.0);
+                                self.render_settings_search_field(ui);
+                                ui.add_space(6.0);
+                                if self.settings_search.trim().is_empty() {
+                                    for tab in PrefTab::visible() {
+                                        let selected = self.settings_active_pref_tab == tab;
+                                        if nav_item(ui, tab.icon(), tab.label(), selected).clicked()
+                                        {
+                                            self.settings_active_pref_tab = tab;
+                                        }
+                                    }
+                                } else {
+                                    self.render_settings_search_results(ui);
+                                }
+                            },
+                        );
+
+                        ui.add_space(12.0);
+                        let (line, _) =
+                            ui.allocate_exact_size(egui::vec2(1.0, body_h), egui::Sense::hover());
+                        ui.painter().rect_filled(
+                            line,
+                            0.0,
+                            ui.visuals().widgets.noninteractive.bg_stroke.color,
+                        );
+                        ui.add_space(20.0);
+
+                        // Konten halaman
+                        let content_w = ui.available_width();
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(content_w, body_h),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_min_size(egui::vec2(content_w, body_h));
+                                ui.set_max_height(body_h);
+                                self.render_pref_content(ui, body_h);
+                            },
+                        );
+                    });
+                }
 
                 self.render_pref_footer(ui, &mut close_requested);
             });
 
         if !open_flag || close_requested {
             self.show_settings_window = false;
+        }
+    }
+
+    /// Pengganti navigasi kiri di layar sempit: satu pilihan halaman selebar penuh.
+    fn render_pref_tab_picker(&mut self, ui: &mut egui::Ui) {
+        let current = self.settings_active_pref_tab;
+        let text = |tab: PrefTab| format!("{}  {}", tab.icon(), tab.label());
+        egui::ComboBox::from_id_salt("settings_tab_picker")
+            .width(ui.available_width() - 2.0 * ui.spacing().button_padding.x)
+            .height(ui.ctx().content_rect().height() * 0.6)
+            .selected_text(text(current))
+            .show_ui(ui, |ui| {
+                for tab in PrefTab::visible() {
+                    ui.selectable_value(&mut self.settings_active_pref_tab, tab, text(tab));
+                }
+            });
+    }
+
+    /// Isi halaman Preferences yang aktif, setinggi `body_h`.
+    fn render_pref_content(&mut self, ui: &mut egui::Ui, body_h: f32) {
+        if self.settings_active_pref_tab == PrefTab::Plugins {
+            ui.add_space(4.0);
+            self.render_pref_plugins(ui);
+        } else {
+            // Isi yang lebih lebar dari ponsel digeser, tidak melebarkan dialognya.
+            egui::ScrollArea::new([ui.available_width() < NARROW_WIDTH, true])
+                .id_salt((
+                    "settings_content_scroll",
+                    self.settings_active_pref_tab as u8,
+                ))
+                .auto_shrink([false, false])
+                .max_height(body_h)
+                .show(ui, |ui| {
+                    ui.add_space(4.0);
+                    // Sisakan ruang untuk scrollbar di kanan.
+                    ui.set_width(ui.available_width() - 14.0);
+                    self.render_pref_page(ui);
+                    ui.add_space(8.0);
+                });
         }
     }
 
@@ -820,6 +913,7 @@ impl Tabular {
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(500));
                 }
+                _ if super::device_profile::phone(ui.ctx()) => {}
                 _ => hint(ui, crate::i18n::tr("Changes are saved automatically.")),
             }
 
@@ -1095,7 +1189,9 @@ impl Tabular {
                 ui,
                 &mut self.touch_key_row,
                 "Show key row above keyboard",
-                Some("Tab, Esc, arrows and SQL symbols above the on-screen keyboard (iPad)."),
+                Some(
+                    "Tab, Esc, arrows and SQL symbols above the on-screen keyboard (iPhone, iPad).",
+                ),
             ) {
                 self.save_prefs_now();
             }

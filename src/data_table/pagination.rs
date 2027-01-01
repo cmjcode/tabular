@@ -4,6 +4,12 @@ use eframe::egui;
 use log::debug;
 
 pub(crate) fn render_pagination_bar(tabular: &mut window_egui::Tabular, ui: &mut egui::Ui) {
+    window_egui::device_profile::scroll_row(ui, "grid_pagination_scroll", |ui| {
+        pagination_bar(tabular, ui);
+    });
+}
+
+fn pagination_bar(tabular: &mut window_egui::Tabular, ui: &mut egui::Ui) {
     // Execution time of the currently displayed result (read before the mutable
     // borrow taken by the closure below).
     let exec_ms = tabular
@@ -334,7 +340,8 @@ pub(crate) fn render_footer_view_buttons(tabular: &mut window_egui::Tabular, ui:
             egui::FontId::new(11.5, egui::FontFamily::Proportional),
         );
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let trailing = window_egui::device_profile::trailing_layout(ui.ctx());
+        ui.with_layout(trailing, |ui| {
             let button_height = if window_egui::device_profile::touch_first(ui.ctx()) {
                 36.0
             } else {

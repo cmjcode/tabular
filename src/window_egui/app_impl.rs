@@ -1,4 +1,5 @@
 use super::{Tabular, style};
+use crate::window_egui::style::WindowFit as _;
 use chrono::{DateTime, Duration, Utc};
 use eframe::{App, Frame, egui};
 use log::debug;
@@ -34,7 +35,7 @@ impl Tabular {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .default_width(320.0)
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     crate::window_egui::style::render_modal_header(
                         ui,
                         "Auto Refresh Interval",
@@ -102,7 +103,7 @@ impl Tabular {
                 .title_bar(false)
                 .frame(crate::window_egui::style::modal_window_frame(ctx))
                 .default_width(400.0)
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     let mut close_dialog = false;
                     crate::window_egui::style::render_modal_header(
                         ui,
@@ -1077,13 +1078,54 @@ impl Tabular {
         // Tab Integration Testing menyembunyikan sidebar (user tetap bisa membukanya).
         crate::window_egui::integration_test_ui::sync_sidebar(self);
         crate::window_egui::activity_bar::render_activity_bar(self, root_ui);
-        if self.sidebar_visible {
+        self.sync_single_pane(ctx);
+        if !self.sidebar_visible {
+            return;
+        }
+        if super::device_profile::single_pane(ctx) {
+            super::device_profile::full_pane("sidebar_pane", root_ui, |ui| {
+                self.render_sidebar_panel(ui);
+            });
+        } else {
+            self.render_sidebar_panel(root_ui);
+        }
+    }
+
+    /// Layar sempit: sidebar dan panel AI bergantian, yang baru dibuka menang.
+    fn sync_single_pane(&mut self, ctx: &egui::Context) {
+        if super::device_profile::one_side_panel(ctx) {
+            let id = egui::Id::new("side_panels_state");
+            let now = (self.sidebar_visible, self.show_ai_panel);
+            let before = ctx.data(|d| d.get_temp(id)).unwrap_or(now);
+            (self.sidebar_visible, self.show_ai_panel) =
+                super::device_profile::exclusive_panels(before, now);
+            ctx.data_mut(|d| d.insert_temp(id, (self.sidebar_visible, self.show_ai_panel)));
+        }
+        super::device_profile::publish_pane_covered(
+            ctx,
+            super::device_profile::single_pane(ctx) && (self.sidebar_visible || self.show_ai_panel),
+        );
+    }
+
+    fn render_sidebar_panel(&mut self, root_ui: &mut egui::Ui) {
+        let ctx = &root_ui.ctx().clone();
+        {
             // Batas mengikuti lebar jendela supaya panel tengah tidak terjepit
             // di iPad Split View / Slide Over (M11).
             let width = ctx.content_rect().width();
-            let max_sidebar = (width * 0.85).clamp(200.0, 600.0);
-            let min_sidebar = 260.0_f32.min(max_sidebar);
-            egui::Panel::left("sidebar")
+            let full = super::device_profile::single_pane(ctx);
+            let max_sidebar = if full {
+                root_ui.available_width()
+            } else {
+                (width * 0.85).clamp(200.0, 600.0)
+            };
+            let min_sidebar = if full {
+                max_sidebar
+            } else {
+                260.0_f32.min(max_sidebar)
+            };
+            // Id terpisah: lebar penuh di ponsel tidak boleh menimpa lebar pilihan pengguna.
+            egui::Panel::left(if full { "sidebar_full" } else { "sidebar" })
                 .resizable(true)
                 .default_size(340.0_f32.min(max_sidebar))
                 .min_size(min_sidebar)
@@ -1540,7 +1582,17 @@ impl Tabular {
     /// Render panel kanan AI Assistant.
     fn render_ai_right_panel(&mut self, root_ui: &mut egui::Ui) {
         let ctx = &root_ui.ctx().clone();
-        if self.show_ai_panel {
+        if self.show_ai_panel && super::device_profile::single_pane(ctx) {
+            super::device_profile::full_pane("ai_pane", root_ui, |ui| {
+                let size = ui.available_size();
+                egui::Frame::new()
+                    .fill(super::style::ai_panel_bg(ctx))
+                    .show(ui, |ui| {
+                        ui.set_min_size(size);
+                        editor::render_ai_panel(self, ui);
+                    });
+            });
+        } else if self.show_ai_panel {
             self.ai_panel_width = self.ai_panel_width.clamp(280.0, 800.0);
             let panel_id = egui::Id::new("ai_right_panel");
 
@@ -3091,9 +3143,12 @@ impl Tabular {
                     }
                     // Jendela sempit: switcher project pindah ke baris menu, alat project ada
                     // di activity bar; grup kanan tinggal AI dan akun.
-                    let narrow = super::device_profile::collapsed_chrome(ctx);
+                    // iPad dengan kedua panel samping terbuka: ruang tengahnya sesempit itu juga.
+                    let narrow = super::device_profile::collapsed_chrome(ctx)
+                        || (available_width < 520.0
+                            && super::device_profile::touch_first(ctx));
                     if narrow {
-                        selectors_width = 116.0;
+                        selectors_width = 116.0_f32.min(available_width);
                         left_width = available_width - selectors_width;
                     }
                     if crate::window_chrome::integrated_title_bar() {
@@ -4373,7 +4428,7 @@ impl Tabular {
                 .frame(crate::window_egui::style::modal_window_frame(ctx))
                 .resizable(true)
                 .default_size(egui::vec2(520.0, 320.0))
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     let mut header_close = false;
                     crate::window_egui::style::render_modal_header(
                         ui,
@@ -4985,7 +5040,9 @@ impl App for Tabular {
                         }
                     };
 
-                    if should_run {
+                    // Selama koneksi masih dibuat, lewati putaran ini supaya query yang
+                    // sama tidak menumpuk di antrean.
+                    if should_run && !self.pending_connection_pools.contains(&conn_id) {
                         debug!(
                             "[auto-refresh] firing run: conn_id={:?}, len(query)={}, active_tab_index={}",
                             conn_id,
@@ -5901,12 +5958,15 @@ impl App for Tabular {
             let download_started = self.update_download_started;
             let mut keep_open = true;
             egui::Window::new("Update Notification")
-                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
+                .anchor(
+                    egui::Align2::RIGHT_BOTTOM,
+                    egui::vec2(-16.0, -16.0 - super::device_profile::bottom_inset(ctx)),
+                )
                 .collapsible(false)
                 .resizable(false)
                 .title_bar(false)
                 .frame(egui::Frame::window(&ctx.global_style()))
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     if let Some(info) = &info_clone {
                         if downloading {
                             ui.vertical(|ui| match &self.update_stage {
@@ -6251,7 +6311,7 @@ impl App for Tabular {
                 "FIRST egui frame render COMPLETED — window is ready and interactive!",
             );
         }
-        super::dev_commands::tick(self);
+        super::dev_commands::tick(self, ctx);
         super::result_windows::render(self, ctx);
         super::tab_windows::render(self, ctx);
         super::perf_overlay::render(self, ctx);

@@ -6,6 +6,7 @@
 //! thread latar; UI hanya mem-poll `Receiver`. Logika ada di
 //! `crate::history_harness` (headless).
 
+use crate::window_egui::style::WindowFit as _;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1012,7 +1013,7 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
         .resizable(true)
         .default_width(1000.0)
         .default_height(640.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,

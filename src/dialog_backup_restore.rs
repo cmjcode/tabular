@@ -1,4 +1,5 @@
 use crate::gui_glue::icons::DatabaseTypeIcon;
+use crate::window_egui::style::WindowFit as _;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -218,7 +219,7 @@ pub fn render_backup_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .resizable(true)
         .collapsible(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(
                 ui,
                 "💾 Database Backup & Export",
@@ -691,7 +692,7 @@ pub fn render_restore_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .resizable(true)
         .collapsible(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(
                 ui,
                 "📥 Database Restore & Import",

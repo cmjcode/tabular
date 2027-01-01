@@ -7,6 +7,7 @@
 //! yang ditambahkan di Git (lihat [`git_jobs::collect_sources`]); repository di
 //! luar project aktif ada di section "Other repositories".
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use egui_icons::icons as i;
 
@@ -1669,7 +1670,7 @@ pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .default_width(460.0)
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 let mut close = false;
                 style::render_modal_header(ui, "Clone repository", &mut close);
                 if close {

@@ -4,6 +4,7 @@
 
 use super::{CollabRoom, crdt_editor};
 use crate::window_egui::Tabular;
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 
 /// Render the collab panel (call from sidebar or floating window)
@@ -28,7 +29,7 @@ pub fn render_collab_panel(tabular: &mut Tabular, ctx: &egui::Context) {
         .frame(crate::window_egui::style::modal_window_frame(ctx))
         .min_width(crate::window_egui::style::fit_width(ctx, 320.0))
         .default_width(360.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             crate::window_egui::style::render_modal_header(
                 ui,
                 "☁  Collaboration",

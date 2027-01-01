@@ -815,6 +815,9 @@ impl super::Tabular {
 
         for connection_id in connection_click_requests {
             let is_api_http = self.open_connection_tab(connection_id);
+            if !is_api_http {
+                self.keep_sidebar_for_active_tab();
+            }
 
             // If connection had previously failed, clear error and retry connecting
             if self.connection_errors.contains_key(&connection_id) {

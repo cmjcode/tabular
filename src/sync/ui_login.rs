@@ -7,6 +7,7 @@
 
 use super::auth::OAuthProvider;
 use crate::rfd;
+use crate::window_egui::style::WindowFit as _;
 use crate::window_egui::{Tabular, style};
 use eframe::egui;
 
@@ -326,7 +327,7 @@ pub fn render_account_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
                         },
                     )),
             )
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 // Header row: Tabs on the left, Close (X) button on the right
                 ui.horizontal(|ui| {
                     render_account_tab_bar(tabular, ui);
@@ -441,7 +442,7 @@ pub fn render_account_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
                         },
                     )),
             )
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 // Header row: Title on the left, Close (X) button right in the top-right corner
                 ui.horizontal(|ui| {
                     ui.heading(
@@ -1177,7 +1178,7 @@ pub fn render_delete_account_dialog(tabular: &mut Tabular, ctx: &egui::Context) 
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .default_width(440.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 420.0));
             style::render_modal_header(ui, "Delete Account", &mut close);
             ui.add_space(8.0);

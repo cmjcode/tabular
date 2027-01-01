@@ -254,12 +254,21 @@ impl ToastManager {
         }
 
         let mut dismiss: Option<usize> = None;
+        // Ponsel: di atas, di bawah tab bar, supaya tombol Run dan activity bar tetap bebas.
+        let (corner, offset) = if super::device_profile::phone(ctx) {
+            (egui::Align2::CENTER_TOP, egui::vec2(0.0, 92.0))
+        } else {
+            (
+                egui::Align2::RIGHT_BOTTOM,
+                egui::vec2(-18.0, -18.0 - super::device_profile::bottom_inset(ctx)),
+            )
+        };
         egui::Area::new(egui::Id::new("tabular_toasts"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-18.0, -18.0))
+            .anchor(corner, offset)
             .interactable(true)
             .show(ctx, |ui| {
-                ui.set_max_width(380.0);
+                ui.set_max_width(380.0_f32.min(ctx.content_rect().width() - 64.0));
                 for (idx, toast) in self.toasts.iter().enumerate() {
                     let accent = toast.kind.accent(ctx);
                     let dark = ui.visuals().dark_mode;
@@ -290,13 +299,17 @@ impl ToastManager {
                                     .color(accent)
                                     .strong(),
                             );
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&toast.message)
-                                        .size(super::style::tokens::TEXT_BODY),
-                                )
-                                .wrap(),
-                            );
+                            ui.scope(|ui| {
+                                // Sisakan tempat untuk tombol tutup.
+                                ui.set_max_width((ui.available_width() - 32.0).max(80.0));
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&toast.message)
+                                            .size(super::style::tokens::TEXT_BODY),
+                                    )
+                                    .wrap(),
+                                );
+                            });
                             if let Some(path) = &toast.share
                                 && ui.button("Share…").clicked()
                                 && let Err(e) = crate::url_opener::open_url(&path.to_string_lossy())

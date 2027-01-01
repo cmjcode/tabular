@@ -12,6 +12,7 @@
 //! meminta aksi lewat [`request`]; aksi dijalankan di [`render`] yang
 //! dipanggil tiap frame dengan akses ke `Tabular`.
 
+use crate::window_egui::style::WindowFit as _;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -1145,7 +1146,7 @@ impl HttpRepoUi {
             .resizable(false)
             .fixed_size(egui::vec2(win_w, 0.0))
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 ui.set_width(win_w);
                 style::render_modal_header(
                     ui,
@@ -1358,7 +1359,7 @@ impl HttpRepoUi {
             .max_width(max_width)
             .min_height(height)
             .max_height(height)
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 let mut header_close = false;
                 crate::window_egui::style::render_modal_header(
                     ui,
@@ -1489,7 +1490,7 @@ impl HttpRepoUi {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 let mut header_close = false;
                 crate::window_egui::style::render_modal_header(
                     ui,

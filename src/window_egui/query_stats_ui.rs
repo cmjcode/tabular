@@ -4,6 +4,7 @@
 //! Penyimpanan dan agregasi ada di `crate::query_stats` (headless); modul ini
 //! hanya menghubungkannya ke state `Tabular` dan menggambar UI.
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 
 use super::Tabular;
@@ -347,7 +348,7 @@ impl Tabular {
                 .frame(crate::window_egui::style::modal_window_frame(ctx))
                 .default_size([860.0, 520.0])
                 .min_width(crate::window_egui::style::fit_width(ctx, 560.0))
-                .show(ctx, |ui| {
+                .show_fit(ctx, |ui| {
                     let mut header_close = false;
                     crate::window_egui::style::render_modal_header(
                         ui,
@@ -682,7 +683,7 @@ impl Tabular {
             .frame(crate::window_egui::style::modal_window_frame(ctx))
             .id(egui::Id::new("table_load_history_window"))
             .default_size([620.0, 460.0])
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 let mut header_close = false;
                 crate::window_egui::style::render_modal_header(
                     ui,

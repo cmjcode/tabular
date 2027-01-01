@@ -5,6 +5,7 @@
 //! Semua state baru dikumpulkan di [`PlatformUiState`] supaya struct `Tabular`
 //! cukup bertambah satu field.
 
+use crate::window_egui::style::WindowFit as _;
 use std::collections::HashMap;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -284,7 +285,7 @@ impl Tabular {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .default_width(520.0)
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 let mut close = false;
                 super::style::render_modal_header(ui, tr("Run query from link?"), &mut close);
                 if close {
@@ -356,9 +357,6 @@ impl Tabular {
         }
     }
 
-    /// M11: saat jendela menyempit (Split View / Slide Over), sembunyikan
-    /// sidebar dan panel AI; kembalikan keadaan semula saat melebar lagi.
-    /// Pengguna tetap bisa membuka sidebar manual dalam mode sempit.
     /// iPadOS meminta memori dikembalikan: buang yang bisa dibangun ulang sebelum
     /// aplikasi dimatikan. Hasil query dan jendela hasil dibiarkan; isinya milik pengguna.
     #[cfg(target_os = "ios")]
@@ -379,7 +377,7 @@ impl Tabular {
         self.ai_markdown_cache = Default::default();
         ctx.forget_all_images();
         self.toasts.info(
-            "The iPad is low on memory. Close result tabs you no longer need to avoid a restart.",
+            "This device is low on memory. Close result tabs you no longer need to avoid a restart.",
         );
     }
 
@@ -388,11 +386,23 @@ impl Tabular {
     fn close_sidebar_after_pick(&mut self, ctx: &egui::Context) {
         let tab = self.query_tabs.get(self.active_tab_index).map(|t| t.id);
         let changed = std::mem::replace(&mut self.platform_ui.compact_tab, tab) != tab;
-        if changed && self.platform_ui.compact_layout && super::device_profile::touch_first(ctx) {
+        let compact = self.platform_ui.compact_layout && super::device_profile::touch_first(ctx);
+        let covering = super::device_profile::single_pane(ctx);
+        if changed && (compact || covering) {
             self.sidebar_visible = false;
+            self.show_ai_panel &= !covering;
         }
     }
 
+    /// Mengetuk koneksi membuka tab query-nya, tetapi pohonnya harus tetap terbuka supaya
+    /// database dan tabelnya bisa dijelajahi.
+    pub(crate) fn keep_sidebar_for_active_tab(&mut self) {
+        self.platform_ui.compact_tab = self.query_tabs.get(self.active_tab_index).map(|t| t.id);
+    }
+
+    /// M11: saat jendela menyempit (Split View / Slide Over), sembunyikan
+    /// sidebar dan panel AI; kembalikan keadaan semula saat melebar lagi.
+    /// Pengguna tetap bisa membuka sidebar manual dalam mode sempit.
     pub(crate) fn apply_adaptive_layout(&mut self, ctx: &egui::Context) {
         self.close_sidebar_after_pick(ctx);
         let width = ctx.content_rect().width();

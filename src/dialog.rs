@@ -1,3 +1,4 @@
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use log::error;
 
@@ -92,7 +93,7 @@ pub(crate) fn render_about_dialog(tabular: &mut window_egui::Tabular, ctx: &egui
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .default_width(420.0)
             .frame(window_egui::style::modal_window_frame(ctx))
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 window_egui::style::render_modal_header(
                     ui,
                     "About Tabular",
@@ -190,7 +191,7 @@ pub(crate) fn render_error_dialog(tabular: &mut window_egui::Tabular, ctx: &egui
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .default_width(400.0)
             .frame(window_egui::style::modal_window_frame(ctx))
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 window_egui::style::render_modal_header(
                     ui,
                     egui::RichText::new("⚠️ Error").color(window_egui::style::theme_danger(ctx)),
@@ -225,7 +226,7 @@ pub(crate) fn render_save_dialog(tabular: &mut window_egui::Tabular, ctx: &egui:
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .default_width(480.0)
             .frame(window_egui::style::modal_window_frame(ctx))
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 window_egui::style::render_modal_header(ui, "💾 Save Query", &mut close);
                 ui.add_space(12.0);
 
@@ -335,7 +336,7 @@ pub(crate) fn render_index_dialog(tabular: &mut window_egui::Tabular, ctx: &egui
         .default_width(480.0)
         .frame(window_egui::style::modal_window_frame(ctx))
         .open(&mut open_flag)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             window_egui::style::render_modal_header(
                 ui,
                 "Generate Query Index",
@@ -742,7 +743,7 @@ pub(crate) fn render_create_table_dialog(tabular: &mut window_egui::Tabular, ctx
         .min_height(420.0)
         .frame(window_egui::style::modal_window_frame(ctx))
         .open(&mut keep_open)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             window_egui::style::render_modal_header(ui, "Create Table Wizard", &mut close);
             ui.add_space(12.0);
 
@@ -1990,7 +1991,7 @@ pub(crate) fn render_csv_import_dialog(tabular: &mut window_egui::Tabular, ctx: 
         .max_height(780.0)
         .frame(window_egui::style::modal_window_frame(ctx))
         .open(&mut open_flag)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             window_egui::style::render_modal_header(ui, &title, &mut should_close);
             ui.add_space(12.0);
 
@@ -2731,7 +2732,7 @@ pub(crate) fn render_parameter_dialog(tabular: &mut window_egui::Tabular, ctx: &
         .default_width(dialog_width)
         .max_width(dialog_width)
         .frame(window_egui::style::modal_window_frame(ctx))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_width(dialog_width);
             window_egui::style::render_modal_header(ui, "Parameter Bindings Required", &mut close);
             ui.add_space(12.0);
@@ -2925,7 +2926,7 @@ fn show_unsafe_dml_modal(
         .default_width(dialog_width)
         .max_width(dialog_width)
         .frame(window_egui::style::modal_window_frame(ctx))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_width(dialog_width);
             window_egui::style::render_modal_header(
                 ui,
@@ -3074,7 +3075,7 @@ pub(crate) fn render_close_tx_tab_dialog(tabular: &mut window_egui::Tabular, ctx
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(440.0)
         .frame(window_egui::style::modal_window_frame(ctx))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             window_egui::style::render_modal_header(ui, "Uncommitted transaction", &mut close);
             ui.add_space(8.0);
             ui.label(format!(

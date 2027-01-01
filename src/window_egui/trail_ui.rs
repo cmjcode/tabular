@@ -5,6 +5,7 @@
 //! nomor urutnya masih yang terbaru, sehingga jejak lama tidak menimpa jejak
 //! yang dibuka belakangan.
 
+use crate::window_egui::style::WindowFit as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -280,7 +281,7 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
         .id(egui::Id::new("trail_window"))
         .resizable(true)
         .default_size([520.0, 420.0])
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,

@@ -141,11 +141,21 @@ fn windows_use_the_shared_modal_frame() {
         while let Some(i) = prod[from..].find("egui::Window::new(") {
             let start = from + i;
             from = start + 1;
-            let chain_end = prod[start..]
-                .find(".show(")
-                .map(|j| start + j)
-                .unwrap_or(prod.len());
+            let plain = prod[start..].find(".show(");
+            let fitted = prod[start..].find(".show_fit(");
+            let chain_end = start
+                + match (plain, fitted) {
+                    (Some(a), Some(b)) => a.min(b),
+                    (a, b) => a.or(b).unwrap_or(prod.len() - start),
+                };
             let chain = &prod[start..chain_end];
+            if !prod[chain_end..].starts_with(".show_fit(") {
+                let line = prod[..start].lines().count() + 1;
+                problems.push(format!(
+                    "{rel}:{line}: use .show_fit(ctx, ..) (style::WindowFit) instead of \
+                     .show(ctx, ..) so the window scrolls on a phone"
+                ));
+            }
             let title = chain["egui::Window::new(".len()..]
                 .lines()
                 .next()

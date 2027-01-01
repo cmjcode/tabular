@@ -7,6 +7,7 @@
 //! aktif. Pekerjaan berat berjalan di runtime lewat [`Slot`]; logikanya ada di
 //! `crate::data_transfer` (headless).
 
+use crate::window_egui::style::WindowFit as _;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -168,7 +169,7 @@ pub(super) fn modal(
     } else {
         window.fixed_size(egui::vec2(width, (screen.height() - 32.0).min(size.y)))
     };
-    window.show(ctx, |ui| {
+    window.show_fit(ctx, |ui| {
         if auto_height {
             ui.set_width(width);
         } else {

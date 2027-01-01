@@ -415,7 +415,7 @@ pub(crate) fn keep_picked_file(path: PathBuf) -> PathBuf {
             crate::persist_notice::report(
                 "ios-import",
                 crate::persist_notice::Level::Warning,
-                format!("Could not keep a copy of the chosen file: {e}. iPadOS may remove it."),
+                format!("Could not keep a copy of the chosen file: {e}. The system may remove it."),
             );
             path
         }

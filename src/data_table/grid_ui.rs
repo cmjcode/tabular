@@ -9,6 +9,7 @@ use super::grid_state::{
 };
 use crate::models::enums::DatabaseType;
 use crate::models::structs::{FilterOperator, ForeignKey};
+use crate::window_egui::style::WindowFit as _;
 use crate::window_egui::{Tabular, style};
 use eframe::egui;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -196,155 +197,160 @@ pub(crate) fn render_grid_action_bar(t: &mut Tabular, ui: &mut egui::Ui, req: &m
     let rewind_count = t.grid_ext.rewind.len();
     let headers = t.current_table_headers.clone();
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
-        ui.add_space(2.0);
-
-        let find_open = t.grid_ext.find.open;
-        if ui
-            .selectable_label(
-                find_open,
-                format!("{} Find", egui_icons::icons::ICON_SEARCH.codepoint),
-            )
-            .on_hover_text("Find in results (⌘F while the grid is focused)")
-            .clicked()
-        {
-            if find_open {
-                t.grid_ext.find.open = false;
-            } else {
-                req.open_find = true;
-            }
-        }
-
-        // Dengan jari, geseran menggulir grid; seleksi banyak lewat sakelar ini.
-        if crate::window_egui::device_profile::touch_first(ui.ctx())
-            && ui
-                .selectable_label(
-                    t.grid_select_mode,
-                    format!("{} Select", egui_icons::icons::ICON_CHECKLIST.codepoint),
-                )
-                .on_hover_text("Tap row numbers to add rows, or drag across cells")
-                .clicked()
-        {
-            t.grid_select_mode = !t.grid_select_mode;
-        }
-
-        let columns_label = if hidden.is_empty() {
-            format!("{} Columns", egui_icons::icons::ICON_VIEW_COLUMN.codepoint)
-        } else {
-            format!(
-                "{} Columns ({} hidden)",
-                egui_icons::icons::ICON_VIEW_COLUMN.codepoint,
-                hidden.len()
-            )
-        };
-        ui.menu_button(columns_label, |ui| {
-            ui.set_min_width(220.0);
-            if ui.button("Jump to Column…   ⌘J").clicked() {
-                req.open_jump = true;
-                ui.close();
-            }
-            if !hidden.is_empty() && ui.button("Show All Columns").clicked() {
-                req.show_all_columns = true;
-                ui.close();
-            }
-            if has_custom_order && ui.button("Reset Column Order").clicked() {
-                req.reset_order = true;
-                ui.close();
-            }
-            let mut show_invisibles = !t.grid_ext.hide_invisibles;
-            if ui
-                .checkbox(&mut show_invisibles, "Show invisible characters")
-                .on_hover_text("Render tab, CR, NBSP and zero-width characters as visible symbols")
-                .changed()
-            {
-                t.grid_ext.hide_invisibles = !show_invisibles;
-            }
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .max_height(320.0)
-                .show(ui, |ui| {
-                    for h in &headers {
-                        let mut visible = !hidden.contains(h);
-                        if ui.checkbox(&mut visible, h).changed() {
-                            req.toggle_column = Some(h.clone());
-                        }
-                    }
-                });
-        });
-
-        let rules_label = if rules_count > 0 {
-            format!(
-                "{} Rules ({})",
-                egui_icons::icons::ICON_PALETTE.codepoint,
-                rules_count
-            )
-        } else {
-            format!("{} Rules", egui_icons::icons::ICON_PALETTE.codepoint)
-        };
-        if ui
-            .selectable_label(t.grid_ext.show_rules_editor, rules_label)
-            .on_hover_text("Highlight rows or cells by value")
-            .clicked()
-        {
-            t.grid_ext.show_rules_editor = !t.grid_ext.show_rules_editor;
-        }
-
-        if rewind_count > 0
-            && ui
-                .selectable_label(
-                    t.grid_ext.show_rewind,
-                    format!(
-                        "{} History ({})",
-                        egui_icons::icons::ICON_HISTORY.codepoint,
-                        rewind_count
-                    ),
-                )
-                .on_hover_text("Committed grid changes; restore previous values")
-                .clicked()
-        {
-            t.grid_ext.show_rewind = !t.grid_ext.show_rewind;
-        }
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    crate::window_egui::device_profile::scroll_row(ui, "grid_actions_scroll", |ui| {
+        ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
-            if dirty {
-                if ui
-                    .add(style::btn_primary_ctx(ui.ctx(), "Review & Save"))
-                    .on_hover_text("Preview the SQL, then commit (⌘S)")
-                    .clicked()
-                {
-                    req.review_save = true;
+            ui.add_space(2.0);
+
+            let find_open = t.grid_ext.find.open;
+            if ui
+                .selectable_label(
+                    find_open,
+                    format!("{} Find", egui_icons::icons::ICON_SEARCH.codepoint),
+                )
+                .on_hover_text("Find in results (⌘F while the grid is focused)")
+                .clicked()
+            {
+                if find_open {
+                    t.grid_ext.find.open = false;
+                } else {
+                    req.open_find = true;
                 }
-                if ui
-                    .add(style::btn_secondary("Discard"))
-                    .on_hover_text("Revert all pending changes (Esc)")
+            }
+
+            // Dengan jari, geseran menggulir grid; seleksi banyak lewat sakelar ini.
+            if crate::window_egui::device_profile::touch_first(ui.ctx())
+                && ui
+                    .selectable_label(
+                        t.grid_select_mode,
+                        format!("{} Select", egui_icons::icons::ICON_CHECKLIST.codepoint),
+                    )
+                    .on_hover_text("Tap row numbers to add rows, or drag across cells")
                     .clicked()
-                {
-                    req.discard = true;
+            {
+                t.grid_select_mode = !t.grid_select_mode;
+            }
+
+            let columns_label = if hidden.is_empty() {
+                format!("{} Columns", egui_icons::icons::ICON_VIEW_COLUMN.codepoint)
+            } else {
+                format!(
+                    "{} Columns ({} hidden)",
+                    egui_icons::icons::ICON_VIEW_COLUMN.codepoint,
+                    hidden.len()
+                )
+            };
+            ui.menu_button(columns_label, |ui| {
+                ui.set_min_width(220.0);
+                if ui.button("Jump to Column…   ⌘J").clicked() {
+                    req.open_jump = true;
+                    ui.close();
                 }
-                ui.label(
-                    egui::RichText::new(summary.describe())
-                        .color(style::theme_warning(ui.ctx()))
-                        .strong(),
-                );
+                if !hidden.is_empty() && ui.button("Show All Columns").clicked() {
+                    req.show_all_columns = true;
+                    ui.close();
+                }
+                if has_custom_order && ui.button("Reset Column Order").clicked() {
+                    req.reset_order = true;
+                    ui.close();
+                }
+                let mut show_invisibles = !t.grid_ext.hide_invisibles;
+                if ui
+                    .checkbox(&mut show_invisibles, "Show invisible characters")
+                    .on_hover_text(
+                        "Render tab, CR, NBSP and zero-width characters as visible symbols",
+                    )
+                    .changed()
+                {
+                    t.grid_ext.hide_invisibles = !show_invisibles;
+                }
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for h in &headers {
+                            let mut visible = !hidden.contains(h);
+                            if ui.checkbox(&mut visible, h).changed() {
+                                req.toggle_column = Some(h.clone());
+                            }
+                        }
+                    });
+            });
+
+            let rules_label = if rules_count > 0 {
+                format!(
+                    "{} Rules ({})",
+                    egui_icons::icons::ICON_PALETTE.codepoint,
+                    rules_count
+                )
+            } else {
+                format!("{} Rules", egui_icons::icons::ICON_PALETTE.codepoint)
+            };
+            if ui
+                .selectable_label(t.grid_ext.show_rules_editor, rules_label)
+                .on_hover_text("Highlight rows or cells by value")
+                .clicked()
+            {
+                t.grid_ext.show_rules_editor = !t.grid_ext.show_rules_editor;
             }
-            if icon_button(
-                ui,
-                egui_icons::icons::ICON_REDO.codepoint,
-                can_redo,
-                "Redo (⌘⇧Z)",
-            ) {
-                req.redo = true;
+
+            if rewind_count > 0
+                && ui
+                    .selectable_label(
+                        t.grid_ext.show_rewind,
+                        format!(
+                            "{} History ({})",
+                            egui_icons::icons::ICON_HISTORY.codepoint,
+                            rewind_count
+                        ),
+                    )
+                    .on_hover_text("Committed grid changes; restore previous values")
+                    .clicked()
+            {
+                t.grid_ext.show_rewind = !t.grid_ext.show_rewind;
             }
-            if icon_button(
-                ui,
-                egui_icons::icons::ICON_UNDO.codepoint,
-                can_undo,
-                "Undo (⌘Z)",
-            ) {
-                req.undo = true;
-            }
+
+            let trailing = crate::window_egui::device_profile::trailing_layout(ui.ctx());
+            ui.with_layout(trailing, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+                if dirty {
+                    if ui
+                        .add(style::btn_primary_ctx(ui.ctx(), "Review & Save"))
+                        .on_hover_text("Preview the SQL, then commit (⌘S)")
+                        .clicked()
+                    {
+                        req.review_save = true;
+                    }
+                    if ui
+                        .add(style::btn_secondary("Discard"))
+                        .on_hover_text("Revert all pending changes (Esc)")
+                        .clicked()
+                    {
+                        req.discard = true;
+                    }
+                    ui.label(
+                        egui::RichText::new(summary.describe())
+                            .color(style::theme_warning(ui.ctx()))
+                            .strong(),
+                    );
+                }
+                if icon_button(
+                    ui,
+                    egui_icons::icons::ICON_REDO.codepoint,
+                    can_redo,
+                    "Redo (⌘⇧Z)",
+                ) {
+                    req.redo = true;
+                }
+                if icon_button(
+                    ui,
+                    egui_icons::icons::ICON_UNDO.codepoint,
+                    can_undo,
+                    "Undo (⌘Z)",
+                ) {
+                    req.undo = true;
+                }
+            });
         });
     });
 }
@@ -901,7 +907,7 @@ fn render_column_profile_window(t: &mut Tabular, ctx: &egui::Context) {
         .collapsible(false)
         .resizable(true)
         .default_width(420.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,
@@ -1060,7 +1066,7 @@ fn render_review_window(t: &mut Tabular, ctx: &egui::Context) {
         .resizable(true)
         .default_width(640.0)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,
@@ -1136,7 +1142,7 @@ fn render_rewind_window(t: &mut Tabular, ctx: &egui::Context) {
         .collapsible(false)
         .resizable(true)
         .default_width(620.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,
@@ -1230,7 +1236,7 @@ fn render_rules_editor(t: &mut Tabular, ctx: &egui::Context) {
         .collapsible(false)
         .resizable(true)
         .default_width(640.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,
@@ -1397,7 +1403,7 @@ fn render_jump_window(t: &mut Tabular, ctx: &egui::Context) {
         .title_bar(false)
         .default_width(420.0)
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 80.0))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(ui, "Jump to Column", &mut header_close);
             if header_close {
@@ -1476,7 +1482,7 @@ fn render_fk_picker(t: &mut Tabular, ctx: &egui::Context) {
         .resizable(true)
         .default_width(560.0)
         .default_height(420.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,
@@ -1717,7 +1723,7 @@ fn render_row_json_window(t: &mut Tabular, ctx: &egui::Context) {
         .resizable(true)
         .default_width(560.0)
         .default_height(520.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,
@@ -1784,7 +1790,7 @@ fn render_move_column_window(t: &mut Tabular, ctx: &egui::Context) {
         .collapsible(false)
         .resizable(false)
         .default_width(420.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,

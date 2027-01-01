@@ -2,6 +2,7 @@
 //! jumlah task latar yang berjalan (membuka daftar task, juga saat sidebar
 //! disembunyikan) dan lonceng riwayat notifikasi.
 
+use crate::window_egui::style::WindowFit as _;
 use eframe::egui;
 use egui_icons::icons;
 
@@ -35,6 +36,14 @@ fn status_bar_height(ctx: &egui::Context) -> f32 {
 }
 
 pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
+    // Ponsel: baris ini terlalu mahal di layar pendek; isinya ada di menu dan tab.
+    if super::device_profile::phone(root_ui.ctx()) {
+        if !t.sidebar_visible {
+            super::db_jobs::sync_db_jobs(t);
+        }
+        render_popups(t, root_ui.ctx());
+        return;
+    }
     if !t.show_status_bar {
         render_popups(t, root_ui.ctx());
         return;
@@ -223,7 +232,7 @@ fn render_popups(t: &mut Tabular, ctx: &egui::Context) {
             .frame(crate::window_egui::style::modal_window_frame(ctx))
             .default_width(420.0)
             .collapsible(false)
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 let mut header_close = false;
                 crate::window_egui::style::render_modal_header(
                     ui,
@@ -246,7 +255,7 @@ fn render_popups(t: &mut Tabular, ctx: &egui::Context) {
             .frame(crate::window_egui::style::modal_window_frame(ctx))
             .default_width(380.0)
             .collapsible(false)
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 let mut header_close = false;
                 crate::window_egui::style::render_modal_header(
                     ui,

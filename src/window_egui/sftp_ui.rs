@@ -11,6 +11,7 @@
 //! Menyimpannya di File Viewer tidak langsung mengunggah; Tabular bertanya
 //! dulu, lalu mengunggah hanya bila file di server belum berubah sejak dibuka.
 
+use crate::window_egui::style::WindowFit as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -936,7 +937,7 @@ fn name_dialog(
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(ui, title, &mut header_close);
             if header_close {
@@ -1063,7 +1064,7 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
             .id(egui::Id::new(("sftp_files_window", w.id)))
             .default_size([620.0, 460.0])
             .min_width(crate::window_egui::style::fit_width(ctx, 420.0))
-            .show(ctx, |ui| {
+            .show_fit(ctx, |ui| {
                 let mut header_close = false;
                 crate::window_egui::style::render_modal_header(
                     ui,

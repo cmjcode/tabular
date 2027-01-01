@@ -97,6 +97,7 @@ pub mod notifications;
 pub mod pagination;
 pub(crate) mod perf_overlay;
 mod persist_notices;
+pub(crate) mod phone_sim;
 pub mod platform_ui;
 pub(crate) mod plugin_connection_form;
 pub(crate) mod plugin_tree;

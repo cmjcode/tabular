@@ -5,6 +5,7 @@
 //!
 //! Prompt, ekstraksi SQL, dan diff ada di `crate::ai_query_fix` (headless).
 
+use crate::window_egui::style::WindowFit as _;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui;
@@ -299,7 +300,7 @@ pub fn render_ai_fix_window(tabular: &mut Tabular, ctx: &egui::Context) {
         .resizable(true)
         .default_width(640.0)
         .default_height(420.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(ui, "Fix with AI", &mut header_close);
             if header_close {

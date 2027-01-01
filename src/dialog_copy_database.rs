@@ -1,3 +1,4 @@
+use crate::window_egui::style::WindowFit as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -120,7 +121,7 @@ pub fn render_copy_database_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .resizable(false)
         .collapsible(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_width(ui.available_width());
 
             crate::window_egui::style::render_modal_header(

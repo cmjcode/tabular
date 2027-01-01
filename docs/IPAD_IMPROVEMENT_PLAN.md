@@ -26,6 +26,20 @@ ada yang dijalankan di iPad.
 | BR-2 | `Tabular.xcodeproj` dipilih; penghapusan `ios/Xcode` dan `build_runner_ipad.sh` menunggu konfirmasi karena memuat identitas aplikasi lain (`id.tabular.database.ios`) |
 | BR-5 | workflow ditulis di branch lokal `ci/ipad-build`; push butuh kredensial dengan scope `workflow` |
 
+### iPhone (ditambahkan sesudah rencana ini)
+
+`TARGETED_DEVICE_FAMILY` kini `"1,2"`. Aturan tata letaknya di `src/window_egui/device_profile.rs`
+(`phone`, `single_pane`, `bottom_bar`, `wide_body`, `scroll_row`) dan `style::WindowFit::show_fit`.
+Diperiksa dengan simulator layar di desktop, belum di iPhone fisik:
+
+```bash
+TABULAR_SIM_DEVICE=393x852 TABULAR_DATA_DIR=/tmp/sim \
+TABULAR_DEV_COMMANDS="Query: New Tab;Dev: Wait;Dev: Screenshot /tmp/a.png;Dev: Quit" cargo run
+```
+
+Setelah versi dengan iPhone terbit di App Store, Apple tidak mengizinkan dukungan iPhone dicabut
+dari aplikasi yang sama. App Store Connect juga meminta tangkapan layar iPhone sebelum review.
+
 ## 0. Aturan kerja
 
 Ikuti `AGENTS.md`. Yang paling sering dilanggar di pekerjaan ini:

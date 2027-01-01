@@ -7,6 +7,7 @@
 //! berdiri sendiri. Run dan AI berjalan di thread latar; render hanya membaca
 //! hasil yang sudah ada (tidak ada query jaringan/DB di render path).
 
+use crate::window_egui::style::WindowFit as _;
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
@@ -286,7 +287,7 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
         .id(egui::Id::new("data_health_window"))
         .default_size([760.0, 520.0])
         .resizable(true)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,

@@ -645,7 +645,7 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "View: Toggle Touch Key Row",
-        "Tab, Esc, arrows and SQL symbols above the on-screen keyboard (iPad)",
+        "Tab, Esc, arrows and SQL symbols above the on-screen keyboard (iPhone, iPad)",
     ),
     (
         "View: Show All Activity Bar Items",
@@ -952,6 +952,10 @@ impl Tabular {
 
         let ctx = root_ui.ctx().clone();
 
+        // Ponsel lanskap dengan keyboard: sisa layar hanya cukup untuk tab dan editor.
+        if super::device_profile::typing_only(&ctx) {
+            return;
+        }
         if crate::window_chrome::integrated_title_bar() {
             // macOS: baris menu sekaligus title bar, tempat traffic lights.
             self.render_integrated_header(root_ui, &ctx, &mut chosen);
@@ -1856,9 +1860,7 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
             );
         }
         "View: Command Palette" => {
-            t.show_command_palette = true;
-            t.command_palette_input.clear();
-            t.command_palette_selected_index = 0;
+            crate::quick_open::open_quick_open(t);
         }
         "Help: Documentation" => {
             if let Err(e) = crate::url_opener::open_url(DOCS_URL) {

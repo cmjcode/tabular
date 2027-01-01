@@ -326,6 +326,11 @@ fn build_native_options() -> eframe::NativeOptions {
         options.viewport.inner_size = Some(egui::vec2(geometry.width, geometry.height));
         options.viewport.maximized = Some(geometry.maximized);
     }
+    if let Some(size) = window_egui::phone_sim::size() {
+        options.viewport.inner_size = Some(size);
+        options.viewport.min_inner_size = Some(size);
+        options.viewport.maximized = Some(false);
+    }
     if let Some(icon) = modules::load_icon() {
         options.viewport.icon = Some(std::sync::Arc::new(icon));
     }
@@ -377,6 +382,7 @@ fn app_creator() -> eframe::AppCreator<'static> {
         // dalam didFinishLaunching sehingga URL cold-start tidak hilang.
         #[cfg(target_os = "ios")]
         platform_ios::install(&cc.egui_ctx);
+        window_egui::phone_sim::install(&cc.egui_ctx);
         #[cfg(target_os = "macos")]
         platform_macos::install_handoff_receiver();
         cc.egui_ctx

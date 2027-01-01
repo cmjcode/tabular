@@ -3,6 +3,7 @@
 //! group, jendela daftar note, dan modal editor. Logika murninya ada di
 //! `crate::diagram_notes`.
 
+use crate::window_egui::style::WindowFit as _;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
@@ -947,7 +948,7 @@ pub fn render_notes_panel(
         .resizable(true)
         .default_pos(canvas.right_top() + egui::vec2(-400.0, 16.0))
         .default_size(egui::vec2(370.0, 460.0))
-        .show(ui.ctx(), |ui| {
+        .show_fit(ui.ctx(), |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(
                 ui,
@@ -1361,7 +1362,7 @@ pub fn render_note_editor(ctx: &egui::Context, state: &mut DiagramState) {
         .resizable(false)
         .fixed_size(egui::vec2(win_w, 0.0))
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             ui.set_width(win_w);
             style::render_modal_header(ui, heading, &mut close);
             ui.label(

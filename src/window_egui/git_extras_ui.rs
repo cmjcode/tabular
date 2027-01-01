@@ -8,6 +8,7 @@
 //! `run_net_op`; aksi destruktif (drop/clear stash, hapus worktree, deinit
 //! submodule, reset `--hard`) dikonfirmasi lewat `style::confirm_dialog`.
 
+use crate::window_egui::style::WindowFit as _;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -983,7 +984,7 @@ fn modal(
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .default_width(440.0)
-        .show(ctx, |ui| {
+        .show_fit(ctx, |ui| {
             let mut close = false;
             style::render_modal_header(ui, title, &mut close);
             if close {

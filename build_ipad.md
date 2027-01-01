@@ -1,4 +1,7 @@
-# Build dan rilis iPad
+# Build dan rilis iPad dan iPhone
+
+Satu berkas `.ipa` untuk kedua perangkat (`TARGETED_DEVICE_FAMILY = "1,2"`). App Store Connect
+meminta tangkapan layar iPhone dan iPad, dan dukungan iPhone tidak bisa dicabut setelah terbit.
 
 Satu project dan satu skrip: `Tabular.xcodeproj` (scheme `Tabular-iOS`, bundle
 `id.tabular.database`, dipakai bersama target macOS) dan `build_ipad.sh`.
