@@ -1239,6 +1239,10 @@ pub async fn fetch_index_details_standalone_async(
 
 // Execute a manual data refresh for current table and update row cache
 pub(crate) fn refresh_current_table_data(tabular: &mut window_egui::Tabular) {
+    // Refresh selalu tentang live view tabel: kembali dari result pinned, lalu
+    // bekukan live view yang di-pin supaya data sebelum refresh tetap ada.
+    window_egui::result_tabs::return_to_live_view(tabular);
+    window_egui::result_tabs::freeze_pinned_live(tabular);
     // Stay in browse mode so spreadsheet shortcuts remain enabled after refreshes
     tabular.is_table_browse_mode = true;
     if tabular.use_server_pagination && !tabular.current_base_query.is_empty() {
@@ -1315,6 +1319,7 @@ pub(crate) fn refresh_current_table_data(tabular: &mut window_egui::Tabular) {
                 {
                     return;
                 }
+                window_egui::result_tabs::replace_live_view(tabular);
                 tabular.current_table_headers = message.headers.clone();
                 tabular.current_table_data = message.rows.clone();
                 tabular.all_table_data = message.rows.clone();

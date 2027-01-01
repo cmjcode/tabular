@@ -15,7 +15,7 @@ fn pagination_bar(tabular: &mut window_egui::Tabular, ui: &mut egui::Ui) {
     let exec_ms = tabular
         .query_tabs
         .get(tabular.active_tab_index)
-        .and_then(|t| t.results.get(t.active_result_index))
+        .and_then(|t| t.shown_result())
         .map(|r| r.execution_time_ms)
         .filter(|ms| *ms > 0);
 

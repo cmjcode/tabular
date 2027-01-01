@@ -30,6 +30,18 @@ pub struct QueryTab {
     // MULTI-RESULT SUPPORT
     pub results: Vec<QueryResult>,
     pub active_result_index: usize,
+    /// True bila grid menampilkan `results[active_result_index]`. False berarti
+    /// grid menampilkan live view (server pagination / table browse, yang
+    /// tidak pernah masuk `results`) atau kosong.
+    pub result_shown: bool,
+    /// Live view ditandai pin: dibekukan menjadi result pinned saat akan
+    /// digantikan (`result_tabs::begin_run` / `replace_live_view`).
+    pub live_pinned: bool,
+    /// Live view yang diparkir selama user melihat result lain di strip.
+    pub live_stash: Option<Box<LiveViewStash>>,
+    /// Run baru sudah dimulai tetapi hasil pertamanya belum tiba; isi grid
+    /// saat ini adalah sisa run lama, bukan live view.
+    pub awaiting_first_result: bool,
 
     pub is_table_browse_mode: bool, // was this produced by table browse
     pub current_page: usize,
@@ -110,6 +122,60 @@ pub struct QueryTab {
     pub mongo_find: Option<crate::data_transfer::mongo_source::MongoFindSource>,
 }
 
+/// State tampilan live view yang diparkir (lihat `QueryTab::live_stash`).
+/// Berisi semua yang ditimpa `result_tabs::show_result`, supaya kembali ke
+/// live view memulihkan paginasi server, mode browse dan urutan apa adanya.
+#[derive(Clone, Debug, Default)]
+pub struct LiveViewStash {
+    pub headers: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub all_rows: Vec<Vec<String>>,
+    pub table_name: String,
+    pub column_metadata: Option<Vec<ColumnMetadata>>,
+    /// `Tabular::current_base_query`.
+    pub base_query: String,
+    /// `QueryTab::base_query` (dibaca terpisah oleh tombol halaman).
+    pub tab_base_query: String,
+    pub use_server_pagination: bool,
+    pub actual_total_rows: Option<usize>,
+    pub current_page: usize,
+    pub page_size: usize,
+    pub total_rows: usize,
+    pub tab_total_rows: usize,
+    pub is_table_browse_mode: bool,
+    pub sort_column: Option<usize>,
+    pub sort_ascending: bool,
+    pub query_message: String,
+    pub query_message_is_error: bool,
+    pub last_executed_sql: String,
+    pub last_statement_type: StatementType,
+    pub last_affected_rows: Option<usize>,
+    pub last_execution_duration_ms: u128,
+}
+
+impl QueryTab {
+    /// Tab table browse, termasuk saat grid sementara menampilkan result
+    /// pinned (mode browse-nya ikut diparkir bersama live view).
+    pub fn is_browse_tab(&self) -> bool {
+        self.is_table_browse_mode
+            || self
+                .live_stash
+                .as_ref()
+                .is_some_and(|s| s.is_table_browse_mode)
+    }
+
+    /// Result yang sedang tampil di grid; `None` saat grid menampilkan live
+    /// view. Jangan membaca `results[active_result_index]` langsung: indeks
+    /// itu tidak berarti apa-apa selama live view tampil.
+    pub fn shown_result(&self) -> Option<&QueryResult> {
+        if self.result_shown {
+            self.results.get(self.active_result_index)
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +201,10 @@ mod tests {
             result_column_metadata: None,
             results: Vec::new(),
             active_result_index: 0,
+            result_shown: false,
+            live_pinned: false,
+            live_stash: None,
+            awaiting_first_result: false,
             is_table_browse_mode: false,
             current_page: 0,
             page_size: 100,

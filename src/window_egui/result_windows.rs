@@ -89,7 +89,7 @@ pub(crate) fn filter_rows(rows: &[Vec<String>], needle: &str) -> Vec<usize> {
 pub(crate) fn open_active(t: &mut Tabular) {
     let tab = t.query_tabs.get(t.active_tab_index);
     let from_result = tab.and_then(|tab| {
-        tab.results.get(tab.active_result_index).map(|r| {
+        tab.shown_result().map(|r| {
             let rows = if r.all_rows.is_empty() {
                 &r.rows
             } else {

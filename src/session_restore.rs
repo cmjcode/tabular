@@ -219,7 +219,7 @@ pub(crate) fn is_plain_query_tab(tab: &crate::ui_models::QueryTab) -> bool {
         && tab.env_matrix_state.is_none()
         && tab.redis_pubsub_state.is_none()
         && tab.welcome_state.is_none()
-        && !tab.is_table_browse_mode
+        && !tab.is_browse_tab()
 }
 
 /// Konten terbaru sebuah tab. Untuk tab aktif, teks editor adalah sumber
@@ -455,7 +455,7 @@ fn tab_kind(tab: &crate::ui_models::QueryTab) -> Result<Option<SessionTabKind>, 
             None => Err(()),
         };
     }
-    if tab.is_table_browse_mode {
+    if tab.is_browse_tab() {
         return Err(());
     }
     Ok(None)

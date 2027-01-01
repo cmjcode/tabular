@@ -254,6 +254,8 @@ impl super::Tabular {
         let row_count = rows.len();
         // Result pertama batch ini ditampilkan. Result yang di-pin dari run
         // sebelumnya tetap di depan daftar, jadi indeksnya belum tentu 0.
+        // Invarian: `result_tabs::begin_run` hanya menyisakan result pinned,
+        // dan pin tidak bisa diubah selama query berjalan.
         let is_first_of_batch = active_tab.results.iter().all(|r| r.pinned);
         let display_rows = is_first_of_batch.then(|| rows.clone());
         active_tab.results.push(models::structs::QueryResult {
@@ -292,6 +294,9 @@ impl super::Tabular {
 
         if let Some(display_rows) = display_rows {
             active_tab.active_result_index = new_index;
+            active_tab.result_shown = true;
+            active_tab.live_stash = None;
+            active_tab.awaiting_first_result = false;
             editor::process_query_result(
                 self,
                 &message.query,
@@ -435,6 +440,11 @@ impl super::Tabular {
             if is_primary {
                 let rows = rows.take().unwrap_or_default();
                 tab.active_result_index = primary_index;
+                // Halaman server pagination adalah live view; selain itu
+                // field hasil tab berisi result yang baru didorong.
+                tab.result_shown = pushes_result;
+                tab.live_stash = None;
+                tab.awaiting_first_result = false;
                 tab.result_headers = message.headers.clone();
                 // `result_rows` menjadi halaman yang tampil saat user kembali ke
                 // tab ini: untuk server pagination `rows` sudah satu halaman,
@@ -481,6 +491,9 @@ impl super::Tabular {
     /// Terapkan satu halaman hasil server pagination ke tampilan. `rows`
     /// dipindahkan, jadi halaman hanya disalin sekali (untuk `all_table_data`).
     fn apply_paginated_rows(&mut self, headers: Vec<String>, rows: Vec<Vec<String>>) {
+        // Halaman milik live view: jangan menimpa result pinned yang mungkin
+        // sedang tampil.
+        super::result_tabs::ensure_live_shown(self);
         self.current_table_headers = headers;
         self.current_table_data = rows;
         self.all_table_data = self.current_table_data.clone();
@@ -554,6 +567,8 @@ impl super::Tabular {
         let Some(sql) = editor::env_or_block(self, connection_id, &sql) else {
             return;
         };
+        // Sama seperti tombol Run: result pinned bertahan, sisanya diganti.
+        super::result_tabs::begin_run(self);
         if !self.connection_pool_ready(connection_id) {
             crate::gui_glue::connection::ensure_background_pool_creation(self, connection_id);
             self.pool_wait_in_progress = true;
@@ -1190,6 +1205,12 @@ impl super::Tabular {
             return;
         }
         let n = message.rows.len();
+        // Baris sementara menimpa grid: grid bukan lagi result pinned yang
+        // tadi tampil. Tanda menunggu hasil pertama dibiarkan.
+        if let Some(tab) = self.query_tabs.get_mut(self.active_tab_index) {
+            tab.result_shown = false;
+            tab.live_stash = None;
+        }
         self.current_table_headers = message.headers;
         crate::data_table::update_pagination_data(self, message.rows);
         self.current_table_name = format!("Loading… first {n} rows");

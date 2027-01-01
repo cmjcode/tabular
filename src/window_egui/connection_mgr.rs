@@ -73,6 +73,8 @@ impl super::Tabular {
         }
 
         self.current_connection_id = Some(connection_id);
+        // Tab tabel yang sedang menampilkan result pinned kembali ke live view-nya.
+        super::result_tabs::return_to_live_view(self);
         self.is_table_browse_mode = true;
 
         let caption = resolved_db

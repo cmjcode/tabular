@@ -60,7 +60,16 @@ pub(crate) fn apply_mongo_sample(
     };
     let is_active = index == t.active_tab_index;
     let page_size = t.page_size;
+    if is_active {
+        super::result_tabs::replace_live_view(t);
+    }
     if let Some(tab) = t.query_tabs.get_mut(index) {
+        // Sampel koleksi adalah live view tab ini (untuk tab latar, field
+        // hasil tab-lah yang menjadi tampilannya).
+        tab.result_shown = false;
+        tab.live_stash = None;
+        tab.live_pinned = false;
+        tab.awaiting_first_result = false;
         tab.result_headers = headers.clone();
         tab.result_rows = rows.clone();
         tab.result_all_rows = rows.clone();

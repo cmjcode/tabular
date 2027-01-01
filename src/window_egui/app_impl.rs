@@ -1872,6 +1872,7 @@ impl Tabular {
                                              && let Some((hdrs, rows)) = crate::cache_data::get_table_rows_from_cache(self, conn_id, &db_name, &table)
                                                  && !hdrs.is_empty() {
                                                      debug!("📦 Showing cached data (toggle) for {}/{} ({} cols, {} rows)", db_name, table, hdrs.len(), rows.len());
+                                                     super::result_tabs::replace_live_view(self);
                                                      self.current_table_headers = hdrs.clone();
                                                      self.current_table_data = rows.clone();
                                                      self.all_table_data = rows;
