@@ -19,10 +19,20 @@ enum Entry {
     Separator,
 }
 
+use crate::platform_caps::MOBILE;
 use Entry::{Item, Separator};
 
-/// Di bawah lebar ini deretan menu tidak muat dengan target sentuh.
-const COLLAPSED_MENU_WIDTH: f32 = 700.0;
+/// Tanpa multi-viewport (iPad) egui menanam jendela tambahan di dalam aplikasi.
+const RESULT_WINDOW_LABEL: &str = if MOBILE {
+    "Open Result in Floating Panel"
+} else {
+    "Open Result in New Window"
+};
+const TAB_WINDOW_LABEL: &str = if MOBILE {
+    "Move Tab to Floating Panel"
+} else {
+    "Move Tab to New Window"
+};
 
 /// Struktur menu. Label diakhiri "…" bila membuka dialog.
 #[rustfmt::skip]
@@ -90,11 +100,11 @@ const MENUS: &[(&str, &[Entry])] = &[
         ),
         Item("Performance Overlay", "View: Toggle Performance Overlay", None),
         Item(
-            "Open Result in New Window",
+            RESULT_WINDOW_LABEL,
             "View: Open Result in New Window",
             None,
         ),
-        Item("Move Tab to New Window", "View: Move Tab to New Window", None),
+        Item(TAB_WINDOW_LABEL, "View: Move Tab to New Window", None),
         Item("Grid Select Mode", "Grid: Toggle Select Mode", None),
         Item("Notifications", "View: Notifications", None),
         Item("Background Tasks", "View: Background Tasks", None),
@@ -900,7 +910,14 @@ impl Tabular {
             egui::Panel::top("app_menu_bar")
                 .resizable(false)
                 .show(root_ui, |ui| {
-                    self.render_menu_bar_content(ui, true, &mut chosen);
+                    if super::device_profile::collapsed_chrome(&ctx) {
+                        ui.horizontal(|ui| {
+                            crate::window_egui::project_ui::render_switcher(self, ui);
+                            self.render_menu_bar_content(ui, true, &mut chosen);
+                        });
+                    } else {
+                        self.render_menu_bar_content(ui, true, &mut chosen);
+                    }
                 });
         } else {
             let hover_pos = ctx.input(|i| i.pointer.hover_pos());
@@ -1055,8 +1072,7 @@ impl Tabular {
         egui::MenuBar::new().ui(ui, |ui| {
             let menus: &[(&str, &[Entry])] = if show_menus { MENUS } else { &[] };
             // Jendela sempit (Split View, Slide Over): satu tombol dengan menu bertingkat.
-            let collapsed = super::device_profile::touch_first(ui.ctx())
-                && ui.ctx().content_rect().width() < COLLAPSED_MENU_WIDTH;
+            let collapsed = super::device_profile::collapsed_chrome(ui.ctx());
             if collapsed && !menus.is_empty() {
                 let title = format!("{} Menu", egui_icons::icons::ICON_MENU.codepoint);
                 ui.menu_button(title, |ui| {

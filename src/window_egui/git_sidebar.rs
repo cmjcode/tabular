@@ -1676,7 +1676,7 @@ pub(crate) fn render_dialogs(t: &mut Tabular, ctx: &egui::Context) {
                     cancel = true;
                 }
                 style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                    ui.set_min_width(420.0);
+                    ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 420.0));
                     ui.label("Repository URL");
                     let before = dlg.url.clone();
                     style::render_text_field(

@@ -1447,6 +1447,12 @@ pub fn reset_password_reveal(ctx: &egui::Context, reveal_id: egui::Id) {
 }
 
 /// Tombol ikon tanpa bingkai (bingkai hanya muncul saat hover), ukuran seragam.
+/// `desired`, atau selebar jendela bila lebih sempit (Split View, Slide Over). Untuk
+/// lebar minimum dialog: egui sudah membatasi lebar bawaannya sendiri.
+pub fn fit_width(ctx: &egui::Context, desired: f32) -> f32 {
+    desired.min((ctx.content_rect().width() - 4.0 * tokens::SPACE_LG).max(200.0))
+}
+
 /// Ukuran minimum tombol ikon-saja.
 pub fn icon_button_size(ctx: &egui::Context) -> egui::Vec2 {
     if super::device_profile::touch_first(ctx) {

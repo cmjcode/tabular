@@ -346,7 +346,7 @@ impl Tabular {
                 .title_bar(false)
                 .frame(crate::window_egui::style::modal_window_frame(ctx))
                 .default_size([860.0, 520.0])
-                .min_width(560.0)
+                .min_width(crate::window_egui::style::fit_width(ctx, 560.0))
                 .show(ctx, |ui| {
                     let mut header_close = false;
                     crate::window_egui::style::render_modal_header(

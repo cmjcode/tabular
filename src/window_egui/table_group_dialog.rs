@@ -47,7 +47,7 @@ pub fn render_table_group_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .frame(style::modal_window_frame(ctx))
         .title_bar(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .fixed_size(egui::vec2(660.0, 540.0))
+        .fixed_size(egui::vec2(super::style::fit_width(ctx, 660.0), 540.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             style::render_modal_header(ui, "🏷️ Table Grouping by Comment", &mut close);

@@ -158,6 +158,7 @@ pub(crate) fn render_connection_dialog(
 
     crate::window_egui::style::render_modal_backdrop(ctx, "modal_backdrop_connection", should_show);
 
+    let dialog_width = crate::window_egui::style::fit_width(ctx, CONNECTION_DIALOG_WIDTH);
     egui::Window::new(title)
         .title_bar(false)
         .frame(crate::window_egui::style::modal_window_frame(ctx))
@@ -165,13 +166,13 @@ pub(crate) fn render_connection_dialog(
         // Lebar dikunci: header dan baris tombol memakai layout right-to-left
         // yang melebar ke seluruh area tersedia, sehingga tanpa batas atas
         // window ikut melar selebar layar.
-        .default_width(CONNECTION_DIALOG_WIDTH)
-        .min_width(CONNECTION_DIALOG_WIDTH)
-        .max_width(CONNECTION_DIALOG_WIDTH)
+        .default_width(dialog_width)
+        .min_width(dialog_width)
+        .max_width(dialog_width)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .collapsible(false)
         .show(ctx, |ui| {
-            ui.set_width(CONNECTION_DIALOG_WIDTH);
+            ui.set_width(dialog_width);
             let mut close_dialog = false;
             crate::window_egui::style::render_modal_header(ui, title, &mut close_dialog);
             if close_dialog {

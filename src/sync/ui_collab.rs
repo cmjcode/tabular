@@ -26,7 +26,7 @@ pub fn render_collab_panel(tabular: &mut Tabular, ctx: &egui::Context) {
         .resizable(true)
         .title_bar(false)
         .frame(crate::window_egui::style::modal_window_frame(ctx))
-        .min_width(320.0)
+        .min_width(crate::window_egui::style::fit_width(ctx, 320.0))
         .default_width(360.0)
         .show(ctx, |ui| {
             crate::window_egui::style::render_modal_header(

@@ -55,6 +55,8 @@ pub struct PlatformUiState {
     pub touch_id_secret_saved: Option<bool>,
     /// Layout sempit aktif (M11) dan status panel sebelum disembunyikan.
     compact_layout: bool,
+    /// Id tab aktif di frame sebelumnya (lihat `close_sidebar_after_pick`).
+    compact_tab: Option<usize>,
     panels_before_compact: Option<(bool, bool)>,
     /// Path font kode yang sedang terpasang di egui ("" = Hack bawaan).
     applied_code_font: String,
@@ -357,7 +359,42 @@ impl Tabular {
     /// M11: saat jendela menyempit (Split View / Slide Over), sembunyikan
     /// sidebar dan panel AI; kembalikan keadaan semula saat melebar lagi.
     /// Pengguna tetap bisa membuka sidebar manual dalam mode sempit.
+    /// iPadOS meminta memori dikembalikan: buang yang bisa dibangun ulang sebelum
+    /// aplikasi dimatikan. Hasil query dan jendela hasil dibiarkan; isinya milik pengguna.
+    #[cfg(target_os = "ios")]
+    pub(crate) fn handle_memory_warning(&mut self, ctx: &egui::Context) {
+        if !crate::platform_ios::take_memory_warning() {
+            return;
+        }
+        log::warn!("[PERF] memory warning: dropping caches");
+        let active = self.active_tab_index;
+        for (i, tab) in self.query_tabs.iter_mut().enumerate() {
+            if i != active
+                && let Some(viewer) = tab.file_viewer_state.as_mut()
+            {
+                viewer.release_textures();
+            }
+        }
+        self.highlight_cache = Default::default();
+        self.ai_markdown_cache = Default::default();
+        ctx.forget_all_images();
+        self.toasts.info(
+            "The iPad is low on memory. Close result tabs you no longer need to avoid a restart.",
+        );
+    }
+
+    /// Sidebar di layar sentuh yang sempit menutupi hampir semuanya: tutup lagi setelah
+    /// pengguna memilih butir yang membuka tab lain.
+    fn close_sidebar_after_pick(&mut self, ctx: &egui::Context) {
+        let tab = self.query_tabs.get(self.active_tab_index).map(|t| t.id);
+        let changed = std::mem::replace(&mut self.platform_ui.compact_tab, tab) != tab;
+        if changed && self.platform_ui.compact_layout && super::device_profile::touch_first(ctx) {
+            self.sidebar_visible = false;
+        }
+    }
+
     pub(crate) fn apply_adaptive_layout(&mut self, ctx: &egui::Context) {
+        self.close_sidebar_after_pick(ctx);
         let width = ctx.content_rect().width();
         match compact_transition(self.platform_ui.compact_layout, width) {
             Some(true) => {

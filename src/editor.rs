@@ -8134,7 +8134,7 @@ pub(crate) fn render_rename_symbol_dialog(tabular: &mut window_egui::Tabular, ct
                 .shadow(egui::epaint::Shadow::default())
                 .inner_margin(egui::Margin::same(16))
                 .show(ui, |ui| {
-                    ui.set_min_width(400.0);
+                    ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 400.0));
                     ui.label(
                         egui::RichText::new(format!("Rename '{}'", tabular.rename_symbol_old))
                             .strong(),

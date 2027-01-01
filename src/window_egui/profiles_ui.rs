@@ -331,7 +331,7 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
         .frame(crate::window_egui::style::modal_window_frame(ctx))
         .id(egui::Id::new("connection_profiles_window"))
         .default_size([560.0, 480.0])
-        .min_width(440.0)
+        .min_width(crate::window_egui::style::fit_width(ctx, 440.0))
         .show(ctx, |ui| {
             let mut header_close = false;
             crate::window_egui::style::render_modal_header(

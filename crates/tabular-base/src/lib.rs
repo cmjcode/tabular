@@ -21,6 +21,7 @@ pub mod log_view;
 pub mod managed_policy;
 pub mod os_notify;
 pub mod persist_notice;
+pub mod platform_caps;
 #[cfg(target_os = "ios")]
 pub mod platform_ios_dialogs;
 pub mod runtime;

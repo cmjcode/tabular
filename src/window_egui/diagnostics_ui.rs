@@ -737,7 +737,7 @@ fn problems_list(
 ) {
     let ctx = ui.ctx().clone();
     egui::Frame::popup(ui.style()).show(ui, |ui| {
-        ui.set_width(420.0);
+        ui.set_width(crate::window_egui::style::fit_width(ui.ctx(), 420.0));
         ui.horizontal(|ui| {
             let title = if group.len() == 1 {
                 "Problem".to_string()

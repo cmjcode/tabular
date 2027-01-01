@@ -33,6 +33,16 @@ pub fn item_sense(ctx: &egui::Context, drag: bool) -> egui::Sense {
     }
 }
 
+/// Di bawah lebar ini deretan menu dan alat tidak muat dengan target sentuh.
+pub const COLLAPSED_WIDTH: f32 = 700.0;
+/// Di bawah lebar ini activity bar pindah ke bawah (Slide Over, Split View 1/3).
+pub const BOTTOM_BAR_WIDTH: f32 = 500.0;
+
+/// Menu, switcher project, dan alat diringkas: jendela sempit di layar sentuh.
+pub fn collapsed_chrome(ctx: &egui::Context) -> bool {
+    touch_first(ctx) && ctx.content_rect().width() < COLLAPSED_WIDTH
+}
+
 /// Tebal area seret pemisah yang digambar setebal `drawn`.
 pub fn grab_width(ctx: &egui::Context, drawn: f32) -> f32 {
     if touch_first(ctx) {

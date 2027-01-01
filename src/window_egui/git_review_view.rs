@@ -56,7 +56,7 @@ fn ci_badge(t: &mut Tabular, ui: &mut egui::Ui, ci: &CiStatus, loading: bool) ->
     let mut refresh = false;
     let text = egui::RichText::new(format!("{icon} {}", ci.label())).color(color);
     ui.menu_button(text, |ui| {
-        ui.set_min_width(320.0);
+        ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 320.0));
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Checks").strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

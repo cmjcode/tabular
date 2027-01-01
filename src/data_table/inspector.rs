@@ -473,7 +473,10 @@ pub fn render_cell_inspector(tabular: &mut crate::window_egui::Tabular, ctx: &eg
         .title_bar(false)
         .frame(crate::window_egui::style::modal_window_frame(ctx))
         .default_size(egui::vec2(860.0, 580.0))
-        .min_size(egui::vec2(550.0, 380.0))
+        .min_size(egui::vec2(
+            crate::window_egui::style::fit_width(ctx, 550.0),
+            380.0,
+        ))
         .resizable(true)
         .collapsible(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))

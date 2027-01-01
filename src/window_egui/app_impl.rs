@@ -3089,6 +3089,13 @@ impl Tabular {
                         left_width = 180.0;
                         selectors_width = (available_width - left_width).max(280.0);
                     }
+                    // Jendela sempit: switcher project pindah ke baris menu, alat project ada
+                    // di activity bar; grup kanan tinggal AI dan akun.
+                    let narrow = super::device_profile::collapsed_chrome(ctx);
+                    if narrow {
+                        selectors_width = 116.0;
+                        left_width = available_width - selectors_width;
+                    }
                     if crate::window_chrome::integrated_title_bar() {
                         // macOS: switcher project dan akun ada di header; grup
                         // kanan tinggal tombol AI (Integration Testing dan Security Audit
@@ -3954,7 +3961,9 @@ impl Tabular {
                             if !crate::window_chrome::integrated_title_bar() {
                                 self.render_account_button(ui, &metrics);
                                 // Security Audit dan Integration Testing di samping avatar.
-                                self.render_project_tool_buttons(ui, &metrics);
+                                if !narrow {
+                                    self.render_project_tool_buttons(ui, &metrics);
+                                }
                                 add_divider(ui);
                             }
 
@@ -4000,7 +4009,7 @@ impl Tabular {
 
                             // 3. Switcher project (paling kiri di grup kanan). Picker koneksi/database
                             // kini ada di kartu melayang pojok kanan atas editor (db_context_bar).
-                            if !crate::window_chrome::integrated_title_bar() {
+                            if !crate::window_chrome::integrated_title_bar() && !narrow {
                                 crate::window_egui::project_ui::render_switcher(self, ui);
                             }
 
@@ -6143,6 +6152,8 @@ impl App for Tabular {
         self.flush_debounced_prefs(ctx);
         self.try_save_prefs();
 
+        #[cfg(target_os = "ios")]
+        self.handle_memory_warning(ctx);
         // M11: Split View / Slide Over iPad — sembunyikan panel samping saat sempit.
         self.apply_adaptive_layout(root_ui.ctx());
         // Menu bar di atas semua panel: pintu masuk tunggal untuk setiap fitur.

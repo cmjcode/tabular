@@ -170,6 +170,15 @@ fn text_hash(text: &str) -> u64 {
     h.finish()
 }
 
+impl FileViewerTabState {
+    /// Lepas tekstur halaman PDF; halaman yang terlihat dirender ulang saat digambar.
+    pub(crate) fn release_textures(&mut self) {
+        if let Body::Pdf(pdf) = &mut self.body {
+            pdf.pages.clear();
+        }
+    }
+}
+
 impl TextView {
     fn from_file(tf: TextFile, lang: CodeLang, path: &Path) -> Self {
         let note = if tf.truncated {

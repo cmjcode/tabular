@@ -269,10 +269,73 @@ fn rail_button(
     response.on_hover_text(tooltip)
 }
 
+/// Jendela sangat sempit: item yang sama berderet di bawah dan bisa digulir, supaya
+/// seluruh lebar tersisa untuk isi.
+fn render_bottom_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
+    let ctx = root_ui.ctx().clone();
+    // Di atas keyboard layar tempatnya dipakai baris tombol.
+    if crate::touch_input::keyboard_visible(&ctx) {
+        return;
+    }
+    let mut panel_click: Option<&'static str> = None;
+    let mut command: Option<&'static str> = None;
+    egui::Panel::bottom("activity_bar_bottom")
+        .resizable(false)
+        .exact_size(BUTTON_HEIGHT + style::tokens::SPACE_SM)
+        .frame(
+            egui::Frame::NONE
+                .fill(style::nav_surface(&ctx))
+                .stroke(egui::Stroke::new(1.0, style::nav_border(&ctx))),
+        )
+        .show(root_ui, |ui| {
+            egui::ScrollArea::horizontal()
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for (item, tooltip, label, icon) in visible_items(&t.hidden_activity_items)
+                        {
+                            match item {
+                                ActivityItem::Panel(menu) => {
+                                    let active = t.sidebar_visible && t.selected_menu == *menu;
+                                    if rail_button(ui, icon, label, tooltip, active).clicked() {
+                                        panel_click = Some(menu);
+                                    }
+                                }
+                                ActivityItem::Command(key) => {
+                                    if rail_button(ui, icon, label, tooltip, false).clicked() {
+                                        command = Some(key);
+                                    }
+                                }
+                                ActivityItem::Separator => {}
+                            }
+                        }
+                        for (key, tooltip, label, icon) in BOTTOM_ITEMS {
+                            if rail_button(ui, icon, label, tooltip, false).clicked() {
+                                command = Some(key);
+                            }
+                        }
+                    });
+                });
+        });
+    if let Some(menu) = panel_click {
+        select_panel(t, menu);
+    }
+    if let Some(key) = command {
+        crate::editor::execute_command(t, key);
+    }
+}
+
 pub(crate) fn render_activity_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
     let ctx = root_ui.ctx().clone();
     let mut panel_click: Option<&'static str> = None;
     let mut command: Option<&'static str> = None;
+    if super::device_profile::collapsed_chrome(&ctx)
+        && ctx.content_rect().width() < super::device_profile::BOTTOM_BAR_WIDTH
+    {
+        render_bottom_bar(t, root_ui);
+        return;
+    }
     egui::Panel::left("activity_bar")
         .resizable(false)
         .exact_size(RAIL_WIDTH)

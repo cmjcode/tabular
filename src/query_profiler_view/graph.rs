@@ -1076,7 +1076,7 @@ fn render_tree_list_node(
             .corner_radius(egui::CornerRadius::same(4))
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
-                ui.set_min_width(550.0);
+                ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 550.0));
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new(badge_text)

@@ -552,7 +552,7 @@ fn render_side(
     side: &mut CompareSide,
 ) {
     ui.vertical(|ui| {
-        ui.set_width(380.0);
+        ui.set_width(crate::window_egui::style::fit_width(ui.ctx(), 380.0));
         ui.label(egui::RichText::new(title).strong().size(tokens::TEXT_BODY));
         ui.add_space(tokens::SPACE_XS);
         pick.ui(ui, t, &salt);

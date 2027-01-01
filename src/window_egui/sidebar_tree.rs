@@ -2625,7 +2625,6 @@ impl super::Tabular {
                     );
                     ui.painter().rect_filled(row_rect, 3.0, bg);
                     ui.painter().rect_filled(bar_rect, 1.0, accent_color);
-                    ui.ctx().request_repaint();
                 }
 
                 // Tooltip for connection status
@@ -4353,7 +4352,6 @@ impl super::Tabular {
                     );
                     ui.painter().rect_filled(row_rect, 3.0, bg);
                     ui.painter().rect_filled(bar_rect, 1.0, accent_color);
-                    ui.ctx().request_repaint();
                 }
                 resp
             };

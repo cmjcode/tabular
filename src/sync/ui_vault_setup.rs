@@ -580,7 +580,7 @@ pub fn render_vault_unlock_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .default_width(420.0)
         .show(ctx, |ui| {
-            ui.set_min_width(400.0);
+            ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 400.0));
             style::render_modal_header(ui, "Unlock Vault to Sync", &mut close);
             ui.add_space(8.0);
             render_vault_panel(tabular, ui);

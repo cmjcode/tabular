@@ -1124,7 +1124,7 @@ impl Tabular {
                 super::style::render_modal_header(ui, &title, &mut close);
                 ui.add_space(6.0);
                 super::style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                    ui.set_min_width(520.0);
+                    ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 520.0));
                     if dialog.prepare.is_some() {
                         ui.horizontal(|ui| {
                             ui.add(egui::Spinner::new());

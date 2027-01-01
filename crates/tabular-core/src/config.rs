@@ -788,10 +788,19 @@ fn default_redis_browser_auto_refresh_seconds() -> u32 {
     5
 }
 
-pub const DEFAULT_MAX_RESULT_ROWS: u32 = 50_000;
+/// Lebih rendah di tablet: iPadOS mematikan aplikasi yang memorinya melewati batas.
+pub const DEFAULT_MAX_RESULT_ROWS: u32 = if tabular_base::platform_caps::MOBILE {
+    10_000
+} else {
+    50_000
+};
 /// Batas baris untuk "Run Without Row Limit": tetap ada batas agar satu
 /// result set raksasa tidak menghabiskan memori, tapi 20x batas default.
-pub const UNCAPPED_RUN_MAX_ROWS: u32 = 1_000_000;
+pub const UNCAPPED_RUN_MAX_ROWS: u32 = if tabular_base::platform_caps::MOBILE {
+    200_000
+} else {
+    1_000_000
+};
 
 fn default_max_result_rows() -> u32 {
     DEFAULT_MAX_RESULT_ROWS

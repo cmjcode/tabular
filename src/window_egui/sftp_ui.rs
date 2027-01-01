@@ -1062,7 +1062,7 @@ pub fn render(t: &mut Tabular, ctx: &egui::Context) {
             .frame(crate::window_egui::style::modal_window_frame(ctx))
             .id(egui::Id::new(("sftp_files_window", w.id)))
             .default_size([620.0, 460.0])
-            .min_width(420.0)
+            .min_width(crate::window_egui::style::fit_width(ctx, 420.0))
             .show(ctx, |ui| {
                 let mut header_close = false;
                 crate::window_egui::style::render_modal_header(

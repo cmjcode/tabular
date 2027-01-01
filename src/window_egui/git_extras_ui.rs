@@ -990,7 +990,7 @@ fn modal(
                 cancel = true;
             }
             style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                ui.set_min_width(400.0);
+                ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 400.0));
                 body(ui);
             });
             ui.add_space(style::tokens::SPACE_MD);

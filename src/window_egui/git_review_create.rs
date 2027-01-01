@@ -307,7 +307,7 @@ pub(crate) fn render(t: &mut Tabular, ctx: &egui::Context) {
         .show(ctx, |ui| {
             style::render_modal_header(ui, "Create Pull Request", &mut close);
             style::modal_card_frame(ui.ctx()).show(ui, |ui| {
-                ui.set_min_width(520.0);
+                ui.set_min_width(crate::window_egui::style::fit_width(ui.ctx(), 520.0));
                 let muted = style::theme_muted_text(ui.ctx());
                 ui.horizontal(|ui| {
                     ui.label(
