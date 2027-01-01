@@ -338,6 +338,7 @@ fn render_mr_diff(t: &mut Tabular, ui: &mut egui::Ui, tab_id: usize, st: &mut Gi
                 marks: &marks,
                 // GitHub dan GitLab menerima komentar baris juga pada MR tertutup.
                 commentable: true,
+                search: st.search_key.as_deref().filter(|q| !q.is_empty()),
             };
             super::git_diff_view::render_diff_with(
                 ui,
@@ -590,6 +591,9 @@ fn render_header(
                 .color(muted)
                 .size(14.0),
         );
+        let (track, strong) = (style::nav_track(ui.ctx()), style::nav_text_strong(ui.ctx()));
+        style::render_badge(ui, &mr.repo_full_name, track, strong);
+        style::render_badge(ui, mr.provider.label(), track, strong);
         state_badge(ui, mr);
         if let Some(ci) = st.extras.as_ref().and_then(|x| x.ci.clone())
             && ci_badge(t, ui, &ci, st.extras_loading)
@@ -624,20 +628,21 @@ fn render_header(
         });
     });
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new(&mr.repo_full_name).color(muted));
         if !mr.source_branch.is_empty() {
-            ui.label(egui::RichText::new("·").color(muted));
             ui.label(
                 egui::RichText::new(format!("{} → {}", mr.source_branch, mr.target_branch))
                     .family(egui::FontFamily::Monospace)
                     .size(12.0),
             );
+            ui.label(egui::RichText::new("·").color(muted));
         }
-        ui.label(egui::RichText::new("·").color(muted));
         ui.label(egui::RichText::new(format!("by {}", mr.author)).color(muted));
-        let updated = git_view::relative_iso(&mr.updated_at);
-        if !updated.is_empty() {
-            ui.label(egui::RichText::new(format!("· updated {updated}")).color(muted));
+        for (what, iso) in [("opened", &mr.created_at), ("updated", &mr.updated_at)] {
+            let when = git_view::relative_iso(iso);
+            if !when.is_empty() {
+                ui.label(egui::RichText::new(format!("· {what} {when}")).color(muted))
+                    .on_hover_text(git_view::full_iso(iso));
+            }
         }
         ui.label(egui::RichText::new("·").color(muted));
         super::git_diff_view::stat_label(ui, mr.additions, mr.deletions);
@@ -683,15 +688,29 @@ fn render_header(
 }
 
 fn render_file_list(ui: &mut egui::Ui, tab_id: usize, st: &mut GitTabState) {
-    git_view::filter_field(ui, &mut st.file_filter, "Filter files");
-    let q = st.file_filter.trim().to_lowercase();
+    git_view::filter_field(ui, &mut st.file_filter, "Search files & content…");
+    git_jobs::update_mr_search(st);
+    let q = st.search_key.clone().unwrap_or_default();
+    if !q.is_empty() {
+        let found = st.search_hits.iter().filter(|h| **h).count();
+        let text = if found == 0 {
+            "No matching files".to_string()
+        } else {
+            format!("{found} / {} files", st.mr_files.len())
+        };
+        ui.label(
+            egui::RichText::new(text)
+                .size(style::tokens::TEXT_CAPTION)
+                .color(style::theme_muted_text(ui.ctx())),
+        );
+    }
     let mut clicked = None;
     egui::ScrollArea::vertical()
         .id_salt(("git_mr_files", tab_id))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for (idx, f) in st.mr_files.iter().enumerate() {
-                if !q.is_empty() && !f.filename.to_lowercase().contains(&q) {
+                if st.search_hits.get(idx) == Some(&false) {
                     continue;
                 }
                 let color = match f.status {
@@ -701,14 +720,17 @@ fn render_file_list(ui: &mut egui::Ui, tab_id: usize, st: &mut GitTabState) {
                     | crate::git::review::FileStatus::Copied => style::theme_info(ui.ctx()),
                     crate::git::review::FileStatus::Modified => style::theme_warning(ui.ctx()),
                 };
-                let resp = git_view::file_row(
+                let resp = git_view::file_row_with(
                     ui,
                     &f.filename,
                     f.status.letter(),
                     color,
                     st.selected_file == Some(idx),
-                )
-                .on_hover_text(format!("+{} −{}", f.additions, f.deletions));
+                    git_view::FileRowExtra {
+                        search: &q,
+                        stat: Some((f.additions, f.deletions)),
+                    },
+                );
                 if resp.clicked() {
                     clicked = Some(idx);
                 }

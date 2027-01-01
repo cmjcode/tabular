@@ -1254,6 +1254,7 @@ fn render_file_diff(
             decor: Some(&mut d.decor),
             marks: &[],
             commentable: false,
+            search: None,
         };
         git_diff_view::render_diff_with(ui, ("gg_diff", tab_id), &d.rows, opts, &mut events);
         if events.contains(&git_diff_view::DiffViewEvent::ShowAll) {

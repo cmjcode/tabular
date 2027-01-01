@@ -1443,6 +1443,11 @@ pub fn ai_icon_button(ui: &mut egui::Ui, icon: &str, tooltip: &str) -> egui::Res
     .on_hover_text(tooltip)
 }
 
+/// Latar untuk teks yang cocok dengan pencarian.
+pub fn search_hit_bg(ctx: &egui::Context) -> egui::Color32 {
+    tone_color(ctx, Tone::Warning).gamma_multiply(0.35)
+}
+
 pub fn render_badge(
     ui: &mut egui::Ui,
     text: &str,

@@ -32,6 +32,13 @@ pub fn relative_iso(s: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Tanggal lengkap waktu lokal dari teks RFC 3339; kosong bila tidak terbaca.
+pub fn full_iso(s: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(s)
+        .map(|d| format_unix(d.timestamp()))
+        .unwrap_or_default()
+}
+
 pub fn format_unix(unix: i64) -> String {
     chrono::DateTime::from_timestamp(unix, 0)
         .map(|d| {
@@ -203,6 +210,7 @@ pub fn diff_body(
         decor: Some(&mut st.decor),
         marks: &[],
         commentable: false,
+        search: None,
     };
     git_diff_view::render_diff_with(ui, id, &st.rows, opts, &mut events);
     if events.contains(&DiffViewEvent::ShowAll) {
@@ -380,6 +388,7 @@ fn file_diff_body(
             decor: Some(&mut st.decor),
             marks: &[],
             commentable: false,
+            search: None,
         };
         git_diff_view::render_diff_with(ui, ("git_file_diff", path), &st.rows, opts, &mut events);
     }
@@ -691,6 +700,51 @@ pub fn file_row(
     color: egui::Color32,
     selected: bool,
 ) -> egui::Response {
+    file_row_with(ui, path, letter, color, selected, FileRowExtra::default())
+}
+
+/// Tambahan baris file di Merge Review.
+#[derive(Default)]
+pub struct FileRowExtra<'a> {
+    /// Kueri pencarian (huruf kecil) yang disorot di nama; kosong = tidak ada.
+    pub search: &'a str,
+    /// Jumlah baris (ditambah, dihapus).
+    pub stat: Option<(u64, u64)>,
+}
+
+/// Teks satu baris dengan kemunculan `search` diberi latar.
+fn hit_job(
+    text: &str,
+    search: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    hit_bg: egui::Color32,
+) -> egui::text::LayoutJob {
+    let plain = egui::TextFormat::simple(font, color);
+    let hit = egui::TextFormat {
+        background: hit_bg,
+        ..plain.clone()
+    };
+    let mut job = egui::text::LayoutJob::default();
+    let mut at = 0;
+    for r in crate::git::review::search::find_ci(text, search) {
+        job.append(&text[at..r.start], 0.0, plain.clone());
+        job.append(&text[r.clone()], 0.0, hit.clone());
+        at = r.end;
+    }
+    job.append(&text[at..], 0.0, plain);
+    job
+}
+
+/// [`file_row`] dengan sorotan pencarian dan ringkasan `+a −d`.
+pub fn file_row_with(
+    ui: &mut egui::Ui,
+    path: &str,
+    letter: &str,
+    color: egui::Color32,
+    selected: bool,
+    extra: FileRowExtra<'_>,
+) -> egui::Response {
     let (dir, name) = match path.rsplit_once('/') {
         Some((d, n)) => (d, n),
         None => ("", path),
@@ -706,27 +760,55 @@ pub fn file_row(
             ui.painter().rect_filled(rect, 3.0, style::nav_track(&ctx));
         }
         let font = egui::FontId::proportional(12.5);
-        let letter_w = 16.0;
+        let hit_bg = style::search_hit_bg(&ctx);
+        let mut letter_w = 16.0;
+        if let Some((a, d)) = extra.stat {
+            let small = egui::FontId::proportional(style::tokens::TEXT_CAPTION);
+            let mut x = rect.right() - letter_w - 6.0;
+            for (text, tone) in [
+                (format!("−{d}"), style::Tone::Danger),
+                (format!("+{a}"), style::Tone::Success),
+            ] {
+                let drawn = ui.painter().text(
+                    egui::pos2(x, rect.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    text,
+                    small.clone(),
+                    style::tone_color(&ctx, tone),
+                );
+                x = drawn.left() - style::tokens::SPACE_XS;
+            }
+            letter_w = rect.right() - x;
+        }
         let clip = egui::Rect::from_min_max(
             rect.min,
             egui::pos2(rect.right() - letter_w - 4.0, rect.max.y),
         );
         let painter = ui.painter().with_clip_rect(clip);
-        let name_g =
-            painter.layout_no_wrap(name.to_string(), font.clone(), style::nav_text_strong(&ctx));
+        let strong = style::nav_text_strong(&ctx);
+        let name_g = painter.layout_job(hit_job(name, extra.search, font, strong, hit_bg));
         let name_w = name_g.size().x;
         painter.galley(
             egui::pos2(rect.left() + 6.0, rect.center().y - name_g.size().y / 2.0),
             name_g,
-            style::nav_text_strong(&ctx),
+            strong,
         );
         if !dir.is_empty() {
-            painter.text(
-                egui::pos2(rect.left() + 12.0 + name_w, rect.center().y),
-                egui::Align2::LEFT_CENTER,
+            let muted = style::nav_text_muted(&ctx);
+            let dir_g = painter.layout_job(hit_job(
                 dir,
+                extra.search,
                 egui::FontId::proportional(11.0),
-                style::nav_text_muted(&ctx),
+                muted,
+                hit_bg,
+            ));
+            painter.galley(
+                egui::pos2(
+                    rect.left() + 12.0 + name_w,
+                    rect.center().y - dir_g.size().y / 2.0,
+                ),
+                dir_g,
+                muted,
             );
         }
         ui.painter().text(

@@ -20,6 +20,7 @@ use crate::file_viewer::CodeLang;
 use crate::git::diff::{DiffRow, RowKind};
 use crate::git::patch::LineSel;
 use crate::git::review::DiffSide;
+use crate::git::review::search::find_ci;
 use crate::git::word_diff::{WordSpans, word_spans};
 
 const FONT_SIZE: f32 = 12.5;
@@ -139,6 +140,17 @@ struct CellDecor {
     words: Vec<Range<usize>>,
     galley: Option<Arc<egui::Galley>>,
     word_color: egui::Color32,
+    /// Kemunculan kueri pencarian (rentang byte teks mentah).
+    hits: Vec<Range<usize>>,
+    hit_color: egui::Color32,
+}
+
+/// Kemunculan kueri di satu baris; baris sangat panjang dilewati.
+fn search_hits(text: Option<&str>, search: Option<&str>) -> Vec<Range<usize>> {
+    match (text, search) {
+        (Some(t), Some(q)) if decor_allowed(t) => find_ci(t, q),
+        _ => Vec::new(),
+    }
 }
 
 /// Penghitung dekorasi selama satu frame.
@@ -184,7 +196,7 @@ impl Decorator<'_> {
     }
 }
 
-/// Gambar latar kata berubah di bawah teks.
+/// Gambar latar kata berubah dan hasil pencarian di bawah teks.
 fn paint_word_marks(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -193,7 +205,9 @@ fn paint_word_marks(
     d: &CellDecor,
     char_w: f32,
 ) {
-    for r in &d.words {
+    let words = d.words.iter().map(|r| (r, d.word_color));
+    let hits = d.hits.iter().map(|r| (r, d.hit_color));
+    for (r, color) in words.chain(hits) {
         let cols = display_columns(raw, r.clone());
         if cols.is_empty() {
             continue;
@@ -202,7 +216,7 @@ fn paint_word_marks(
             egui::pos2(text_x + cols.start as f32 * char_w, rect.top() + 1.0),
             egui::pos2(text_x + cols.end as f32 * char_w, rect.bottom() - 1.0),
         );
-        painter.rect_filled(mark, 2.0, d.word_color);
+        painter.rect_filled(mark, 2.0, color);
     }
 }
 
@@ -350,6 +364,8 @@ pub struct DiffViewOpts<'a> {
     pub marks: &'a [RowMark],
     /// Gutter menampilkan tombol "tambah komentar" saat hover.
     pub commentable: bool,
+    /// Kueri pencarian (huruf kecil) yang disorot di baris.
+    pub search: Option<&'a str>,
 }
 
 /// Jumlah komentar pada satu baris diff.
@@ -600,6 +616,7 @@ pub fn render_diff(
         decor: None,
         marks: &[],
         commentable: false,
+        search: None,
     };
     render_diff_with(ui, id_salt, rows, opts, &mut events);
     events.contains(&DiffViewEvent::ShowAll)
@@ -636,6 +653,7 @@ pub fn render_diff_with(
         decor,
         marks,
         commentable,
+        search,
     } = opts;
     let pal = palette(ui.ctx());
     let dark = ui.visuals().dark_mode;
@@ -661,6 +679,7 @@ pub fn render_diff_with(
         }
     });
     let info = style::theme_info(ui.ctx());
+    let hit_color = style::search_hit_bg(ui.ctx());
     let font = egui::FontId::monospace(FONT_SIZE);
     let (char_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font, '0'), f.row_height(&font) + 4.0));
     let gutter_w = char_w * GUTTER_CHARS as f32 + 8.0;
@@ -780,6 +799,9 @@ pub fn render_diff_with(
                         ld.word_color = word_bg(pal.del_mark, dark);
                         rd.word_color = word_bg(pal.add_mark, dark);
                     }
+                    ld.hits = search_hits(row.left.as_deref(), search);
+                    rd.hits = search_hits(row.right.as_deref(), search);
+                    (ld.hit_color, rd.hit_color) = (hit_color, hit_color);
                     paint_side_by_side(&painter, rect, row, &pal, char_w, &ld, &rd);
                     if row.kind == RowKind::Hunk {
                         hunk_row = Some(header_hunk[i]);
@@ -827,6 +849,12 @@ pub fn render_diff_with(
                             | Line::Added(_, t, _) => d.galley(&painter, (i, false), t),
                             Line::Hunk(..) => None,
                         };
+                    }
+                    if let Line::Context(_, _, t) | Line::Removed(_, t, _) | Line::Added(_, t, _) =
+                        line
+                    {
+                        cd.hits = search_hits(Some(t), search);
+                        cd.hit_color = hit_color;
                     }
                     paint_unified(&painter, rect, line, &pal, char_w, &cd);
                     match line {

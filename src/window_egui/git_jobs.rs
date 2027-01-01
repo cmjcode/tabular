@@ -201,6 +201,10 @@ pub struct GitTabState {
     /// MR: file berubah dan detail yang sudah dilengkapi.
     pub mr_files: Vec<ChangedFile>,
     pub file_filter: String,
+    /// Kueri (huruf kecil) yang sudah dihitung di `search_hits`.
+    pub search_key: Option<String>,
+    /// File MR yang cocok dengan kueri, sejajar `mr_files`.
+    pub search_hits: Vec<bool>,
     pub selected_file: Option<usize>,
     pub comment: String,
     pub comment_preview: bool,
@@ -271,6 +275,8 @@ impl GitTabState {
             commit_files: Vec::new(),
             mr_files: Vec::new(),
             file_filter: String::new(),
+            search_key: None,
+            search_hits: Vec::new(),
             selected_file: None,
             comment: String::new(),
             comment_preview: false,
@@ -2786,6 +2792,21 @@ pub fn load_commit_file_for(
     });
 }
 
+/// Judul tab MR: `[repo] !12 judul`.
+fn mr_tab_title(mr: &MergeRequest) -> String {
+    let repo = mr
+        .repo_full_name
+        .rsplit('/')
+        .next()
+        .unwrap_or(&mr.repo_full_name);
+    format!(
+        "{} [{repo}] {} {}",
+        egui_icons::icons::ICON_SOURCE_PULL.codepoint,
+        mr.display_number(),
+        short_title(&mr.title, 40)
+    )
+}
+
 /// Buka merge request; satu tab per MR.
 pub fn open_merge_request(t: &mut Tabular, mr: &MergeRequest) {
     let key = mr.key();
@@ -2796,12 +2817,7 @@ pub fn open_merge_request(t: &mut Tabular, mr: &MergeRequest) {
         crate::editor::switch_to_tab(t, idx);
         return;
     }
-    let title = format!(
-        "{} {} {}",
-        egui_icons::icons::ICON_SOURCE_PULL.codepoint,
-        mr.display_number(),
-        short_title(&mr.title, 28)
-    );
+    let title = mr_tab_title(mr);
     let tab_id = open_tab(
         t,
         None,
@@ -2852,6 +2868,34 @@ pub(crate) fn short_title(s: &str, max: usize) -> String {
     } else {
         format!("{}…", s.chars().take(max).collect::<String>())
     }
+}
+
+/// Hitung ulang file yang cocok dengan kolom pencarian tab MR. Hanya bekerja
+/// bila kueri berubah; kueri baru yang punya hasil memilih file pertama yang
+/// cocok.
+pub fn update_mr_search(st: &mut GitTabState) {
+    let q = st.file_filter.trim().to_lowercase();
+    if st.search_key.as_deref() == Some(q.as_str()) {
+        return;
+    }
+    st.search_hits = st
+        .mr_files
+        .iter()
+        .map(|f| review::search::file_matches(f, &q))
+        .collect();
+    // `None` = file baru dimuat: pertahankan file yang sedang dilihat bila cocok.
+    let keep = st.search_key.is_none()
+        && st
+            .selected_file
+            .is_some_and(|i| st.search_hits.get(i) == Some(&true));
+    if !q.is_empty()
+        && !keep
+        && let Some(first) = st.search_hits.iter().position(|h| *h)
+        && st.selected_file != Some(first)
+    {
+        select_mr_file(st, first);
+    }
+    st.search_key = Some(q);
 }
 
 /// Pilih file di tab MR dan tampilkan diff-nya (tanpa jaringan: patch sudah ada).
@@ -3867,6 +3911,7 @@ fn apply(t: &mut Tabular, r: JobResult, ctx: &egui::Context) {
                 Ok((mr, files)) => {
                     st.view = GitView::MergeRequest { mr };
                     st.mr_files = files;
+                    st.search_key = None;
                     st.error = None;
                     if !st.mr_files.is_empty() {
                         select_mr_file(st, 0);
@@ -4206,6 +4251,69 @@ fn engram_git_note(t: &Tabular, key: &str, label: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mr_state_with_files() -> GitTabState {
+        let mr = review::types::sample_mr(Provider::GitLab, "group/sub/app", 12);
+        let mut st = GitTabState::new(GitView::MergeRequest { mr });
+        st.mr_files = [("src/a.rs", "+one"), ("src/b.rs", "+two"), ("c.md", "+TWO")]
+            .into_iter()
+            .map(|(name, patch)| ChangedFile {
+                filename: name.into(),
+                old_filename: None,
+                status: review::FileStatus::Modified,
+                additions: 1,
+                deletions: 0,
+                patch: Some(format!("@@ -1,1 +1,1 @@\n{patch}\n")),
+            })
+            .collect();
+        st
+    }
+
+    #[test]
+    fn search_selects_first_match() {
+        let mut st = mr_state_with_files();
+        select_mr_file(&mut st, 0);
+        st.file_filter = "Two".into();
+        update_mr_search(&mut st);
+        assert_eq!(st.search_hits, vec![false, true, true]);
+        assert_eq!(st.selected_file, Some(1));
+        // Tanpa hasil, lalu dikosongkan: file terpilih tetap.
+        st.file_filter = "nothing".into();
+        update_mr_search(&mut st);
+        st.file_filter.clear();
+        update_mr_search(&mut st);
+        assert_eq!(st.selected_file, Some(1));
+        assert_eq!(st.search_hits, vec![true; 3]);
+    }
+
+    #[test]
+    fn search_hits_recomputed_only_on_change() {
+        let mut st = mr_state_with_files();
+        st.file_filter = "two".into();
+        update_mr_search(&mut st);
+        // Pengguna memilih file lain; kueri yang sama tidak memindahkannya.
+        select_mr_file(&mut st, 2);
+        update_mr_search(&mut st);
+        assert_eq!(st.selected_file, Some(2));
+        // File dimuat ulang: dihitung lagi, pilihan yang masih cocok bertahan.
+        st.search_key = None;
+        st.mr_files.remove(0);
+        st.selected_file = Some(1);
+        update_mr_search(&mut st);
+        assert_eq!(st.search_hits, vec![true, true]);
+        assert_eq!(st.selected_file, Some(1));
+    }
+
+    #[test]
+    fn tab_title_has_repo_and_number() {
+        let mut mr = review::types::sample_mr(Provider::GitLab, "group/sub/app", 12);
+        mr.title = "x".repeat(60);
+        let t = mr_tab_title(&mr);
+        assert!(
+            t.ends_with(&format!("[app] !12 {}…", "x".repeat(40))),
+            "{t}"
+        );
+    }
 
     #[test]
     fn panicking_op_job_still_reports_a_result() {
