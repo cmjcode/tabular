@@ -1862,6 +1862,7 @@ impl super::Tabular {
                                 .add_filter("All Files", &["*"])
                                 .pick_file()
                             {
+                                let path = crate::platform_caps::keep_picked_file(path);
                                 let _ = result_sender_thread.send(
                                     models::enums::BackgroundResult::SqlitePathPicked {
                                         path: path.to_string_lossy().to_string(),

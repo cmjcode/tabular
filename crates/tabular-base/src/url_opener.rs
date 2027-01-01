@@ -56,7 +56,19 @@ fn open_folder_impl(path: &std::path::Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+/// iPadOS tidak bisa membuka folder aplikasi di Files; share sheet menawarkan
+/// "Save to Files", AirDrop, dan aplikasi lain.
+#[cfg(target_os = "ios")]
+fn open_folder_impl(path: &std::path::Path) -> Result<(), String> {
+    crate::platform_ios_dialogs::share_file(path)
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "windows",
+    target_os = "ios"
+)))]
 fn open_folder_impl(_path: &std::path::Path) -> Result<(), String> {
     Err("Opening folders is not supported on this platform".to_string())
 }
@@ -102,6 +114,11 @@ fn open_url_impl(url: &str) -> Result<(), String> {
     use objc2_foundation::{MainThreadMarker, NSDictionary, NSString, NSURL};
     use objc2_ui_kit::UIApplication;
 
+    // `openURL:` menolak berkas di sandbox tanpa memberi tahu siapa pun.
+    if let Some(path) = local_path(url) {
+        return crate::platform_ios_dialogs::share_file(&path);
+    }
+
     let mtm = MainThreadMarker::new()
         .ok_or_else(|| "openURL must be called from the main thread".to_string())?;
 
@@ -129,4 +146,39 @@ fn open_url_impl(url: &str) -> Result<(), String> {
     #[cfg(not(target_os = "android"))]
     let _ = url;
     Err("Cannot open browser on this platform".to_string())
+}
+
+/// Path bila `url` adalah berkas lokal: `file://...` atau path absolut polos.
+#[cfg(any(test, target_os = "ios"))]
+fn local_path(url: &str) -> Option<std::path::PathBuf> {
+    if let Some(path) = url.strip_prefix("file://") {
+        // Pemanggil menyusun URL dari path mentah maupun yang sudah di-encode.
+        let raw = std::path::PathBuf::from(path);
+        if raw.exists() {
+            return Some(raw);
+        }
+        let decoded = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
+        return Some(std::path::PathBuf::from(decoded.into_owned()));
+    }
+    url.starts_with('/').then(|| std::path::PathBuf::from(url))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn only_files_are_local() {
+        assert_eq!(
+            local_path("/a/b c.html"),
+            Some(PathBuf::from("/a/b c.html"))
+        );
+        assert_eq!(
+            local_path("file:///no/b%20c.html"),
+            Some(PathBuf::from("/no/b c.html"))
+        );
+        assert_eq!(local_path("https://example.com/a"), None);
+        assert_eq!(local_path("tabular://x"), None);
+    }
 }

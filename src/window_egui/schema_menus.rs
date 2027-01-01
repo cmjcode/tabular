@@ -96,7 +96,6 @@ fn source_items(ui: &mut egui::Ui, node: &TreeNode, kind: RoutineKind) {
             },
         );
     }
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if ui
         .button(format!(
             "{} Export Source to File…",

@@ -49,6 +49,29 @@ pub fn unsupported(feature: &str) -> std::io::Error {
     )
 }
 
+/// Berkas hasil picker yang path-nya akan disimpan. Di iOS picker menyalin berkas ke
+/// `tmp/`, yang boleh dikosongkan sistem kapan saja; pindahkan ke `Documents/Imported`.
+pub fn keep_picked_file(path: std::path::PathBuf) -> std::path::PathBuf {
+    #[cfg(target_os = "ios")]
+    return crate::platform_ios_dialogs::keep_picked_file(path);
+    #[cfg(not(target_os = "ios"))]
+    path
+}
+
+/// Path di sandbox iOS memuat UUID yang berganti saat aplikasi diperbarui atau
+/// dipulihkan. `Some(path baru)` bila `path` menunjuk sandbox lama aplikasi ini.
+pub fn rebase_container_path(path: &str, home: &str) -> Option<String> {
+    const MARK: &str = "/Containers/Data/Application/";
+    let start = path.find(MARK)? + MARK.len();
+    let rest = path.get(start..)?;
+    let (_, inside) = rest.split_once('/')?;
+    let home = home.trim_end_matches('/');
+    let rebased = format!("{home}/{inside}");
+    // Di beberapa versi iOS path yang sama ditulis dengan awalan `/private`.
+    let same = path.trim_start_matches("/private") == rebased.trim_start_matches("/private");
+    (home.contains(MARK) && !same).then_some(rebased)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,5 +94,24 @@ mod tests {
         let e = unsupported("SSH tunneling");
         assert_eq!(e.kind(), std::io::ErrorKind::Unsupported);
         assert!(e.to_string().starts_with("SSH tunneling is not available"));
+    }
+
+    #[test]
+    fn container_path_follows_the_new_sandbox() {
+        let home = "/var/mobile/Containers/Data/Application/NEW";
+        let old = "/var/mobile/Containers/Data/Application/OLD/Documents/Imported/a b.db";
+        assert_eq!(
+            rebase_container_path(old, home).as_deref(),
+            Some("/var/mobile/Containers/Data/Application/NEW/Documents/Imported/a b.db")
+        );
+        for unchanged in [
+            "/var/mobile/Containers/Data/Application/NEW/Documents/x.db",
+            "/private/var/mobile/Containers/Data/Application/NEW/Documents/x.db",
+            "/var/mobile/Library/Mobile Documents/iCloud/x.db",
+            "/Users/me/x.db",
+        ] {
+            assert_eq!(rebase_container_path(unchanged, home), None, "{unchanged}");
+        }
+        assert_eq!(rebase_container_path(old, "/Users/me"), None);
     }
 }

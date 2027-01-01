@@ -72,6 +72,18 @@ struct Toast {
     message: String,
     created: Instant,
     ttl: Option<Duration>,
+    /// iPad: berkas yang baru disimpan; notifikasinya mendapat tombol Share.
+    share: Option<std::path::PathBuf>,
+}
+
+/// Berkas ekspor yang disebut `message`. Di desktop pengguna sudah memilih lokasinya.
+fn exported_file(kind: ToastKind, message: &str) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "ios")]
+    if matches!(kind, ToastKind::Success | ToastKind::Info) {
+        return crate::platform_ios_dialogs::saved_file_in(message);
+    }
+    let _ = (kind, message);
+    None
 }
 
 impl Toast {
@@ -169,11 +181,18 @@ impl ToastManager {
         {
             return;
         }
+        let share = exported_file(kind, &message);
         self.toasts.push(Toast {
             kind,
             message,
             created: Instant::now(),
-            ttl: kind.default_ttl(),
+            // Beri waktu untuk menekan Share.
+            ttl: if share.is_some() {
+                Some(Duration::from_secs(12))
+            } else {
+                kind.default_ttl()
+            },
+            share,
         });
         // Evict oldest dismissible toast(s) when over capacity.
         while self.toasts.len() > MAX_TOASTS {
@@ -278,6 +297,12 @@ impl ToastManager {
                                 )
                                 .wrap(),
                             );
+                            if let Some(path) = &toast.share
+                                && ui.button("Share…").clicked()
+                                && let Err(e) = crate::url_opener::open_url(&path.to_string_lossy())
+                            {
+                                log::warn!("[IOS] cannot share {}: {e}", path.display());
+                            }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                                 if super::style::render_close_icon_button(ui).clicked() {
                                     dismiss = Some(idx);

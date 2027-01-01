@@ -40,9 +40,7 @@ impl Default for ExportAllDialogState {
     fn default() -> Self {
         let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
         let default_filename = format!("tabular_backup_{}.zip", timestamp);
-        let default_path = dirs::download_dir()
-            .or_else(dirs::home_dir)
-            .map(|p| p.join(default_filename));
+        let default_path = crate::config::default_export_dir().map(|p| p.join(default_filename));
 
         Self {
             target_file: default_path,

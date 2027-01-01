@@ -243,12 +243,9 @@ pub fn render_plugin_panel(
             {
                 let path = crate::config::get_data_dir().join("plugins");
                 let _ = std::fs::create_dir_all(&path);
-                #[cfg(target_os = "macos")]
-                let _ = std::process::Command::new("open").arg(&path).spawn();
-                #[cfg(target_os = "linux")]
-                let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
-                #[cfg(target_os = "windows")]
-                let _ = std::process::Command::new("explorer").arg(&path).spawn();
+                if let Err(e) = crate::url_opener::open_folder(&path) {
+                    log::warn!("[PLUGINS] cannot open {}: {e}", path.display());
+                }
             }
 
             let reload_btn = egui::Button::new(

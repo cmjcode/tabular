@@ -1,11 +1,9 @@
 //! A ready-to-open SQLite database seeded on first launch, iOS only.
 //!
-//! On iOS every `rfd` file dialog is a stub that returns `None` (see the `rfd`
-//! shim in `lib.rs`), so there is no way to pick a `.db` file from disk.
-//! Without a bundled database a first-time user — an App Review reviewer
-//! included — lands in an app that cannot do anything until they type in
-//! credentials for a remote server they may not have. Guideline 2.1 rejections
-//! follow from exactly that.
+//! An iPad has no database servers or stray `.db` files to start with: without a
+//! bundled database a first-time user — an App Review reviewer included — lands in
+//! an app that cannot do anything until they type in credentials for a remote
+//! server they may not have. Guideline 2.1 rejections follow from exactly that.
 //!
 //! Desktop builds never seed silently (adding a connection to someone's
 //! existing sidebar would be surprising); they offer an explicit "Open Sample
@@ -16,6 +14,39 @@ use log::{info, warn};
 
 /// Name shown in the sidebar, and the key used to avoid re-seeding.
 pub const SAMPLE_CONNECTION_NAME: &str = "Sample Database";
+
+/// Arahkan koneksi SQLite yang tersimpan ke sandbox iOS yang sekarang (`home`); UUID
+/// sandbox berganti saat aplikasi diperbarui. Mengembalikan jumlah koneksi yang diubah.
+pub async fn rebase_sqlite_connections(
+    pool: &sqlx::SqlitePool,
+    home: &str,
+) -> Result<usize, sqlx::Error> {
+    let rebase = |value: &str| {
+        let (prefix, path) = value.split_at(value.find('/')?);
+        crate::platform_caps::rebase_container_path(path, home).map(|p| format!("{prefix}{p}"))
+    };
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT id, COALESCE(host, ''), COALESCE(database_name, '') FROM connections \
+         WHERE connection_type = 'SQLite'",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut changed = 0;
+    for (id, host, database) in rows {
+        let (new_host, new_database) = (rebase(&host), rebase(&database));
+        if new_host.is_none() && new_database.is_none() {
+            continue;
+        }
+        sqlx::query("UPDATE connections SET host = ?, database_name = ? WHERE id = ?")
+            .bind(new_host.unwrap_or(host))
+            .bind(new_database.unwrap_or(database))
+            .bind(id)
+            .execute(pool)
+            .await?;
+        changed += 1;
+    }
+    Ok(changed)
+}
 
 /// Seed the sample database and register a connection for it, once.
 ///
@@ -200,6 +231,41 @@ pub async fn ensure_sample_database(_pool: &sqlx::SqlitePool) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sqlite_connections_follow_a_moved_sandbox() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "CREATE TABLE connections (id INTEGER PRIMARY KEY, host TEXT, database_name TEXT, \
+             connection_type TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let root = "/var/mobile/Containers/Data/Application";
+        sqlx::query(
+            "INSERT INTO connections VALUES (1, '', ?, 'SQLite'), (2, '', '/tmp/x.db', 'SQLite')",
+        )
+        .bind(format!("sqlite:{root}/OLD/Documents/a.db"))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let home = format!("{root}/NEW");
+        assert_eq!(rebase_sqlite_connections(&pool, &home).await.unwrap(), 1);
+        let paths: Vec<String> =
+            sqlx::query_scalar("SELECT database_name FROM connections ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            paths,
+            [
+                format!("sqlite:{root}/NEW/Documents/a.db"),
+                "/tmp/x.db".into()
+            ]
+        );
+        assert_eq!(rebase_sqlite_connections(&pool, &home).await.unwrap(), 0);
+    }
 
     /// Unique temp directory per test — these run in parallel in one process.
     fn temp_dir(tag: &str) -> std::path::PathBuf {

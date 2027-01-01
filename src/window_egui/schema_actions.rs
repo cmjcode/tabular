@@ -1045,7 +1045,6 @@ impl Tabular {
         }
     }
 
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     fn export_source_to_file(&mut self, name: &str, source: &str) {
         let file_name: String = name
             .chars()
@@ -1057,7 +1056,7 @@ impl Tabular {
                 }
             })
             .collect();
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::rfd::FileDialog::new()
             .add_filter("SQL", &["sql"])
             .set_file_name(format!("{}.sql", file_name.trim_matches('_')))
             .save_file()
@@ -1071,12 +1070,6 @@ impl Tabular {
                 self.toasts.error(format!("Could not save file: {}", e));
             }
         }
-    }
-
-    #[cfg(any(target_os = "ios", target_os = "android"))]
-    fn export_source_to_file(&mut self, _name: &str, _source: &str) {
-        self.toasts
-            .warning("Saving files is not available on this device".to_string());
     }
 
     fn render_schema_dialog(&mut self, ctx: &egui::Context) {

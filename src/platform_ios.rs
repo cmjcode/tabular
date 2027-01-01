@@ -261,6 +261,19 @@ pub fn take_memory_warning() -> bool {
     MEMORY_WARNING.swap(false, Ordering::AcqRel)
 }
 
+/// Pulihkan akses folder pilihan pengguna sebelum data dir dibaca (data dir bisa berada
+/// di folder itu). Provider yang lambat (iCloud) tidak boleh menahan peluncuran.
+pub fn restore_folder_access() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        crate::platform_ios_dialogs::restore_folder_access();
+        let _ = tx.send(());
+    });
+    if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+        log::warn!("[IOS] folder access is still being restored");
+    }
+}
+
 type NoteImp = extern "C" fn(*mut AnyObject, Sel, *mut AnyObject);
 
 /// Pasang pengamat notifikasi dan plugin input egui. Dipanggil sekali dari closure

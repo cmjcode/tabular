@@ -74,6 +74,9 @@ objc2-foundation = { version = "0.2.2", features = [
        "NSRunLoop",
        "NSThread",
        "NSObject",
+       "NSGeometry",
+       "NSData",
+       "NSError",
        "dispatch",
 ] }
 # `block2` gates -[UIApplication openURL:options:completionHandler:]; without it

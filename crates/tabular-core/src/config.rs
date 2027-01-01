@@ -1658,7 +1658,7 @@ pub fn get_local_data_dir() -> PathBuf {
 }
 
 /// Get the default tabular directory in home folder (or Documents on iOS)
-fn get_default_tabular_dir() -> PathBuf {
+pub fn get_default_tabular_dir() -> PathBuf {
     #[cfg(target_os = "ios")]
     {
         if let Some(doc) = dirs::document_dir() {
@@ -1672,6 +1672,15 @@ fn get_default_tabular_dir() -> PathBuf {
     } else {
         PathBuf::from(".tabular")
     }
+}
+
+/// Folder awal untuk backup dan ekspor: Downloads, atau di iOS `Documents/` yang
+/// terlihat di aplikasi Files (sandbox tidak punya Downloads).
+pub fn default_export_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "ios") {
+        return dirs::document_dir();
+    }
+    dirs::download_dir().or_else(home_dir)
 }
 
 /// Save the current data directory location to ~/.tabular/config_location.txt
@@ -1710,7 +1719,14 @@ fn load_config_location() -> Option<String> {
     if config_file.exists() {
         match fs::read_to_string(&config_file) {
             Ok(content) => {
-                let path_str = content.trim();
+                // iOS: UUID sandbox berganti saat aplikasi diperbarui.
+                let rebased = home_dir().and_then(|home| {
+                    tabular_base::platform_caps::rebase_container_path(
+                        content.trim(),
+                        &home.to_string_lossy(),
+                    )
+                });
+                let path_str = rebased.as_deref().unwrap_or(content.trim());
                 let path = PathBuf::from(path_str);
                 if !path_str.is_empty() && path.exists() {
                     // Check if path is actually accessible and writable.

@@ -64,9 +64,8 @@ impl BackupDialogState {
             default_format.extension()
         );
 
-        let default_target = dirs::download_dir()
-            .or_else(dirs::home_dir)
-            .map(|p| p.join(&default_file_name));
+        let default_target =
+            crate::config::default_export_dir().map(|p| p.join(&default_file_name));
 
         Self {
             connection_id: conn_id,
@@ -613,7 +612,7 @@ pub fn render_backup_dialog(tabular: &mut Tabular, ctx: &egui::Context) {
                 .find(|c| c.id == Some(state.connection_id))
             {
                 let target_file = state.target_file.clone().unwrap_or_else(|| {
-                    dirs::download_dir()
+                    crate::config::default_export_dir()
                         .unwrap_or_else(|| PathBuf::from("."))
                         .join(format!("{}.sql", state.database_name))
                 });

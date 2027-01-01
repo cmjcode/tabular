@@ -806,6 +806,12 @@ fn render_header(
         ui.label(egui::RichText::new(details).size(12.0).color(muted));
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            #[cfg(target_os = "ios")]
+            if style::ai_icon_button(ui, icons::ICON_IOS_SHARE.codepoint, "Share…").clicked()
+                && let Err(e) = crate::platform_ios_dialogs::share_file(&st.path)
+            {
+                t.toasts.error(e);
+            }
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             {
                 if style::ai_icon_button(ui, icons::ICON_OPEN_IN_NEW.codepoint, "")

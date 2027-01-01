@@ -20,7 +20,6 @@ use crate::security_audit::model::{
     AiStatus, AuditRun, AuditSettings, AuditSetup, Finding, FindingSource, RunDiff, Scope,
     Severity, Skipped, diff,
 };
-#[cfg(not(target_os = "ios"))]
 use crate::security_audit::report;
 use crate::security_audit::run::{AuditRequest, Progress, Stage};
 use crate::security_audit::trend::{self, TrendPoint};
@@ -558,8 +557,6 @@ enum Action {
     SetSchedule(crate::data_checks::CheckSchedule),
     Accept(String, String),
     Reopen(String),
-    // Tombol ekspor tidak dirender di iOS (tidak ada dialog simpan file).
-    #[cfg_attr(target_os = "ios", allow(dead_code))]
     Export,
     OpenExport,
     Active(super::security_audit_active_ui::ActiveAction),
@@ -848,7 +845,6 @@ fn header(
             {
                 actions.push(Action::Run);
             }
-            #[cfg(not(target_os = "ios"))]
             if st.data.latest.is_some()
                 && ui
                     .add_enabled(
@@ -1996,7 +1992,6 @@ fn apply(t: &mut Tabular, st: &mut State, project: &crate::project::Project, a: 
     }
 }
 
-#[cfg(not(target_os = "ios"))]
 fn export(t: &mut Tabular, st: &mut State, project: &crate::project::Project) {
     let Some(run) = st.data.latest.clone() else {
         return;
@@ -2026,9 +2021,6 @@ fn export(t: &mut Tabular, st: &mut State, project: &crate::project::Project) {
         Ok(path)
     }));
 }
-
-#[cfg(target_os = "ios")]
-fn export(_t: &mut Tabular, _st: &mut State, _project: &crate::project::Project) {}
 
 /// Aksi bagian Active API: persetujuan, akun B, dan target probe.
 fn apply_active(

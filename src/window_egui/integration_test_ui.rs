@@ -5697,20 +5697,19 @@ fn data_action(t: &mut Tabular, idx: usize, a: extras::DataAction) {
             st.mark();
         }
         extras::DataAction::PickFile => {
-            #[cfg(not(target_os = "ios"))]
-            {
-                let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Data set", &["csv", "json"])
-                    .pick_file()
-                else {
-                    return;
-                };
-                let data = st.suite.data.get_or_insert_with(Default::default);
-                data.file = path.display().to_string();
-                data.rows.clear();
-                st.mark();
-                start_data_preview(t, idx);
-            }
+            let Some(path) = crate::rfd::FileDialog::new()
+                .add_filter("Data set", &["csv", "json"])
+                .pick_file()
+            else {
+                return;
+            };
+            let data = st.suite.data.get_or_insert_with(Default::default);
+            data.file = crate::platform_caps::keep_picked_file(path)
+                .display()
+                .to_string();
+            data.rows.clear();
+            st.mark();
+            start_data_preview(t, idx);
         }
         extras::DataAction::Preview => start_data_preview(t, idx),
     }
@@ -5732,19 +5731,18 @@ fn contract_action(t: &mut Tabular, idx: usize, a: extras::ContractAction) {
             st.mark();
         }
         extras::ContractAction::PickFile => {
-            #[cfg(not(target_os = "ios"))]
-            {
-                let Some(path) = rfd::FileDialog::new()
-                    .add_filter("OpenAPI", &["json", "yaml", "yml"])
-                    .pick_file()
-                else {
-                    return;
-                };
-                let c = st.suite.contract.get_or_insert_with(Default::default);
-                c.spec_path = path.display().to_string();
-                st.mark();
-                start_contract_validate(t, idx);
-            }
+            let Some(path) = crate::rfd::FileDialog::new()
+                .add_filter("OpenAPI", &["json", "yaml", "yml"])
+                .pick_file()
+            else {
+                return;
+            };
+            let c = st.suite.contract.get_or_insert_with(Default::default);
+            c.spec_path = crate::platform_caps::keep_picked_file(path)
+                .display()
+                .to_string();
+            st.mark();
+            start_contract_validate(t, idx);
         }
         extras::ContractAction::Validate => start_contract_validate(t, idx),
     }
@@ -6021,9 +6019,8 @@ fn render_report(
     })
 }
 
-#[cfg(not(target_os = "ios"))]
 fn export_file(t: &mut Tabular, run: &TestRun, format: ReportFormat, text: String) {
-    let Some(path) = rfd::FileDialog::new()
+    let Some(path) = crate::rfd::FileDialog::new()
         .add_filter(format.label(), &[format.extension()])
         .set_file_name(report::report_file_name(run, format))
         .save_file()
@@ -6036,12 +6033,6 @@ fn export_file(t: &mut Tabular, run: &TestRun, format: ReportFormat, text: Strin
             .success(format!("Report saved to {}", path.display())),
         Err(e) => t.toasts.error(format!("Could not save the report: {e}")),
     }
-}
-
-#[cfg(target_os = "ios")]
-fn export_file(t: &mut Tabular, _run: &TestRun, _format: ReportFormat, _text: String) {
-    t.toasts
-        .info("Exporting reports is not available on this device");
 }
 
 fn with_tab_state<R>(

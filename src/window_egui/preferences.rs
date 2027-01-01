@@ -1410,7 +1410,9 @@ impl Tabular {
                     .add_filter("Fonts", &["ttf", "otf", "ttc"])
                     .pick_file()
             {
-                chosen = path.to_string_lossy().to_string();
+                chosen = crate::platform_caps::keep_picked_file(path)
+                    .to_string_lossy()
+                    .to_string();
             }
         });
         if chosen != current {
@@ -1674,12 +1676,9 @@ impl Tabular {
                     self.apply_data_directory();
                 }
                 if ui.add(style::btn_secondary("Reset to Default")).clicked() {
-                    self.temp_data_directory = dirs::home_dir()
-                        .map(|mut p| {
-                            p.push(".tabular");
-                            p.to_string_lossy().to_string()
-                        })
-                        .unwrap_or_else(|| ".".to_string());
+                    self.temp_data_directory = crate::config::get_default_tabular_dir()
+                        .to_string_lossy()
+                        .to_string();
                 }
                 if changed && !valid {
                     status(ui, Tone::Danger, "Enter an absolute path.");

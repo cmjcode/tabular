@@ -155,7 +155,6 @@ fn preview(t: &mut Tabular) {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
 fn export(t: &mut Tabular) {
     let Some(inputs) = snapshot_inputs(t, &t.api_docs) else {
         t.toasts
@@ -202,12 +201,6 @@ fn export(t: &mut Tabular) {
     if !started {
         t.toasts.info("An export is already running");
     }
-}
-
-#[cfg(target_os = "ios")]
-fn export(t: &mut Tabular) {
-    t.toasts
-        .info("Exporting documentation is available in the desktop app");
 }
 
 /// Buka hasil ekspor terakhir: HTML di browser, format lain di File Viewer.

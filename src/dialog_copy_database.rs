@@ -57,8 +57,7 @@ impl CopyDatabaseDialogState {
                 let parent = p.parent().unwrap_or_else(|| std::path::Path::new(""));
                 Some(parent.join(format!("{}_copy.{}", stem, ext)))
             } else {
-                dirs::download_dir()
-                    .or_else(dirs::home_dir)
+                crate::config::default_export_dir()
                     .map(|p| p.join(format!("{}_copy.sqlite", db_name)))
             }
         } else {

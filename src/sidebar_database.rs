@@ -1846,6 +1846,13 @@ pub(crate) fn initialize_database_background() -> Option<DatabaseInitResult> {
 
         // iOS only, and only when it has never been seeded: gives a first-time
         // user something to open without a file picker, which iOS does not have.
+        #[cfg(target_os = "ios")]
+        if let Some(home) = dirs::home_dir()
+            && let Err(e) =
+                crate::sample_data::rebase_sqlite_connections(&pool, &home.to_string_lossy()).await
+        {
+            log::warn!("[IOS] cannot update SQLite paths: {e}");
+        }
         crate::sample_data::ensure_sample_database(&pool).await;
     });
 

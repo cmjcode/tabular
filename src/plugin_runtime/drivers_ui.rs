@@ -23,12 +23,9 @@ fn status_badge(status: &DriverStatus) -> (String, egui::Color32) {
 
 fn open_folder(path: &std::path::Path) {
     let _ = std::fs::create_dir_all(path);
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(path).spawn();
-    #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-    #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("explorer").arg(path).spawn();
+    if let Err(e) = crate::url_opener::open_folder(path) {
+        log::warn!("[DRIVERS] cannot open {}: {e}", path.display());
+    }
 }
 
 pub fn render_drivers_tab(ui: &mut egui::Ui, state: &mut PluginModalState) {

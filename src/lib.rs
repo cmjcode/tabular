@@ -196,6 +196,8 @@ pub fn run() -> Result<(), eframe::Error> {
     vector_index::register_sqlite_vec();
     dotenvy::dotenv().ok();
     log_startup_step("dotenv loaded");
+    #[cfg(target_os = "ios")]
+    platform_ios::restore_folder_access();
     config::init_data_dir();
     log_startup_step("init_data_dir completed");
     platform_prefs::load_from_disk();

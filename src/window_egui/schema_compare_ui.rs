@@ -883,7 +883,6 @@ fn render_body(
             if button.clicked() {
                 a.apply = true;
             }
-            #[cfg(not(target_os = "ios"))]
             if ui
                 .add(style::btn_secondary(format!(
                     "{} Save Script…",
@@ -1173,7 +1172,6 @@ fn apply_actions(t: &mut Tabular, ctx: &egui::Context, tab_id: usize, a: Actions
         // Tab editor baru sudah aktif; jangan proses aksi lain untuk tab ini.
         return;
     }
-    #[cfg(not(target_os = "ios"))]
     if a.save {
         save_script(t, text.clone(), down);
     }
@@ -1340,7 +1338,6 @@ fn save_as_migration(t: &mut Tabular, tab_id: usize, name: String) {
     );
 }
 
-#[cfg(not(target_os = "ios"))]
 fn save_script(t: &mut Tabular, text: String, down: bool) {
     let name = if down {
         "schema-rollback.sql"
