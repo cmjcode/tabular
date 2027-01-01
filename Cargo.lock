@@ -8427,6 +8427,7 @@ name = "tabular-base"
 version = "2.1.5"
 dependencies = [
  "base64 0.23.1",
+ "block2 0.5.1",
  "bytes",
  "chrono",
  "encoding_rs",

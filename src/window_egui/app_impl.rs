@@ -4626,13 +4626,7 @@ impl Tabular {
                     restore_session: self.restore_session,
                     show_system_objects: self.show_system_objects,
                     ai_panel_width: self.ai_panel_width,
-                    #[cfg(not(any(target_os = "ios", target_os = "android")))]
                     terminal_height: self.terminal.height,
-                    #[cfg(any(target_os = "ios", target_os = "android"))]
-                    terminal_height: self
-                        .last_saved_prefs
-                        .as_ref()
-                        .map_or(260.0, |p| p.terminal_height),
                     notify_long_queries: self.notify_long_queries,
                     notify_threshold_secs: self.notify_threshold_secs,
                     auto_hide_menu_bar: self.auto_hide_menu_bar,
@@ -4709,13 +4703,11 @@ impl App for Tabular {
         // Terminal tersemat: konteks untuk repaint dari thread pembaca, dan
         // event keyboard milik terminal yang fokus diambil sebelum handler
         // global mana pun (Esc, Alt, grid, editor) melihatnya.
+        self.terminal.set_ctx(ctx);
+        super::terminal_ui::capture_input(self, ctx);
+        // Mock server tanpa tab lagi dihentikan.
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        {
-            self.terminal.set_ctx(ctx);
-            super::terminal_ui::capture_input(self, ctx);
-            // Mock server tanpa tab lagi dihentikan.
-            super::mock_server_ui::reap_orphans(self);
-        }
+        super::mock_server_ui::reap_orphans(self);
         // Event Pub/Sub ke tab-nya; langganan tanpa tab dilepas.
         super::redis_pubsub_ui::pump(self);
         self.window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
@@ -5378,11 +5370,7 @@ impl App for Tabular {
                 crate::window_egui::split_view::focus_other_pane(self);
             }
             if consume(ctx, &self.keymap, Action::ToggleTerminal) {
-                #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 super::terminal_ui::toggle(self);
-                #[cfg(any(target_os = "ios", target_os = "android"))]
-                self.toasts
-                    .info("The terminal is available in the desktop app");
             }
             if !overlay_open && consume(ctx, &self.keymap, Action::NextTab) {
                 editor::cycle_tab(self, true);
@@ -6152,9 +6140,8 @@ impl App for Tabular {
         // ─── AI Assistant Right Panel ───────────────────────────────────────────────
         self.render_ai_right_panel(root_ui);
 
-        // Panel terminal di bawah editor (desktop saja), sebelum panel tengah
+        // Panel terminal di bawah editor, sebelum panel tengah
         // supaya event keyboard yang ditanganinya tidak sampai ke editor.
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         super::terminal_ui::render_panel(self, root_ui);
 
         // Central panel (main editor / data / structure)
@@ -6187,6 +6174,7 @@ impl App for Tabular {
         crate::window_egui::trail_ui::render(self, ctx);
         crate::window_egui::api_docs_ui::render(self, ctx);
         crate::window_egui::profiles_ui::render(self, ctx);
+        crate::window_egui::ssh_ui::render(self, ctx);
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         crate::window_egui::sftp_ui::render(self, ctx);
         crate::window_egui::test_data_ui::render(self, ctx);
@@ -6285,16 +6273,9 @@ impl Tabular {
 
 impl Tabular {
     /// Terminal tersemat terlihat dan memegang fokus keyboard (status frame
-    /// sebelumnya). Selalu `false` di mobile.
+    /// sebelumnya).
     pub(crate) fn terminal_focused(&self) -> bool {
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        {
-            self.terminal.visible && self.terminal.has_focus
-        }
-        #[cfg(any(target_os = "ios", target_os = "android"))]
-        {
-            false
-        }
+        self.terminal.visible && self.terminal.has_focus
     }
 }
 

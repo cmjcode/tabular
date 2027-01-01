@@ -135,10 +135,7 @@ impl super::Tabular {
             self.sync_server_url = url;
         }
         self.ai_panel_width = prefs.ai_panel_width.clamp(280.0, 800.0);
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        {
-            self.terminal.height = prefs.terminal_height.clamp(120.0, 2000.0);
-        }
+        self.terminal.height = prefs.terminal_height.clamp(120.0, 2000.0);
 
         // Store as last saved
         self.last_saved_prefs = Some(prefs);
@@ -777,7 +774,6 @@ impl super::Tabular {
             multi_compare: Default::default(),
             integration_tests: Default::default(),
             project_home: Default::default(),
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
             terminal: super::terminal_ui::TerminalUi::new(),
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             mock_servers: Default::default(),

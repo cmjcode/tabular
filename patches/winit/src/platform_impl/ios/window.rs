@@ -399,8 +399,9 @@ impl Inner {
         }
     }
 
-    pub fn set_ime_purpose(&self, _purpose: ImePurpose) {
-        warn!("`Window::set_ime_purpose` is ignored on iOS")
+    /// Only `ImePurpose::Terminal` has an effect: it turns autocorrection off.
+    pub fn set_ime_purpose(&self, purpose: ImePurpose) {
+        self.view.set_terminal_input(purpose == ImePurpose::Terminal);
     }
 
     pub fn focus_window(&self) {

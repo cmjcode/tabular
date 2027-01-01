@@ -1,5 +1,6 @@
-//! Panel terminal di bawah editor (desktop saja): satu atau lebih sesi shell
-//! per project, dibuka di folder repository project.
+//! Panel terminal di bawah editor: satu atau lebih sesi per project. Di desktop
+//! shell lokal di folder repository project, dan di semua platform sesi SSH
+//! (`ssh_ui`).
 //!
 //! Proses dan parser ada di `crate::terminal` (headless). Panel ini melukis
 //! layar `vt100` baris per baris, meneruskan input keyboard selama fokus,
@@ -12,8 +13,10 @@ use eframe::egui;
 use egui_icons::icons;
 
 use super::Tabular;
+use super::ssh_ui::{self, SshLaunch, SshUi};
 use super::style::{self, Tone, tokens};
 use crate::terminal::keys::{self, Mods, TermKey};
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::terminal::launch::{self, LaunchInputs};
 use crate::terminal::screen::{self, Palette, Selection};
 use crate::terminal::session::{SessionStatus, TerminalSession};
@@ -27,8 +30,19 @@ const INITIAL_SIZE: (u16, u16) = (24, 80);
 const WHEEL_LINES: usize = 3;
 /// Selang pemeriksaan status sesi saat panel tersembunyi.
 const HIDDEN_POLL: Duration = Duration::from_secs(1);
+/// Tanpa shell lokal; input lewat keyboard layar dan sentuhan.
+const MOBILE: bool = cfg!(any(target_os = "ios", target_os = "android"));
 /// Panjang judul tab di header sebelum dipotong.
 const TAB_TITLE_CHARS: usize = 32;
+
+/// Cara memulai sebuah sesi; Restart/Reconnect menjalankannya lagi.
+#[derive(Clone)]
+pub(crate) enum Launch {
+    /// Program siap pakai (mis. `ssh` dari Files browser, Wave 7I).
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Local(crate::terminal::LaunchSpec),
+    Ssh(SshLaunch),
+}
 
 /// Satu sesi di panel.
 pub struct TermTab {
@@ -41,9 +55,8 @@ pub struct TermTab {
     pub selection: Option<Selection>,
     /// Galat saat memulai shell (sesi `None`).
     pub error: Option<String>,
-    /// Program siap pakai (mis. `ssh` dari Files browser, Wave 7I); Restart
-    /// memakainya lagi. `None` = shell project biasa.
-    pub(crate) launch: Option<crate::terminal::LaunchSpec>,
+    /// `None` = shell project biasa.
+    pub(crate) launch: Option<Launch>,
     drag_anchor: Option<(u16, u16)>,
     wheel_acc: f32,
     /// `output_seq` sesi saat pilihan dibuat; output baru membuang pilihan
@@ -58,6 +71,7 @@ impl TermTab {
         session: Option<TerminalSession>,
         title: String,
         error: Option<String>,
+        launch: Option<Launch>,
     ) -> Self {
         TermTab {
             id,
@@ -67,7 +81,7 @@ impl TermTab {
             scroll: 0,
             selection: None,
             error,
-            launch: None,
+            launch,
             drag_anchor: None,
             wheel_acc: 0.0,
             sel_seq: 0,
@@ -96,7 +110,11 @@ pub struct TerminalUi {
     widget_id: Option<egui::Id>,
     last_hidden_poll: Option<Instant>,
     /// Tes: ganti shell (program, argumen) supaya tidak menjalankan login shell user.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     pub(crate) shell_override: Option<(String, Vec<String>)>,
+    pub(crate) ssh: SshUi,
+    /// Ctrl dari baris tombol sentuh, berlaku untuk satu tombol berikutnya.
+    ctrl_sticky: bool,
 }
 
 impl TerminalUi {
@@ -111,6 +129,10 @@ impl TerminalUi {
     /// pertama tersimpan).
     pub fn set_ctx(&self, ctx: &egui::Context) {
         let _ = self.ctx.set(ctx.clone());
+    }
+
+    pub(crate) fn ctx_slot(&self) -> Arc<OnceLock<egui::Context>> {
+        Arc::clone(&self.ctx)
     }
 
     fn hide(&mut self) {
@@ -133,7 +155,11 @@ fn repaint_hook(slot: Arc<OnceLock<egui::Context>>) -> Box<dyn Fn() + Send> {
 /// milik aplikasi; `global` = event terikat ke Quick Open / Toggle Terminal.
 pub(crate) fn takes_event(ev: &egui::Event, is_mac: bool, global: bool) -> bool {
     match ev {
-        egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Copy | egui::Event::Cut => true,
+        egui::Event::Text(_)
+        | egui::Event::Ime(_)
+        | egui::Event::Paste(_)
+        | egui::Event::Copy
+        | egui::Event::Cut => true,
         egui::Event::Key { modifiers, .. } => !(global || (is_mac && modifiers.mac_cmd)),
         _ => false,
     }
@@ -281,6 +307,10 @@ fn term_key(key: egui::Key) -> Option<TermKey> {
 pub(crate) fn egui_to_term(ev: &egui::Event, app_cursor: bool) -> Option<TermInput> {
     match ev {
         egui::Event::Text(text) => Some(TermInput::Bytes(text.as_bytes().to_vec())),
+        // Dikte dan metode input CJK di iPad; teks yang sedang disusun tidak dikirim.
+        egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
+            Some(TermInput::Bytes(text.as_bytes().to_vec()))
+        }
         egui::Event::Paste(text) => Some(TermInput::Paste(text.clone())),
         egui::Event::Copy => Some(TermInput::Copy),
         // Ctrl+X di Windows/Linux tiba sebagai Cut; Cmd+X di macOS bukan
@@ -347,6 +377,7 @@ pub fn toggle(t: &mut Tabular) {
     }
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn launch_inputs_spec(t: &mut Tabular) -> (Option<String>, crate::terminal::LaunchSpec) {
     super::project_ui::ensure_loaded(t);
     let project = super::project_ui::active(t).map(|p| (p.id.clone(), p.name.clone()));
@@ -388,20 +419,43 @@ fn launch_inputs_spec(t: &mut Tabular) -> (Option<String>, crate::terminal::Laun
     (project.map(|(id, _)| id), spec)
 }
 
-fn spawn_for(t: &Tabular, spec: &crate::terminal::LaunchSpec) -> Result<TerminalSession, String> {
+/// Jalankan `launch`. Kegagalan sesi SSH (host, login) muncul belakangan
+/// sebagai akhir sesi, bukan di sini.
+fn start(t: &Tabular, launch: &Launch) -> Result<TerminalSession, String> {
     let (rows, cols) = if t.terminal.last_size == (0, 0) {
         INITIAL_SIZE
     } else {
         t.terminal.last_size
     };
     let on_output = repaint_hook(Arc::clone(&t.terminal.ctx));
-    TerminalSession::spawn(spec, rows, cols, on_output).map_err(|e| e.to_string())
+    match launch {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Launch::Local(spec) => TerminalSession::spawn(spec, rows, cols, on_output),
+        Launch::Ssh(ssh) => {
+            let conn = ssh_ui::connect_future(t, ssh);
+            TerminalSession::with_backend(rows, cols, on_output, |feed, rows, cols| {
+                feed.feed(format!("Connecting to {}...\r\n", ssh.title).as_bytes());
+                let command = ssh.command.clone();
+                Ok(crate::ssh_client::spawn_terminal(
+                    conn, command, rows, cols, feed,
+                ))
+            })
+        }
+    }
+    .map_err(|e| e.to_string())
 }
 
-/// Sesi baru di folder repository project aktif (atau home).
-pub fn new_session(t: &mut Tabular) {
-    let (project_id, spec) = launch_inputs_spec(t);
-    let (session, error) = match spawn_for(t, &spec) {
+/// Tambah tab untuk `launch` dan pindah ke sana. Kegagalan mulai tampil di tab
+/// dan toast, dan dikembalikan ke pemanggil. `keep` = Restart memakai `launch`
+/// yang sama (selain itu shell project dihitung ulang).
+fn add_tab(
+    t: &mut Tabular,
+    project_id: Option<String>,
+    title: String,
+    launch: Launch,
+    keep: bool,
+) -> Result<(), String> {
+    let (session, error) = match start(t, &launch) {
         Ok(s) => (Some(s), None),
         Err(e) => {
             log::warn!("[TERMINAL] {e}");
@@ -411,51 +465,73 @@ pub fn new_session(t: &mut Tabular) {
     };
     t.terminal.next_id += 1;
     let id = t.terminal.next_id;
-    t.terminal
-        .tabs
-        .push(TermTab::new(id, project_id, session, spec.title, error));
-    t.terminal.active = Some(id);
-    t.terminal.visible = true;
-    t.terminal.focus_requested = true;
-}
-
-/// Sesi baru dari `spec` yang sudah jadi (mis. `ssh user@host` dari Files
-/// browser), milik project aktif. Restart menjalankan `spec` yang sama.
-/// Kegagalan mulai tampil di tab dan toast, dan dikembalikan ke pemanggil.
-pub fn open_launch(t: &mut Tabular, spec: crate::terminal::LaunchSpec) -> Result<(), String> {
-    let project_id = active_project_id(t);
-    let (session, error) = match spawn_for(t, &spec) {
-        Ok(s) => (Some(s), None),
-        Err(e) => {
-            log::warn!("[TERMINAL] {e}");
-            t.toasts.error(e.clone());
-            (None, Some(e))
-        }
-    };
-    t.terminal.next_id += 1;
-    let id = t.terminal.next_id;
-    let mut tab = TermTab::new(id, project_id, session, spec.title.clone(), error.clone());
-    tab.launch = Some(spec);
-    t.terminal.tabs.push(tab);
+    t.terminal.tabs.push(TermTab::new(
+        id,
+        project_id,
+        session,
+        title,
+        error.clone(),
+        keep.then_some(launch),
+    ));
     t.terminal.active = Some(id);
     t.terminal.visible = true;
     t.terminal.focus_requested = true;
     error.map_or(Ok(()), Err)
 }
 
-/// Mulai ulang shell sesi `id` (setelah keluar atau gagal mulai).
+/// Sesi baru di folder repository project aktif (atau home).
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub fn new_session(t: &mut Tabular) {
+    let (project_id, spec) = launch_inputs_spec(t);
+    let title = spec.title.clone();
+    // Kegagalan sudah ditampilkan `add_tab`.
+    let _ = add_tab(t, project_id, title, Launch::Local(spec), false);
+}
+
+/// iPad/Android tidak punya shell lokal: sesi baru selalu lewat SSH.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub fn new_session(t: &mut Tabular) {
+    ssh_ui::open_picker(t);
+}
+
+/// Sesi baru dari `spec` yang sudah jadi (mis. `ssh user@host` dari Files
+/// browser), milik project aktif. Restart menjalankan `spec` yang sama.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub fn open_launch(t: &mut Tabular, spec: crate::terminal::LaunchSpec) -> Result<(), String> {
+    let project_id = active_project_id(t);
+    let title = spec.title.clone();
+    add_tab(t, project_id, title, Launch::Local(spec), true)
+}
+
+/// Sesi SSH baru, milik project aktif. Sambungan dibuat di latar.
+pub(crate) fn open_ssh(t: &mut Tabular, launch: SshLaunch) -> Result<(), String> {
+    let project_id = active_project_id(t);
+    let title = launch.title.clone();
+    add_tab(t, project_id, title, Launch::Ssh(launch), true)
+}
+
+/// Cara menjalankan ulang tab `id`, dengan judulnya.
+fn relaunch_spec(t: &mut Tabular, id: u64) -> Option<(Launch, String)> {
+    let tab = t.terminal.tabs.iter().find(|tab| tab.id == id)?;
+    match &tab.launch {
+        Some(launch) => Some((launch.clone(), tab.title.clone())),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        None => {
+            let spec = launch_inputs_spec(t).1;
+            let title = spec.title.clone();
+            Some((Launch::Local(spec), title))
+        }
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        None => None,
+    }
+}
+
+/// Mulai ulang sesi `id` (setelah keluar, terputus, atau gagal mulai).
 fn restart(t: &mut Tabular, id: u64) {
-    let fixed = t
-        .terminal
-        .tabs
-        .iter()
-        .find(|tab| tab.id == id)
-        .and_then(|tab| tab.launch.clone());
-    let spec = match fixed {
-        Some(spec) => spec,
-        None => launch_inputs_spec(t).1,
+    let Some((launch, title)) = relaunch_spec(t, id) else {
+        return;
     };
-    let result = spawn_for(t, &spec);
+    let result = start(t, &launch);
     let Some(tab) = t.terminal.tabs.iter_mut().find(|tab| tab.id == id) else {
         return;
     };
@@ -463,7 +539,7 @@ fn restart(t: &mut Tabular, id: u64) {
         Ok(s) => {
             tab.session = Some(s);
             tab.error = None;
-            tab.title = spec.title;
+            tab.title = title;
             tab.scroll = 0;
             tab.selection = None;
             t.terminal.focus_requested = true;
@@ -549,6 +625,20 @@ pub fn render_panel(t: &mut Tabular, root_ui: &mut egui::Ui) {
         Palette::light()
     };
     let max_height = (ctx.content_rect().height() * 0.8).max(MIN_HEIGHT + 1.0);
+    #[cfg(target_os = "ios")]
+    if t.terminal.has_focus {
+        // Keyboard layar menutupi bagian bawah jendela; tinggi berubah tanpa
+        // event, jadi diperiksa beberapa kali per detik selama fokus.
+        ctx.request_repaint_after(Duration::from_millis(250));
+        let covered = crate::platform_ios_dialogs::keyboard_height() / ctx.zoom_factor();
+        if covered > 0.0 {
+            egui::Panel::bottom("terminal_keyboard_space")
+                .resizable(false)
+                .frame(egui::Frame::NONE)
+                .exact_size(covered)
+                .show(root_ui, |_| {});
+        }
+    }
     let panel = egui::Panel::bottom("terminal_panel")
         .resizable(true)
         .default_size(t.terminal.height)
@@ -556,6 +646,9 @@ pub fn render_panel(t: &mut Tabular, root_ui: &mut egui::Ui) {
         .max_size(max_height)
         .show(root_ui, |ui| {
             header(t, ui, &ids, &mut actions);
+            if MOBILE && active.is_some() {
+                accessory_bar(ui, &mut t.terminal);
+            }
             let term = &mut t.terminal;
             let Some(tab) = active.and_then(|a| term.tabs.iter_mut().find(|tab| tab.id == a))
             else {
@@ -564,10 +657,19 @@ pub fn render_panel(t: &mut Tabular, root_ui: &mut egui::Ui) {
                     ui,
                     icons::ICON_TERMINAL.codepoint,
                     "No terminal for this project",
-                    "Open one in the project's repository folder.",
+                    if MOBILE {
+                        "Connect to another machine over SSH."
+                    } else {
+                        "Open one in the project's repository folder."
+                    },
                 );
                 ui.vertical_centered(|ui| {
-                    if ui.button("New terminal").clicked() {
+                    let label = if MOBILE {
+                        "New SSH Session…"
+                    } else {
+                        "New terminal"
+                    };
+                    if ui.button(label).clicked() {
                         actions.push(PanelAction::New);
                     }
                 });
@@ -578,11 +680,13 @@ pub fn render_panel(t: &mut Tabular, root_ui: &mut egui::Ui) {
                 mods: term.captured_mods,
                 focus_requested: std::mem::take(&mut term.focus_requested),
                 widget_id: None,
+                ctrl_sticky: term.ctrl_sticky,
             };
             let (f, c, size) = body(ui, tab, &palette, &mut actions, &mut ctl);
             focus = f;
             copied = c;
             term.widget_id = ctl.widget_id;
+            term.ctrl_sticky = ctl.ctrl_sticky;
             if let Some(size) = size {
                 term.last_size = size;
             }
@@ -678,6 +782,101 @@ struct BodyCtl {
     mods: egui::Modifiers,
     focus_requested: bool,
     widget_id: Option<egui::Id>,
+    ctrl_sticky: bool,
+}
+
+/// Tombol yang tidak ada di keyboard layar.
+fn accessory_bar(ui: &mut egui::Ui, term: &mut TerminalUi) {
+    let Some(tab) = term.tabs.iter_mut().find(|tab| Some(tab.id) == term.active) else {
+        return;
+    };
+    let Some(session) = tab.session.as_ref() else {
+        return;
+    };
+    let (app_cursor, bracketed) =
+        session.with_screen(|s| (s.application_cursor(), s.bracketed_paste()));
+    let mut out: Vec<u8> = Vec::new();
+    let mut used = false;
+    ui.horizontal(|ui| {
+        let keys = [
+            ("Esc", TermKey::Escape),
+            ("Tab", TermKey::Tab),
+            (icons::ICON_ARROW_BACK.codepoint, TermKey::Left),
+            (icons::ICON_ARROW_DOWNWARD.codepoint, TermKey::Down),
+            (icons::ICON_ARROW_UPWARD.codepoint, TermKey::Up),
+            (icons::ICON_ARROW_FORWARD.codepoint, TermKey::Right),
+            ("|", TermKey::Char('|')),
+            ("/", TermKey::Char('/')),
+            ("-", TermKey::Char('-')),
+            ("~", TermKey::Char('~')),
+        ];
+        if ui
+            .selectable_label(term.ctrl_sticky, "Ctrl")
+            .on_hover_text("Applies to the next key")
+            .clicked()
+        {
+            term.ctrl_sticky = !term.ctrl_sticky;
+            used = true;
+        }
+        for (label, key) in keys {
+            if ui.button(label).clicked() {
+                used = true;
+                let input = match key {
+                    TermKey::Char(c) => Some(c.to_string().into_bytes()),
+                    _ => keys::encode_key(key, Mods::default(), app_cursor),
+                };
+                if let Some(bytes) = input {
+                    out.extend(with_sticky_ctrl(&mut term.ctrl_sticky, bytes));
+                }
+            }
+        }
+        if ui.button("Paste").clicked() {
+            used = true;
+            match system_clipboard_text() {
+                Some(text) => out.extend(keys::encode_paste(&text, bracketed)),
+                None => ui
+                    .ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+            }
+        }
+    });
+    if !out.is_empty() {
+        session.write(out);
+    }
+    // Menekan tombol tidak boleh menutup keyboard layar.
+    term.focus_requested |= used;
+}
+
+/// Terapkan Ctrl lengket ke satu karakter berikutnya; tombol apa pun melepasnya.
+fn with_sticky_ctrl(sticky: &mut bool, bytes: Vec<u8>) -> Vec<u8> {
+    if !std::mem::take(sticky) {
+        return bytes;
+    }
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    match bytes.as_slice() {
+        [b] if b.is_ascii_graphic() || *b == b' ' => {
+            let key = TermKey::Char(char::from(b.to_ascii_lowercase()));
+            keys::encode_key(key, ctrl, false).unwrap_or(bytes)
+        }
+        _ => bytes,
+    }
+}
+
+/// Clipboard sistem bila egui tidak terhubung ke sana (iOS).
+fn system_clipboard_text() -> Option<String> {
+    #[cfg(target_os = "ios")]
+    return crate::platform_ios_dialogs::pasteboard_text();
+    #[cfg(not(target_os = "ios"))]
+    None
+}
+
+fn copy_text(ctx: &egui::Context, text: String) {
+    #[cfg(target_os = "ios")]
+    crate::platform_ios_dialogs::set_pasteboard_text(&text);
+    ctx.copy_text(text);
 }
 
 /// Lukis satu sesi dan proses inputnya. Mengembalikan (fokus, disalin, ukuran grid).
@@ -698,12 +897,16 @@ fn body(
     let size = grid_size(rect.size(), cell);
     let mut copied = false;
 
+    let restart_label = match &tab.launch {
+        Some(Launch::Ssh(_)) => "Reconnect",
+        _ => "Restart",
+    };
     let Some(session) = tab.session.as_mut() else {
         let msg = tab
             .error
             .clone()
             .unwrap_or_else(|| "The terminal is not running".into());
-        exited_overlay(ui, rect, &msg, tab.id, actions);
+        exited_overlay(ui, rect, &msg, restart_label, tab.id, actions);
         return (false, false, Some(size));
     };
     // Output yang tiba setelah ini meminta repaint baru (lihat notify_output).
@@ -732,6 +935,17 @@ fn body(
                 },
             )
         });
+        if MOBILE {
+            // Meminta IME = memunculkan keyboard layar.
+            ui.output_mut(|o| {
+                o.ime = Some(egui::output::IMEOutput {
+                    purpose: egui::IMEPurpose::Terminal,
+                    rect,
+                    cursor_rect: rect,
+                    should_interrupt_composition: false,
+                });
+            });
+        }
     }
 
     // Posisi pointer → sel (baris, kolom) di layar.
@@ -741,7 +955,8 @@ fn body(
         let c = (rel.x / cell.x).floor().clamp(0.0, f32::from(size.1 - 1)) as u16;
         (r, c)
     };
-    if response.drag_started() {
+    // Sentuhan: geser = gulir, ketuk dua kali = pilih kata.
+    if response.drag_started() && !MOBILE {
         tab.drag_anchor = response.interact_pointer_pos().map(to_cell);
         tab.selection = None;
     }
@@ -765,8 +980,12 @@ fn body(
     }
 
     // Roda mouse: scrollback, atau panah di layar alternatif (less, vim).
-    if response.hovered() {
-        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+    if response.hovered() || response.dragged() {
+        let dy = if MOBILE && response.dragged() {
+            response.drag_delta().y
+        } else {
+            ui.input(|i| i.smooth_scroll_delta.y)
+        };
         if dy != 0.0 {
             tab.wheel_acc += dy / cell.y;
             let lines = tab.wheel_acc.trunc();
@@ -817,7 +1036,7 @@ fn body(
                 continue;
             }
             match egui_to_term(ev, app_cursor) {
-                Some(TermInput::Bytes(b)) => out.extend(b),
+                Some(TermInput::Bytes(b)) => out.extend(with_sticky_ctrl(&mut ctl.ctrl_sticky, b)),
                 Some(TermInput::Paste(text)) => out.extend(keys::encode_paste(&text, bracketed)),
                 Some(TermInput::Copy) => copy = true,
                 None => {}
@@ -827,7 +1046,7 @@ fn body(
             match copy_action(&mut tab.selection, cfg!(target_os = "macos")) {
                 CopyAction::Copy(sel) => {
                     let text = session.with_screen(|s| screen::selected_text(s, &sel));
-                    ui.ctx().copy_text(text);
+                    copy_text(ui.ctx(), text);
                     copied = true;
                 }
                 CopyAction::Interrupt => out.push(0x03),
@@ -928,7 +1147,7 @@ fn body(
         {
             if let Some(sel) = &tab.selection {
                 let text = session.with_screen(|s| screen::selected_text(s, sel));
-                ui.ctx().copy_text(text);
+                copy_text(ui.ctx(), text);
                 copied = true;
             }
             ui.close();
@@ -937,8 +1156,15 @@ fn body(
             // Clipboard dibaca oleh egui-winit; hasilnya tiba sebagai
             // Event::Paste di frame berikutnya, saat terminal masih fokus.
             response.request_focus();
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            match system_clipboard_text() {
+                Some(text) => {
+                    let bracketed = session.with_screen(|s| s.bracketed_paste());
+                    session.write(keys::encode_paste(&text, bracketed));
+                }
+                None => ui
+                    .ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+            }
             ui.close();
         }
         if ui.button("Clear").clicked() {
@@ -948,21 +1174,28 @@ fn body(
         }
     });
 
-    if let SessionStatus::Exited(code) = status {
-        let msg = match code {
-            Some(c) => format!("Process exited with code {c}"),
-            None => "Process was stopped".to_string(),
-        };
-        exited_overlay(ui, rect, &msg, tab.id, actions);
+    let ended = match status {
+        SessionStatus::Running => None,
+        SessionStatus::Exited(Some(c)) => Some(format!("Process exited with code {c}")),
+        SessionStatus::Exited(None) => Some("Process was stopped".to_string()),
+        SessionStatus::Disconnected => Some(
+            session
+                .end_message()
+                .unwrap_or_else(|| "Connection lost".to_string()),
+        ),
+    };
+    if let Some(msg) = ended {
+        exited_overlay(ui, rect, &msg, restart_label, tab.id, actions);
     }
     (focused, copied, Some(size))
 }
 
-/// Pesan "Process exited" dengan tombol Restart di tengah area terminal.
+/// Pesan akhir sesi dengan tombol Restart/Reconnect di tengah area terminal.
 fn exited_overlay(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     msg: &str,
+    restart_label: &str,
     id: u64,
     actions: &mut Vec<PanelAction>,
 ) {
@@ -975,7 +1208,8 @@ fn exited_overlay(
             .extreme_bg_color
             .gamma_multiply(0.7),
     );
-    let box_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(320.0, 72.0));
+    let box_rect =
+        egui::Rect::from_center_size(rect.center(), egui::vec2(480.0_f32.min(rect.width()), 72.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(box_rect), |ui| {
         ui.vertical_centered(|ui| {
             ui.label(
@@ -984,7 +1218,7 @@ fn exited_overlay(
                     .color(style::tone_color(&ctx, Tone::Muted)),
             );
             ui.add_space(tokens::SPACE_SM);
-            if ui.button("Restart").clicked() {
+            if ui.button(restart_label).clicked() {
                 actions.push(PanelAction::Restart(id));
             }
         });
@@ -1251,6 +1485,54 @@ mod tests {
             Some(now),
             now + Duration::from_millis(1000)
         ));
+    }
+
+    #[test]
+    fn accessory_ctrl_is_sticky_once() {
+        let mut sticky = true;
+        assert_eq!(with_sticky_ctrl(&mut sticky, b"C".to_vec()), vec![0x03]);
+        assert!(!sticky);
+        assert_eq!(with_sticky_ctrl(&mut sticky, b"c".to_vec()), b"c".to_vec());
+        // Bukan karakter tunggal: dikirim apa adanya, Ctrl tetap dilepas.
+        sticky = true;
+        assert_eq!(
+            with_sticky_ctrl(&mut sticky, b"\x1b[A".to_vec()),
+            b"\x1b[A".to_vec()
+        );
+        assert!(!sticky);
+    }
+
+    #[test]
+    fn ssh_launch_reconnect_reuses_spec() {
+        let mut t = Tabular::new();
+        t.db_pool = None;
+        let launch = SshLaunch {
+            profile_id: 7,
+            command: Some("tmux new -A -s x".into()),
+            title: "dev box".into(),
+            conn: None,
+        };
+        open_ssh(&mut t, launch).expect("tab");
+        let id = t.terminal.active.expect("active");
+        for _ in 0..2 {
+            let (again, title) = relaunch_spec(&mut t, id).expect("spec");
+            assert_eq!(title, "dev box");
+            let Launch::Ssh(s) = again else {
+                panic!("not SSH");
+            };
+            assert_eq!(s.profile_id, 7);
+            assert_eq!(s.command.as_deref(), Some("tmux new -A -s x"));
+            // Gagal tersambung (tanpa database) = terputus dengan alasan.
+            let session = t.terminal.tabs[0].session.as_mut().expect("session");
+            let end = Instant::now() + Duration::from_secs(5);
+            while *session.poll_status() == SessionStatus::Running && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(*session.poll_status(), SessionStatus::Disconnected);
+            assert!(session.end_message().expect("reason").contains("database"));
+            restart(&mut t, id);
+        }
+        assert_eq!(t.terminal.tabs.len(), 1);
     }
 
     #[cfg(unix)]

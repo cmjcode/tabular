@@ -229,6 +229,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         Item("Decrypt Exported File…", "Data: Decrypt Exported File", None),
         Item("Dev Toolbox", "Tools: Dev Toolbox", None),
         Item("New Terminal", "Tools: New Terminal", None),
+        Item("New SSH Session…", "Tools: New SSH Session", None),
         Item("Browse Files over SSH…", "Tools: Browse Files over SSH", None),
         Separator,
         Item("Git: Fetch", "Git: Fetch", None),
@@ -568,6 +569,10 @@ pub(crate) const PALETTE_COMMANDS: &[(&str, &str)] = &[
     (
         "Tools: New Terminal",
         "Open a new terminal in the project's repository folder",
+    ),
+    (
+        "Tools: New SSH Session",
+        "Open a terminal on another machine with a saved SSH profile",
     ),
     (
         "Tools: Browse Files over SSH",
@@ -1634,20 +1639,15 @@ pub(crate) fn run_extra_command(t: &mut Tabular, key: &str) -> bool {
         "HTTP: Mock Server" => t
             .toasts
             .info("The mock server is available in the desktop app"),
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         "View: Toggle Terminal" => super::terminal_ui::toggle(t),
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         "Tools: New Terminal" => super::terminal_ui::new_session(t),
+        "Tools: New SSH Session" => super::ssh_ui::open_picker(t),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         "Tools: Browse Files over SSH" => super::sftp_ui::open_for_active(t),
         #[cfg(any(target_os = "ios", target_os = "android"))]
         "Tools: Browse Files over SSH" => t
             .toasts
             .info("Browsing files over SSH is available in the desktop app"),
-        #[cfg(any(target_os = "ios", target_os = "android"))]
-        "View: Toggle Terminal" | "Tools: New Terminal" => t
-            .toasts
-            .info("The terminal is available in the desktop app"),
         "Tools: Decode JWT" => {
             super::dev_toolbox_ui::open(t, Some(super::dev_toolbox_ui::Tool::Jwt))
         }

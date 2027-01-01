@@ -369,3 +369,71 @@ impl MessageDialog {
         });
     }
 }
+
+/// Teks di clipboard sistem. egui di iOS hanya punya clipboard internal. Panggil
+/// dari thread utama; iOS bisa menampilkan izin tempel.
+pub fn pasteboard_text() -> Option<String> {
+    unsafe {
+        objc2_ui_kit::UIPasteboard::generalPasteboard()
+            .string()
+            .map(|s| s.to_string())
+    }
+}
+
+/// Salin teks ke clipboard sistem (thread utama).
+pub fn set_pasteboard_text(text: &str) {
+    let text = objc2_foundation::NSString::from_str(text);
+    unsafe { objc2_ui_kit::UIPasteboard::generalPasteboard().setString(Some(&text)) };
+}
+
+/// Tinggi bagian bawah layar yang tertutup keyboard layar (point), 0 bila
+/// tersembunyi atau mengambang. UIKit tidak menggeser isi aplikasi sendiri,
+/// jadi panel di bawah layar harus menyediakan ruang ini. Panggil dari thread
+/// utama; pengamat dipasang pada panggilan pertama.
+pub fn keyboard_height() -> f32 {
+    use std::sync::Once;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static HEIGHT: AtomicU32 = AtomicU32::new(0);
+    static OBSERVE: Once = Once::new();
+    OBSERVE.call_once(|| {
+        use objc2_foundation::{NSNotification, NSNotificationCenter, NSValue};
+        use objc2_ui_kit::NSValueUIGeometryExtensions;
+        let block = block2::RcBlock::new(|note: std::ptr::NonNull<NSNotification>| {
+            let Some(mtm) = objc2_foundation::MainThreadMarker::new() else {
+                return;
+            };
+            // SAFETY: `UIKeyboardFrameEndUserInfoKey` selalu NSValue berisi CGRect.
+            let height = unsafe {
+                let frame = note.as_ref().userInfo().and_then(|info| {
+                    info.objectForKey(objc2_ui_kit::UIKeyboardFrameEndUserInfoKey)
+                        .map(|v| {
+                            let value: *const NSValue = objc2::rc::Retained::as_ptr(&v).cast();
+                            (*value).CGRectValue()
+                        })
+                });
+                #[allow(deprecated)]
+                let screen = objc2_ui_kit::UIScreen::mainScreen(mtm).bounds();
+                frame.map_or(0.0, |f| {
+                    let docked = f.origin.y + f.size.height >= screen.size.height - 1.0;
+                    if docked {
+                        (screen.size.height - f.origin.y).max(0.0)
+                    } else {
+                        0.0
+                    }
+                })
+            };
+            HEIGHT.store((height as f32).to_bits(), Ordering::Relaxed);
+        });
+        // SAFETY: pengamat hidup selama proses; blok hanya menyentuh atomik.
+        let observer = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(objc2_ui_kit::UIKeyboardWillChangeFrameNotification),
+                None,
+                None,
+                &block,
+            )
+        };
+        std::mem::forget(observer);
+    });
+    f32::from_bits(HEIGHT.load(Ordering::Relaxed))
+}

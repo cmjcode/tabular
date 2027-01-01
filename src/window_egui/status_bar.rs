@@ -66,9 +66,7 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
 
     let mut toggle_tasks = false;
     let mut toggle_notes = false;
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let mut toggle_terminal = false;
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let terminal_visible = t.terminal.visible;
     let mut open_home = false;
     let vim_label = crate::editor::vim_input::mode_label(t);
@@ -159,7 +157,6 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
                     {
                         toggle_tasks = true;
                     }
-                    #[cfg(not(any(target_os = "ios", target_os = "android")))]
                     {
                         let text = egui::RichText::new(icons::ICON_TERMINAL.codepoint).small();
                         let text = if terminal_visible {
@@ -181,7 +178,6 @@ pub(crate) fn render_status_bar(t: &mut Tabular, root_ui: &mut egui::Ui) {
     if toggle_tasks {
         t.show_tasks_popup = !t.show_tasks_popup;
     }
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if toggle_terminal {
         super::terminal_ui::toggle(t);
     }

@@ -99,6 +99,26 @@ pub enum SshQuestion {
 /// Penerima pertanyaan; dipanggil dari thread jaringan dan tidak boleh memblok.
 pub type Ask = Arc<dyn Fn(SshQuestion) + Send + Sync>;
 
+/// Sambung ke profil `id`, dibaca ulang dari database supaya selalu nilai
+/// terbaru.
+pub async fn connect_profile(
+    pool: &sqlx::SqlitePool,
+    id: i64,
+    known_dir: std::path::PathBuf,
+    ask: Ask,
+) -> Result<SshConn, SshError> {
+    let profile = connection_profiles::list_ssh_profiles(pool)
+        .await
+        .map_err(SshError::Io)?
+        .into_iter()
+        .find(|p| p.id == Some(id))
+        .ok_or_else(|| SshError::Io("The SSH profile no longer exists".into()))?;
+    let target = tokio::task::spawn_blocking(move || target_from_profile(&profile))
+        .await
+        .map_err(|e| SshError::Io(e.to_string()))??;
+    connect(target, known_dir, ask).await
+}
+
 /// Susun tujuan dari profil. Membaca secret store dan mungkin file kunci:
 /// panggil dari thread latar.
 pub fn target_from_profile(p: &SshProfile) -> Result<SshTarget, SshError> {
@@ -147,6 +167,18 @@ fn private_key_of(p: &SshProfile) -> Result<Zeroizing<String>, SshError> {
     std::fs::read_to_string(&full)
         .map(Zeroizing::new)
         .map_err(|e| SshError::Key(format!("{}: {e}", full.display())))
+}
+
+/// Simpan kunci privat yang diimpor untuk profil `id` ke secret store.
+pub fn save_imported_key(id: i64, pem: &str) -> Result<(), SshError> {
+    check_private_key(pem)?;
+    if crate::secrets::set_secret(&connection_profiles::ssh_key_secret_name(id), pem) {
+        Ok(())
+    } else {
+        Err(SshError::Io(
+            "The private key could not be saved to the secret store".into(),
+        ))
+    }
 }
 
 /// Terima hanya teks yang benar-benar kunci privat (boleh terenkripsi).

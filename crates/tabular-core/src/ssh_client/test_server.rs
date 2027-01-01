@@ -185,6 +185,12 @@ impl Conn {
     }
 }
 
+enum Out {
+    Stdout(Vec<u8>),
+    Stderr(Vec<u8>),
+    Exit(u32),
+}
+
 /// Jalankan `command` dan teruskan I/O-nya ke kanal `id`.
 fn run_command(
     home: PathBuf,
@@ -193,7 +199,23 @@ fn run_command(
     handle: Handle,
 ) -> mpsc::Sender<Vec<u8>> {
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    let rt = tokio::runtime::Handle::current();
+    // Thread pembaca -> kanal -> tugas async yang mengirim ke klien; kanal
+    // berkapasitas kecil supaya perintah ikut melambat bila klien lambat.
+    let (out, mut chunks) = tokio::sync::mpsc::channel::<Out>(4);
+    tokio::spawn(async move {
+        while let Some(chunk) = chunks.recv().await {
+            let sent = match chunk {
+                Out::Stdout(b) => handle.data(id, b).await.is_ok(),
+                Out::Stderr(b) => handle.extended_data(id, 1, b).await.is_ok(),
+                Out::Exit(code) => handle.exit_status_request(id, code).await.is_ok(),
+            };
+            if !sent {
+                return;
+            }
+        }
+        let _ = handle.eof(id).await;
+        let _ = handle.close(id).await;
+    });
     std::thread::spawn(move || {
         let mut child = Command::new("/bin/sh")
             .args(["-c", &command])
@@ -222,18 +244,16 @@ fn run_command(
         let mut stdout = child.stdout.take().expect("stdout");
         let mut buf = [0u8; 16 * 1024];
         while let Ok(n) = stdout.read(&mut buf) {
-            if n == 0 || rt.block_on(handle.data(id, buf[..n].to_vec())).is_err() {
+            if n == 0 || out.blocking_send(Out::Stdout(buf[..n].to_vec())).is_err() {
                 break;
             }
         }
         let err = err.join().unwrap_or_default();
         if !err.is_empty() {
-            let _ = rt.block_on(handle.extended_data(id, 1, err));
+            let _ = out.blocking_send(Out::Stderr(err));
         }
         let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(255);
-        let _ = rt.block_on(handle.exit_status_request(id, code.unsigned_abs()));
-        let _ = rt.block_on(handle.eof(id));
-        let _ = rt.block_on(handle.close(id));
+        let _ = out.blocking_send(Out::Exit(code.unsigned_abs()));
     });
     tx
 }

@@ -141,7 +141,7 @@ pub mod sync_tick;
 pub(crate) mod tab_windows;
 pub mod table_group_dialog;
 pub mod table_wizard;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod ssh_ui;
 pub mod terminal_ui;
 pub mod test_data_ui;
 pub mod trail_ui;
@@ -1052,8 +1052,7 @@ pub struct Tabular {
     pub integration_tests: integration_test_jobs::IntegrationTestUi,
     /// Ringkasan Project Home per project id.
     pub project_home: project_home_ui::HomeCache,
-    /// Panel terminal tersemat (desktop saja).
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    /// Panel terminal tersemat: shell lokal (desktop) dan sesi SSH.
     pub terminal: terminal_ui::TerminalUi,
     /// Mock server yang berjalan, per id collection HTTP (desktop saja).
     /// Drop handle = listener berhenti.

@@ -43,3 +43,19 @@ by integer offsets, and sensible defaults for geometry queries. Mapping to winit
 of `objc2-ui-kit` (needed for the `UITextInput` bindings). No crate versions were bumped.
 Limitations: `closestPositionToPoint:` / `characterRangeAtPoint:` return the current caret
 (no layout info), `selectionRectsForRange:` is empty, writing direction is always natural.
+
+## 4. `src/platform_impl/ios/view.rs` + `window.rs` + `Cargo.toml` — keys for the terminal and editors
+
+- Return and Tab typed on the on-screen keyboard arrive through `insertText:` as `\n` / `\t`.
+  Upstream sends them as `Key::Character`, which egui drops; they are now `NamedKey::Enter` /
+  `NamedKey::Tab`.
+- `pressesBegan:withEvent:` forwards hardware keys that never become text: Esc, Tab, arrows,
+  Home/End/PageUp/PageDown/Delete, F1-F12 and Ctrl+character. Each press is sent as modifiers,
+  press, release, modifiers reset. UIKit does not repeat these while the key is held. Ordinary
+  typing, composition and Cmd shortcuts still go to UIKit.
+- `UITextInputTraits`: no automatic capitalization, smart quotes or smart dashes (they corrupt
+  SQL and shell commands); `Window::set_ime_purpose(ImePurpose::Terminal)` also turns
+  autocorrection off.
+
+`Cargo.toml` enables `UICommand`, `UIKey`, `UIKeyConstants`, `UIPress` and `UIPressesEvent` of
+`objc2-ui-kit`. Compile-checked only; needs a run on a device after a winit bump.

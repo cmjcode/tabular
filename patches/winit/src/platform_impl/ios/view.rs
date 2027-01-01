@@ -20,7 +20,9 @@ use objc2_foundation::{
     NSObject, NSRange, NSSet, NSString,
 };
 use objc2_ui_kit::{
-    UICoordinateSpace, UIEvent, UIForceTouchCapability, UIGestureRecognizer,
+    UICoordinateSpace, UIEvent, UIKeyModifierFlags, UIPress, UIPressesEvent,
+    UITextAutocapitalizationType, UITextAutocorrectionType, UITextSmartDashesType,
+    UITextSmartQuotesType, UIForceTouchCapability, UIGestureRecognizer,
     UIGestureRecognizerDelegate, UIGestureRecognizerState, UIKeyInput, UIPanGestureRecognizer,
     UIPinchGestureRecognizer, UIResponder, UIRotationGestureRecognizer, UITapGestureRecognizer,
     UITextInput, UITextInputDelegate, UITextInputStringTokenizer, UITextInputTokenizer,
@@ -32,7 +34,9 @@ use super::app_state::{self, EventWrapper};
 use super::window::WinitUIWindow;
 use crate::dpi::PhysicalPosition;
 use crate::event::{ElementState, Event, Force, Ime, KeyEvent, Touch, TouchPhase, WindowEvent};
-use crate::keyboard::{Key, KeyCode, KeyLocation, NamedKey, NativeKeyCode, PhysicalKey};
+use crate::keyboard::{
+    Key, KeyCode, KeyLocation, ModifiersState, NamedKey, NativeKeyCode, PhysicalKey,
+};
 use crate::platform_impl::KeyEventExtra;
 use crate::platform_impl::platform::DEVICE_ID;
 use crate::window::{WindowAttributes, WindowId as RootWindowId};
@@ -57,6 +61,8 @@ pub struct WinitViewState {
     // Caret rect reported by `Window::set_ime_cursor_area`, in view (logical) coordinates.
     ime_cursor_rect: Cell<CGRect>,
     ime_enabled: Cell<bool>,
+    // `ImePurpose::Terminal`: no autocorrection.
+    terminal_input: Cell<bool>,
 }
 
 pub(crate) struct WinitTextPositionIvars {
@@ -472,6 +478,31 @@ declare_class!(
     }
 
     unsafe impl UITextInputTraits for WinitView {
+        // Smart punctuation turns `--` and `"` into characters that SQL and shells do not
+        // understand, and sentence capitalization is wrong for code.
+        #[method(autocapitalizationType)]
+        fn autocapitalization_type(&self) -> UITextAutocapitalizationType {
+            UITextAutocapitalizationType::None
+        }
+
+        #[method(smartQuotesType)]
+        fn smart_quotes_type(&self) -> UITextSmartQuotesType {
+            UITextSmartQuotesType::No
+        }
+
+        #[method(smartDashesType)]
+        fn smart_dashes_type(&self) -> UITextSmartDashesType {
+            UITextSmartDashesType::No
+        }
+
+        #[method(autocorrectionType)]
+        fn autocorrection_type(&self) -> UITextAutocorrectionType {
+            if self.ivars().terminal_input.get() {
+                UITextAutocorrectionType::No
+            } else {
+                UITextAutocorrectionType::Default
+            }
+        }
     }
 
     unsafe impl UIKeyInput for WinitView {
@@ -507,6 +538,16 @@ declare_class!(
     }
 
     unsafe impl WinitView {
+        // Hardware keyboard: keys that never reach `insertText:`.
+        #[method(pressesBegan:withEvent:)]
+        fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            if !self.handle_presses(presses) {
+                let _: () = unsafe {
+                    msg_send![super(self), pressesBegan: presses, withEvent: event]
+                };
+            }
+        }
+
         #[method(becomeFirstResponder)]
         fn become_first_responder(&self) -> bool {
             let ok: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
@@ -780,6 +821,7 @@ impl WinitView {
             tokenizer: RefCell::new(None),
             ime_cursor_rect: Cell::new(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1.0, 20.0))),
             ime_enabled: Cell::new(false),
+            terminal_input: Cell::new(false),
         });
         let this: Retained<Self> = unsafe { msg_send_id![super(this), initWithFrame: frame] };
 
@@ -965,6 +1007,17 @@ impl WinitView {
             mtm,
             text.to_string().chars().flat_map(|c| {
                 let text = smol_str::SmolStr::from_iter([c]);
+                // Return and Tab arrive as control characters; applications expect the keys.
+                let (logical_key, physical_key) = match c {
+                    '\n' | '\r' => {
+                        (Key::Named(NamedKey::Enter), PhysicalKey::Code(KeyCode::Enter))
+                    }
+                    '\t' => (Key::Named(NamedKey::Tab), PhysicalKey::Code(KeyCode::Tab)),
+                    _ => (
+                        Key::Character(text.clone()),
+                        PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
+                    ),
+                };
                 // Emit both press and release events
                 [ElementState::Pressed, ElementState::Released].map(|state| {
                     EventWrapper::StaticEvent(Event::WindowEvent {
@@ -979,10 +1032,8 @@ impl WinitView {
                                 state,
                                 location: KeyLocation::Standard,
                                 repeat: false,
-                                logical_key: Key::Character(text.clone()),
-                                physical_key: PhysicalKey::Unidentified(
-                                    NativeKeyCode::Unidentified,
-                                ),
+                                logical_key: logical_key.clone(),
+                                physical_key,
                                 platform_specific: KeyEventExtra {},
                             },
                             is_synthetic: false,
@@ -992,6 +1043,81 @@ impl WinitView {
                 })
             }),
         );
+    }
+
+    /// Forwards hardware keys that UIKit does not turn into text: Esc, Tab, arrows, the
+    /// navigation block, F1-F12 and Ctrl+character. Returns `false` when UIKit must handle
+    /// the presses (ordinary typing, composition, Cmd shortcuts).
+    fn handle_presses(&self, presses: &NSSet<UIPress>) -> bool {
+        if self.ivars().marked_range.get().is_some() {
+            return false;
+        }
+        let Some(window) = self.window() else { return false };
+        let window_id = RootWindowId(window.id());
+        let mtm = MainThreadMarker::new().unwrap();
+        let mut events = Vec::new();
+        for press in presses {
+            let Some(key) = (unsafe { press.key(mtm) }) else { return false };
+            let (usage, flags, plain) = unsafe {
+                (key.keyCode().0, key.modifierFlags(), key.charactersIgnoringModifiers())
+            };
+            let has = |flag: UIKeyModifierFlags| flags.0 & flag.0 != 0;
+            if has(UIKeyModifierFlags::UIKeyModifierCommand) {
+                return false;
+            }
+            let logical_key = match named_key(usage as i64) {
+                Some(named) => Key::Named(named),
+                None if has(UIKeyModifierFlags::UIKeyModifierControl) => {
+                    let text = plain.to_string();
+                    let mut chars = text.chars();
+                    match (chars.next(), chars.next()) {
+                        (Some(c), None) if !c.is_control() => Key::Character(text.into()),
+                        _ => return false,
+                    }
+                }
+                None => return false,
+            };
+            let mut mods = ModifiersState::empty();
+            mods.set(ModifiersState::CONTROL, has(UIKeyModifierFlags::UIKeyModifierControl));
+            mods.set(ModifiersState::ALT, has(UIKeyModifierFlags::UIKeyModifierAlternate));
+            mods.set(ModifiersState::SHIFT, has(UIKeyModifierFlags::UIKeyModifierShift));
+            let input = |state| WindowEvent::KeyboardInput {
+                event: KeyEvent {
+                    text: None,
+                    state,
+                    location: KeyLocation::Standard,
+                    repeat: false,
+                    logical_key: logical_key.clone(),
+                    physical_key: PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
+                    platform_specific: KeyEventExtra {},
+                },
+                is_synthetic: false,
+                device_id: DEVICE_ID,
+            };
+            // Press, release and modifier reset go out together (as `insertText:` does), so a
+            // key released after its modifier can never leave the modifier stuck.
+            events.extend([
+                WindowEvent::ModifiersChanged(mods.into()),
+                input(ElementState::Pressed),
+                input(ElementState::Released),
+                WindowEvent::ModifiersChanged(ModifiersState::empty().into()),
+            ]);
+        }
+        let handled = !events.is_empty();
+        app_state::handle_nonuser_events(
+            mtm,
+            events.into_iter().map(move |event| {
+                EventWrapper::StaticEvent(Event::WindowEvent { window_id, event })
+            }),
+        );
+        handled
+    }
+
+    /// Called from `Window::set_ime_purpose`.
+    pub(crate) fn set_terminal_input(&self, terminal: bool) {
+        if self.ivars().terminal_input.replace(terminal) != terminal {
+            let _: () = unsafe { msg_send![self, reloadInputViews] };
+        }
     }
 
     /// Called from `Window::set_ime_cursor_area` (logical, view coordinates).
@@ -1091,4 +1217,34 @@ impl WinitView {
             }),
         );
     }
+}
+
+/// USB HID usage (keyboard page) of the keys `handle_presses` always forwards.
+fn named_key(usage: i64) -> Option<NamedKey> {
+    Some(match usage {
+        41 => NamedKey::Escape,
+        43 => NamedKey::Tab,
+        58 => NamedKey::F1,
+        59 => NamedKey::F2,
+        60 => NamedKey::F3,
+        61 => NamedKey::F4,
+        62 => NamedKey::F5,
+        63 => NamedKey::F6,
+        64 => NamedKey::F7,
+        65 => NamedKey::F8,
+        66 => NamedKey::F9,
+        67 => NamedKey::F10,
+        68 => NamedKey::F11,
+        69 => NamedKey::F12,
+        74 => NamedKey::Home,
+        75 => NamedKey::PageUp,
+        76 => NamedKey::Delete,
+        77 => NamedKey::End,
+        78 => NamedKey::PageDown,
+        79 => NamedKey::ArrowRight,
+        80 => NamedKey::ArrowLeft,
+        81 => NamedKey::ArrowDown,
+        82 => NamedKey::ArrowUp,
+        _ => return None,
+    })
 }
