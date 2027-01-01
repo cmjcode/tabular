@@ -35,6 +35,7 @@ fi
 
 # 2. Determine Rust target
 RUST_TARGET=""
+EXTRA_TARGET=""
 case "${PLATFORM_NAME:-macosx}" in
     iphoneos)
         RUST_TARGET="aarch64-apple-ios"
@@ -47,7 +48,11 @@ case "${PLATFORM_NAME:-macosx}" in
         fi
         ;;
     macosx)
-        if [[ "${ARCHS:-arm64}" == *"arm64"* ]]; then
+        if [[ "${ARCHS:-arm64}" == *"arm64"* && "${ARCHS:-arm64}" == *"x86_64"* ]]; then
+            # Universal: kedua arsitektur dibangun lalu digabung dengan lipo.
+            RUST_TARGET="aarch64-apple-darwin"
+            EXTRA_TARGET="x86_64-apple-darwin"
+        elif [[ "${ARCHS:-arm64}" == *"arm64"* ]]; then
             RUST_TARGET="aarch64-apple-darwin"
         else
             RUST_TARGET="x86_64-apple-darwin"
@@ -59,10 +64,13 @@ case "${PLATFORM_NAME:-macosx}" in
         ;;
 esac
 
-echo "🎯 Selected Rust Target: $RUST_TARGET"
+echo "🎯 Selected Rust Target: $RUST_TARGET $EXTRA_TARGET"
 
 # 3. Run Cargo Build
 CARGO_FLAGS="--target $RUST_TARGET --bin tabular"
+if [ -n "$EXTRA_TARGET" ]; then
+    CARGO_FLAGS="$CARGO_FLAGS --target $EXTRA_TARGET"
+fi
 BUILD_SUBDIR="release"
 
 if [ "${CONFIGURATION}" = "Debug" ] && [ "${ACTION}" != "install" ]; then
@@ -82,6 +90,14 @@ SOURCE_BIN="$CLIENT_DIR/target/$RUST_TARGET/$BUILD_SUBDIR/tabular"
 if [ ! -f "$SOURCE_BIN" ]; then
     echo "error: Compiled binary not found at $SOURCE_BIN" >&2
     exit 1
+fi
+
+if [ -n "$EXTRA_TARGET" ]; then
+    UNIVERSAL_DIR="$CLIENT_DIR/target/universal-apple-darwin/$BUILD_SUBDIR"
+    mkdir -p "$UNIVERSAL_DIR"
+    lipo -create "$SOURCE_BIN" "$CLIENT_DIR/target/$EXTRA_TARGET/$BUILD_SUBDIR/tabular" \
+        -output "$UNIVERSAL_DIR/tabular"
+    SOURCE_BIN="$UNIVERSAL_DIR/tabular"
 fi
 
 # 4. Copy Binary to Xcode's Built Products Destination

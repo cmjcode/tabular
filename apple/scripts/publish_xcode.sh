@@ -13,20 +13,8 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APPLE_DIR="$(dirname "$SCRIPT_DIR")"
 CLIENT_DIR="$(dirname "$APPLE_DIR")"
-ROOT_DIR="$(dirname "$CLIENT_DIR")"
-
-# Load .env credentials if available
-if [ -f "$ROOT_DIR/.env" ]; then
-    set -a; source "$ROOT_DIR/.env"; set +a
-elif [ -f "$CLIENT_DIR/.env" ]; then
-    set -a; source "$CLIENT_DIR/.env"; set +a
-fi
 
 cd "$CLIENT_DIR"
-
-PROJECT_FILE="Tabular.xcodeproj"
-DIST_DIR="$CLIENT_DIR/dist/xcode"
-mkdir -p "$DIST_DIR"
 
 PLATFORM="${1:-ios}"
 ACTION="${2:-upload}"
@@ -45,29 +33,14 @@ if [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
     exit 0
 fi
 
-# iPad punya satu jalur saja: build_ipad.sh (nomor build naik sendiri, upload
-# ke App Store Connect). Fungsi di sini hanya meneruskan.
+# Tiap platform punya satu jalur: build_ipad.sh dan build_mac.sh (nomor build naik
+# sendiri, upload ke App Store Connect). Fungsi di sini hanya meneruskan.
 archive_ios() {
     "$CLIENT_DIR/build_ipad.sh" archive
 }
 
 archive_macos() {
-    echo "💻 [Xcode Build] Archiving Tabular-macOS..."
-    local archive_path="$DIST_DIR/Tabular-macOS.xcarchive"
-    rm -rf "$archive_path"
-    
-    xcodebuild archive \
-        -project "$PROJECT_FILE" \
-        -scheme "Tabular-macOS" \
-        -destination "generic/platform=macOS" \
-        -archivePath "$archive_path" \
-        -configuration Release
-        
-    echo "🧹 Sanitizing macOS archive extended attributes & metadata..."
-    xattr -cr "$archive_path" 2>/dev/null || true
-    find "$archive_path" -name ".DS_Store" -delete 2>/dev/null || true
-
-    echo "✅ macOS Archive created at: $archive_path"
+    "$CLIENT_DIR/build_mac.sh" archive
 }
 
 upload_ios() {
@@ -75,41 +48,7 @@ upload_ios() {
 }
 
 upload_macos() {
-    archive_macos
-    local archive_path="$DIST_DIR/Tabular-macOS.xcarchive"
-    local pkg_dir="$DIST_DIR/macos-export"
-    mkdir -p "$pkg_dir"
-    
-    cat << EOF > "$DIST_DIR/ExportOptions-macOS.plist"
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>method</key>
-    <string>app-store</string>
-    <key>uploadSymbols</key>
-    <true/>
-</dict>
-</plist>
-EOF
-
-    echo "🧹 Ensuring archive is clean before export..."
-    xattr -cr "$archive_path" 2>/dev/null || true
-    find "$archive_path" -name ".DS_Store" -delete 2>/dev/null || true
-
-    echo "📤 Exporting & Uploading macOS PKG via xcodebuild..."
-    xcodebuild -exportArchive \
-        -archivePath "$archive_path" \
-        -exportOptionsPlist "$DIST_DIR/ExportOptions-macOS.plist" \
-        -exportPath "$pkg_dir" \
-        -allowProvisioningUpdates || {
-            echo "⚠️ Archive is ready in Organizer: $archive_path"
-            echo "ℹ️  You can open Xcode -> Window -> Organizer -> Distribute App to upload with 1 click."
-        }
-    if [ -d "$pkg_dir" ]; then
-        xattr -cr "$pkg_dir" 2>/dev/null || true
-        find "$pkg_dir" -name ".DS_Store" -delete 2>/dev/null || true
-    fi
+    "$CLIENT_DIR/build_mac.sh" release
 }
 
 case "$PLATFORM" in
@@ -128,8 +67,7 @@ case "$PLATFORM" in
         fi
         ;;
     all)
-        upload_ios
-        upload_macos
+        "$CLIENT_DIR/build.sh"
         ;;
     *)
         echo "Unknown platform: $PLATFORM"
@@ -139,4 +77,4 @@ case "$PLATFORM" in
 esac
 
 echo ""
-echo "🎉 Process complete! Archives and exports stored in $DIST_DIR"
+echo "🎉 Process complete!"

@@ -37,5 +37,4 @@ ios/Xcode/TabulariOS/Generated/
 # Local environment (see .env.example)
 .env
 .venv
-build.sh
 docs/superpowers/

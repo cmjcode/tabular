@@ -370,6 +370,16 @@ release-ipad:
 	@echo "🚀 Archive, export and upload the iPad app..."
 	bash build_ipad.sh release
 
+# ─── Mac App Store dan rilis gabungan ─────────────────────────────────────────
+.PHONY: release-mac release-appstore
+release-mac:
+	@echo "🚀 Archive, export and upload the Mac App Store app..."
+	bash build_mac.sh release
+
+release-appstore:
+	@echo "🚀 Release iPhone, iPad and Mac to App Store Connect..."
+	bash build.sh
+
 # ─── Unified Xcode Integration Targets ────────────────────────────────────────
 .PHONY: xcode-project xcode-assets xcode-archive-ios xcode-archive-macos xcode-publish-ios xcode-publish-macos xcode-publish-all
 
