@@ -192,6 +192,12 @@ pub fn render(t: &mut Tabular, ui: &mut egui::Ui) {
         let settings = &mut t.git.store.settings;
         store_changed |= toggle_row(
             ui,
+            &mut settings.review_only_known_repos,
+            "Only show requests for repositories listed in Tabular",
+            Some("Applies to \"Assigned to me\" in the Review list"),
+        );
+        store_changed |= toggle_row(
+            ui,
             &mut settings.review_local_checks,
             "Fetch the request into the local clone to check conflicts",
             Some("Uses your local clone of the repository; nothing is pushed"),

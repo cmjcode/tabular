@@ -167,6 +167,9 @@ pub struct GitSettings {
     /// password, passphrase atau host key lewat dialog Tabular (askpass).
     #[serde(default = "yes")]
     pub in_app_credentials: bool,
+    /// "Assigned to me" hanya menampilkan MR dari repository di daftar Tabular.
+    #[serde(default = "yes")]
+    pub review_only_known_repos: bool,
     /// Warna sintaks di tampilan diff.
     #[serde(default = "yes")]
     pub diff_syntax: bool,
@@ -239,6 +242,7 @@ impl Default for GitSettings {
             fetch_prune: true,
             fetch_prune_tags: false,
             in_app_credentials: true,
+            review_only_known_repos: true,
             diff_syntax: true,
             diff_words: true,
             issue_url: String::new(),
@@ -529,6 +533,7 @@ mod tests {
     fn settings_default_on() {
         // Pengaturan lama tanpa kunci baru tetap menyalakan keduanya.
         let old: GitSettings = serde_json::from_str("{}").expect("json");
+        assert!(old.review_only_known_repos);
         assert!(old.diff_syntax && old.diff_words);
         let off = GitSettings {
             diff_syntax: false,

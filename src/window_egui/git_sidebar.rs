@@ -15,6 +15,7 @@ use super::git_jobs::{self, CloneDialog, DiffSource, GitSubMenu, SidebarConfirm}
 use super::git_view;
 use crate::git::history_ops::RepoState;
 use crate::git::repos::{LinkKind, RepoEntry};
+use crate::git::review::repo_match::{is_mr_in_repos, is_remote_key};
 use crate::git::review::{MergeRequest, Provider};
 use crate::git::status::FileChange;
 use crate::window_egui::{PrefTab, Tabular, style};
@@ -1414,6 +1415,9 @@ fn render_review(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
             } else if icon_button(ui, i::ICON_REFRESH.codepoint, "Refresh", true) {
                 reload = true;
             }
+            if t.git.ui_mut(key).mrs_mine {
+                known_only_toggle(t, ui);
+            }
         });
     });
     let mine = t.git.ui_mut(key).mrs_mine;
@@ -1441,8 +1445,20 @@ fn render_review(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
         ui.colored_label(style::theme_danger(ui.ctx()), e);
     }
     let q = t.git.mr_filter.trim().to_lowercase();
+    let known_only = mine && t.git.store.settings.review_only_known_repos;
+    let known: Vec<&str> = if known_only {
+        t.git
+            .repos
+            .iter()
+            .map(|r| r.key.as_str())
+            .filter(|k| is_remote_key(k))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let list: Vec<MergeRequest> = list_src
         .into_iter()
+        .filter(|m| !known_only || is_mr_in_repos(&m.url, &m.repo_full_name, known.iter().copied()))
         .filter(|m| {
             q.is_empty()
                 || m.title.to_lowercase().contains(&q)
@@ -1451,7 +1467,14 @@ fn render_review(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
         })
         .collect();
     if list.is_empty() && !loading && loaded {
-        ui.label(egui::RichText::new("No open merge requests.").color(muted(ui)));
+        let text = if known_only && known.is_empty() {
+            "No repository with a remote is listed in Tabular."
+        } else if known_only {
+            "No open merge requests for repositories in Tabular."
+        } else {
+            "No open merge requests."
+        };
+        ui.label(egui::RichText::new(text).color(muted(ui)));
     }
     let mut open = None;
     egui::ScrollArea::vertical()
@@ -1503,6 +1526,22 @@ fn render_review(t: &mut Tabular, ui: &mut egui::Ui, key: &str) {
         });
     if let Some(m) = open {
         git_jobs::open_merge_request(t, &m);
+    }
+}
+
+/// Tombol saring "Assigned to me" ke repository yang ada di daftar Tabular.
+fn known_only_toggle(t: &mut Tabular, ui: &mut egui::Ui) {
+    let on = t.git.store.settings.review_only_known_repos;
+    let icon = egui::RichText::new(i::ICON_FILTER_ALT.codepoint).size(15.0);
+    if ui
+        .selectable_label(on, icon)
+        .on_hover_text("Only repositories listed in Tabular")
+        .clicked()
+    {
+        t.git.store.settings.review_only_known_repos = !on;
+        if let Err(e) = t.git.save_store() {
+            t.toasts.error(e);
+        }
     }
 }
 

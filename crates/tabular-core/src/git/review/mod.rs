@@ -14,6 +14,7 @@ pub mod http;
 pub mod insights;
 pub mod local;
 pub mod prompt;
+pub mod repo_match;
 pub mod sql_in_diff;
 pub mod types;
 
