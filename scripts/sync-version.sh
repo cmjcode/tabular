@@ -205,6 +205,23 @@ if metainfo_file.exists():
             metainfo_file.write_text(new_content, encoding="utf-8")
             updated_files.append("id.tabular.database.metainfo.xml")
 
+def next_build_number(content):
+    """Nomor build yang tidak pernah turun dan selalu naik saat versi berganti.
+
+    Rumus dari versi saja bertabrakan (2.1.10 dan 2.2.0 sama-sama 2020), dan
+    build_ipad.sh bisa sudah mengunggah nomor yang lebih besar.
+    """
+    current = max((int(n) for n in re.findall(r'CURRENT_PROJECT_VERSION = (\d+);', content)), default=0)
+    wanted = int(build_version)
+    try:
+        wanted = max(wanted, int((root / "apple/ios/BUILD_NUMBER").read_text(encoding="utf-8").strip()))
+    except (OSError, ValueError):
+        pass
+    versions = set(re.findall(r'MARKETING_VERSION = ([^;]+);', content))
+    if versions != {target_version} and wanted <= current:
+        return current + 1
+    return max(wanted, current)
+
 # 8. Xcode projects (MARKETING_VERSION & CURRENT_PROJECT_VERSION)
 for pbxproj_rel in (
     "Tabular.xcodeproj/project.pbxproj",
@@ -216,7 +233,8 @@ for pbxproj_rel in (
         continue
     content = pbxproj_file.read_text(encoding="utf-8")
     new_content = re.sub(r'MARKETING_VERSION = [^;]+;', f'MARKETING_VERSION = {target_version};', content)
-    new_content = re.sub(r'CURRENT_PROJECT_VERSION = [^;]+;', f'CURRENT_PROJECT_VERSION = {build_version};', new_content)
+    number = next_build_number(content)
+    new_content = re.sub(r'CURRENT_PROJECT_VERSION = [^;]+;', f'CURRENT_PROJECT_VERSION = {number};', new_content)
     if new_content != content:
         pbxproj_file.write_text(new_content, encoding="utf-8")
         updated_files.append(pbxproj_rel)

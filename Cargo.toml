@@ -450,6 +450,14 @@ codegen-units = 1
 # fungsi, sehingga tidak bisa dipakai untuk mencari penyebabnya.
 strip = "debuginfo"
 
+# Dipakai apple/scripts/build_cargo.sh untuk arsip iPad: dSYM memuat nomor baris
+# supaya crash log TestFlight terbaca, lalu skrip itu membuang debuginfo dari biner.
+[profile.ios-release]
+inherits = "release"
+debug = "line-tables-only"
+split-debuginfo = "packed"
+strip = "none"
+
 # Proc-macro dan build script dikompilasi sebagai dylib yang di-dlopen oleh rustc.
 # `strip = true` (strip simbol penuh) memakai `strip` dari Xcode 27 yang membuat
 # LINKEDIT string pool tidak sejajar, sehingga dyld macOS 27 menolak memuatnya

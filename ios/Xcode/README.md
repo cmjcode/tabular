@@ -1,3 +1,7 @@
+> **Not used for releases.** The iPad app ships from `Tabular.xcodeproj` in the repository
+> root with `build_ipad.sh` (see `build_ipad.md`). This older project has a different bundle
+> ID, `id.tabular.database.ios`.
+
 # Tabular iOS (Experimental)
 
 This folder contains a minimal iOS Xcode project that links against the Rust static library build of Tabular.

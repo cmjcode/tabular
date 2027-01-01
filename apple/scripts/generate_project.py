@@ -28,6 +28,24 @@ def get_version(client_dir):
             return found.get("workspace.package") or found["package"]
     return "0.14.3"
 
+def get_build_number(client_dir):
+    """Nomor build tidak pernah turun: App Store Connect menolak nomor yang sudah dipakai.
+
+    Sumbernya apple/ios/BUILD_NUMBER (ditulis build_ipad.sh) dan project yang sudah ada.
+    """
+    numbers = [1]
+    try:
+        with open(os.path.join(client_dir, "apple", "ios", "BUILD_NUMBER"), encoding="utf-8") as f:
+            numbers.append(int(f.read().strip()))
+    except (OSError, ValueError):
+        pass
+    try:
+        with open(os.path.join(client_dir, "Tabular.xcodeproj", "project.pbxproj"), encoding="utf-8") as f:
+            numbers += [int(n) for n in re.findall(r"CURRENT_PROJECT_VERSION = (\d+);", f.read())]
+    except OSError:
+        pass
+    return max(numbers)
+
 def main():
     client_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     xcode_dir = os.path.join(client_dir, "Tabular.xcodeproj")
@@ -35,6 +53,7 @@ def main():
     os.makedirs(schemes_dir, exist_ok=True)
 
     version = get_version(client_dir)
+    build_number = get_build_number(client_dir)
 
     # UUIDs
     # Project & Roots
@@ -60,12 +79,14 @@ def main():
     ref_generate_assets_sh = "20000000000000000000000A"
     ref_publish_xcode_sh = "20000000000000000000000B"
     ref_macos_sdef = "20000000000000000000000C"
+    ref_ios_privacy = "20000000000000000000000D"
 
     # Build Files (for Resources / Frameworks)
     bf_ios_xcassets = "300000000000000000000001"
     bf_macos_xcassets = "300000000000000000000002"
     bf_ios_launch = "300000000000000000000003"
     bf_macos_sdef = "300000000000000000000004"
+    bf_ios_privacy = "300000000000000000000005"
 
     # Native Targets
     target_ios_uuid = "400000000000000000000001"
@@ -106,6 +127,7 @@ def main():
 		{bf_macos_xcassets} /* Assets.xcassets in Resources */ = {{isa = PBXBuildFile; fileRef = {ref_xcassets} /* Assets.xcassets */; }};
 		{bf_ios_launch} /* LaunchScreen.storyboard in Resources */ = {{isa = PBXBuildFile; fileRef = {ref_launch_storyboard} /* LaunchScreen.storyboard */; }};
 		{bf_macos_sdef} /* Tabular.sdef in Resources */ = {{isa = PBXBuildFile; fileRef = {ref_macos_sdef} /* Tabular.sdef */; }};
+		{bf_ios_privacy} /* PrivacyInfo.xcprivacy in Resources */ = {{isa = PBXBuildFile; fileRef = {ref_ios_privacy} /* PrivacyInfo.xcprivacy */; }};
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -121,6 +143,7 @@ def main():
 		{ref_build_cargo_sh} /* build_cargo.sh */ = {{isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.script.sh; path = build_cargo.sh; sourceTree = "<group>"; }};
 		{ref_generate_assets_sh} /* generate_assets.sh */ = {{isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.script.sh; path = generate_assets.sh; sourceTree = "<group>"; }};
 		{ref_publish_xcode_sh} /* publish_xcode.sh */ = {{isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.script.sh; path = publish_xcode.sh; sourceTree = "<group>"; }};
+		{ref_ios_privacy} /* PrivacyInfo.xcprivacy */ = {{isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; }};
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -175,6 +198,7 @@ def main():
 				{lproj_group_uuid} /* Base.lproj */,
 				{ref_ios_plist} /* Info.plist */,
 				{ref_ios_entitlements} /* Tabular-iOS.entitlements */,
+				{ref_ios_privacy} /* PrivacyInfo.xcprivacy */,
 			);
 			path = ios;
 			sourceTree = "<group>";
@@ -291,6 +315,7 @@ def main():
 			files = (
 				{bf_ios_xcassets} /* Assets.xcassets in Resources */,
 				{bf_ios_launch} /* LaunchScreen.storyboard in Resources */,
+				{bf_ios_privacy} /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};
@@ -392,7 +417,7 @@ def main():
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "apple/ios/Tabular-iOS.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = {build_number};
 				DEVELOPMENT_TEAM = YD4J5Z6A4G;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = apple/ios/Info.plist;
@@ -408,7 +433,8 @@ def main():
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				TARGETED_DEVICE_FAMILY = 2;
 			}};
 			name = Debug;
 		}};
@@ -419,7 +445,7 @@ def main():
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "apple/ios/Tabular-iOS.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = {build_number};
 				DEVELOPMENT_TEAM = YD4J5Z6A4G;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = apple/ios/Info.plist;
@@ -435,7 +461,8 @@ def main():
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				TARGETED_DEVICE_FAMILY = 2;
 				VALIDATE_PRODUCT = YES;
 			}};
 			name = Release;
@@ -448,7 +475,7 @@ def main():
 				CODE_SIGN_ENTITLEMENTS = apple/macos/Tabular.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = {build_number};
 				DEVELOPMENT_TEAM = YD4J5Z6A4G;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -473,7 +500,7 @@ def main():
 				CODE_SIGN_ENTITLEMENTS = apple/macos/Tabular.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = {build_number};
 				DEVELOPMENT_TEAM = YD4J5Z6A4G;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;

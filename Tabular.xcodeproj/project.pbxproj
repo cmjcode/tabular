@@ -11,6 +11,7 @@
 		300000000000000000000002 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000003 /* Assets.xcassets */; };
 		300000000000000000000003 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000006 /* LaunchScreen.storyboard */; };
 		300000000000000000000004 /* Tabular.sdef in Resources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000000C /* Tabular.sdef */; };
+		300000000000000000000005 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000000D /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -26,6 +27,7 @@
 		200000000000000000000009 /* build_cargo.sh */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.script.sh; path = build_cargo.sh; sourceTree = "<group>"; };
 		20000000000000000000000A /* generate_assets.sh */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.script.sh; path = generate_assets.sh; sourceTree = "<group>"; };
 		20000000000000000000000B /* publish_xcode.sh */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.script.sh; path = publish_xcode.sh; sourceTree = "<group>"; };
+		20000000000000000000000D /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -80,8 +82,17 @@
 				100000000000000000000008 /* Base.lproj */,
 				200000000000000000000004 /* Info.plist */,
 				200000000000000000000005 /* Tabular-iOS.entitlements */,
+				20000000000000000000000D /* PrivacyInfo.xcprivacy */,
 			);
 			path = ios;
+			sourceTree = "<group>";
+		};
+		100000000000000000000008 /* Base.lproj */ = {
+			isa = PBXGroup;
+			children = (
+				200000000000000000000006 /* LaunchScreen.storyboard */,
+			);
+			path = Base.lproj;
 			sourceTree = "<group>";
 		};
 		100000000000000000000006 /* macos */ = {
@@ -102,14 +113,6 @@
 				20000000000000000000000B /* publish_xcode.sh */,
 			);
 			path = scripts;
-			sourceTree = "<group>";
-		};
-		100000000000000000000008 /* Base.lproj */ = {
-			isa = PBXGroup;
-			children = (
-				200000000000000000000006 /* LaunchScreen.storyboard */,
-			);
-			path = Base.lproj;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -196,6 +199,7 @@
 			files = (
 				300000000000000000000001 /* Assets.xcassets in Resources */,
 				300000000000000000000003 /* LaunchScreen.storyboard in Resources */,
+				300000000000000000000005 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -428,6 +432,7 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
 	};
 	rootObject = 100000000000000000000001 /* Project object */;
 }
